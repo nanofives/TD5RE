@@ -484,9 +484,6 @@ pwsh -NoProfile -File "C:\Users\maria\Desktop\Proyectos\.claude\skills\repo-flee
 running the game/dev harness, semgrep, edits/writes, git mutations.
 
 
-## Happy info pane
-Keep `.happy/project-info.json` (the Happy right-sidebar Project Info pane) current: whenever a standing, glance-worthy fact for this folder changes (status, counts, key dates/names), proactively overwrite that JSON and bump `updatedAt`. Shape: `{ title, updatedAt, sections:[{ heading, fields:[{ label, value, kind }] }] }`, kind = text|number|date|list.
-
 ## Voice and tone (writing as Mariano)
 
 Before drafting ANY text that goes out under Mariano's name (emails, Teams messages, DMs, slide copy,
