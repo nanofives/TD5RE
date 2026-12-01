@@ -2477,6 +2477,20 @@ void td5_physics_update_player(TD5_Actor *actor)
             wheel_drive[1] = bf >> 1;
             wheel_drive[2] = br >> 1;
             wheel_drive[3] = br >> 1;
+            /* [round X item 10 2026-12-01] HANDBRAKE: rear pair only.
+             * [CONFIRMED @ 0x00404030, block between LAB_004045dc and
+             * LAB_004046dc] the original tests handbrake_flag right after the
+             * 0x6e/0x70 brake scaling; when set it writes local_1c = 0 and
+             * pRVar25 = 0 (the two FRONT slots, wheels 0/1: same slots the
+             * FWD drive case fills) and only local_8 / pRVar24 (wheels 2/3,
+             * the rear) get the 0x70 brake, clamped against the longitudinal
+             * speed (uVar12, the port's v_long). The rear value above already
+             * is that clamp (min(|br|,|v_long|), the handbrake arm's -uVar12
+             * limit), so only the front pair changes. */
+            if (actor->handbrake_flag) {
+                wheel_drive[0] = 0;
+                wheel_drive[1] = 0;
+            }
         }
 
         if (actor->slot_index == 0 && (actor->frame_counter % 120u) == 0u) {
