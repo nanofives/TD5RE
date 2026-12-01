@@ -1,5 +1,8 @@
 # GEO STREETS AND PLAZAS (round 1014 group B)
 
+> Status (2026-12-01): **dead**. The strip geo BUILD this describes was deleted in round S
+> (`docs/plans/geo_free_roam/S_STRIP_DELETED.md`). Kept as history only.
+
 La Plata, level091, picks 6, 8, 11, 14, 19. All changes are geo-only and gated: the
 synthetic slot-60 track is byte-identical (MODELS.DAT `298DB07B141160AAFED83C3941DD1580`,
 12 982 584 B, STRIP 144 714 B, TEXTURES `F69A8CBB...`, parent exe and this branch).

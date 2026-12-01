@@ -1,5 +1,8 @@
 # TD5RE Render Flow — End to End
 
+> Status (2026-12-01): the `d3d11_backend.c:<line>` citations below point at a file deleted at the
+> D3D12 cutover (`539463a3`). Look up the same `Backend_*` function in `d3d12_backend.c`.
+
 > **Backend note (2026-07-31 cutover):** the GPU backend is now **D3D12**
 > (`ddraw_wrapper/src/d3d12_backend.c`). The original D3D11 backend was retired;
 > see `docs/plans/D3D12_PORT_PLAN.md`. The frame flow / software-T&L design below

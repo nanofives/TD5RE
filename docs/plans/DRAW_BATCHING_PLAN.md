@@ -1,6 +1,8 @@
 # Draw-call batching plan — merge consecutive same-state quads
 
-Status: **SCOPED, NOT STARTED** (2026-07-28)
+Status (2026-12-01): **not done**. Written against the deleted D3D11 backend
+(`d3d11_backend_*.c`); it needs a D3D12 re-plan before any work. Original status: SCOPED,
+NOT STARTED (2026-07-28)
 
 ## Why
 

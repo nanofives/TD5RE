@@ -1,5 +1,8 @@
 # GEO multi-road junctions (round 1030 F)
 
+> Status (2026-12-01): **dead**. The strip geo BUILD this describes was deleted in round S
+> (`docs/plans/geo_free_roam/S_STRIP_DELETED.md`). Kept as history only.
+
 Feedback (Mariano, 2026-10-14):
 
 - (13) "the crossing street level091 L91 e58 s0 skirt p5:GROUND pos 244717,1430,-247591 ... doesn't have road

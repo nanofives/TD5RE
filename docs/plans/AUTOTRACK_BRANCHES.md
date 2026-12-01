@@ -1,6 +1,7 @@
-# Auto-generated track: BRANCHES (spec, not yet implemented)
+# Auto-generated track: BRANCHES (spec, shipped)
 
-Status: **researched, not implemented.** Everything below is verified against the
+Status (2026-12-01): **shipped** as branch forks (`088bd0fd`, 2026-08-21), now in
+`td5mod/src/td5re/td5_tg_branch.c`. Original status: **researched, not implemented.** Everything below is verified against the
 port's own loader and against shipped native-TD5 tracks that contain real forks
 (level013, level014). Written down so implementation does not have to re-derive
 it.

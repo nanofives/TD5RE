@@ -1,5 +1,8 @@
 # GEO CROSSING STREETS, JUNCTIONS AND PAVEMENTS (round 1021 group B)
 
+> Status (2026-12-01): **dead**. The strip geo BUILD this describes was deleted in round S
+> (`docs/plans/geo_free_roam/S_STRIP_DELETED.md`). Kept as history only.
+
 La Plata (slot 61 / level091), Mariano's route of 2026-10-11 19:56 (`_route/ROUTE.JSON` MD5 `B5135EC4...`,
 fingerprint 7820EC8E, Diagonal 73, 772 nodes), code base master 70375f9e. Items 2, 5, 7, 8, 10, 15, 17 of his
 21 picks. Every change is geo-only (`tg_geo_city_active()` / `td5_geo_loaded()`), has a knob that restores

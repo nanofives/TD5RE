@@ -4,7 +4,9 @@ Drive the existing AUTO TRACK generator from **real-world data** (OpenStreetMap
 geometry, a real DEM, and satellite-derived vegetation and land-cover rasters)
 instead of a seeded synthetic world, selected by the user on an interactive map.
 
-Status: **planned, not started.** No branch yet. Greenfield -- a grep of
+Status (2026-12-01): **superseded**. Built as the strip GEO TRACK, whose build was deleted in
+round S (`geo_free_roam/S_STRIP_DELETED.md`). Real places now race in GEO FREE ROAM
+(`GEO_FREE_ROAM.md`). Original status: **planned, not started.** No branch yet. Greenfield -- a grep of
 `re/tools/`, `scripts/` and `docs/` finds no OSM/DEM/lat-lon/GeoJSON ingestion
 anywhere, and no existing path that feeds an externally supplied polyline into a
 `TG_NodeList`.

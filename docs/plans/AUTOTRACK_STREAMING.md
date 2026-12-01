@@ -1,6 +1,8 @@
-# Auto-generated track: PHASE 2 STREAMING (design, not implemented)
+# Auto-generated track: PHASE 2 STREAMING (ring-buffer design, not built)
 
-Status: **design only.** No code written. Phase 1 (a long finite track generated
+Status (2026-12-01): the ring-buffer geometry streaming below was **not built**. What shipped
+instead is streamed SCENERY on a finite track (`d8a0ec77`, `td5mod/src/td5re/td5_trackgen_stream.c`).
+Original status: **design only.** No code written. Phase 1 (a long finite track generated
 per race) is implemented and frame-verified; see `td5_trackgen.c`.
 
 Requirement, from the original request: generate track *on the fly*, keep a

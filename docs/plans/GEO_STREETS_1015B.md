@@ -1,5 +1,8 @@
 # GEO STREETS AND PAVEMENTS (round 1015 group B)
 
+> Status (2026-12-01): **dead**. The strip geo BUILD this describes was deleted in round S
+> (`docs/plans/geo_free_roam/S_STRIP_DELETED.md`). Kept as history only.
+
 La Plata, level091, picks 2, 5, 7, 12, 16. All changes are geo-only (gated on a loaded place) and
 each has a knob that restores the old behaviour. Synthetic slot 60 is byte-identical on this branch:
 MODELS.DAT `298DB07B141160AAFED83C3941DD1580` (12 982 584 B), STRIP 144 714 B `0641EDB7...`,

@@ -1,5 +1,9 @@
 # x64 / DXR roadmap
 
+Status (2026-12-01): **all stages landed**: x86_64 only since 2026-07-30, D3D12 backend since
+`539463a3`, DXR ray-traced lighting in `d3d12_dxr.c` + `td5_rt.c`. The text below is the
+2026-07-28 snapshot.
+
 Status as of **2026-07-28**. Working branch `x64-stage1-sse2` (5 commits, not pushed).
 
 ## Why any of this exists

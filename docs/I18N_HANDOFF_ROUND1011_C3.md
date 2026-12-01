@@ -1,5 +1,8 @@
 # I18N handoff — round 1011 C3 (OSM lit / maxspeed / street names)
 
+> Status (2026-12-01): **dead**. The "ON <street>" HUD line was deleted with the strip geo BUILD in
+> round S (`docs/plans/geo_free_roam/S_STRIP_DELETED.md`). Kept as history only.
+
 New user-visible strings added by this round, with the es_AR lines to paste
 into `re/assets/frontend/lang/es_AR.txt`.
 

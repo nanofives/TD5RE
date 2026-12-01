@@ -1,5 +1,8 @@
 # GEO STREETS AND SCENERY LEFTOVERS (round 1022 group P)
 
+> Status (2026-12-01): **dead**. The strip geo BUILD this describes was deleted in round S
+> (`docs/plans/geo_free_roam/S_STRIP_DELETED.md`). Kept as history only.
+
 La Plata (slot 61 / level091), Mariano's route (`_route/ROUTE.JSON` MD5 `B5135EC4...`, fingerprint 7820EC8E, Diagonal 73,
 772 nodes), code base master c520ccc8. Three items from the round 1021 leftovers. Every change is geo-only
 (`tg_net_geo_active()` / `td5_geo_loaded()`), has a knob that restores master, and the synthetic slot 60 build is untouched.

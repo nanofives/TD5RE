@@ -1,5 +1,9 @@
 # GEO FORK VALIDATION (round 1016 H)
 
+> Status (2026-12-01): **dead** except the "Fast tours" section. The strip geo BUILD and its forks
+> were deleted in round S (`docs/plans/geo_free_roam/S_STRIP_DELETED.md`), with the fork harness.
+> `verify/geo_tour.ps1` (Fast tours, below) is live: pass `-Track 60` for the auto track.
+
 An automatic, repeatable judge for the driveable forks of a geo route: does the AI get
 through each fork cleanly, compared with the same route with the forks switched off?
 Built so a relaxed fork (looser bend / lane-change / left-corridor vetoes, variable-length
@@ -246,6 +250,8 @@ UNTESTED, not PASS.
 * The verdict for LEFT forks is the same judge: F, R, PASS / WARN are side-blind.
 
 ## Fast tours (round 1019 T)
+
+> Status (2026-12-01): **live**.
 
 `verify/geo_tour.ps1` replaces the per-round tour scripts (`geo_r1014a_tour.ps1`,
 `geo_r1015b_tour.ps1`, `geo_bl_tour.ps1` are now thin wrappers with the same parameters). It
