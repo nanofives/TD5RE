@@ -344,8 +344,15 @@ int td5_plat_input_get_mouse_wheel(void);
  *  the way to get a screen-space cursor for hover/pick. */
 int td5_plat_input_get_mouse_pos(int *client_x, int *client_y,
                                  int *client_w, int *client_h);
-/** Physical left-mouse-button state (1 = down). Independent of the poll latch. */
+/** Physical left-mouse-button state (1 = down). Independent of the poll latch.
+ *  0 while the game window is not the foreground window (a click elsewhere). */
 int td5_plat_input_mouse_left_down(void);
+/** [round Y YG] The same for the right button (geo map pan / point delete). */
+int td5_plat_input_mouse_right_down(void);
+/** [round Y YG] Left button state plus GetAsyncKeyState's "pressed since the last
+ *  call" bit in *pressed_since (may be NULL), for the frontend's short-click catch.
+ *  Both 0 while the window is not in front; the bit is consumed either way. */
+int td5_plat_input_mouse_left_state(int *pressed_since);
 /** [roam G6] How many WM_LBUTTONDOWN this window has received (a running count, never reset) and the
  *  client position of the newest one. Unlike the physical state, a press AND release inside one long
  *  frame still counts. Independent of the poll latch and the picker's click latch. */
