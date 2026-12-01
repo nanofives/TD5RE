@@ -53,7 +53,7 @@ def send_to_back(title):
     return False
 
 
-def launch(name, env_extra, args_extra, ticks, timeout, ff):
+def launch(name, env_extra, args_extra, ticks, timeout, ff, exe="td5re.exe"):
     log = os.path.join(WT, "log")
     os.makedirs(log, exist_ok=True)
     for f in os.listdir(log):
@@ -68,7 +68,7 @@ def launch(name, env_extra, args_extra, ticks, timeout, ff):
     env = {k: v for k, v in os.environ.items() if not k.startswith("TD5RE_")}
     env.update({"TD5RE_RT": "0", "TD5RE_WINDOW_TITLE": title})
     env.update(env_extra)
-    args = [os.path.join(WT, "td5re.exe"),
+    args = [os.path.join(WT, exe),
             "--AutoRace=1", "--SkipIntro=1", "--PlayerIsAI=1", "--AutoThrottle=0",
             "--Cops=0", "--CarDamage=0", "--Windowed=1", "--VSync=0",
             "--SFXVolume=0", "--MusicVolume=0", "--Width=640", "--Height=360",
@@ -199,12 +199,13 @@ def main():
     ap.add_argument("--ticks", type=int, default=3000)
     ap.add_argument("--ff", default="8")
     ap.add_argument("--timeout", type=int, default=600)
+    ap.add_argument("--exe", default="td5re.exe")
     a = ap.parse_args()
     os.makedirs(OUT, exist_ok=True)
     if a.mode == "run":
         rl = list(runs(a.exp))
         for i, (name, env, extra) in enumerate(rl, 1):
-            launch(name, env, extra, a.ticks, a.timeout, a.ff)
+            launch(name, env, extra, a.ticks, a.timeout, a.ff, a.exe)
             print(f"[{i}/{len(rl)}] {name} DONE", flush=True)
     (report_fwd if a.exp == "fwd" else report_edge)()
 
