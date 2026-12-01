@@ -3026,6 +3026,65 @@ static int trf_dyn_cluster_count(void)
     return clusters < 1 ? 1 : clusters;
 }
 
+/* [round Y YE item 2] SPLIT-SCREEN COVERAGE. Measured on Moscow (traffic HIGH, same seed,
+ * per-human census every 30 ticks): on_road sits at the cap all race in 1P, 2P and 4P, and
+ * no despawn arm removes cars without a respawn (26..61 despawns, nearly all the near-fill
+ * rear arm). What thins out is the budget PER HUMAN: humans 50..187 spans apart still fall
+ * in ONE cluster (share radius = despawn + spawn max), so 2 or 4 humans share the 1-player
+ * budget of 6. 4P cars within 40 spans ahead per human fell to 0.64..0.99 (37..48% of
+ * samples with none) as the field spread, against 1.28..1.99 in 1P. Scale the budget by
+ * the road the humans' bubbles actually cover: union of [span - rear_keep, span + share]
+ * over the local humans, divided by one bubble's length, clamped to [1, humans]. Humans
+ * together -> 1x (unchanged); spread apart -> up to one budget each, never past
+ * TD5RE_TRAFFIC_MP_COVERAGE_MAX cars (24 = 4 humans at HIGH; frame cost). Split screen only
+ * (not battle / drag / per-viewport time trial, which size their own pools).
+ * TD5RE_TRAFFIC_MP_COVERAGE=0 restores the shared budget. TD5RE-only. */
+static int trf_mp_coverage_enabled(void)
+{
+    static int v = -1;
+    if (v < 0) {
+        v = td5_env_flag_on("TD5RE_TRAFFIC_MP_COVERAGE");
+        TD5_LOG_I(LOG_TAG, "traffic_mp_coverage knob: TD5RE_TRAFFIC_MP_COVERAGE=%d", v);
+    }
+    return v;
+}
+/* Q8 multiplier (0x100 = 1 budget) for the split-screen coverage, 0x100 when not applicable. */
+static int trf_mp_coverage_q8(void)
+{
+    int n = g_td5.num_human_players, sp[TD5_MAX_RACER_SLOTS], lo = 0, hi = 0, rear, front, len, cov, q;
+    static int s_last_q = 0x100;
+    if (n <= 1 || s_trf_per_vp || g_td5.drag_race_enabled || td5_game_battle_mode_active() ||
+        !trf_mp_coverage_enabled())
+        return 0x100;
+    if (n > g_traffic_slot_base) n = g_traffic_slot_base;
+    if (n > TD5_MAX_RACER_SLOTS) n = TD5_MAX_RACER_SLOTS;
+    trf_dyn_effective_spawn_window(&lo, &hi);
+    rear  = trf_rear_keep_spans();
+    front = g_td5.ini.traffic_dyn_despawn + hi;
+    len   = rear + front;
+    if (len <= 0) return 0x100;
+    for (int i = 0; i < n; i++) sp[i] = (int)(int16_t)ACTOR_I16(actor_ptr(i), ACTOR_SPAN_NORMALIZED);
+    for (int i = 1; i < n; i++) {                       /* insertion sort, n <= 16 */
+        int v = sp[i], j = i - 1;
+        while (j >= 0 && sp[j] > v) { sp[j + 1] = sp[j]; j--; }
+        sp[j + 1] = v;
+    }
+    cov = len;
+    for (int i = 1; i < n; i++) {
+        int gap = sp[i] - sp[i - 1];                    /* bubbles overlap when gap < len */
+        cov += (gap < len) ? gap : len;
+    }
+    q = (int)(((long)cov * 0x100) / len);
+    if (q < 0x100) q = 0x100;
+    if (q > n * 0x100) q = n * 0x100;
+    if (q - s_last_q >= 0x40 || s_last_q - q >= 0x40) { /* log on a quarter-budget change only */
+        TD5_LOG_I(LOG_TAG, "traffic_mp_coverage: %d humans span[%d..%d] bubble=%d covered=%d -> budget x%.2f",
+                  n, sp[0], sp[n - 1], len, cov, q / 256.0);
+        s_last_q = q;
+    }
+    return q;
+}
+
 static int trf_dyn_cap(void)
 {
     static const int k_cap[5] = { 0, 2, 4, 6, 16 };
@@ -3071,6 +3130,14 @@ static int trf_dyn_cap(void)
      * separate racer clusters, bounded by the pool. */
     if (trf_perplayer_cap_enabled()) {
         long eff = (long)per * trf_dyn_cluster_count();
+        long cov = ((long)per * trf_mp_coverage_q8() + 0x80) >> 8;   /* [round Y YE item 2] */
+        /* frame cost in N panes: the coverage boost never goes past this many cars (24 = 4 x HIGH) */
+        {
+            static int s_cov_max = -1;
+            if (s_cov_max < 0) s_cov_max = td5_env_int("TD5RE_TRAFFIC_MP_COVERAGE_MAX", 24, 1, TD5_MAX_TRAFFIC_SLOTS);
+            if (cov > s_cov_max) cov = s_cov_max;
+        }
+        if (cov > eff) eff = cov;
         if (eff > TD5_MAX_TRAFFIC_SLOTS) eff = TD5_MAX_TRAFFIC_SLOTS;
         if (eff < per) eff = per;
         return (int)eff;

@@ -32,6 +32,8 @@ static const TD5_ChangelogLine k_changelog_lines[] = {
     { CL_SECTION, "LAST 7 DAYS" },
     { CL_BLANK,   "" },
     { CL_DATE,    "December 1 (fixes: shadows, traffic, pads, net)" },
+    { CL_ITEM,    "Split screen: traffic no longer thins out as players" },
+    { CL_ITEM,    "  spread apart; each one keeps cars on the road ahead." },
     { CL_ITEM,    "AI racers drive around a wrecked traffic car in their" },
     { CL_ITEM,    "  lane instead of nudging into it for up to 20 seconds." },
     { CL_ITEM,    "Cop chase INFECT: an AI cop stops chasing a car that" },
