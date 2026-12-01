@@ -76,7 +76,15 @@ int td5_rt_available(void)
 int td5_rt_car_cast_shadow(void)
 {
     static int s_on = -1;
-    if (s_on < 0) s_on = td5_env_flag_on("TD5RE_RT_CAR_CAST");
+    if (s_on < 0) {
+        /* [round X item 2, 2026-12-01] was td5_env_flag_on (unset = ON), which
+         * contradicted this comment, td5_rt.h and commit 828b1f3a: at LIGHTING
+         * HIGH cars lost the blob and kept no grounding shadow. Only an
+         * explicit TD5RE_RT_CAR_CAST=1 restores the RT car cast now. */
+        s_on = td5_env_flag_off("TD5RE_RT_CAR_CAST");
+        TD5_LOG_I("rt", "car grounding shadow: %s (TD5RE_RT_CAR_CAST=%d)",
+                  s_on ? "RT car cast" : "soft blob", s_on);
+    }
     return s_on;
 }
 
