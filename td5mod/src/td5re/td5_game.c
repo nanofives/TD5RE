@@ -868,7 +868,6 @@ static void tick_resume_countdown(void);   /* [RESUME COUNTDOWN 2026-08-05] */
 static const char *td5_game_state_name(TD5_GameState state);
 static uint32_t td5_game_normalized_dt_to_accum(float dt_normalized);
 static float td5_game_normalized_dt_to_seconds(float dt_normalized);
-void td5_game_update_split_screen_balance(void);
 
 /* Per-racer car archive, cached at InitRace so the engine voice pool can reload
  * a bank mid-race without re-deriving the TD6-player-override logic. */
@@ -8393,9 +8392,6 @@ static void frame_interpolate(int net_lockstep, int ticks_this_frame)
 
 static void frame_render(void)
 {
-    /* ---- Split-screen steering balance ---- */
-    td5_game_update_split_screen_balance();
-
     /* [VOICE POOL] Reassign engine voices toward the nearest cars. Throttled:
      * a steal can reload a car's WAVs from its zip, so evaluating every tick
      * would risk a mid-race hitch for no audible benefit. No-op for fields that
@@ -13051,20 +13047,6 @@ void *td5_game_heap_alloc(size_t size) {
     return calloc(1, size);
 }
 
-/* ========================================================================
- * Split-Screen Steering Balance (0x4036B0)
- *
- * Simple rubber-banding for split-screen mode: the player who is behind
- * gets a steering sensitivity boost, while the leader gets nerfed.
- * Scale is centered at 0x100 (1.0 in fixed-point).
- * ======================================================================== */
-
-/** Per-player steering scale factors (0x100 = neutral) */
-int g_steer_scale_p1 = 0x100;
-int g_steer_scale_p2 = 0x100;
-
-#define SPLIT_STEER_MAX_ADJUSTMENT  0x40  /* max boost/nerf (25%) */
-
 /* ============================================================
  * Engine voice pool assignment (PORT-ONLY)
  *
@@ -13151,61 +13133,6 @@ void td5_game_update_engine_voices(void)
         TD5_LOG_I(LOG_TAG, "engine voice: racer %d -> racer %d%s",
                   victim, racer, same_car ? " (same car, no reload)" : "");
         return;                                  /* one steal per evaluation */
-    }
-}
-
-void td5_game_update_split_screen_balance(void)
-{
-    int pos1, pos2;
-    int delta;
-    TD5_Actor *a1, *a2;
-
-    if (!g_split_screen_mode) {
-        g_steer_scale_p1 = 0x100;
-        g_steer_scale_p2 = 0x100;
-        return;
-    }
-
-    a1 = td5_game_get_actor(g_actorSlotForView[0]);
-    a2 = td5_game_get_actor(g_actorSlotForView[1]);
-    if (!a1 || !a2) {
-        g_steer_scale_p1 = 0x100;
-        g_steer_scale_p2 = 0x100;
-        return;
-    }
-
-    /* Track progress per player, as int16 at +0x084.
-     *
-     * [FIX 2026-07-29] This used to read an int32 at +0x1E4, which is
-     * `_pad_1E4[12]` -- RESERVED PADDING. It was wrong on i686 too, not just
-     * on x86_64, so the steering balance was driven by whatever happened to sit
-     * in that gap.
-     *
-     * The original (UpdatePlayerSteeringWeightBalance @ 0x004036b0) reads
-     * `(int)(short)` off two actors 0x388 apart -- i.e. the same field in two
-     * consecutive slots. Resolving Ghidra's mis-typed
-     * `g_raceParticlePoolBase[0x200]/[0x20e]` against the actor pool base
-     * (g_actorRuntimeState @ 0x004ab108) gives 0x004AB18C-0x004AB108 = +0x084
-     * and 0x40C == 0x388+0x84 -- so both reads are `track_span_accumulated`,
-     * 16-bit. Note the field is BELOW 0x1B0, so it never needed the x64 shift;
-     * the offset was simply wrong.
-     *
-     * Kept the port's g_actorSlotForView[] pane mapping rather than the
-     * original's hardcoded slots 0/1, so this follows the actual driven cars. */
-    pos1 = a1->track_span_accumulated;
-    pos2 = a2->track_span_accumulated;
-
-    delta = abs(pos2 - pos1) * 2;
-    if (delta > SPLIT_STEER_MAX_ADJUSTMENT)
-        delta = SPLIT_STEER_MAX_ADJUSTMENT;
-
-    if (pos1 < pos2) {
-        /* Player 1 behind: boost P1, nerf P2 */
-        g_steer_scale_p1 = 0x100 + delta;
-        g_steer_scale_p2 = 0x100 - delta;
-    } else {
-        g_steer_scale_p1 = 0x100 - delta;
-        g_steer_scale_p2 = 0x100 + delta;
     }
 }
 

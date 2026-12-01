@@ -230,8 +230,6 @@ void td5_game_inject_demo_results(void);
 void td5_game_selftest_end_race(void);
 #endif
 
-/* --- Split-Screen Steering Balance (0x4036B0) --- */
-void td5_game_update_split_screen_balance(void);
 /* Reassign the 6 engine voices toward local humans + the nearest racers.
  * No-op unless the field exceeds the voice pool. */
 void td5_game_update_engine_voices(void);
