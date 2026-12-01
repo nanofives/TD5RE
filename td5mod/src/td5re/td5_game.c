@@ -8271,8 +8271,8 @@ static int frame_run_sim_loop(int net_lockstep, int net_decoupled)
         }
 
         /* --- Per-non-paused-tick world animation advances ---
-         * [FPS-DECOUPLE 2026-06-07] Sky rotation, billboard strobe, tracked-
-         * marker phase and fog fade run once per non-paused sim tick — matching
+         * [FPS-DECOUPLE 2026-06-07] Sky rotation, tracked-marker (billboard
+         * strobe, 0x43CDC0) phase and fog fade run once per non-paused sim tick — matching
          * the original's "per non-paused tick" cadence (AdvanceGlobalSkyRotation
          * @0x43D7C0). They were previously called from the per-viewport render
          * loop, which advanced them per rendered frame *and* per viewport, so the
@@ -8281,7 +8281,6 @@ static int frame_run_sim_loop(int net_lockstep, int net_decoupled)
          * and viewport-count-independent. */
         if (!g_td5.paused) {
             td5_render_advance_sky_rotation();
-            td5_render_advance_billboard_anims();
             td5_vfx_advance_tracked_marker_phases();
             td5_render_per_tick_fog_fade();
             /* [TRAFFIC BATTLE checkpoints] Advance the deadline chaser once per

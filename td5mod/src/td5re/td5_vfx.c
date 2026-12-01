@@ -567,9 +567,9 @@ void td5_vfx_shutdown(void) {
 void td5_vfx_tick(void) {
     s_vfx_debug_frame++;
     td5_vfx_update_tire_tracks();
-    /* Billboard (cop-marker) phase advance is driven once per rendered
-     * viewport by td5_vfx_advance_tracked_marker_phases() — the single live
-     * port of AdvanceWorldBillboardAnimations 0x43CDC0. */
+    /* Billboard (cop-marker) phase advance is driven once per non-paused sim
+     * tick (td5_game.c) by td5_vfx_advance_tracked_marker_phases() — the single
+     * live port of AdvanceWorldBillboardAnimations 0x43CDC0. */
 
     /* UpdateRaceParticleEffects @ 0x429790 runs once per view per sim tick;
      * decrements slot lifetimes and drives update callbacks. Without this

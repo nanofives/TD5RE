@@ -641,5 +641,6 @@
 
 /* ---- Intentionally not ported (decided, not pending) ---- */
 /* 0x004036B0 UpdatePlayerSteeringWeightBalance (2P steering weights 0x0046317C/7E, swing 0x0048301C): intentionally not ported, decided 2026-12-01 (round Y YC). */
+/* 0x0043CDC0 AdvanceWorldBillboardAnimations: render-side counter s_billboard_anim_phase (no reader) removed 2026-12-01 (round Y YC); the only port is td5_vfx_advance_tracked_marker_phases. */
 
 #endif /* TD5_ORIG_GLOBALS_H */
