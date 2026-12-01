@@ -870,7 +870,8 @@ typedef struct {
     int32_t wx, wy, wz, ox, oz;                  /* world units (FP_TRUNC) and the world origin (place units) */
     int32_t vx, vyr, vz;                         /* raw 24.8 per tick */
     int16_t wny[4];                              /* each wheel's contact normal y (as the physics holds it) */
-    int16_t airn;
+    int16_t airn;                                /* the actor's airborne_frame_counter (NOT a run: it keeps counting over touchdowns) */
+    int16_t air_run;                             /* consecutive ticks with all four wheels up, this one included */
     uint8_t air;                                 /* wheel_contact_bitmask: 1 = that wheel is up */
     int8_t  rec;
     int     near_slot; float near_m;
@@ -918,6 +919,10 @@ static void ra_hist_push(RaCar *c, const TD5_Actor *a, double v)
     td5_roam_world_origin(&ox, &oz); e->ox = ox; e->oz = oz;
     for (w = 0; w < 4; w++) e->wny[w] = a->wheel_contact_normals[w][1];
     e->air = (uint8_t)(a->wheel_contact_bitmask & 0x0F); e->airn = a->airborne_frame_counter;
+    {
+        const RaHist *p = ra_hist_at(k, 0);
+        e->air_run = (int16_t)(e->air == 0x0F ? (p && p->air_run < 30000 ? p->air_run + 1 : 1) : 0);
+    }
     e->rec = (int8_t)c->rec;
     e->near_slot = -1; e->near_m = -1.0f;
     ra_place_of(a, &x, &z);
@@ -947,7 +952,7 @@ static int ra_hist_classify(int k, int back0, int back1, char *flags, size_t fn)
         const RaHist *e = ra_hist_at(k, b), *p = ra_hist_at(k, b + 1);
         if (!e) continue;
         if (e->vy > vy_max) vy_max = e->vy;
-        if (e->airn > air_max) air_max = e->airn;
+        if (e->air_run > air_max) air_max = e->air_run;
         if (e->near_m >= 0.0f && e->near_m < near_min) { near_min = e->near_m; near_slot = e->near_slot; }
         for (w = 0; w < 4; w++)                    /* a wheel on the ground with an UP-signed normal (strip sign is ny < 0) */
             if (!(e->air & (1 << w)) && e->wny[w] > 0) f[3] = 1;
@@ -992,7 +997,7 @@ static void ra_hist_dump(const RaCar *c, const char *kind, int back0, const char
     f = fopen(path, "w");
     if (!f) return;
     fprintf(f, "slot %d car %d %s at race tick %ld along %.1f m: %s\n", c->slot, c->car_index, kind, A.race_ticks, c->along, line);
-    fprintf(f, "rt\tst\ts\tlat\tkmh\tvy\tpos\torigin\tvel\tair\tairn\twny\trec\tnear\tchassis(ok in patch tile prim lane layer g push n)"
+    fprintf(f, "rt\tst\ts\tlat\tkmh\tvy\tpos\torigin\tvel\tair\tair_run\twny\trec\tnear\tchassis(ok in patch tile prim lane layer g push n)"
                "\tev(wall pinch resc rescY tele barrier)\twall_t\tbar_t\n");
     for (b = back0; b >= 0; b--) {
         const RaHist *e = ra_hist_at(k, b);
@@ -1000,7 +1005,7 @@ static void ra_hist_dump(const RaCar *c, const char *kind, int back0, const char
         fprintf(f, "%ld\t%ld\t%.2f\t%.2f\t%.1f\t%.2f\t(%d,%d,%d)\t(%d,%d)\t(%d,%d,%d)\t%X\t%d\t%d,%d,%d,%d\t%d\t%d@%.1f\t"
                    "%d %d %d %d,%d %u %d %d %.2f %d (%d,%d,%d)\t%ld %ld %ld %ld %ld %ld\t%ld\t%ld\n",
                 e->rt, e->st, e->s, e->lat, e->kmh, e->vy, (int)e->wx, (int)e->wy, (int)e->wz, (int)e->ox, (int)e->oz,
-                (int)e->vx, (int)e->vyr, (int)e->vz, (unsigned)e->air, (int)e->airn,
+                (int)e->vx, (int)e->vyr, (int)e->vz, (unsigned)e->air, (int)e->air_run,
                 e->wny[0], e->wny[1], e->wny[2], e->wny[3], (int)e->rec, e->near_slot, e->near_m,
                 e->pb.chassis_ok, e->pb.inside, e->pb.patch, e->pb.tx, e->pb.tz, (unsigned)ROAM_PRIM_INDEX(e->pb.prim), e->pb.lane,
                 e->pb.layer, (double)e->pb.ground_y / 256.0 / RA_M, (int)e->pb.push_dist, e->pb.n[0], e->pb.n[1], e->pb.n[2],
@@ -1049,7 +1054,7 @@ static void ra_hist_watch(RaCar *c)
         return;
     }
     if (c->ev_pend || (c->ev_last_t && A.race_ticks - c->ev_last_t < 150) || c->finished) return;
-    if (e->vy > RA_LAUNCH_VY || e->airn >= RA_LAUNCH_AIR) { c->ev_pend = 1; c->ev_pend_t = A.race_ticks + 30; }
+    if (e->vy > RA_LAUNCH_VY || e->air_run >= RA_LAUNCH_AIR) { c->ev_pend = 1; c->ev_pend_t = A.race_ticks + 30; }
     else if (e->pb.chassis_ok && !e->pb.inside && e->pb.push_dist > RA_OFF_M * RA_M) { c->ev_pend = 2; c->ev_pend_t = A.race_ticks + 30; }
 }
 
