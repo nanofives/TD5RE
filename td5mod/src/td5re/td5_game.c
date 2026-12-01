@@ -12217,10 +12217,14 @@ static void loadscreen_draw_frame_ex(int pct, int pump, int rt_warmup)
         }
     }
 
-    if (rt_warmup >= 2)
-        td5_plat_rt_warmup_begin();
-    if (rt_warmup >= 1)
-        td5_plat_rt_warmup_step();
+    if (rt_warmup == 3)
+        (void)td5_rt_warmup_trace();   /* [round Y YI item 3] TLAS + first TraceRay */
+    else {
+        if (rt_warmup >= 2)
+            td5_plat_rt_warmup_begin();
+        if (rt_warmup >= 1)
+            td5_plat_rt_warmup_step();
+    }
 
     td5_plat_render_end_scene();
     td5_plat_present(0);   /* per-frame fence throttles queued BLAS work */
@@ -12319,6 +12323,19 @@ static void rt_warmup_loading_pump(void) {
         pending = td5_plat_rt_warmup_pending();
         if (pending <= 0)
             break;
+    }
+
+    /* [round Y YI item 3] The BLAS wave alone left the first race frame paying for
+     * the TLAS (buffer allocation for both double-buffered parities + the build)
+     * and the first TraceRay (traversal, hit / miss shader first execution): the
+     * residency dispatch in warmup_begin runs rgen_smoke, which traces nothing.
+     * Two more loading frames, one TLAS parity each, each with an 8x8 trace. */
+    if (td5_rt_warmup_trace_enabled() && td5_plat_rt_warmup_pending() <= 0) {
+        int t0 = td5_plat_time_ms();
+        loadscreen_draw_frame_ex(-1, 1, 3);
+        loadscreen_draw_frame_ex(-1, 1, 3);
+        TD5_LOG_I(LOG_TAG, "RT warmup: TLAS + first trace warmed on 2 loading frames, %d ms",
+                  td5_plat_time_ms() - t0);
     }
 
     TD5_LOG_I(LOG_TAG, "RT warmup: done in %d frame(s), %d ms (pending=%d)",

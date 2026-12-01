@@ -2123,6 +2123,68 @@ void Backend_RTWarmupStep(void)
     Backend_NoteRTMark("rt_warmup_step");
 }
 
+/* [round Y YI item 3] Loading-screen warmup, last step: the BLAS wave is drained,
+ * the game has just built a real TLAS (Backend_RTSceneBegin/Instance/End on its
+ * actual scene) and set a tiny 8x8 view. Dispatch ONE primary-ray trace
+ * (rgen_debug: TraceRay against the TLAS through the miss shaders and the hit
+ * group's closest-hit / any-hit) into the output UAV and discard it. Before this
+ * the warmup's only DispatchRays was rgen_smoke, which issues no TraceRay, so the
+ * first race frame still paid the TLAS buffer allocation (both parities), the
+ * first traversal and the first hit-shader execution, plus the half-res upsample
+ * PSOs on first use. Same dispatch as Backend_RTDebugView minus the blit. */
+void Backend_RTWarmupTrace(void)
+{
+    d3d12_dxr_env e;
+    ID3D12GraphicsCommandList  *cl;
+    ID3D12GraphicsCommandList4 *cl4;
+    ID3D12DescriptorHeap *heaps[1];
+    D3D12_GPU_VIRTUAL_ADDRESS cbva;
+    D3D12_DISPATCH_RAYS_DESC d;
+    int pw, ph;
+
+    d3d12_priv_env(&e);
+    if (g_dxr.disabled || !e.device5 || !e.list4 || !e.frame_open) return;
+    if (!g_dxr.inited) return;
+    g_dxr.device5 = e.device5; g_dxr.list4 = e.list4;
+    (void)dxr_ensure_upsample_psos();   /* half-res (MEDIUM) composite path, first use */
+    if (!g_dxr.tlas_valid || !g_dxr.have_view) return;
+    if (!dxr_ensure_output(e.width, e.height) || !g_dxr.output) return;
+    cl = e.list; cl4 = e.list4;
+    pw = (int)g_dxr.view.paneSize[0]; ph = (int)g_dxr.view.paneSize[1];
+    if (pw <= 0 || ph <= 0 || pw > 64 || ph > 64) { pw = 8; ph = 8; }
+
+    cbva = d3d12_priv_ring_cb(&g_dxr.view, (UINT)sizeof(g_dxr.view));
+    if (!cbva) return;
+    if (g_dxr.out_state != D3D12_RESOURCE_STATE_UNORDERED_ACCESS) {
+        dxr_barrier(cl, g_dxr.output, g_dxr.out_state, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+        g_dxr.out_state = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+    }
+    heaps[0] = g_dxr.heap;
+    ID3D12GraphicsCommandList_SetDescriptorHeaps(cl, 1, heaps);
+    ID3D12GraphicsCommandList_SetComputeRootSignature(cl, g_dxr.global_rs);
+    ID3D12GraphicsCommandList4_SetPipelineState1(cl4, g_dxr.so);
+    ID3D12GraphicsCommandList_SetComputeRootConstantBufferView(cl, 0, cbva);   /* b0 view */
+    ID3D12GraphicsCommandList_SetComputeRootDescriptorTable(cl, 4, dxr_gpu(g_dxr.heap, DXR_SLOT_TABLE_BASE));
+    ID3D12GraphicsCommandList_SetComputeRootDescriptorTable(cl, 5, dxr_gpu(g_dxr.heap, DXR_BINDLESS_BASE));
+    ZeroMemory(&d, sizeof(d));
+    d.RayGenerationShaderRecord.StartAddress = g_dxr.sbt_va + DXR_SBT_RAYGEN_OFF + (UINT64)DXR_RAYGEN_DEBUG * DXR_SBT_RAYGEN_STRIDE;
+    d.RayGenerationShaderRecord.SizeInBytes  = DXR_SHADER_ID_SIZE;
+    d.MissShaderTable.StartAddress  = g_dxr.sbt_va + DXR_SBT_MISS_OFF;
+    d.MissShaderTable.SizeInBytes   = (UINT64)DXR_MISS_COUNT * DXR_SHADER_ID_SIZE;
+    d.MissShaderTable.StrideInBytes = DXR_SHADER_ID_SIZE;
+    d.HitGroupTable.StartAddress    = g_dxr.sbt_va + DXR_SBT_HITGROUP_OFF;
+    d.HitGroupTable.SizeInBytes     = (UINT64)DXR_HITGROUP_COUNT * DXR_SHADER_ID_SIZE;
+    d.HitGroupTable.StrideInBytes   = DXR_SHADER_ID_SIZE;
+    d.Width = (UINT)pw; d.Height = (UINT)ph; d.Depth = 1;
+    ID3D12GraphicsCommandList4_DispatchRays(cl4, &d);
+    dxr_uav_barrier(cl, g_dxr.output);
+    /* The view was a warmup view: drop it so nothing reads it before the race's
+     * first td5_rt_frame sets the real one. */
+    g_dxr.have_view = 0;
+    Backend_NoteRTMark("rt_warmup_trace");
+    dxr_log("warmup trace: TLAS + %dx%d primary-ray dispatch recorded", pw, ph);
+}
+
 void Backend_RTDebugView(void)
 {
     d3d12_dxr_env e;

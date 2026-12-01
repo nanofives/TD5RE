@@ -4347,6 +4347,7 @@ void td5_plat_rt_register_page(unsigned page_id) { Backend_RTRegisterBoundPage(p
 void td5_plat_rt_warmup_begin(void) { Backend_RTWarmupBegin(); }
 void td5_plat_rt_warmup_step(void)  { Backend_RTWarmupStep(); }
 int  td5_plat_rt_warmup_pending(void) { return Backend_RTWarmupPending(); }
+void td5_plat_rt_warmup_trace(void)  { Backend_RTWarmupTrace(); }
 void td5_plat_gpu_stats_dump(const char *path) { Backend_GpuStatsDump(path); }
 
 void td5_plat_render_apply_shadow(const float cam_pos[3], const float basis9[9],

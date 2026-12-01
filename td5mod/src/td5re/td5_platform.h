@@ -1014,6 +1014,9 @@ void td5_plat_rt_register_page(unsigned page_id);
 void td5_plat_rt_warmup_begin(void);
 void td5_plat_rt_warmup_step(void);
 int  td5_plat_rt_warmup_pending(void);
+/* [round Y YI item 3] One tiny TraceRay against the current TLAS + view (output
+ * discarded). Inside an open frame; no-op without RT. */
+void td5_plat_rt_warmup_trace(void);
 /* [round UA] Append the backend's GPU per-pass timing summary (TD5RE_RT_TIMESTAMPS=2)
  * and the VRAM budget/peak to `path`. No-op when nothing was collected. */
 void td5_plat_gpu_stats_dump(const char *path);
