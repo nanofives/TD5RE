@@ -699,8 +699,6 @@ typedef enum {
     TG_FORK_MAJOR,        /* main narrows to 1-2 lanes, corridor takes the rest */
     TG_FORK_BYPASS,       /* [TOPOLOGY-FIRST] corridor follows a planned lateral
                            * profile (a real street of the network), not a bow */
-    TG_FORK_LOOP,         /* [ROUND 1018 L] BLOCK LOOP: leaves the road SIDEWAYS through a
-                           * real cross street and rejoins through another one */
     TG_FORK_KIND_COUNT
 } TG_ForkKind;
 typedef struct {
