@@ -1811,6 +1811,22 @@ static int td5_ai_classify_track_offset_clamp(int slot, int track_offset_bias) {
     return 0;
 }
 
+/* [round Y YB item 3] UpdateActorSteeringBias 0x004340C0, fine band (deviation
+ * < 0x100): the original calls SinFixed12bit 0x0040A700, i.e. the ROUNDED int LUT
+ * [CONFIRMED @ 0x00434175 left, 0x00434227 right]. ai_sin_fixed12 is libm sin()*4096
+ * TRUNCATED: 1 off on 132 of the 256 angles of that band. Every AI model reaches
+ * this cascade (CLASSIC and SMART's faithful execution layer; DRIVER where it does
+ * not own the car). TD5RE_AI_STEER_SIN_FAITHFUL=0 = the libm sine. Logged once. */
+static int32_t ai_steer_sin(int32_t angle) {
+    static int s = -1;
+    if (s < 0) {
+        s = td5_env_flag_on("TD5RE_AI_STEER_SIN_FAITHFUL");
+        TD5_LOG_I(LOG_TAG, "steering bias: TD5RE_AI_STEER_SIN_FAITHFUL=%d (%s)", s,
+                  s ? "orig LUT SinFixed12bit @0x004340C0" : "previous libm sine");
+    }
+    return s ? (int32_t)SinFixed12bit(angle) : ai_sin_fixed12(angle);
+}
+
 /* [round Y YB item 1] TD5RE_AI_FWD_COMP_FAITHFUL (default 1): forward track
  * component with the original's int trig LUT and chopped sqrt divisor (see the
  * use site). Resolved once per process, logged once. */
@@ -3307,7 +3323,7 @@ void td5_ai_update_steering_bias(int *route_state, int32_t steer_weight) {
                  * For small deviation the return is ≈ arg, producing a
                  * proportional correction. sin(0) = 0 → aligned car (left=0xFFF
                  * right=0 fires this branch via the right mirror) stays put. */
-                int32_t t   = ai_sin_fixed12(left_dev);
+                int32_t t   = ai_steer_sin(left_dev);   /* [round Y YB] SinFixed12bit @ 0x00434175 */
                 int32_t mul = t * param_2;
                 ACTOR_I32(actor, ACTOR_STEERING_CMD) =
                     ACTOR_I32(actor, ACTOR_STEERING_CMD)
@@ -3344,7 +3360,7 @@ void td5_ai_update_steering_bias(int *route_state, int32_t steer_weight) {
                 /* +sin via FUN_0040a700 mirror — see left fine-band comment.
                  * Aligned car (delta=0) -> LEFT=0xFFF, RIGHT=0: this path
                  * fires with sin(0)=0 → no correction → car stays aligned. */
-                int32_t t   = ai_sin_fixed12(right_dev);
+                int32_t t   = ai_steer_sin(right_dev);  /* [round Y YB] SinFixed12bit @ 0x00434227 */
                 int32_t mul = t * param_2;
                 ACTOR_I32(actor, ACTOR_STEERING_CMD) =
                     ACTOR_I32(actor, ACTOR_STEERING_CMD)
