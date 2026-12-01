@@ -3073,6 +3073,26 @@ void td5_vfx_spawn_rear_wheel_smoke(TD5_Actor *actor, int view_index) {
     }
 }
 
+#ifndef TD5RE_RELEASE
+/* [round Y YI] DEV-ONLY selftest hook (yi2-soft-smoke): the rear-wheel tyre smoke
+ * of td5_vfx_spawn_rear_wheel_smoke without its wheelspin / speed gates, so the
+ * row always has puffs at road level, where the soft-particle depth fade acts. */
+void td5_vfx_selftest_spawn_tyre_smoke(TD5_Actor *actor, int view_index)
+{
+    uint8_t *ap = (uint8_t *)actor;
+    if (!actor) return;
+    for (int hp = 2; hp <= 3; hp++) {
+        int offset = 0x90 + hp * 12;
+        int32_t wx, wy, wz;
+        memcpy(&wx, ap + offset,     4);
+        memcpy(&wy, ap + offset + 4, 4);
+        memcpy(&wz, ap + offset + 8, 4);
+        vfx_spawn_smoke_at_position(actor, (float)wx * FP_TO_FLOAT, (float)wy * FP_TO_FLOAT,
+                                    (float)wz * FP_TO_FLOAT, 1, view_index);
+    }
+}
+#endif
+
 /**
  * SpawnVehicleSmokeSprite (0x429CF0)
  *

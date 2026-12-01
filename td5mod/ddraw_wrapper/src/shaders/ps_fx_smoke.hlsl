@@ -24,7 +24,7 @@ cbuffer FxParams : register(b1)
 {
     float g_time;   /* seconds, monotonic */
     float g_p0;     /* soft-particle flag: >0.5 = sample scene depth + fade */
-    float g_p1;
+    float g_p1;     /* [round Y YI] dev: 1 = draw the soft fade as a colour */
     float g_p2;
 };
 
@@ -131,6 +131,8 @@ float4 main(PS_INPUT input) : SV_TARGET
         float pd   = td5_persp_depth_to_linear(saturate(input.depth));
         float fade = saturate((sd - pd) / SOFT_FADE_RANGE);
         a *= fade;
+        /* [round Y YI] dev view (TD5RE_SOFT_DEBUG=1 -> g_p1): red = fade, green = behind the scene */
+        if (g_p1 > 0.5 && mask > 0.05) return float4(fade, saturate((pd - sd) * 200.0), 0.0, 1.0);
     }
 
     if (a < 0.03) discard;

@@ -300,7 +300,7 @@ typedef struct {
      *                          ran, the per-pane deferred-pass hook ran once per pane per threaded
      *                          frame, and it had dynamic lights (headlights) to apply.
      *                          TD5RE_MT_PANE_LIGHTS=0 = the control (no hook runs: FAIL).
-     *   2 yi2-soft-smoke     : smoke puffs spawned on the player car every other tick. PASS = smoke drew
+     *   2 yi2-soft-smoke     : tyre smoke spawned at the player car's rear wheels every other tick. PASS = smoke drew
      *                          and every smoke draw got the scene depth (the D3D12 read-only bind).
      *                          TD5RE_SOFT_PARTICLES=0 = the control (0 binds: FAIL).
      *   3 yi3-rt-warmup      : RT HIGH. PASS = the loading screen ran the TLAS + trace warmup (2 frames);
@@ -3629,8 +3629,8 @@ static void st_tick_races(uint32_t now)
         if (tick != s_last_sim_tick) {          /* sim is advancing */
             st_histo_add(now);
             st_inv_sample();                    /* [NEW SUITE] per-tick damage check */
-            if (sc->y_check == 2 && (tick & 1) == 0)   /* [round Y YI] yi2: smoke on the player car */
-                td5_vfx_spawn_wreck_smoke(td5_game_get_actor(0));
+            if (sc->y_check == 2 && (tick & 1) == 0)   /* [round Y YI] yi2: tyre smoke at the rear wheels */
+                td5_vfx_selftest_spawn_tyre_smoke(td5_game_get_actor(0), 0);
             if (sc->u_check) {                      /* [round UB] what the race runs */
                 int s, live = 0;
                 const int total = td5_game_get_total_actor_count();
