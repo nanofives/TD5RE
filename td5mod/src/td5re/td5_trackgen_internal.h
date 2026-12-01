@@ -6057,6 +6057,15 @@ typedef struct {
 /* Per-entry mesh-slot budget. File scope because tg_scenery_begin sizes the
  * offset table with it and tg_scenery_entry enforces it. */
 enum { TG_MAX_MESHES_PER_ENTRY = TD5_TG_SPANS_PER_ENTRY * 96 };
+/* [round X item 9 2026-12-01] What an entry may actually SHIP. Every MODELS.DAT
+ * reader rejects a block with more than 256 sub-meshes (td5_track.c runtime
+ * lists + streamed slots TD5_SCN_SLOTS_PER_ENTRY, td5_track_parser.c, the
+ * renderer's td5_render_span_display_list "sanity" return from 0x431270) and
+ * MESHTAG.BIN has a 256-slot stride. A block over it lost the WHOLE entry,
+ * road included, with no log. TG_MAX_MESHES_PER_ENTRY stays the emit-time
+ * budget (so no entry under the cap changes a byte); the assembly clamps to
+ * this and says so. */
+enum { TG_ENTRY_MESH_CAP = 256 };
 /* ===================== SECTION: scenery in three phases ====================
  * tg_emit_models split into begin / entry / end so its per-ENTRY loop can be
  * driven one entry at a time. That is what lets the scenery be STREAMED while
