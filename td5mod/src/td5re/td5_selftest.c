@@ -1895,6 +1895,10 @@ static int          s_iso_count;
 /* [roam F8] DEV: TD5RE_SELFTEST_ROWS="name,name" runs only those race rows (no screens) */
 static int s_row_map[ST_RACE_COUNT];
 static int s_row_map_on;
+/* [round X item 3] non-empty when a row filter matched nothing: the suite
+ * then writes a single FAIL row and exits 1 instead of indexing an empty
+ * row list (st_race_at(0) fell through to an unset s_iso[0], name NULL). */
+static char s_no_rows_why[160];
 
 static const RaceScenario *st_race_at(int step)
 {
@@ -3235,6 +3239,7 @@ void td5_selftest_boot(void)
     {   /* [roam F8] DEV row filter */
         const char *only = getenv("TD5RE_SELFTEST_ROWS");
         s_row_map_on = 0;
+        s_no_rows_why[0] = 0;
         if (only && only[0]) {
             int i, n = 0;
             for (i = 0; i < ST_RACE_COUNT; i++) {
@@ -3247,6 +3252,36 @@ void td5_selftest_boot(void)
             s_n_races = n;
             s_n_screens = 0;
             TD5_LOG_W(LOG_TAG, "TD5RE_SELFTEST_ROWS=%s: %d race row(s), no screens", only, n);
+            {   /* [round X item 3] name every filter token that matches no row */
+                const char *t = only;
+                while (*t) {
+                    const char *e = strchr(t, ',');
+                    size_t tl = e ? (size_t)(e - t) : strlen(t);
+                    int hit = 0;
+                    for (i = 0; i < ST_RACE_COUNT && tl > 0; i++)
+                        if (strlen(k_races[i].name) == tl && strncmp(k_races[i].name, t, tl) == 0) { hit = 1; break; }
+                    if (!hit && tl > 0)
+                        TD5_LOG_E(LOG_TAG, "TD5RE_SELFTEST_ROWS: '%.*s' matches no race row", (int)tl, t);
+                    if (!e) break;
+                    t = e + 1;
+                }
+            }
+            if (n == 0)
+                snprintf(s_no_rows_why, sizeof s_no_rows_why,
+                         "TD5RE_SELFTEST_ROWS=%.100s matches no race row", only);
+        }
+    }
+    {   /* [round X item 3] TD5RE_SELFTEST_ONLY that matches no row: same clean fail */
+        const char *only = getenv("TD5RE_SELFTEST_ONLY");
+        if (only && only[0] && !s_no_rows_why[0]) {
+            int i, n = 0;
+            for (i = 0; i < s_n_races; i++)
+                if (strstr(k_races[s_row_map_on ? s_row_map[i] : i].name, only)) n++;
+            if (n == 0) {
+                TD5_LOG_E(LOG_TAG, "TD5RE_SELFTEST_ONLY: '%s' matches no race row", only);
+                snprintf(s_no_rows_why, sizeof s_no_rows_why,
+                         "TD5RE_SELFTEST_ONLY=%.100s matches no race row", only);
+            }
         }
     }
 
@@ -4267,6 +4302,18 @@ void td5_selftest_tick(void)
             if ((int32_t)(now - s_first_menu_ms) >= s_start_delay_ms) {
                 TD5_LOG_I(LOG_TAG, "frontend live after %u ms — starting phases",
                           now - s_suite_start_ms);
+                if (s_no_rows_why[0] || (s_n_screens <= 0 && s_n_races <= 0)) {
+                    /* [round X item 3] nothing to run: fail cleanly, never index an empty list */
+                    StepRow *r = st_new_row("suite-no-rows", 'D');
+                    TD5_LOG_E(LOG_TAG, "no rows to run: %s",
+                              s_no_rows_why[0] ? s_no_rows_why : "0 screens and 0 races");
+                    if (r) { r->status = ST_FAIL;
+                             snprintf(r->note, sizeof(r->note), "%.*s", (int)sizeof(r->note) - 1,
+                                      s_no_rows_why[0] ? s_no_rows_why : "0 screens and 0 races"); }
+                    s_exit_code = 1;
+                    s_phase = PH_REPORT;
+                    break;
+                }
                 s_phase = (s_n_screens > 0) ? PH_SCREENS : PH_RACES;
                 s_step = 0;
                 s_sub = SS_ENTER;
