@@ -650,38 +650,58 @@ void td5_light_emit_street_lamps(void)
             if (vlen > 64.0f) { fwd_x[r] = vx / vlen; fwd_z[r] = vz / vlen; fwd_ok[r] = 1; }
         }
     }
+    /* Per reference car: its own nearest-N list (the single-pane window), with
+     * that car's gates: in bright daylight only tunnel lamps emit (street lamps
+     * gated off, so they don't consume the nearest-N budget); a vertical gap
+     * beyond the light's range can never touch that car's plane (quay glows 3000
+     * below the embankment road); and the forward bias drops TUNNEL lamps that
+     * car has already driven well past, so their slots go to the corridor ahead.
+     * Street lamps stay on pure nearest-N (they ring junctions, where "behind"
+     * still matters visually).
+     * [round Y YI] The lists are then merged TAKING TURNS (every car's nearest,
+     * then every car's second nearest, ...) up to the room the shared list has
+     * left after the headlights, so when that room is short every pane keeps its
+     * own nearest lamps instead of one crowded spot taking them all. One
+     * reference = its list unchanged = exactly as before. */
+    int   per_budget = s_lamp_budget;
+    if (any_tunnel && s_tlamp_budget > per_budget) per_budget = s_tlamp_budget;
+    if (per_budget > TD5_LIGHT_MAX) per_budget = TD5_LIGHT_MAX;
+    int   ridx[TD5_MAX_VIEWPORTS][TD5_LIGHT_MAX];
+    float rd2[TD5_MAX_VIEWPORTS][TD5_LIGHT_MAX];
+    int   rn[TD5_MAX_VIEWPORTS];
+    for (int r = 0; r < nref; r++) rn[r] = 0;
     for (int i = 0; i < s_lamp_count; i++) {
-        /* A lamp ranks by its NEAREST qualifying reference car. Per reference:
-         * in bright daylight only tunnel lamps emit (street lamps gated off, so
-         * they don't consume the nearest-N budget); a vertical gap beyond the
-         * light's range can never touch that car's plane (quay glows 3000 below
-         * the embankment road); and the forward bias drops TUNNEL lamps that car
-         * has already driven well past, so their slots go to the corridor ahead.
-         * Street lamps stay on pure nearest-N (they ring junctions, where
-         * "behind" still matters visually). */
-        float d2 = 1e30f;
         for (int r = 0; r < nref; r++) {
             if (!ref_dark[r] && !s_lamp_tunnel[i]) continue;
             float dx = s_lamp_pos[i][0] - rpos[r][0];
             float dy = s_lamp_pos[i][1] - rpos[r][1];
             float dz = s_lamp_pos[i][2] - rpos[r][2];
             if (dy > s_lamp_range * 1.25f || dy < -s_lamp_range * 1.25f) continue;
-            float dr2 = dx * dx + dy * dy + dz * dz;
-            if (dr2 > cutoff2) continue;
+            float d2 = dx * dx + dy * dy + dz * dz;
+            if (d2 > cutoff2) continue;
             if (fwd_ok[r] && s_lamp_tunnel[i] &&
                 (dx * fwd_x[r] + dz * fwd_z[r]) < -s_tlamp_ahead)
                 continue;
-            if (dr2 < d2) d2 = dr2;
+            int j = rn[r];
+            if (rn[r] < per_budget) rn[r]++;
+            else if (d2 >= rd2[r][rn[r] - 1]) continue;
+            else j = rn[r] - 1;
+            while (j > 0 && rd2[r][j - 1] > d2) {
+                rd2[r][j] = rd2[r][j - 1]; ridx[r][j] = ridx[r][j - 1]; j--;
+            }
+            rd2[r][j] = d2; ridx[r][j] = i;
         }
-        if (d2 > cutoff2) continue;
-        int j = nbest;
-        if (nbest < cand_budget) nbest++;
-        else if (d2 >= best_d2[nbest - 1]) continue;
-        else j = nbest - 1;
-        while (j > 0 && best_d2[j - 1] > d2) {
-            best_d2[j] = best_d2[j - 1]; best_idx[j] = best_idx[j - 1]; j--;
+    }
+    for (int k = 0; k < per_budget && nbest < cand_budget; k++) {
+        for (int r = 0; r < nref && nbest < cand_budget; r++) {
+            int dup = 0;
+            if (k >= rn[r]) continue;
+            for (int q = 0; q < nbest; q++) if (best_idx[q] == ridx[r][k]) { dup = 1; break; }
+            if (dup) continue;
+            best_idx[nbest] = ridx[r][k];
+            best_d2[nbest]  = rd2[r][k];
+            nbest++;
         }
-        best_d2[j] = d2; best_idx[j] = i;
     }
 
     /* [POP-IN FADE 2026-08-13] Distance at the tunnel emit boundary = the
