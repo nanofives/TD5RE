@@ -1438,6 +1438,8 @@ static int16_t  s_racer_stall_block[TD5_MAX_TOTAL_ACTORS];     /* ticks the stee
 static uint8_t  s_racer_contact_flag[TD5_MAX_TOTAL_ACTORS];    /* set by physics, consumed by AI */
 static int8_t   s_racer_contact_peer[TD5_MAX_TOTAL_ACTORS];    /* slot most recently collided with */
 static int16_t  s_racer_contact_load[TD5_MAX_TOTAL_ACTORS];    /* leaky accumulator of recent contacts */
+static int8_t   s_racer_block_peer[TD5_MAX_TOTAL_ACTORS];      /* [round Y YE] car the steer-around armed on, -1 none */
+static uint8_t  s_racer_pass_logged[TD5_MAX_TOTAL_ACTORS];     /* [round Y YE] pass-hold logged this manoeuvre */
 
 /* Per-race diagnostic counters — observe which behaviours actually trigger
  * (the rate-limited per-event logs can miss firings). Dumped periodically. */
@@ -1478,6 +1480,8 @@ void td5_traffic_smart_reset(void) {
         s_racer_stall_block[i]     = 0;
         s_racer_contact_flag[i]    = 0;
         s_racer_contact_peer[i]    = -1;
+        s_racer_block_peer[i]      = -1;   /* [round Y YE item 1] */
+        s_racer_pass_logged[i]     = 0;
         s_racer_contact_load[i]    = 0;
     }
     memset(&s_smart_stat, 0, sizeof(s_smart_stat));
@@ -1838,6 +1842,46 @@ static int racer_unstick_timeout_enabled(void) {
     return v;
 }
 
+/* [round Y YE item 1] PASS A STOPPED CAR. Measured on Moscow (5 runs, full field, traffic
+ * VERY HIGH, both AI models): the longest racer stalls (256..623 ticks) were a racer pressed
+ * against a broken-down traffic WRECK in its own lane. The steer-around armed (BLOCKED
+ * peer=<wreck> 10x in 20 s for one car) but released as soon as the car had pulled clear
+ * ("contact gone" / "back to speed") while still BEHIND the wreck, so the racing line steered
+ * it straight back into it. Keep the manoeuvre committed while the obstacle it armed on is
+ * stopped (wreck or |speed| < RACER_STUCK_SPEED) and the racer has not passed it yet. The
+ * timeout, the no-safe-side exit and the mutual-wedge yield still end it.
+ * TD5RE_RACER_PASS_STOPPED=0 restores the old release. TD5RE-only. */
+static int racer_pass_stopped_enabled(void) {
+    static int v = -1;
+    if (v < 0) {
+        v = td5_env_flag_on("TD5RE_RACER_PASS_STOPPED");
+        TD5_LOG_I(LOG_TAG, "racer_unstick knob: TD5RE_RACER_PASS_STOPPED=%d", v);
+    }
+    return v;
+}
+static int racer_pass_hold(int slot, char *actor)
+{
+    int p = s_racer_block_peer[slot], d, ring, ps;
+    char *pa;
+    int32_t psp;
+    if (!racer_pass_stopped_enabled() || p < 0 || p >= TD5_MAX_TOTAL_ACTORS || p == slot) return 0;
+    pa = actor_ptr(p);
+    if (!pa) return 0;
+    if (p >= g_traffic_slot_base && td5_ai_traffic_dynamic_parked(p)) return 0;   /* gone */
+    psp = ACTOR_I32(pa, ACTOR_LONGITUDINAL_SPEED);
+    if (psp < 0) psp = -psp;
+    if (!g_actor_broken_down[p] && psp >= RACER_STUCK_SPEED) return 0;           /* it moves */
+    ps = (int)(int16_t)ACTOR_I16(pa, ACTOR_SPAN_NORMALIZED);
+    d  = (int)(int16_t)ACTOR_I16(actor, ACTOR_SPAN_NORMALIZED) - ps;
+    ring = td5_track_get_ring_length();
+    if (g_td5.track_type == TD5_TRACK_CIRCUIT && ring > 0) {
+        while (d >  ring / 2) d -= ring;
+        while (d < -ring / 2) d += ring;
+    }
+    if (d > 1 || d < -6) return 0;   /* passed it, or it is no longer the obstacle ahead */
+    return 1;
+}
+
 /* Pick the side (-1 left / +1 right) with a clear adjacent lane to peel into.
  * Reuses the traffic lane-occupancy scan. When only one side is clear, take it.
  * On a tie (both clear / both blocked) COMMIT to the side already chosen for
@@ -1929,6 +1973,8 @@ void racer_collision_escape(int slot) {
                 s_racer_stall_active[slot] = 1;
                 s_racer_escape_side[slot]  = side;
                 s_racer_stall_ticks[slot]  = 0;
+                s_racer_block_peer[slot]   = (int8_t)peer;
+                s_racer_pass_logged[slot]  = 0;
                 TD5_LOG_I(LOG_TAG,
                     "racer_unstick: slot=%d BLOCKED peer=%d spd=%d -> steer-around side=%d",
                     slot, peer, (int)aspd, (int)side);
@@ -1972,19 +2018,36 @@ void racer_collision_escape(int slot) {
                 why = "timeout";
         }
 
+        {
+            /* [round Y YE item 1] not past the stopped car yet: stay committed */
+            int hold = (why == NULL && side != 0 && !yield) && racer_pass_hold(slot, actor);
+            if (hold && !s_racer_pass_logged[slot] &&
+                (s_racer_recover_ticks[slot] >= RACER_RECOVER_HOLD || s_racer_contact_load[slot] == 0)) {
+                s_racer_pass_logged[slot] = 1;
+                TD5_LOG_I(LOG_TAG, "racer_unstick: slot=%d keeps the steer-around until past stopped car %d",
+                          slot, (int)s_racer_block_peer[slot]);
+            }
+            if (hold) {
+                if (s_racer_recover_ticks[slot] >= RACER_RECOVER_HOLD) s_racer_recover_ticks[slot] = 0;
+                if (s_racer_contact_load[slot] == 0) s_racer_contact_load[slot] = 1;
+            }
+        }
         if (why != NULL || side == 0 ||
             s_racer_recover_ticks[slot] >= RACER_RECOVER_HOLD ||
             s_racer_contact_load[slot] == 0) {
-            if (why)
-                TD5_LOG_I(LOG_TAG,
-                    "racer_unstick: slot=%d steer-around RELEASED after %d ticks "
-                    "(%s, peer=%d spd=%d load=%d)",
-                    slot, (int)s_racer_stall_ticks[slot], why, peer,
-                    (int)aspd, (int)s_racer_contact_load[slot]);
+            /* [round Y YE item 1] name every release, not only the bounded ones */
+            TD5_LOG_I(LOG_TAG,
+                "racer_unstick: slot=%d steer-around RELEASED after %d ticks "
+                "(%s, peer=%d spd=%d load=%d)",
+                slot, (int)s_racer_stall_ticks[slot],
+                why ? why : side == 0 ? "no safe side" :
+                s_racer_recover_ticks[slot] >= RACER_RECOVER_HOLD ? "back to speed" : "contact gone",
+                peer, (int)aspd, (int)s_racer_contact_load[slot]);
             s_racer_stall_active[slot]  = 0;
             s_racer_recover_ticks[slot] = 0;
             s_racer_escape_side[slot]   = 0;
             s_racer_stall_ticks[slot]   = 0;
+            s_racer_block_peer[slot]    = -1;
             if (why) {
                 /* Both exits are "this manoeuvre is not working": hold off
                  * re-arming so the normal racing driver gets a clear run at
@@ -6778,5 +6841,41 @@ void td5_ai_progress_watch_tick(void)
                       is_traffic ? (int)s_traffic_escape_ticks[slot] : (int)s_racer_escape_ticks[slot]);
         }
     }
+}
+#endif
+
+#ifndef TD5RE_RELEASE
+/* [round Y YE item 1] DEV, the `ye1-pass-wreck` self-test: put a broken-down (permanent) traffic
+ * wreck `spans_ahead` spans ahead of slot 0 in slot 0's own sub-lane, already fully faded in.
+ * Returns the slot, -1 when none is free. */
+int td5_ai_traffic_dev_plant_wreck(int spans_ahead)
+{
+    const int ring = td5_track_get_ring_length(), nspan = td5_track_get_span_count();
+    int lo = g_traffic_slot_base, hi = g_active_actor_count, pick = -1, sp, span, lanes, lane, pol;
+    char *pl = actor_ptr(0);
+    if (!td5_ai_traffic_dynamic_active() || !pl || nspan <= 0) return -1;
+    if (hi > lo + TD5_MAX_TRAFFIC_SLOTS) hi = lo + TD5_MAX_TRAFFIC_SLOTS;
+    if (hi > TD5_MAX_TOTAL_ACTORS) hi = TD5_MAX_TOTAL_ACTORS;
+    for (int s = lo; s < hi; s++) if (s_trf_dyn_state[s] == TRF_DYN_INACTIVE && s != 9) { pick = s; break; }
+    if (pick < 0) return -1;
+    sp = (int)(int16_t)ACTOR_I16(pl, ACTOR_SPAN_NORMALIZED);
+    span = sp + spans_ahead;
+    if (g_track_is_circuit && ring > 0) span %= ring;
+    if (span < 0 || span >= nspan) return -1;
+    lanes = td5_track_get_span_lane_count(span);
+    if (lanes <= 0) return -1;
+    lane = (int)ACTOR_U8(pl, ACTOR_SUB_LANE_INDEX);
+    if (lane >= lanes) lane = lanes - 1;
+    pol = trf_dyn_lane_direction(lanes, lane);
+    trf_dyn_place(pick, span, lane, pol);
+    s_trf_dyn_state[pick] = TRF_DYN_ACTIVE;
+    s_trf_dyn_alpha[pick] = 255;
+    g_cop_is_cop[pick] = 0;
+    g_cop_phase[pick]  = COP_IDLE;
+    g_cop_target[pick] = -1;
+    td5_ai_mark_actor_broken_down(pick);
+    TD5_LOG_I(LOG_TAG, "ye1 DEV: wreck planted in slot %d on span %d lane %d/%d pol %d (%d spans ahead of slot 0 at %d)",
+              pick, span, lane, lanes, pol, spans_ahead, sp);
+    return pick;
 }
 #endif

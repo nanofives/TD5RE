@@ -785,6 +785,13 @@ static const RaceScenario k_races[] = {
      * has a target the row INFECTS that target (td5_game_infect_request, the arrest path's call). PASS = the
      * target became a cop and the AI cop stopped chasing it within 3 ticks. TD5RE_COP_KEEP_SUSPECT_ONLY=0 is the
      * control (the old keep test): it must FAIL when no other suspect is clearly closer. */
+    /* [round Y YE item 1] Moscow, slot 0 AI-driven, no opponents, traffic LOW: at race tick 45 (car still slow) a
+     * broken-down traffic WRECK is planted 5 spans ahead in slot 0's own lane. PASS = slot 0 is 2+ spans past the
+     * wreck within 240 ticks. TD5RE_RACER_PASS_STOPPED=0 is the control (the steer-around releases while still
+     * behind the wreck and the racing line drives back into it). */
+    { .name="ye1-pass-wreck",              .track=0,  .car=-1, .game_type=0, .player_is_ai=1,
+      .traffic=1, .opponents=0, .difficulty=0, .checkpoint_timers=0, .car_damage=0,
+      .lane_assist=0, .auto_gearbox=1, .mp_mode=-1, .depth=ST_DEPTH_RUN_20S, .u_check=202 },
     { .name="ye3-infect-retarget",         .track=0,  .car=-1, .game_type=8, .player_is_ai=1,
       .traffic=0, .difficulty=0, .checkpoint_timers=0, .car_damage=0,
       .lane_assist=0, .auto_gearbox=1, .mp_mode=3, .mp_ai_players=3, .depth=ST_DEPTH_RUN_20S, .u_check=201 },
@@ -924,6 +931,37 @@ static void st_v6_tick(int rel)
     }
 }
 /* Verdict: 0 = pass. */
+/* [round Y YE item 1] ye1-pass-wreck: plant a wreck in slot 0's lane, time slot 0 getting past it */
+static int s_ye1_wreck, s_ye1_plant_rel, s_ye1_pass_rel, s_ye1_wspan;
+static void st_ye1_tick(int rel)
+{
+    TD5_Actor *a0 = td5_game_get_actor(0), *w;
+    if (!a0) return;
+    if (s_ye1_wreck < 0) {
+        if (rel >= 45 && s_ye1_plant_rel < 0) {
+            s_ye1_plant_rel = rel;
+            s_ye1_wreck = td5_ai_traffic_dev_plant_wreck(5);
+        }
+        return;
+    }
+    if (s_ye1_pass_rel >= 0) return;
+    w = td5_game_get_actor(s_ye1_wreck);
+    if (!w) return;
+    s_ye1_wspan = (int)(int16_t)w->track_span_normalized;
+    if ((int)(int16_t)a0->track_span_normalized >= s_ye1_wspan + 2) {
+        s_ye1_pass_rel = rel;
+        TD5_LOG_I(LOG_TAG, "ye1: slot 0 past the wreck (span %d) at rel=%d, %d ticks after the plant",
+                  s_ye1_wspan, rel, rel - s_ye1_plant_rel);
+    }
+}
+static int st_ye1_verdict(char *un, size_t cap)
+{
+    const int took = s_ye1_pass_rel >= 0 ? s_ye1_pass_rel - s_ye1_plant_rel : -1;
+    snprintf(un, cap, "wreck slot %d planted rel=%d at span %d; slot 0 past it after %d ticks (max 240, -1 = never)",
+             s_ye1_wreck, s_ye1_plant_rel, s_ye1_wspan, took);
+    return s_ye1_wreck < 0 || took < 0 || took > 240;
+}
+
 /* [round Y YE item 3] ye3-infect-retarget: script one infection of the AI cop's target */
 #define YE3_COP 1
 static int s_ye3_victim, s_ye3_infect_rel, s_ye3_conv_rel, s_ye3_kept, s_ye3_after;
@@ -2121,6 +2159,7 @@ static void st_apply_scenario(const RaceScenario *sc)
     s_u_cap = 0; s_u_max_traffic = 0;
     s_v6_injected = 0; s_v6_bust_ok = 0; s_v6_ram_calls = 0; s_v6_faded = 0; s_v6_place_seen = 0;   /* [round VC] */
     s_ye3_victim = -1; s_ye3_infect_rel = -1; s_ye3_conv_rel = -1; s_ye3_kept = 0; s_ye3_after = 0;  /* [round Y YE] */
+    s_ye1_wreck = -1; s_ye1_plant_rel = -1; s_ye1_pass_rel = -1; s_ye1_wspan = -1;
     if (sc->u_check == 201) {
         _putenv("TD5RE_AUTORACE_COP_MASK=2");
         _putenv("TD5RE_AUTORACE_COP_INFECT=1");
@@ -3404,6 +3443,9 @@ static void st_tick_races(uint32_t now)
                     case 106:  /* [round VC] SP cop chase: no place at the end, BUSTED / ESCAPED per speeder */
                         fail = st_v6_verdict(un, sizeof un);
                         break;
+                    case 202:  /* [round Y YE] item 1: an AI racer gets past a wreck in its lane */
+                        fail = st_ye1_verdict(un, sizeof un);
+                        break;
                     case 201:  /* [round Y YE] item 3: an infected target is dropped by the AI cop */
                         fail = st_ye3_verdict(un, sizeof un);
                         break;
@@ -3579,6 +3621,7 @@ static void st_tick_races(uint32_t now)
                 /* [round UE] ue-shadow-sun: sample a few ticks in (the sky + zone lights are live by then) */
                 if (sc->u_check == 106) st_v6_tick(tick - s_race_start_tick);   /* [round VC] */
                 if (sc->u_check == 201) st_ye3_tick(tick - s_race_start_tick);  /* [round Y YE] */
+                if (sc->u_check == 202) st_ye1_tick(tick - s_race_start_tick);  /* [round Y YE] */
                 if (sc->u_check == 63 && s_ue_shadow_cls == -99 && tick - s_race_start_tick >= 5)
                     s_ue_shadow_cls = td5_render_shadow_sun_query(s_ue_shadow, s_ue_sky, &s_ue_sky_cls);
                 for (s = g_traffic_slot_base; s < total; s++)

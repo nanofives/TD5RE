@@ -253,6 +253,7 @@ void td5_ai_traffic_police_make_room(int n);
 int  td5_ai_traffic_police_recruit(int target, int min_spans);   /* [round H HH] a far car ahead becomes a cop */
 #ifndef TD5RE_RELEASE
 int  td5_ai_traffic_police_dev_plant_cop(int spans_ahead);   /* [round H HH] DEV: the `police` self-test */
+int  td5_ai_traffic_dev_plant_wreck(int spans_ahead);        /* [round Y YE] DEV: the `ye1-pass-wreck` self-test */
 #endif
 /* [COP OVERHAUL 2026-06-29] Q8 (0x100 = 1.0) propulsion multiplier for a chasing
  * traffic-slot cop, applied to the throttle force in td5_physics_update_traffic
