@@ -77,6 +77,7 @@
 #include "td5_police.h"       /* [round H HH] `police` rows: the pursuit layer on a stock track */
 #include "td5_render.h"  /* [CHAOS CO-OP] td5_render_actor_was_drawn (pane check)  */
 #include "td5_hud.h"     /* [round VC] finishing-place digit draw counter */
+#include "td5_track.h"   /* [round X item 12] strip surface override report + live byte +0x01 FNV */
 #include "td5_race_state.h"                       /* read-only actor roster + progress queries */
 #include "../../../re/include/td5_actor_struct.h" /* full TD5_Actor (world_pos, velocity, airborne) */
 
@@ -287,6 +288,16 @@ typedef struct {
      * (same hash + length) up to GO. Frontend frames of the table and the menu. Needs TD5RE_D3D12_CAPTURE=1
      * for the frames (the verdict does not). */
     int ve_check;
+    /* [round X item 12] strip surface overrides (ApplyTrackStripAttributeOverrides 0x0042FB40):
+     *   1 = a list applies: the load's report names list `strip_list` and the FNV-1a of byte +0x01 over
+     *       the strip's own span count is `strip_fnv_on` (scratchpad x12_check_a.py, from the exe + the
+     *       original zips); with TD5RE_STRIP_OVERRIDES=0 no list and `strip_fnv_raw`. The LIVE spans at
+     *       the first race tick must give the same FNV. Drag (game_type 9) runs lengthened
+     *       (TD5RE_DRAG_EXTRA): every live span, inserted ones included, must hold the list's one value.
+     *   2 = no list (TD6, auto track): list 0, 0 spans changed, live FNV == raw FNV. */
+    int strip_check;
+    int strip_list;
+    unsigned strip_fnv_on, strip_fnv_raw;
 } RaceScenario;
 
 /* Plaza Moreno, La Plata (the lawn between the cathedral and the town hall) */
@@ -806,9 +817,79 @@ static const RaceScenario k_races[] = {
     { .name="v12-roam-quit",               .track=0,  .car=-1, .game_type=0, .player_is_ai=0,
       .traffic=0, .opponents=0, .difficulty=0, .checkpoint_timers=0, .mp_mode=-1,
       .car_damage=0, .lane_assist=0, .auto_gearbox=1, .ff=1, .roam=4, .depth=ST_DEPTH_ROAM_SPRINT, .ve_check=14 },
+    /* [round X item 12] strip surface overrides. Expected FNVs from x12_check_a.py (exe lists applied to the
+     * strips inside original/levelNNN.zip). Full suite only; run alone with TD5RE_SELFTEST_ROWS. */
+    { .name="x12-overrides-fwd",           .track=0,  .car=-1, .game_type=0, .player_is_ai=1,   /* Moscow, list 23 */
+      .traffic=0, .opponents=0, .difficulty=0, .checkpoint_timers=0, .mp_mode=-1,
+      .car_damage=0, .lane_assist=0, .auto_gearbox=1, .depth=ST_DEPTH_COUNTDOWN,
+      .strip_check=1, .strip_list=23, .strip_fnv_on=0x55A22DDFu, .strip_fnv_raw=0x19B8CF92u },
+    { .name="x12-overrides-rev",           .track=10, .car=-1, .reverse=1, .game_type=0, .player_is_ai=1,   /* Keswick reverse, list 7 */
+      .traffic=0, .opponents=0, .difficulty=0, .checkpoint_timers=0, .mp_mode=-1,
+      .car_damage=0, .lane_assist=0, .auto_gearbox=1, .depth=ST_DEPTH_COUNTDOWN,
+      .strip_check=1, .strip_list=7, .strip_fnv_on=0x671D3C33u, .strip_fnv_raw=0xAC2C4C9Bu },
+    { .name="x12-overrides-drag",          .track=19, .car=-1, .game_type=9, .player_is_ai=1,   /* drag strip, list 30 */
+      .traffic=0, .opponents=1, .difficulty=0, .checkpoint_timers=0, .mp_mode=-1,
+      .car_damage=0, .lane_assist=0, .auto_gearbox=1, .depth=ST_DEPTH_COUNTDOWN,
+      .strip_check=1, .strip_list=30, .strip_fnv_on=0x64D109DFu, .strip_fnv_raw=0x074A290Cu },
+    { .name="x12-overrides-td6",           .track=26, .car=-1, .game_type=0, .player_is_ai=1,   /* Pelton, TD6 level 7 */
+      .traffic=0, .opponents=0, .difficulty=0, .checkpoint_timers=0, .mp_mode=-1,
+      .car_damage=0, .lane_assist=0, .auto_gearbox=1, .depth=ST_DEPTH_COUNTDOWN, .strip_check=2 },
+    { .name="x12-overrides-auto",          .track=60, .car=-1, .game_type=0, .player_is_ai=1,   /* AUTO TRACK, level 90 */
+      .traffic=0, .opponents=0, .difficulty=0, .checkpoint_timers=0, .mp_mode=-1,
+      .car_damage=0, .lane_assist=0, .auto_gearbox=1, .depth=ST_DEPTH_COUNTDOWN, .strip_check=2 },
 };
 #define ST_RACE_COUNT  ((int)(sizeof(k_races) / sizeof(k_races[0])))
 static int s_t3_max_lap;   /* [round TA] t3-laps-shipped: highest lap the player completed */
+/* [round X item 12] x12-overrides-* live capture at the first race tick */
+static int      s_x12_cap, s_x12_live_n, s_x12_live_b0, s_x12_live_odd;
+static unsigned s_x12_live_fnv;
+static int      s_x12_drag_extra_set;   /* TD5RE_DRAG_EXTRA was set by a row: clear it at the row's end */
+
+/* First race tick: byte +0x01 of the live spans after every load-time step ran. */
+static void st_x12_capture(void)
+{
+    const TD5_StripAttrOverrideReport *r = td5_track_attribute_override_report();
+    const TD5_StripSpan *s0 = td5_track_get_span(0);
+    int i;
+    s_x12_cap = 1;
+    s_x12_live_n = td5_track_get_span_count();
+    s_x12_live_fnv = td5_track_surface_attr_fnv(0, r->spans);
+    s_x12_live_b0 = s0 ? (int)s0->surface_attribute : -1;
+    s_x12_live_odd = 0;
+    for (i = 0; i < s_x12_live_n; i++) {
+        const TD5_StripSpan *sp = td5_track_get_span(i);
+        if (sp && (int)sp->surface_attribute != s_x12_live_b0) s_x12_live_odd++;
+    }
+}
+
+/* Verdict: 0 = pass. */
+static int st_x12_verdict(const RaceScenario *sc, char *un, size_t cap)
+{
+    const TD5_StripAttrOverrideReport *r = td5_track_attribute_override_report();
+    const int on = td5_env_flag_on("TD5RE_STRIP_OVERRIDES");
+    int fail;
+    if (!s_x12_cap) { snprintf(un, cap, "race never ran a tick"); return 1; }
+    if (sc->strip_check == 2) {
+        fail = !(r->list == 0 && r->changed == 0 && r->fnv_after == r->fnv_raw && s_x12_live_fnv == r->fnv_raw);
+        snprintf(un, cap, "no list (%s), %d spans, %d changed, fnv %08X live %08X",
+                 r->why ? r->why : "?", r->spans, r->changed, (unsigned)r->fnv_after, s_x12_live_fnv);
+        return fail;
+    }
+    {
+        const unsigned want = on ? sc->strip_fnv_on : sc->strip_fnv_raw;
+        const int want_list = on ? sc->strip_list : 0;
+        fail = !(r->list == want_list && r->fnv_after == want);
+        if (sc->game_type == 9 && on)   /* lengthened drag strip: inserted spans hold the list's one value too */
+            fail |= !(s_x12_live_n > r->spans && s_x12_live_odd == 0 && s_x12_live_fnv == want);
+        else if (sc->game_type != 9)
+            fail |= (s_x12_live_fnv != want);
+        snprintf(un, cap, "knob %s: list %d (want %d) %d/%d spans changed, fnv %08X want %08X live %08X, "
+                 "live spans %d, %d unlike span 0 (0x%02X)", on ? "on" : "OFF", r->list, want_list, r->changed,
+                 r->spans, (unsigned)r->fnv_after, want, s_x12_live_fnv, s_x12_live_n, s_x12_live_odd,
+                 s_x12_live_b0 & 0xFF);
+    }
+    return fail;
+}
 /* [round UB] u-row captures, taken on the first live race tick (after InitRace's per-mode overrides) */
 static int s_u_cap, s_u_traffic, s_u_vol, s_u_police, s_u_coll, s_u_cp, s_u_tier, s_u_track, s_u_car;
 static int s_u_max_traffic;   /* most traffic actors live on any tick */
@@ -1198,6 +1279,7 @@ static void st_reset_scenario_fields(void)
     _putenv("TD5RE_CHAOS_FAKE_SEATS=");
     _putenv("TD5RE_CHAOS_TRIGGER=");
     _putenv("TD5RE_CHAOS_PERIOD=");
+    if (s_x12_drag_extra_set) { _putenv("TD5RE_DRAG_EXTRA="); s_x12_drag_extra_set = 0; }   /* [round X item 12] */
     _putenv("TD5RE_AUTORACE_LAPS_AFTER_CONFIG=");   /* [round TA] t3-laps-* */
     _putenv("TD5RE_AUTORACE_OPTS_AFTER_CONFIG=");   /* [round UB] u5-* */
     _putenv("TD5RE_AUTORACE_RANDOM=");              /* [round UB] u4-random-pick */
@@ -2569,6 +2651,9 @@ static void st_apply_scenario(const RaceScenario *sc)
     if (sc->u_check == 54) _putenv("TD5RE_AUTORACE_OPTS_AFTER_CONFIG=-1,-1,-1,-1,2");   /* EASY -> HARD */
     if (sc->u_check == 61) _putenv("TD5RE_AUTORACE_OPTS_AFTER_CONFIG=0,-1,-1,-1,-1");   /* [round UE] VERY HIGH -> OFF */
     s_ue_shadow_cls = -99;
+    /* [round X item 12] x12-overrides-*: the drag row runs lengthened so the inserted spans are checked too */
+    s_x12_cap = 0; s_x12_live_n = 0; s_x12_live_b0 = -1; s_x12_live_odd = 0; s_x12_live_fnv = 0;
+    if (sc->strip_check && sc->game_type == 9) { _putenv("TD5RE_DRAG_EXTRA=100"); s_x12_drag_extra_set = 1; }
     /* [round TA] t3-laps-* rows (st_reset_scenario_fields clears both knobs and restores ini.laps). */
     s_t3_max_lap = 0;
     s_u7_res = -99; s_u7_note[0] = 0;   /* [round UC] */
@@ -3861,6 +3946,20 @@ static void st_tick_races(uint32_t now)
                         if (nl < sizeof(note) - 1) snprintf(note + nl, sizeof(note) - nl, " | %s", un);
                     }
                 }
+                /* [round X item 12] x12-overrides-*: byte +0x01 after the load = the original's */
+                if (sc->strip_check && status < ST_FAIL) {
+                    char xn[220];
+                    const int fail = st_x12_verdict(sc, xn, sizeof xn);
+                    TD5_LOG_I(LOG_TAG, "%s: %s -> %s", sc->name, xn, fail ? "FAIL" : "PASS");
+                    if (fail) { status = ST_FAIL; snprintf(note, sizeof(note), "%.115s", xn); }
+                    else {
+                        size_t nl = strlen(note);
+                        if (nl < sizeof(note) - 1) {
+                            int w = snprintf(note + nl, sizeof(note) - nl, " | %.100s", xn);
+                            (void)w;   /* a long note is cut, never a warning */
+                        }
+                    }
+                }
                 /* [round TA] t3-laps-shipped: the race ran the LAPS picked after the race type, and ended there. */
                 if (sc->laps_menu > 0 && !sc->roam && status < ST_FAIL) {
                     const int used = g_td5.circuit_lap_count;
@@ -4009,6 +4108,7 @@ static void st_tick_races(uint32_t now)
                     if (!td5_ai_traffic_dynamic_parked(s)) live++;
                 if (live > s_u_max_traffic) s_u_max_traffic = live;
             }
+            if (sc->strip_check && !s_x12_cap) st_x12_capture();   /* [round X item 12] */
             if (sc->laps_menu > 0 && !sc->roam) {   /* [round TA] t3-laps-shipped: laps the player completed */
                 const int l = td5_game_get_player_lap(0);
                 TD5_Actor *a0 = td5_game_get_actor(0);

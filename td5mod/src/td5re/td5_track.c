@@ -38,6 +38,7 @@
 #include "td5_light2.h"   /* [LIGHT2 P1] derive-normals gate */
 #include "td5_light.h"    /* [LIGHT2] street-lamp light registration */
 #include "td5_material.h" /* [LIGHT2] page-class cache reset at track load */
+#include "td5_strip_overrides_data.h" /* 0x0046CB10 per-track surface override lists */
 #include <string.h>
 #include <limits.h>
 #include <stdlib.h>
@@ -284,9 +285,13 @@ static int              s_td6_prop_count = 0;
  * (the .mov model byte's low nibble). Matches PROPMESH.BIN. */
 static const int s_td6_col_radius[8] = { 319, 478, 607, 558, 269, 207, 433, 283 };
 
-/** Strip attribute override table */
-static uint8_t         *s_attr_override_table = NULL;
-static int              s_attr_override_count = 0;
+/** Strip surface overrides (ApplyTrackStripAttributeOverrides 0x0042FB40): the
+ * list picked for the NEXT strip load (td5_track_select_attribute_overrides,
+ * consumed once by td5_track_load_strip) and what the last load did. */
+static int              s_attr_ov_pending_list = 0;     /* 1..40, 0 = none */
+static const char      *s_attr_ov_pending_why = NULL;   /* why none (string literal) */
+static TD5_StripAttrOverrideReport s_attr_ov_report;
+static void apply_attribute_overrides(int list, const char *why);
 
 /** MODELS.DAT entries */
 TD5_ModelsDatEntry s_models[MODELS_DAT_MAX_ENTRIES];
@@ -4624,6 +4629,11 @@ int td5_track_load_strip(const void *data, size_t size)
 {
     uint32_t *hdr;
     uint32_t span_offset, vertex_offset;
+    /* The override pick is for THIS load only (one-shot). */
+    const int   ov_list = s_attr_ov_pending_list;
+    const char *ov_why  = s_attr_ov_pending_why;
+    s_attr_ov_pending_list = 0;
+    s_attr_ov_pending_why  = NULL;
 
     /* [STALE SPAN FIX 2026-10-09] A new strip means a new span space: every span
      * index that was valid a moment ago now belongs to a track that no longer
@@ -4682,6 +4692,9 @@ int td5_track_load_strip(const void *data, size_t size)
         g_strip_total_segments = 0;
         g_strip_span_base = NULL;
         g_strip_vertex_base = NULL;
+        memset(&s_attr_ov_report, 0, sizeof(s_attr_ov_report));
+        s_attr_ov_report.why = (ov_list == 0 && ov_why) ? ov_why : "no strip in this level";
+        TD5_LOG_I(LOG_TAG, "strip surface overrides: none (%s)", s_attr_ov_report.why);
         return build_placeholder_display_lists();
     }
 
@@ -4729,6 +4742,18 @@ int td5_track_load_strip(const void *data, size_t size)
     /* Store in global state. ring_length = main road only (for wrapping),
      * but s_span_count includes branch spans (for bounds checks). */
     g_td5.track_span_ring_length = (int)hdr[1];
+
+    /* Per-track surface overrides, byte +0x01 of every span.
+     * [CONFIRMED @ 0x0042AEEB] InitializeRaceSession calls
+     * ApplyTrackStripAttributeOverrides right after BindTrackStripRuntimePointers
+     * (0x00444070) and before MODELS.DAT is read. Bind writes only bytes +0x00,
+     * +0x08 and +0x0A of the first/last span [CONFIRMED @ 0x004440AB..0x004440DA],
+     * so running the override before the port's bind changes no byte. It runs
+     * HERE, on the strip as parsed, so every later reader sees the final byte:
+     * the reverse fork divider, the TD6 surface grid (no list for TD6), the drag
+     * lengthen/widen (port-only: inserted spans are copies of overridden spans),
+     * the road display lists' lane colours, the RT build, AI, physics, VFX. */
+    apply_attribute_overrides(ov_list, ov_why);
 
     /* Branch segment-remap table (the "jump table"). [RE-CORRECTED 2026-06-13
      * against TD6.exe FUN_0045d0b0/FUN_0045d040 @ ghidra_td6.] The strip header
@@ -4915,7 +4940,7 @@ int td5_track_load_strip(const void *data, size_t size)
     if (geo_active()) geo_build();
 
     TD5_LOG_I(LOG_TAG,
-              "Strip loaded: spans=%d vertices=%d jumps=%d attr_overrides=%d",
+              "Strip loaded: spans=%d vertices=%d jumps=%d secondary=%d",
               s_span_count,
               (int)((s_strip_blob_size > vertex_offset)
                   ? ((s_strip_blob_size - vertex_offset) / sizeof(TD5_StripVertex))
@@ -5046,61 +5071,108 @@ void td5_track_bind_runtime_pointers(void)
 }
 
 /* ========================================================================
- * Strip Attribute Overrides (0x42FB40)
- * [CONFIRMED @ 0x0042FB40] L5 promotion sweep audit (2026-05-18). Byte-faithful
- *   port of orig fill loop: iterates s_span_count, consumes (span_idx, val)
- *   pairs at 8-byte stride from PTR_DAT_0046cb10[param_1], stores current_attr
- *   at +0x01 of each record (orig stride 0x18 == sizeof(TD5_StripSpan)).
+ * Strip Attribute Overrides (0x0042FB40 ApplyTrackStripAttributeOverrides)
  *
- * [ARCH-DIVERGENCE @ 0x0042FB40] Orig signature is
- *   ApplyTrackStripAttributeOverrides(track_idx, default_attr) and seeds
- *   uVar3 = default_attr & 0xff before the loop. Port hardcodes initial
- *   current_attr = 0. Effect-equivalent on TD5 stock content (every
- *   shipping STRIP.DAT begins with an override at index 0 -- decomp
- *   shows override fires before any store), but a future modded strip
- *   that omits an index-0 override would diverge. Caller wiring is also
- *   absent in current port -- this helper is documented but unused.
+ * Original (cdecl, 67 bytes), args (list_index, span_count):
+ *   0x0042FB41  edi = span_count;  ecx = 0;  if (span_count <= 0) return
+ *   0x0042FB4C  bl  = low byte of span_count        (the running value's seed)
+ *   0x0042FB51  ebp = list_index;  esi = 0;  edx = 0
+ *   0x0042FB5A  loop: eax = table[ebp] (0x0046CB10)
+ *               if (ecx == *(int*)(eax+edx)) { ebx = *(int*)(eax+edx+4); edx += 8 }
+ *   0x0042FB72  records[esi + 1] = bl;  ecx++;  esi += 0x18;  while (ecx < edi)
+ * [CONFIRMED @ 0x0042AEDD..0x0042AEEB] caller: span_count = [0x004C3D94] (strip
+ *   header +0x10, set by BindTrackStripRuntimePointers @ 0x0044409C), list_index
+ *   = [0x004AAD90] - 1. Every span in [0, span_count) gets byte +0x01 written.
  *
- * Applies a compact override table to the surface_attribute byte (+0x01)
- * of each span record. Table format: pairs of (span_index, value) at
- * 8-byte stride. Between overrides, the current attribute propagates.
+ * The lists have no terminator. After the last pair the original compares
+ * against the next list's first pair (span 0, which no i > 0 equals) or, for
+ * list 40, against the pointer table itself (0x0046BBC0, never reached); the
+ * generator checks that layout, so stopping at the list's own count is the
+ * same walk. Every stock list starts at span 0, so the seed is never stored on
+ * stock data; it is kept anyway.
+ *
+ * Port-only: the count is clamped to the parsed span records (stock strips:
+ * header +0x10 == records, all 32 checked), TD5RE_STRIP_OVERRIDES=0 keeps the
+ * raw bytes, and one log line reports the outcome.
  * ======================================================================== */
 
-void td5_track_apply_attribute_overrides(void)
+static uint32_t attr_fnv(const TD5_StripSpan *arr, int first, int count)
 {
-    int i, ov_idx;
-    uint8_t current_attr;
-    int next_override_span;
-    uint8_t next_override_val;
+    uint32_t h = 0x811C9DC5u;
+    int i;
+    if (!arr) return h;
+    for (i = first; i < first + count; i++) {
+        h ^= arr[i].surface_attribute;
+        h *= 16777619u;
+    }
+    return h;
+}
 
-    if (!s_span_array || !s_attr_override_table || s_attr_override_count <= 0)
+static void apply_attribute_overrides(int list, const char *why)
+{
+    TD5_StripAttrOverrideReport *r = &s_attr_ov_report;
+    int count = s_aux_count;   /* header +0x10 = g_trackStripValidSpanCount (0x004C3D94) */
+    int i, k = 0;
+    uint8_t cur;
+    const TD5_StripAttrOverrideList *ov;
+
+    memset(r, 0, sizeof(*r));
+    if (!s_span_array) count = 0;
+    if (count > s_span_count) {
+        TD5_LOG_W(LOG_TAG, "strip surface overrides: header +0x10 says %d spans, the strip holds %d; "
+                  "clamped", count, s_span_count);
+        count = s_span_count;
+    }
+    if (count < 0) count = 0;
+    r->spans = count;
+    r->fnv_raw = attr_fnv(s_span_array, 0, count);
+
+    if (list >= 1 && list <= TD5_STRIP_ATTR_OVERRIDE_LISTS && !td5_env_flag_on("TD5RE_STRIP_OVERRIDES")) {
+        list = 0;
+        why = "TD5RE_STRIP_OVERRIDES=0";
+    }
+    if (list < 1 || list > TD5_STRIP_ATTR_OVERRIDE_LISTS || count <= 0) {
+        r->why = (list >= 1 && list <= TD5_STRIP_ATTR_OVERRIDE_LISTS) ? "empty strip"
+               : (why ? why : "no list picked");
+        r->fnv_after = r->fnv_raw;
+        TD5_LOG_I(LOG_TAG, "strip surface overrides: none (%s), %d spans keep the raw byte +0x01 "
+                  "(fnv %08X)", r->why, count, (unsigned)r->fnv_raw);
         return;
-
-    ov_idx = 0;
-    current_attr = 0;
-
-    /* Read first override pair */
-    if (ov_idx < s_attr_override_count) {
-        next_override_span = *(int32_t *)(s_attr_override_table + ov_idx * 8);
-        next_override_val  = *(uint8_t *)(s_attr_override_table + ov_idx * 8 + 4);
-    } else {
-        next_override_span = s_span_count + 1; /* unreachable */
-        next_override_val = 0;
     }
 
-    for (i = 0; i < s_span_count; i++) {
-        if (i == next_override_span) {
-            current_attr = next_override_val;
-            ov_idx++;
-            if (ov_idx < s_attr_override_count) {
-                next_override_span = *(int32_t *)(s_attr_override_table + ov_idx * 8);
-                next_override_val  = *(uint8_t *)(s_attr_override_table + ov_idx * 8 + 4);
-            } else {
-                next_override_span = s_span_count + 1;
-            }
+    ov  = &td5_strip_attr_override_lists[list - 1];
+    cur = (uint8_t)count;                       /* [CONFIRMED @ 0x0042FB4C] bl = low byte of span_count */
+    for (i = 0; i < count; i++) {
+        if (k < ov->count && i == ov->list[k].span) {   /* [CONFIRMED @ 0x0042FB61] */
+            cur = (uint8_t)ov->list[k].value;           /* [CONFIRMED @ 0x0042FB66] ebx = value, bl stored */
+            k++;
         }
-        s_span_array[i].surface_attribute = current_attr;
+        if (s_span_array[i].surface_attribute != cur) r->changed++;
+        s_span_array[i].surface_attribute = cur;        /* [CONFIRMED @ 0x0042FB72] */
     }
+    r->list = list;
+    r->fnv_after = attr_fnv(s_span_array, 0, count);
+    TD5_LOG_I(LOG_TAG, "strip surface overrides: list %d (VA 0x%08X, %d pairs) over %d spans, "
+              "%d spans changed (fnv %08X -> %08X)", list, (unsigned)ov->va, ov->count, count,
+              r->changed, (unsigned)r->fnv_raw, (unsigned)r->fnv_after);
+}
+
+void td5_track_select_attribute_overrides(int list, const char *why_none)
+{
+    s_attr_ov_pending_list = (list >= 1 && list <= TD5_STRIP_ATTR_OVERRIDE_LISTS) ? list : 0;
+    s_attr_ov_pending_why  = why_none;
+}
+
+const TD5_StripAttrOverrideReport *td5_track_attribute_override_report(void)
+{
+    return &s_attr_ov_report;
+}
+
+uint32_t td5_track_surface_attr_fnv(int first, int count)
+{
+    if (!s_span_array || first < 0 || first >= s_span_count) return attr_fnv(NULL, 0, 0);
+    if (count < 0 || first + count > s_span_count) count = s_span_count - first;
+    return attr_fnv(s_span_array, first, count);
 }
 
 /* ========================================================================
@@ -9821,7 +9893,7 @@ int td5_track_load_runtime_data(int track_index, int reverse)
      *   - TRAFFIC.BUS queue data
      *   - CHECKPT.NUM checkpoint remapping table
      *   - LEVELINF.DAT environment configuration
-     *   - Applies attribute overrides (calls td5_track_apply_attribute_overrides)
+     *   - Applies the per-track surface overrides (done inside td5_track_load_strip)
      *   - Copies checkpoint timing metadata from the per-track EXE tables
      *
      * The actual file loading is delegated to the asset module (td5_asset.c).
@@ -11635,8 +11707,9 @@ int td5_track_init(void)
     s_strip_header = NULL;
     s_jump_entry_count = 0;
     s_jump_entries = NULL;
-    s_attr_override_table = NULL;
-    s_attr_override_count = 0;
+    s_attr_ov_pending_list = 0;
+    s_attr_ov_pending_why = NULL;
+    memset(&s_attr_ov_report, 0, sizeof(s_attr_ov_report));
     s_display_lists = NULL;
     s_models_blob = NULL;
     s_models_blob_size = 0;

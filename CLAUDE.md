@@ -225,6 +225,7 @@ comment — regenerate after adding/splitting modules with
 | `td5_track.c` | Track geometry, segment contacts, strip data |
 | `td5_track_parser.c` | MODELS.DAT parsing (S6 module split, see REFACTOR_PLAN.md) |
 | `td5_track_registry.c` | runtime registry for custom (user-built) tracks. |
+| `td5_strip_overrides_data.c` | per-track strip surface overrides (g_perTrackStripAttributeOverrides 0x0046CB10) |
 | `td5_geo.c` | GEO TRACK: real-world terrain source for the auto-track |
 | `td5_geo_roads.c` | GEO TRACK: real OSM road graph (ROADS.JSON) reader (PORT-ONLY) |
 | `td5_roam_cache.c` | GEO FREE ROAM: the cache ROADS reader (PORT-ONLY). |

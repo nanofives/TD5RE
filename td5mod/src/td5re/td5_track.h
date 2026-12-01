@@ -103,7 +103,29 @@ void td5_track_bind_runtime_pointers(void);
  * regenerated parse-state bytes. See td5_track.c / AUTOTRACK_STREAMING.md. */
 void td5_track_apply_load_transform(TD5_StripSpan *arr, int ring,
                                     int first, int count);
-void td5_track_apply_attribute_overrides(void);
+
+/* --- Strip surface overrides (ApplyTrackStripAttributeOverrides 0x0042FB40) ---
+ * Pick the override list for the NEXT td5_track_load_strip: list = the original's
+ * g_trackPoolIndex (0x004AAD90), 1..40; 0 = none, with `why_none` (a string
+ * literal) for the load log. One-shot: the next load consumes it.
+ * td5_asset_load_level is the only caller. TD5RE_STRIP_OVERRIDES=0 keeps the
+ * raw strip bytes (A/B). */
+void td5_track_select_attribute_overrides(int list, const char *why_none);
+
+/* What the last strip load did with byte +0x01. */
+typedef struct {
+    int         list;       /* list applied, 1..40; 0 = none */
+    const char *why;        /* list == 0: why none */
+    int         spans;      /* spans the loop covered (strip header +0x10) */
+    int         changed;    /* spans whose byte +0x01 changed */
+    uint32_t    fnv_raw;    /* FNV-1a 32 of byte +0x01 over `spans`, before */
+    uint32_t    fnv_after;  /* same, after (== fnv_raw when nothing applied) */
+} TD5_StripAttrOverrideReport;
+const TD5_StripAttrOverrideReport *td5_track_attribute_override_report(void);
+
+/* FNV-1a 32 of byte +0x01 of the LIVE spans [first, first+count), clamped to
+ * the live span count (count < 0 = to the end). 0x811C9DC5 when empty. */
+uint32_t td5_track_surface_attr_fnv(int first, int count);
 
 /* --- Track runtime data --- */
 int  td5_track_load_runtime_data(int track_index, int reverse);

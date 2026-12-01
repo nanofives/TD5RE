@@ -32,6 +32,7 @@
 #include "td5_customcar.h" /* drop-in custom car registry (slots 76+) */
 #include "td5_track.h"
 #include "td5_track_registry.h" /* custom-track registry: level/finish-span lookups */
+#include "td5_strip_overrides_data.h" /* TD5_STRIP_ATTR_OVERRIDE_LISTS (strip surface override lists) */
 #include "td5_trackgen.h"       /* AUTO-GENERATED track: per-race regeneration */
 #include "td5_trackgen_stream.h" /* ...and the scenery worker this load starts */
 #include "td5_platform.h"
@@ -2410,6 +2411,9 @@ int td5_asset_track_is_circuit(int track_index)
     return result;
 }
 
+static int strip_override_list_for_load(int track_index, int is_reverse, int roam_host,
+                                        const char **why);
+
 int td5_asset_load_level(int track_index)
 {
     char zip_path[256];
@@ -2516,6 +2520,13 @@ int td5_asset_load_level(int track_index)
      * (A missing STRIP.DAT already takes the placeholder path below; the other
      * tables are cleared explicitly so the previous race's cannot leak in.) */
     const int roam_host = td5_roam_active();
+    {
+        /* [round X item 12] which per-track surface override list the strip load applies
+         * (ApplyTrackStripAttributeOverrides 0x0042FB40, see strip_override_list_for_load). */
+        const char *ov_why = NULL;
+        const int ov_list = strip_override_list_for_load(track_index, is_reverse, roam_host, &ov_why);
+        td5_track_select_attribute_overrides(ov_list, ov_why);
+    }
     strip_data = roam_host ? NULL
                : load_first_available_level_entry(track_index, strip_names, 1,
                                                   &strip_sz, strip_source, sizeof(strip_source));
@@ -4794,6 +4805,57 @@ int td5_asset_track_pool_index(int track_index, int reverse)
         world_x = s_track_pool_span_count_table[pool_row];
     }
     return world_x;
+}
+
+/* [round X item 12] The ApplyTrackStripAttributeOverrides (0x0042FB40) list for the strip this
+ * load reads, i.e. the original's g_trackPoolIndex (0x004AAD90); 0 = none, with *why set.
+ *
+ * Its four writers in InitializeRaceSession [CONFIRMED @ 0x0042AD21, 0x0042AD91, 0x0042ADA7,
+ * 0x0042ADF6] store the SAME value as the zip level number [0x004AAF3C] on every forward path
+ * (race: gTrackPoolSpanCountTable[pool] 0x00466D50; benchmark: 0x17; drag: 0x1E; attract:
+ * 0x00466D50[pool]), and gTrackPoolReverseSpanCountTable[pool] (0x00466E3C) in reverse, where the
+ * strip read is STRIPB.DAT of the same forward zip. So the list is a function of the strip
+ * actually loaded: forward = its level number, reverse = the reverse number of that level's pool.
+ *
+ * The forward level comes from td5_asset_level_number, whose own pool table has all 19 entries
+ * (Montego Bay, pool 18 = level 39 = 0x00466D50[18]), so Montego gets list 39 without touching the
+ * 18-entry s_track_pool_span_count_table the traffic / replay-camera / checkpoint lookups use.
+ * Reverse needs only pools 0..11 (0x00466E3C[12..18] = -1), all inside that 18-entry table.
+ *
+ * No list (port-only content the original never loaded, or whose level numbers collide with
+ * the original's list numbers): free roam, OverrideTrackZip, TD6 tracks (their levels 7..12 and
+ * 18..22 are the original's REVERSE list numbers), custom / generated tracks (auto track 90, geo
+ * 91+, registry levels), anything outside 1..40. */
+static int strip_override_list_for_load(int track_index, int is_reverse, int roam_host,
+                                        const char **why)
+{
+    int level, p;
+    const int npool = (int)(sizeof(s_track_pool_span_count_table) / sizeof(int32_t));
+    const int nrev  = (int)(sizeof(s_track_pool_reverse_span_count_table) / sizeof(int32_t));
+
+    *why = NULL;
+    if (roam_host) { *why = "free roam"; return 0; }
+    if (g_td5.ini.override_track_zip > 0) { *why = "OverrideTrackZip"; return 0; }
+    level = td5_asset_level_number(track_index);   /* also (re)sets g_active_td6_level */
+    if (g_active_td6_level > 0) { *why = "TD6 track"; return 0; }
+    /* The drag strip: the level chokepoint above returns 30 for a drag race whatever the menu
+     * track (custom / auto slots included), the original's 0x1E list. */
+    if (level == 30 && (g_td5.game_type == TD5_GAMETYPE_DRAG_RACE || td5_game_drag_mp_active())
+        && !td5_game_battle_mode_active())
+        return 30;
+    if (track_index >= TD5_CUSTOM_TRACK_SLOT_BASE || td5_track_registry_has_level(level)) {
+        *why = "custom or generated track";
+        return 0;
+    }
+    if (level < 1 || level > TD5_STRIP_ATTR_OVERRIDE_LISTS) { *why = "level outside 1..40"; return 0; }
+    if (!is_reverse)
+        return level;
+    for (p = 0; p < npool; p++)
+        if (s_track_pool_span_count_table[p] == level) break;
+    if (p < npool && p < nrev && s_track_pool_reverse_span_count_table[p] > 0)
+        return s_track_pool_reverse_span_count_table[p];
+    *why = "reverse strip of a level with no reverse list";
+    return 0;
 }
 
 /* ========================================================================
