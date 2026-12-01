@@ -560,12 +560,40 @@ static int rb_plan_block(const TD5_Actor *a, int mode)
     return ok;
 }
 
-/* a leg that leaves the street the roadblock is on: first try whose whole path stays >= 120 m from the block */
+/* how far along a planned leg the game's detour rule fires (td5_roam_cops.c rc_blocks_tick: the player is 80 m farther
+ * from the block than its closest approach so far, the block's distance at placement counting as the first approach),
+ * with a 20 m margin; walked every 5 m. -1 = never on this leg. dmin gets the leg's closest approach to the block. */
+static double rb_detour_fires_at(double x, double z, const double *qx, const double *qz, int nq, double *dmin)
+{
+    double run = hypot(x - T.bcx, z - T.bcz) / CT_M, s = 0.0;
+    int i;
+    *dmin = run;
+    for (i = 1; i < nq; i++) {
+        const double sl = hypot(qx[i] - qx[i - 1], qz[i] - qz[i - 1]) / CT_M;
+        const int n = sl > 5.0 ? (int)ceil(sl / 5.0) : 1;
+        int j;
+        for (j = 1; j <= n; j++) {
+            const double t = (double)j / n;
+            const double d = hypot(qx[i - 1] + (qx[i] - qx[i - 1]) * t - T.bcx, qz[i - 1] + (qz[i] - qz[i - 1]) * t - T.bcz) / CT_M;
+            if (d < *dmin) *dmin = d;
+            if (d < run) run = d;
+            else if (d > run + 100.0) return s + sl * t;
+        }
+        s += sl;
+    }
+    return -1.0;
+}
+
+/* a leg that leaves the street the roadblock is on and stays >= 100 m from it. Of the rotated tries, the one on which the
+ * detour rule fires EARLIEST: the cops are capped at 45 km/h here and the leg runs at 50, so a leg that runs alongside the
+ * block's street before it turns off (one did: 134 m off it for 430 m, the rule would fire at ~600 m) loses the pursuit by
+ * line of sight first (6 s + 2 s x heat 5 unseen) and the block goes with it, uncounted. Was: the first try that fit. */
 static int rb_plan_detour(const TD5_Actor *a)
 {
     static const double k_rot[] = { 0.6, -0.6, 1.0, -1.0, 1.4, -1.4, 1.9, -1.9, 2.4, -2.4, 3.14159 };
-    double x, z, hx, hz;
-    int k;
+    double x, z, hx, hz, best_at = 1e300, best_rot = 0.0, best_len = 0.0, best_dmin = 0.0;
+    double *bx = NULL, *bz = NULL;
+    int k, bn = 0;
     ct_place_of(a, &x, &z);
     {
         const double y = (double)((((int)a->euler_accum.yaw) >> 8) & 0xFFF) * (2.0 * CT_PI / 4096.0);
@@ -574,27 +602,32 @@ static int rb_plan_detour(const TD5_Actor *a)
     for (k = 0; k < (int)(sizeof k_rot / sizeof k_rot[0]); k++) {
         const double c = cos(k_rot[k]), s = sin(k_rot[k]);
         const double dx = hx * c - hz * s, dz = hx * s + hz * c;
-        double *qx = NULL, *qz = NULL, len = 0.0, dmin = 1e300;
-        int nq = 0, i;
+        double *qx = NULL, *qz = NULL, len = 0.0, dmin = 1e300, at = -1.0;
+        int nq = 0;
         double gx = x + dx * 500.0 * CT_M, gz = z + dz * 500.0 * CT_M, sx, sz, dm;
         uint64_t key;
         int planned;
         if (td5_roam_route_snap_xz(gx, gz, 150.0, &sx, &sz, &key, &dm)) { gx = sx; gz = sz; }
         planned = td5_roam_route_plan_path(x, z, 0.0, 0.0, gx, gz, 200.0, NULL, 0, &qx, &qz, &nq, &len);
-        TD5_LOG_I(LOG_TAG, "[ROAMCOPS] detour try rot %.2f: planned %d len %.0f", k_rot[k], planned, planned ? len : 0.0);
-        if (planned && len >= 200.0) {
-            for (i = 0; i < nq; i++) {
-                const double d = hypot(qx[i] - T.bcx, qz[i] - T.bcz) / CT_M;
-                if (d < dmin) dmin = d;
-            }
-            if (dmin >= 100.0 && ct_set_path(qx, qz, nq)) {
-                TD5_LOG_I(LOG_TAG, "[ROAMCOPS] detour leg: %.0f m, closest to the block %.0f m (rot %.1f)", len, dmin, k_rot[k]);
-                free(qx); free(qz);
-                return 1;
-            }
+        if (planned && nq >= 2) at = rb_detour_fires_at(x, z, qx, qz, nq, &dmin);
+        TD5_LOG_I(LOG_TAG, "[ROAMCOPS] detour try rot %.2f: planned %d len %.0f closest %.0f m, the rule fires at %.0f m", k_rot[k], planned,
+                  planned ? len : 0.0, planned ? dmin : 0.0, at);
+        /* the rule must fire with 60 m of leg left, so the drive is still on it */
+        if (planned && len >= 200.0 && dmin >= 100.0 && at >= 0.0 && at <= len - 60.0 && at < best_at) {
+            free(bx); free(bz);
+            bx = qx; bz = qz; bn = nq; qx = qz = NULL;
+            best_at = at; best_rot = k_rot[k]; best_len = len; best_dmin = dmin;
         }
         free(qx); free(qz);
     }
+    if (bn && ct_set_path(bx, bz, bn)) {
+        TD5_LOG_I(LOG_TAG, "[ROAMCOPS] detour leg: %.0f m, closest to the block %.0f m, the rule fires at %.0f m (rot %.1f)", best_len, best_dmin,
+                  best_at, best_rot);
+        free(bx); free(bz);
+        return 1;
+    }
+    free(bx); free(bz);
+    TD5_LOG_I(LOG_TAG, "[ROAMCOPS] detour leg: none of %d tries leaves the block behind", (int)(sizeof k_rot / sizeof k_rot[0]));
     return 0;
 }
 

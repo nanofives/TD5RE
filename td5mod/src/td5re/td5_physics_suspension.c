@@ -2004,7 +2004,11 @@ void process_traffic_forward_checkpoint_pass(TD5_Actor *actor, int slot)
      * still adding sub. Dropped — `sub` is retained only for the trace arg below. */
     int sub = (int)(int8_t)actor->track_sub_lane_index;
     if (sub < 0) sub = 0;
-    int lane_count = (int)(sp->surface_attribute & 0xF);
+    /* [round X item 1, 2026-12-01] lane count is the low nibble of strip byte
+     * +0x03 (geometry metadata), NOT +0x01 (surface_attribute):
+     * `*(byte *)(iVar1 + 3) & 0xf` [CONFIRMED @ 0x004076C0]. Same byte as
+     * span_lane_count() in td5_track.c. */
+    int lane_count = (int)(((const uint8_t *)sp)[3] & 0xF);
     if (sub >= lane_count) sub = lane_count - 1;
 
     int li_idx = (int)sp->left_vertex_index;               /* psVar2 = left base (orig: NO sub) */

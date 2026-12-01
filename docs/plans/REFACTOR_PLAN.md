@@ -10,6 +10,7 @@ reference only. What replaces fidelity as the correctness contract:
 
 1. **Golden traces** (`trace_goldens.txt`, 2 scenarios × 5 streams: pose/motion/track/controls/progress)
    pin sim behavior. Any sim-touching change must keep hashes identical, or intentionally re-record.
+   (Note 2026-12-01: retired 2026-08-07; the golden code, `trace_goldens.txt` and `TD5RE_TRACE_GOLDEN_UPDATE` were removed in round X. The selftest invariant checker replaces them.)
 2. **Structure lint ratchets** (extern-in-.c=118, td5_game.h includers=25, warnings=261) only go down.
 3. Names, comments, control flow, file layout are free to change. Raw `>>8`/`<<8` is no longer
    blessed style — migrate to `FP_*` macros (exemplars: `td5_physics_assists.c`, `td5_vfx.c`).

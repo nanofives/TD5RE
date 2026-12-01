@@ -52,8 +52,7 @@
 #include "td5_config.h"
 #include "td5_game.h"
 #include "td5_frontend.h"
-#include "td5_trace.h"
-#include "td5_pending.h"   /* force the pending overlay off for golden races */
+#include "td5_pending.h"   /* force the pending overlay off before each race row */
 #include "td5_save.h"
 #include "td5_i18n.h"   /* [I18N] catalog robustness check (st_i18n_verdict) */
 #include "td5_backend_capture.h"
@@ -77,6 +76,7 @@
 #include "td5_police.h"       /* [round H HH] `police` rows: the pursuit layer on a stock track */
 #include "td5_render.h"  /* [CHAOS CO-OP] td5_render_actor_was_drawn (pane check)  */
 #include "td5_hud.h"     /* [round VC] finishing-place digit draw counter */
+#include "td5_track.h"   /* [round X item 12] strip surface override report + live byte +0x01 FNV */
 #include "td5_race_state.h"                       /* read-only actor roster + progress queries */
 #include "../../../re/include/td5_actor_struct.h" /* full TD5_Actor (world_pos, velocity, airborne) */
 
@@ -158,10 +158,7 @@ typedef struct {
     int auto_throttle;    /* -1 = base (base forces 1) */
     int natural_finish;   /* 1 = run to the real finish (results screen) */
     int repeat_group;     /* >0 = degradation series id */
-    int trace_golden;     /* 1 = golden-trace scenario: fixed-seed RaceTrace on,
-                           * per-tick CSVs hashed vs trace_goldens.txt (table
-                           * rows omitting the field default to 0) */
-    int players;          /* 0 = base/single, N>=2 = N local humans (split
+    int players;         /* 0 = base/single, N>=2 = N local humans (split
                            * screen). td5_frontend.c:3246 turns humans>=2 into
                            * an N-way split for the harness, so this is the only
                            * knob needed to reach the split-screen paths.
@@ -287,6 +284,16 @@ typedef struct {
      * (same hash + length) up to GO. Frontend frames of the table and the menu. Needs TD5RE_D3D12_CAPTURE=1
      * for the frames (the verdict does not). */
     int ve_check;
+    /* [round X item 12] strip surface overrides (ApplyTrackStripAttributeOverrides 0x0042FB40):
+     *   1 = a list applies: the load's report names list `strip_list` and the FNV-1a of byte +0x01 over
+     *       the strip's own span count is `strip_fnv_on` (scratchpad x12_check_a.py, from the exe + the
+     *       original zips); with TD5RE_STRIP_OVERRIDES=0 no list and `strip_fnv_raw`. The LIVE spans at
+     *       the first race tick must give the same FNV. Drag (game_type 9) runs lengthened
+     *       (TD5RE_DRAG_EXTRA): every live span, inserted ones included, must hold the list's one value.
+     *   2 = no list (TD6, auto track): list 0, 0 spans changed, live FNV == raw FNV. */
+    int strip_check;
+    int strip_list;
+    unsigned strip_fnv_on, strip_fnv_raw;
 } RaceScenario;
 
 /* Plaza Moreno, La Plata (the lawn between the cathedral and the town hall) */
@@ -806,9 +813,79 @@ static const RaceScenario k_races[] = {
     { .name="v12-roam-quit",               .track=0,  .car=-1, .game_type=0, .player_is_ai=0,
       .traffic=0, .opponents=0, .difficulty=0, .checkpoint_timers=0, .mp_mode=-1,
       .car_damage=0, .lane_assist=0, .auto_gearbox=1, .ff=1, .roam=4, .depth=ST_DEPTH_ROAM_SPRINT, .ve_check=14 },
+    /* [round X item 12] strip surface overrides. Expected FNVs from x12_check_a.py (exe lists applied to the
+     * strips inside original/levelNNN.zip). Full suite only; run alone with TD5RE_SELFTEST_ROWS. */
+    { .name="x12-overrides-fwd",           .track=0,  .car=-1, .game_type=0, .player_is_ai=1,   /* Moscow, list 23 */
+      .traffic=0, .opponents=0, .difficulty=0, .checkpoint_timers=0, .mp_mode=-1,
+      .car_damage=0, .lane_assist=0, .auto_gearbox=1, .depth=ST_DEPTH_COUNTDOWN,
+      .strip_check=1, .strip_list=23, .strip_fnv_on=0x55A22DDFu, .strip_fnv_raw=0x19B8CF92u },
+    { .name="x12-overrides-rev",           .track=10, .car=-1, .reverse=1, .game_type=0, .player_is_ai=1,   /* Keswick reverse, list 7 */
+      .traffic=0, .opponents=0, .difficulty=0, .checkpoint_timers=0, .mp_mode=-1,
+      .car_damage=0, .lane_assist=0, .auto_gearbox=1, .depth=ST_DEPTH_COUNTDOWN,
+      .strip_check=1, .strip_list=7, .strip_fnv_on=0x671D3C33u, .strip_fnv_raw=0xAC2C4C9Bu },
+    { .name="x12-overrides-drag",          .track=19, .car=-1, .game_type=9, .player_is_ai=1,   /* drag strip, list 30 */
+      .traffic=0, .opponents=1, .difficulty=0, .checkpoint_timers=0, .mp_mode=-1,
+      .car_damage=0, .lane_assist=0, .auto_gearbox=1, .depth=ST_DEPTH_COUNTDOWN,
+      .strip_check=1, .strip_list=30, .strip_fnv_on=0x64D109DFu, .strip_fnv_raw=0x074A290Cu },
+    { .name="x12-overrides-td6",           .track=26, .car=-1, .game_type=0, .player_is_ai=1,   /* Pelton, TD6 level 7 */
+      .traffic=0, .opponents=0, .difficulty=0, .checkpoint_timers=0, .mp_mode=-1,
+      .car_damage=0, .lane_assist=0, .auto_gearbox=1, .depth=ST_DEPTH_COUNTDOWN, .strip_check=2 },
+    { .name="x12-overrides-auto",          .track=60, .car=-1, .game_type=0, .player_is_ai=1,   /* AUTO TRACK, level 90 */
+      .traffic=0, .opponents=0, .difficulty=0, .checkpoint_timers=0, .mp_mode=-1,
+      .car_damage=0, .lane_assist=0, .auto_gearbox=1, .depth=ST_DEPTH_COUNTDOWN, .strip_check=2 },
 };
 #define ST_RACE_COUNT  ((int)(sizeof(k_races) / sizeof(k_races[0])))
 static int s_t3_max_lap;   /* [round TA] t3-laps-shipped: highest lap the player completed */
+/* [round X item 12] x12-overrides-* live capture at the first race tick */
+static int      s_x12_cap, s_x12_live_n, s_x12_live_b0, s_x12_live_odd;
+static unsigned s_x12_live_fnv;
+static int      s_x12_drag_extra_set;   /* TD5RE_DRAG_EXTRA was set by a row: clear it at the row's end */
+
+/* First race tick: byte +0x01 of the live spans after every load-time step ran. */
+static void st_x12_capture(void)
+{
+    const TD5_StripAttrOverrideReport *r = td5_track_attribute_override_report();
+    const TD5_StripSpan *s0 = td5_track_get_span(0);
+    int i;
+    s_x12_cap = 1;
+    s_x12_live_n = td5_track_get_span_count();
+    s_x12_live_fnv = td5_track_surface_attr_fnv(0, r->spans);
+    s_x12_live_b0 = s0 ? (int)s0->surface_attribute : -1;
+    s_x12_live_odd = 0;
+    for (i = 0; i < s_x12_live_n; i++) {
+        const TD5_StripSpan *sp = td5_track_get_span(i);
+        if (sp && (int)sp->surface_attribute != s_x12_live_b0) s_x12_live_odd++;
+    }
+}
+
+/* Verdict: 0 = pass. */
+static int st_x12_verdict(const RaceScenario *sc, char *un, size_t cap)
+{
+    const TD5_StripAttrOverrideReport *r = td5_track_attribute_override_report();
+    const int on = td5_env_flag_on("TD5RE_STRIP_OVERRIDES");
+    int fail;
+    if (!s_x12_cap) { snprintf(un, cap, "race never ran a tick"); return 1; }
+    if (sc->strip_check == 2) {
+        fail = !(r->list == 0 && r->changed == 0 && r->fnv_after == r->fnv_raw && s_x12_live_fnv == r->fnv_raw);
+        snprintf(un, cap, "no list (%s), %d spans, %d changed, fnv %08X live %08X",
+                 r->why ? r->why : "?", r->spans, r->changed, (unsigned)r->fnv_after, s_x12_live_fnv);
+        return fail;
+    }
+    {
+        const unsigned want = on ? sc->strip_fnv_on : sc->strip_fnv_raw;
+        const int want_list = on ? sc->strip_list : 0;
+        fail = !(r->list == want_list && r->fnv_after == want);
+        if (sc->game_type == 9 && on)   /* lengthened drag strip: inserted spans hold the list's one value too */
+            fail |= !(s_x12_live_n > r->spans && s_x12_live_odd == 0 && s_x12_live_fnv == want);
+        else if (sc->game_type != 9)
+            fail |= (s_x12_live_fnv != want);
+        snprintf(un, cap, "knob %s: list %d (want %d) %d/%d spans changed, fnv %08X want %08X live %08X, "
+                 "live spans %d, %d unlike span 0 (0x%02X)", on ? "on" : "OFF", r->list, want_list, r->changed,
+                 r->spans, (unsigned)r->fnv_after, want, s_x12_live_fnv, s_x12_live_n, s_x12_live_odd,
+                 s_x12_live_b0 & 0xFF);
+    }
+    return fail;
+}
 /* [round UB] u-row captures, taken on the first live race tick (after InitRace's per-mode overrides) */
 static int s_u_cap, s_u_traffic, s_u_vol, s_u_police, s_u_coll, s_u_cp, s_u_tier, s_u_track, s_u_car;
 static int s_u_max_traffic;   /* most traffic actors live on any tick */
@@ -1120,7 +1197,7 @@ static void st_finish_row(StepRow *r, int status, const char *note)
     }
     /* GPU device loss (TDR / removal) is a hard failure: once latched, every
      * later frame is rendered blind (guards no-op all submission), so the SIM
-     * keeps producing green sim-goldens while nothing is on screen. Without
+     * keeps producing green rows while nothing is on screen. Without
      * this check a device-lost run reports a false 48-PASS. See
      * log/gpu_device_lost.log for the offending frame/scene. */
     if (td5_plat_device_lost() && status < ST_FAIL) {
@@ -1198,6 +1275,7 @@ static void st_reset_scenario_fields(void)
     _putenv("TD5RE_CHAOS_FAKE_SEATS=");
     _putenv("TD5RE_CHAOS_TRIGGER=");
     _putenv("TD5RE_CHAOS_PERIOD=");
+    if (s_x12_drag_extra_set) { _putenv("TD5RE_DRAG_EXTRA="); s_x12_drag_extra_set = 0; }   /* [round X item 12] */
     _putenv("TD5RE_AUTORACE_LAPS_AFTER_CONFIG=");   /* [round TA] t3-laps-* */
     _putenv("TD5RE_AUTORACE_OPTS_AFTER_CONFIG=");   /* [round UB] u5-* */
     _putenv("TD5RE_AUTORACE_RANDOM=");              /* [round UB] u4-random-pick */
@@ -1895,6 +1973,10 @@ static int          s_iso_count;
 /* [roam F8] DEV: TD5RE_SELFTEST_ROWS="name,name" runs only those race rows (no screens) */
 static int s_row_map[ST_RACE_COUNT];
 static int s_row_map_on;
+/* [round X item 3] non-empty when a row filter matched nothing: the suite
+ * then writes a single FAIL row and exits 1 instead of indexing an empty
+ * row list (st_race_at(0) fell through to an unset s_iso[0], name NULL). */
+static char s_no_rows_why[160];
 
 static const RaceScenario *st_race_at(int step)
 {
@@ -1938,560 +2020,6 @@ static void st_enqueue_isolation(const RaceScenario *bad)
     #undef ISO_AXIS
     TD5_LOG_I(LOG_TAG, "auto-isolate: %s DAMAGE -> queued %d isolation variants",
               bad->name, s_iso_count);
-}
-
-/* ------------------------------------------------------------------------
- * [TRACE GOLDEN 2026-07-06] Golden-trace regression net
- *
- * A trace_golden scenario runs with the RaceTrace harness on (fixed CRT seed
- * 0x1A2B3C4D — see InitRace step 0) and every sim-relevant knob pinned, so
- * the per-tick CSVs are byte-deterministic. At race end each canonical CSV
- * is hashed (FNV-1a 64, skipping the render-dependent leading `frame`
- * column, capped at ST_GOLDEN_TICKS sim ticks) and compared against the
- * tracked goldens file. A mismatch means the SIM CHANGED — either a real
- * regression, or an intentional physics/AI change that must re-record via
- * TD5RE_TRACE_GOLDEN_UPDATE=1 (rewrites the file; commit it with the change).
- * ---------------------------------------------------------------------- */
-
-#define ST_GOLDEN_MODULES (TD5_TRACE_MOD_POSE | TD5_TRACE_MOD_MOTION | \
-                           TD5_TRACE_MOD_TRACK | TD5_TRACE_MOD_CONTROLS | \
-                           TD5_TRACE_MOD_PROGRESS | TD5_TRACE_MOD_CAMERA | \
-                           TD5_TRACE_MOD_SOUND)
-#define ST_GOLDEN_TICKS   300
-#define ST_GOLDEN_FILE    "td5mod/src/td5re/trace_goldens.txt"
-
-static const struct { unsigned mask; const char *suffix; } k_golden_mods[] = {
-    { TD5_TRACE_MOD_POSE,     "pose"     },
-    { TD5_TRACE_MOD_MOTION,   "motion"   },
-    { TD5_TRACE_MOD_TRACK,    "track"    },
-    { TD5_TRACE_MOD_CONTROLS, "controls" },
-    { TD5_TRACE_MOD_PROGRESS, "progress" },
-    { TD5_TRACE_MOD_CAMERA,   "camera"   },
-    { TD5_TRACE_MOD_SOUND,    "sound"    },
-};
-#define ST_GOLDEN_MOD_COUNT ((int)(sizeof(k_golden_mods) / sizeof(k_golden_mods[0])))
-
-static struct {
-    int car_damage, toughness, deform, difficulty, lane_assist;
-    int debug_overlay;                /* [render golden] overlay off during capture */
-    float fast_forward;               /* [render golden] FF pinned to 1 during capture */
-} s_golden_saved;
-static char s_golden_lines[32][96];   /* recorded "<scenario> <mod> <hash>" */
-static int  s_golden_line_count;
-static int  s_golden_ran, s_golden_active;
-
-/* [render golden] fwd — reset per golden race (defined in the render section). */
-static void st_render_reset(void);
-
-/* Pin the sim-relevant ini knobs the scenario columns don't cover, then
- * restart the trace harness so its CSVs reopen fresh for THIS race only. */
-static void st_golden_begin(void)
-{
-    s_golden_saved.car_damage  = g_td5.ini.car_damage;
-    s_golden_saved.toughness   = g_td5.ini.car_damage_toughness;
-    s_golden_saved.deform      = g_td5.ini.car_damage_deform;
-    s_golden_saved.difficulty  = g_td5.ini.difficulty;
-    s_golden_saved.lane_assist = g_td5.ini.lane_assist;
-    s_golden_saved.debug_overlay = g_td5.ini.debug_overlay;
-    s_golden_saved.fast_forward  = g_td5.ini.trace_fast_forward;
-    g_td5.ini.car_damage           = 1;
-    g_td5.ini.car_damage_toughness = 1;
-    g_td5.ini.car_damage_deform    = 1;
-    g_td5.ini.difficulty           = 1;
-    g_td5.ini.lane_assist          = 0;
-
-    /* [render golden] The render signature is captured from THIS race's frames.
-     *   - overlay OFF: the dev debug overlay draws changing frame-time text into
-     *     the composited backbuffer we read back (the suite forces it on at boot).
-     *   - fast-forward is now DYNAMIC (st_render_capture_tick): the race cruises
-     *     at the suite FF (fast-forwarding the countdown and the gaps between
-     *     capture points) and drops to 1x only in a short runway around each
-     *     capture tick, where the render-frame<->sim-tick cadence must be
-     *     reproducible. The SIM is FF-independent, so the frame AT a given tick
-     *     is identical however we approach it, and the trace goldens are
-     *     unaffected. Seed the cruise value here; the per-frame tick manages it. */
-    g_td5.ini.debug_overlay      = 0;
-    g_td5.ini.trace_fast_forward = s_ff;
-    st_render_reset();
-
-    g_td5.ini.race_trace_enabled       = 1;
-    g_td5.ini.trace_module_mask        = ST_GOLDEN_MODULES;
-    /* Tick-paced stages ONLY: FRAME_BEGIN/FRAME_END fire once per RENDER
-     * frame (several per sim tick, count varying with fps run-to-run), which
-     * made the progress module's row count nondeterministic across identical
-     * sim runs. PAUSE_MENU never fires under AutoRace but is real-time-paced
-     * too, so it's excluded on principle. */
-    g_td5.ini.trace_stage_mask         = TD5_TRACE_STG_ALL &
-        ~(TD5_TRACE_STG_FRAME_BEGIN | TD5_TRACE_STG_FRAME_END |
-          TD5_TRACE_STG_PAUSE_MENU);
-    g_td5.ini.race_trace_slot          = -1;
-    g_td5.ini.race_trace_max_frames    = 1 << 30;
-    g_td5.ini.race_trace_max_sim_ticks = 0;   /* never the quit-request path */
-    td5_trace_shutdown();
-    td5_trace_init();                         /* reopen ("w") = clean CSVs */
-    s_golden_active = 1;
-}
-
-/* Undo st_golden_begin (also the abort path when the race never started). */
-static void st_golden_end(void)
-{
-    if (!s_golden_active) return;
-    td5_trace_shutdown();                     /* flush + close the CSVs */
-    g_td5.ini.race_trace_enabled = 0;
-    td5_trace_init();                         /* trace off again (no-op) */
-    g_td5.ini.car_damage           = s_golden_saved.car_damage;
-    g_td5.ini.car_damage_toughness = s_golden_saved.toughness;
-    g_td5.ini.car_damage_deform    = s_golden_saved.deform;
-    g_td5.ini.difficulty           = s_golden_saved.difficulty;
-    g_td5.ini.lane_assist          = s_golden_saved.lane_assist;
-    g_td5.ini.debug_overlay        = s_golden_saved.debug_overlay;
-    g_td5.ini.trace_fast_forward   = s_golden_saved.fast_forward;
-    s_golden_active = 0;
-}
-
-/* FNV-1a 64 over the data rows of one trace CSV, minus each row's leading
- * `frame` column (render-cadence-dependent), capped at ST_GOLDEN_TICKS sim
- * ticks past the first row's tick (tick numbering is absolute-per-race but
- * starts wherever countdown left it). Returns 0 if the file is missing. */
-static int st_golden_hash_csv(const char *path, unsigned long long *out)
-{
-    FILE *f = fopen(path, "r");
-    char line[1024];
-    unsigned long long h = 1469598103934665603ULL;
-    int first_tick = -1, rows = 0;
-    if (!f) return 0;
-    if (!fgets(line, sizeof(line), f)) { fclose(f); return 0; }   /* header */
-    while (fgets(line, sizeof(line), f)) {
-        char *p = strchr(line, ',');
-        int tick;
-        if (!p) continue;
-        tick = atoi(p + 1);
-        if (first_tick < 0) first_tick = tick;
-        if (tick - first_tick >= ST_GOLDEN_TICKS) break;
-        for (p = p + 1; *p && *p != '\n' && *p != '\r'; p++) {
-            h ^= (unsigned char)*p;
-            h *= 1099511628211ULL;
-        }
-        h ^= (unsigned char)'\n';
-        h *= 1099511628211ULL;
-        rows++;
-    }
-    fclose(f);
-    if (!rows) return 0;
-    *out = h;
-    return 1;
-}
-
-/* Look up "<scenario> <suffix> <hex>" in the tracked goldens file. */
-static int st_golden_lookup(const char *scenario, const char *suffix,
-                            unsigned long long *out)
-{
-    FILE *f = fopen(ST_GOLDEN_FILE, "r");
-    char line[160], sc[64], mod[32];
-    unsigned long long h;
-    int found = 0;
-    if (!f) return -1;   /* no goldens file at all */
-    while (fgets(line, sizeof(line), f)) {
-        if (line[0] == '#') continue;
-        if (sscanf(line, "%63s %31s %llx", sc, mod, &h) == 3 &&
-            strcmp(sc, scenario) == 0 && strcmp(mod, suffix) == 0) {
-            *out = h;
-            found = 1;
-            break;
-        }
-    }
-    fclose(f);
-    return found;
-}
-
-/* Hash the CSVs of a finished golden race, judge vs the goldens file, and
- * append the 'G' verdict row. In update mode collect lines and rewrite the
- * file once the LAST golden scenario has run. */
-static void st_golden_finish(const RaceScenario *sc)
-{
-    const char *env = getenv("TD5RE_TRACE_GOLDEN_UPDATE");
-    int update = (env && *env && *env != '0');
-    int golden_total = 0, i;
-    int status = ST_PASS;
-    char note[120] = "";
-    size_t noff = 0;
-    StepRow *r;
-
-    st_golden_end();   /* flush CSVs + restore knobs BEFORE hashing */
-    s_golden_ran++;
-    for (i = 0; i < ST_RACE_COUNT; i++) golden_total += k_races[i].trace_golden;
-
-    r = st_new_row(sc->name, 'G');
-    for (i = 0; i < ST_GOLDEN_MOD_COUNT; i++) {
-        char path[640];
-        unsigned long long have = 0, want = 0;
-        int lk;
-        snprintf(path, sizeof(path), "%srace_trace_%s.csv",
-                 td5_plat_log_dir(), k_golden_mods[i].suffix);
-        if (!st_golden_hash_csv(path, &have)) {
-            status = ST_FAIL;
-            noff += snprintf(note + noff, sizeof(note) - noff, "%s: no rows; ",
-                             k_golden_mods[i].suffix);
-            continue;
-        }
-        if (update) {
-            if (s_golden_line_count < 32) {
-                snprintf(s_golden_lines[s_golden_line_count++],
-                         sizeof(s_golden_lines[0]), "%s %s %016llx",
-                         sc->name, k_golden_mods[i].suffix, have);
-            }
-            continue;
-        }
-        lk = st_golden_lookup(sc->name, k_golden_mods[i].suffix, &want);
-        if (lk <= 0) {
-            if (status < ST_WARN) status = ST_WARN;
-            noff += snprintf(note + noff, sizeof(note) - noff,
-                             "%s: no golden; ", k_golden_mods[i].suffix);
-        } else if (have != want) {
-            status = ST_FAIL;
-            noff += snprintf(note + noff, sizeof(note) - noff,
-                             "%s: %016llx != golden %016llx; ",
-                             k_golden_mods[i].suffix, have, want);
-        }
-        if (noff >= sizeof(note)) noff = sizeof(note) - 1;
-    }
-
-    if (update) {
-        snprintf(note, sizeof(note), "goldens recorded (%d/%d scenarios)",
-                 s_golden_ran, golden_total);
-        if (s_golden_ran >= golden_total) {
-            FILE *f = fopen(ST_GOLDEN_FILE, "w");
-            if (f) {
-                fputs("# Golden trace hashes -- regenerate with:\n"
-                      "#   TD5RE_TRACE_GOLDEN_UPDATE=1 pwsh scripts/selftest.ps1 -Suite full\n"
-                      "# Commit this file together with any INTENTIONAL sim change.\n"
-                      "# <scenario> <module> <fnv1a64 of trace rows, frame column stripped>\n", f);
-                for (i = 0; i < s_golden_line_count; i++)
-                    fprintf(f, "%s\n", s_golden_lines[i]);
-                fclose(f);
-            } else {
-                snprintf(note, sizeof(note), "cannot write %s", ST_GOLDEN_FILE);
-                status = ST_FAIL;
-            }
-        }
-    } else if (status == ST_PASS) {
-        snprintf(note, sizeof(note), "%d module hashes match goldens",
-                 ST_GOLDEN_MOD_COUNT);
-    }
-    st_finish_row(r, status, note);
-}
-
-/* ------------------------------------------------------------------------
- * [RENDER GOLDEN 2026-07-11] Visual-regression net
- *
- * The trace golden above is blind to RENDERING — it only hashes SIM state
- * (pose/motion/track/controls/progress). A bug that renders wrong but leaves
- * the sim untouched (e.g. a race-end wipe drawn ~50% translucent instead of
- * opaque, or an overhead banner z-fighting/garbled) sails through it. This
- * layer closes that gap: for each golden race it reads back the composited
- * backbuffer at a few fixed sim ticks (via the existing Backend capture path),
- * reduces each frame to a coarse quantized luma grid, and compares against a
- * committed signature with a distance threshold.
- *
- * It is deliberately a SIGNATURE, not an exact hash: rendering is float +
- * GPU/driver dependent (unlike the fixed-point sim), so an exact framebuffer
- * hash would drift across machines and even AA-jitter run-to-run. The coarse
- * grid + L1/per-cell thresholds ignore that noise while still catching the
- * gross regressions that actually ship. Like the trace goldens, this is a
- * LOCAL net (CI has no assets) recorded/updated via TD5RE_TRACE_GOLDEN_UPDATE=1
- * and committed alongside any intentional visual change.
- *
- * Known limitation: a coarse luma grid catches translucency / brightness /
- * z-fight-garble strongly and gross layout shifts well, but a pure horizontal
- * mirror of a symmetric element can leave per-cell averages ~unchanged. Finer
- * detection is future work; the threshold class this targets (recent wipe +
- * banner bugs) is well covered.
- * ---------------------------------------------------------------------- */
-
-#define ST_RENDER_GRID   16
-#define ST_RENDER_CELLS  (ST_RENDER_GRID * ST_RENDER_GRID)   /* 256 */
-#define ST_RENDER_HEX    (ST_RENDER_CELLS * 2)               /* 512 hex chars */
-#define ST_RENDER_NCAP   4
-#define ST_RENDER_FILE   "td5mod/src/td5re/render_goldens.txt"
-
-/* Capture points, in sim ticks past race start. All post-countdown (~90-120
- * ticks) so the pre-race camera fly-in can't leak nondeterminism, and all well
- * inside the s_race_ticks budget (default 450) with margin for the 1-frame
- * capture read latency. */
-static const int k_render_cap_ticks[ST_RENDER_NCAP] = { 130, 220, 310, 400 };
-
-static int   s_render_l1_limit;      /* max allowed L1 sum over the grid */
-static int   s_render_cell_limit;    /* max allowed single-cell luma delta */
-static int   s_render_cap_idx;       /* next capture point */
-static int   s_render_pending;       /* a Backend_RequestCapture is in flight */
-static int   s_render_pending_frames;
-static unsigned char s_render_sig[ST_RENDER_NCAP][ST_RENDER_CELLS];
-static int   s_render_got[ST_RENDER_NCAP];
-static char  s_render_lines[16][ST_RENDER_HEX + 64];   /* update-mode buffer */
-static int   s_render_line_count;
-
-static void st_render_reset(void)
-{
-    int i;
-    s_render_cap_idx = 0;
-    s_render_pending = 0;
-    s_render_pending_frames = 0;
-    for (i = 0; i < ST_RENDER_NCAP; i++) s_render_got[i] = 0;
-}
-
-/* Downsample a BGRA framebuffer to a GRID x GRID coarse luma signature.
- * Resolution-independent: each cell averages the luma over its block of the
- * source image, so the signature is comparable regardless of window size. */
-static void st_render_compute_sig(const unsigned char *px, int w, int h,
-                                  unsigned char *out)
-{
-    int cy, cx;
-    for (cy = 0; cy < ST_RENDER_GRID; cy++) {
-        int y0 = (int)((long long)cy * h / ST_RENDER_GRID);
-        int y1 = (int)((long long)(cy + 1) * h / ST_RENDER_GRID);
-        if (y1 <= y0) y1 = y0 + 1;
-        for (cx = 0; cx < ST_RENDER_GRID; cx++) {
-            int x0 = (int)((long long)cx * w / ST_RENDER_GRID);
-            int x1 = (int)((long long)(cx + 1) * w / ST_RENDER_GRID);
-            unsigned long long acc = 0, n = 0;
-            int x, y;
-            if (x1 <= x0) x1 = x0 + 1;
-            for (y = y0; y < y1; y++) {
-                const unsigned char *row = px + (size_t)y * w * 4;
-                for (x = x0; x < x1; x++) {
-                    const unsigned char *p = row + (size_t)x * 4;
-                    /* BGRA -> Rec.601 luma */
-                    acc += (unsigned)((p[2] * 77 + p[1] * 150 + p[0] * 29) >> 8);
-                    n++;
-                }
-            }
-            out[cy * ST_RENDER_GRID + cx] = (unsigned char)(n ? acc / n : 0);
-        }
-    }
-}
-
-/* Per-frame, during a golden race's RUNNING window: drive the request/read
- * handshake. Backend_RequestCapture flags the next Present; the composited
- * frame is readable one frame later (same latency the photo-booth relies on). */
-static void st_render_capture_tick(int rel_tick)
-{
-    /* Dynamic fast-forward: cruise at the suite FF (fast-forwarding the
-     * countdown and the between-capture gaps) but drop to real-time (1x) while a
-     * capture is pending or within a short runway before the next capture tick,
-     * so the frame lands on the target tick deterministically. The runway must
-     * exceed one cruise step (max ticks/frame = FF+8) so a cruise jump can't
-     * skip past the target before we slow down. */
-    if (s_render_pending ||
-        (s_render_cap_idx < ST_RENDER_NCAP &&
-         rel_tick >= k_render_cap_ticks[s_render_cap_idx] - ((int)s_ff + 12))) {
-        g_td5.ini.trace_fast_forward = 1.0f;
-    } else {
-        g_td5.ini.trace_fast_forward = s_ff;   /* cruise */
-    }
-
-    if (s_render_pending) {
-        unsigned char *px; int w, h;
-        if (Backend_GetCapture(&px, &w, &h) && px && w > 0 && h > 0) {
-            st_render_compute_sig(px, w, h, s_render_sig[s_render_cap_idx]);
-            s_render_got[s_render_cap_idx] = 1;
-            TD5_LOG_I(LOG_TAG, "render cap t%d got %dx%d (after %d frames)",
-                      k_render_cap_ticks[s_render_cap_idx], w, h,
-                      s_render_pending_frames);
-            s_render_pending = 0;
-            s_render_cap_idx++;
-        } else {
-            /* A request is consumed by the next present whether or not the
-             * readback landed on that frame (empty-scene / composite-path
-             * variance), so re-issue every poll until a frame is actually
-             * captured. Give up after a modest window — on a healthy device
-             * the readback lands in 1-2 frames; a longer wait only burns time
-             * when the device is genuinely unable to produce a frame. */
-            Backend_RequestCapture();
-            if (++s_render_pending_frames > 45) {
-                TD5_LOG_W(LOG_TAG, "render cap t%d gave up (no frame in %d)",
-                          k_render_cap_ticks[s_render_cap_idx],
-                          s_render_pending_frames);
-                s_render_pending = 0;
-                s_render_cap_idx++;
-            }
-        }
-        return;
-    }
-    if (s_render_cap_idx < ST_RENDER_NCAP &&
-        rel_tick >= k_render_cap_ticks[s_render_cap_idx]) {
-        Backend_RequestCapture();
-        s_render_pending = 1;
-        s_render_pending_frames = 0;
-    }
-}
-
-static void st_render_sig_to_hex(const unsigned char *sig, char *hex)
-{
-    static const char H[] = "0123456789abcdef";
-    int i;
-    for (i = 0; i < ST_RENDER_CELLS; i++) {
-        hex[i * 2]     = H[sig[i] >> 4];
-        hex[i * 2 + 1] = H[sig[i] & 0xF];
-    }
-    hex[ST_RENDER_HEX] = '\0';
-}
-
-static int st_hexnib(char c)
-{
-    if (c >= '0' && c <= '9') return c - '0';
-    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
-    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
-    return -1;
-}
-
-/* Look up "<scenario>_t<tick> <hex>" in the render goldens file; decode into
- * out. Returns 1 = found+valid, 0 = not found / malformed, -1 = no file. */
-static int st_render_lookup(const char *scenario, int tick, unsigned char *out)
-{
-    FILE *f = fopen(ST_RENDER_FILE, "r");
-    char key[80], name[80], hex[ST_RENDER_HEX + 16];
-    char line[ST_RENDER_HEX + 128];
-    int found = 0;
-    if (!f) return -1;
-    snprintf(key, sizeof(key), "%s_t%d", scenario, tick);
-    while (fgets(line, sizeof(line), f)) {
-        int i, ok = 1;
-        if (line[0] == '#') continue;
-        if (sscanf(line, "%79s %535s", name, hex) != 2) continue;
-        if (strcmp(name, key) != 0) continue;
-        if ((int)strlen(hex) < ST_RENDER_HEX) { found = 0; break; }
-        for (i = 0; i < ST_RENDER_CELLS; i++) {
-            int hi = st_hexnib(hex[i * 2]), lo = st_hexnib(hex[i * 2 + 1]);
-            if (hi < 0 || lo < 0) { ok = 0; break; }
-            out[i] = (unsigned char)((hi << 4) | lo);
-        }
-        found = ok;
-        break;
-    }
-    fclose(f);
-    return found;
-}
-
-/* Judge (or, in update mode, record) the frames captured for this golden race
- * and append a 'V' verdict row. Called from SS_RACE_POST_MENU right after
- * st_golden_finish, so s_golden_ran already reflects this scenario. */
-static void st_render_golden_finish(const RaceScenario *sc)
-{
-    const char *env = getenv("TD5RE_TRACE_GOLDEN_UPDATE");
-    int update = (env && *env && *env != '0');
-    int i, status = ST_PASS, checked = 0, golden_total = 0, got_any = 0;
-    long long worst_l1 = 0;
-    int worst_cell = 0;
-    char note[120] = "";
-    size_t noff = 0;
-    char rowname[48];
-    unsigned cd[13] = {0};
-    int device_lost;
-    StepRow *r;
-
-    for (i = 0; i < ST_RACE_COUNT; i++) golden_total += k_races[i].trace_golden;
-    for (i = 0; i < ST_RENDER_NCAP; i++) got_any |= s_render_got[i];
-
-    snprintf(rowname, sizeof(rowname), "rgold-%s", sc->name);
-    r = st_new_row(rowname, 'V');
-
-    /* [diag] backend capture-path counters. A run that captured NOTHING while
-     * CreateTexture2D kept failing means the D3D11 device is gone (last_hr
-     * 0x887A0005 = DXGI_ERROR_DEVICE_REMOVED / ...0006 = DEVICE_HUNG) — an
-     * infrastructure failure (GPU lost / TDR), NOT a visual regression, so it
-     * must not FAIL the gate. */
-    Backend_CaptureDebug(cd);
-    TD5_LOG_I(LOG_TAG, "render cap counters: serviced=%u no_swap=%u "
-              "getbuf_fail=%u tex_fail=%u map_fail=%u ok=%u | "
-              "last_hr=0x%08X fmt=%u samples=%u %ux%u bind=0x%X misc=0x%X",
-              cd[0], cd[1], cd[2], cd[3], cd[4], cd[5],
-              cd[6], cd[7], cd[8], cd[9], cd[10], cd[11], cd[12]);
-    device_lost = (!got_any && cd[3] > 0 &&
-                   (cd[6] == 0x887A0005u || cd[6] == 0x887A0006u));
-
-    for (i = 0; i < ST_RENDER_NCAP; i++) {
-        if (!s_render_got[i]) {
-            if (status < ST_WARN) status = ST_WARN;
-            noff += snprintf(note + noff, sizeof(note) - noff,
-                             "t%d:no-frame; ", k_render_cap_ticks[i]);
-            if (noff >= sizeof(note)) noff = sizeof(note) - 1;
-            continue;
-        }
-        if (update) {
-            char hex[ST_RENDER_HEX + 4];
-            st_render_sig_to_hex(s_render_sig[i], hex);
-            if (s_render_line_count < 16)
-                snprintf(s_render_lines[s_render_line_count++],
-                         sizeof(s_render_lines[0]), "%s_t%d %s",
-                         sc->name, k_render_cap_ticks[i], hex);
-            continue;
-        }
-        {
-            unsigned char want[ST_RENDER_CELLS];
-            int lk = st_render_lookup(sc->name, k_render_cap_ticks[i], want);
-            if (lk <= 0) {
-                if (status < ST_WARN) status = ST_WARN;
-                noff += snprintf(note + noff, sizeof(note) - noff,
-                                 "t%d:no-golden; ", k_render_cap_ticks[i]);
-            } else {
-                long long l1 = 0;
-                int mc = 0, c;
-                for (c = 0; c < ST_RENDER_CELLS; c++) {
-                    int d = (int)s_render_sig[i][c] - (int)want[c];
-                    if (d < 0) d = -d;
-                    l1 += d;
-                    if (d > mc) mc = d;
-                }
-                checked++;
-                if (l1 > worst_l1) worst_l1 = l1;
-                if (mc > worst_cell) worst_cell = mc;
-                if (l1 > s_render_l1_limit || mc > s_render_cell_limit) {
-                    status = ST_FAIL;
-                    noff += snprintf(note + noff, sizeof(note) - noff,
-                                     "t%d:L1=%lld cell=%d; ",
-                                     k_render_cap_ticks[i], l1, mc);
-                }
-            }
-            if (noff >= sizeof(note)) noff = sizeof(note) - 1;
-        }
-    }
-
-    if (update) {
-        snprintf(note, sizeof(note), "render sigs recorded (%d/%d scenarios)",
-                 s_golden_ran, golden_total);
-        if (s_golden_ran >= golden_total && s_render_line_count > 0) {
-            FILE *f = fopen(ST_RENDER_FILE, "w");
-            if (f) {
-                fputs("# Render golden signatures -- regenerate with:\n"
-                      "#   TD5RE_TRACE_GOLDEN_UPDATE=1 pwsh scripts/selftest.ps1 -Suite full\n"
-                      "# Commit this file together with any INTENTIONAL visual change.\n"
-                      "# <scenario>_t<relTick> <16x16 luma grid, hex>\n", f);
-                for (i = 0; i < s_render_line_count; i++)
-                    fprintf(f, "%s\n", s_render_lines[i]);
-                fclose(f);
-            } else {
-                snprintf(note, sizeof(note), "cannot write %s", ST_RENDER_FILE);
-                status = ST_FAIL;
-            }
-        }
-    } else if (checked > 0 && status != ST_FAIL) {
-        snprintf(note, sizeof(note),
-                 "%d frames match (worst L1=%lld cell=%d, limit %d/%d)",
-                 checked, worst_l1, worst_cell,
-                 s_render_l1_limit, s_render_cell_limit);
-    } else if (checked == 0 && status == ST_PASS) {
-        status = ST_WARN;
-        snprintf(note, sizeof(note), "no frames captured");
-    }
-    /* Device loss trumps whatever per-point notes accumulated: it is infra, not
-     * a regression — record it plainly and keep the gate non-fatal (WARN). */
-    if (device_lost) {
-        status = ST_WARN;
-        snprintf(note, sizeof(note),
-                 "GPU device lost (hr=0x%08X) - render capture unavailable this "
-                 "run; not a visual regression", cd[6]);
-    }
-    st_finish_row(r, status, note);
 }
 
 static void st_apply_scenario(const RaceScenario *sc)
@@ -2565,6 +2093,9 @@ static void st_apply_scenario(const RaceScenario *sc)
     if (sc->u_check == 54) _putenv("TD5RE_AUTORACE_OPTS_AFTER_CONFIG=-1,-1,-1,-1,2");   /* EASY -> HARD */
     if (sc->u_check == 61) _putenv("TD5RE_AUTORACE_OPTS_AFTER_CONFIG=0,-1,-1,-1,-1");   /* [round UE] VERY HIGH -> OFF */
     s_ue_shadow_cls = -99;
+    /* [round X item 12] x12-overrides-*: the drag row runs lengthened so the inserted spans are checked too */
+    s_x12_cap = 0; s_x12_live_n = 0; s_x12_live_b0 = -1; s_x12_live_odd = 0; s_x12_live_fnv = 0;
+    if (sc->strip_check && sc->game_type == 9) { _putenv("TD5RE_DRAG_EXTRA=100"); s_x12_drag_extra_set = 1; }
     /* [round TA] t3-laps-* rows (st_reset_scenario_fields clears both knobs and restores ini.laps). */
     s_t3_max_lap = 0;
     s_u7_res = -99; s_u7_note[0] = 0;   /* [round UC] */
@@ -2598,11 +2129,10 @@ static void st_apply_scenario(const RaceScenario *sc)
     /* [RGOLD DETERMINISM 2026-07-22] The screen-walk phase's nav walker can
      * activate the PENDING TEST screen's overlay-toggle row, leaving the
      * pending overlay ON for every subsequent race — which draws the
-     * pending_to_test.csv rows into the frame and makes the RENDER goldens
-     * depend on the CSV's current content (adding a row broke rgold-pelton
-     * t130 by ~cell 90). Force it off before every race scenario. */
+     * pending_to_test.csv rows into the frame, where the frame-reading rows
+     * (ug / vb / ve captures) would see them. Force it off before every race
+     * scenario. (The render goldens this was first added for are gone.) */
     td5_pending_set_overlay(0);
-    if (sc->trace_golden) st_golden_begin();
 }
 
 /* ------------------------------------------------------------------------
@@ -3191,8 +2721,7 @@ void td5_selftest_boot(void)
      * then we ramp to the suite FF. Set to 0 to disable (reproduce the hang). */
     s_race_warmup_ms  = td5_env_int("TD5RE_SELFTEST_RACE_WARMUP_MS", 1500, 0, 10000);
     /* [GPU TDR guard, cont.] Pin the harness to LOWLIGHTING (Quality=0). The suite
-     * validates the SIM (golden traces are byte-identical LOW vs HIGH -- RT is
-     * render-only), frontend nav, and degradation -- none of which need RT. But
+     * validates the SIM (RT is render-only), frontend nav, and degradation -- none of which need RT. But
      * ray-traced HIGH adds the SSR/shadow/reflection dispatches (and, with the
      * bindless textured reflections, per-pixel texture sampling) on top of the
      * already-heavy 8x-FF cold frames the warmup above guards -- enough extra GPU
@@ -3219,15 +2748,7 @@ void td5_selftest_boot(void)
     /* [NEW SUITE] optional dwell on the first menu before phases start, so a
      * screen recorder can be armed. Default 0 = start immediately. */
     s_start_delay_ms = td5_env_int("TD5RE_SELFTEST_START_DELAY_MS", 0, 0, 60000);
-    /* [render golden] distance thresholds over the 16x16 luma grid (256 cells,
-     * 0-255 each). L1 = sum of |per-cell delta|; cell = worst single-cell delta.
-     * Generous enough to absorb GPU/AA/+-1-tick-motion noise, tight enough to
-     * catch gross visual regressions (a translucent race-end wipe shifts whole-
-     * frame luma; z-fight garble spikes cells). Tune via env if a machine's
-     * baseline noise floor is higher. */
-    s_render_l1_limit   = td5_env_int("TD5RE_SELFTEST_RENDER_L1",   4000, 0, 1000000);
-    s_render_cell_limit = td5_env_int("TD5RE_SELFTEST_RENDER_CELL",   64, 0, 255);
-    s_race_ticks      = (g_td5.ini.selftest_race_ticks > 0)
+    s_race_ticks     = (g_td5.ini.selftest_race_ticks > 0)
                         ? g_td5.ini.selftest_race_ticks : 450;
 
     s_n_races   = g_td5.ini.selftest_suite ? ST_RACE_COUNT : ST_SMOKE_RACES;
@@ -3235,6 +2756,7 @@ void td5_selftest_boot(void)
     {   /* [roam F8] DEV row filter */
         const char *only = getenv("TD5RE_SELFTEST_ROWS");
         s_row_map_on = 0;
+        s_no_rows_why[0] = 0;
         if (only && only[0]) {
             int i, n = 0;
             for (i = 0; i < ST_RACE_COUNT; i++) {
@@ -3247,6 +2769,36 @@ void td5_selftest_boot(void)
             s_n_races = n;
             s_n_screens = 0;
             TD5_LOG_W(LOG_TAG, "TD5RE_SELFTEST_ROWS=%s: %d race row(s), no screens", only, n);
+            {   /* [round X item 3] name every filter token that matches no row */
+                const char *t = only;
+                while (*t) {
+                    const char *e = strchr(t, ',');
+                    size_t tl = e ? (size_t)(e - t) : strlen(t);
+                    int hit = 0;
+                    for (i = 0; i < ST_RACE_COUNT && tl > 0; i++)
+                        if (strlen(k_races[i].name) == tl && strncmp(k_races[i].name, t, tl) == 0) { hit = 1; break; }
+                    if (!hit && tl > 0)
+                        TD5_LOG_E(LOG_TAG, "TD5RE_SELFTEST_ROWS: '%.*s' matches no race row", (int)tl, t);
+                    if (!e) break;
+                    t = e + 1;
+                }
+            }
+            if (n == 0)
+                snprintf(s_no_rows_why, sizeof s_no_rows_why,
+                         "TD5RE_SELFTEST_ROWS=%.100s matches no race row", only);
+        }
+    }
+    {   /* [round X item 3] TD5RE_SELFTEST_ONLY that matches no row: same clean fail */
+        const char *only = getenv("TD5RE_SELFTEST_ONLY");
+        if (only && only[0] && !s_no_rows_why[0]) {
+            int i, n = 0;
+            for (i = 0; i < s_n_races; i++)
+                if (strstr(k_races[s_row_map_on ? s_row_map[i] : i].name, only)) n++;
+            if (n == 0) {
+                TD5_LOG_E(LOG_TAG, "TD5RE_SELFTEST_ONLY: '%s' matches no race row", only);
+                snprintf(s_no_rows_why, sizeof s_no_rows_why,
+                         "TD5RE_SELFTEST_ONLY=%.100s matches no race row", only);
+            }
         }
     }
 
@@ -3666,7 +3218,6 @@ static void st_tick_races(uint32_t now)
         } else if ((int32_t)(now - s_step_deadline_ms) >= 0) {
             st_finish_row(row, ST_FAIL, "race never started (timeout)");
             g_td5.ini.auto_race = 0;
-            st_golden_end();   /* no-op unless this was a golden scenario */
             st_reset_scenario_fields();
             st_next_step();
         }
@@ -3826,6 +3377,20 @@ static void st_tick_races(uint32_t now)
                         if (nl < sizeof(note) - 1) snprintf(note + nl, sizeof(note) - nl, " | %s", un);
                     }
                 }
+                /* [round X item 12] x12-overrides-*: byte +0x01 after the load = the original's */
+                if (sc->strip_check && status < ST_FAIL) {
+                    char xn[220];
+                    const int fail = st_x12_verdict(sc, xn, sizeof xn);
+                    TD5_LOG_I(LOG_TAG, "%s: %s -> %s", sc->name, xn, fail ? "FAIL" : "PASS");
+                    if (fail) { status = ST_FAIL; snprintf(note, sizeof(note), "%.115s", xn); }
+                    else {
+                        size_t nl = strlen(note);
+                        if (nl < sizeof(note) - 1) {
+                            int w = snprintf(note + nl, sizeof(note) - nl, " | %.100s", xn);
+                            (void)w;   /* a long note is cut, never a warning */
+                        }
+                    }
+                }
                 /* [round TA] t3-laps-shipped: the race ran the LAPS picked after the race type, and ended there. */
                 if (sc->laps_menu > 0 && !sc->roam && status < ST_FAIL) {
                     const int used = g_td5.circuit_lap_count;
@@ -3928,10 +3493,6 @@ static void st_tick_races(uint32_t now)
                     st_enqueue_isolation(sc);
                 st_finish_row(row, status, note);
             }
-            /* Golden scenario: hash the trace CSVs + append the 'G' verdict
-             * row (also restores the pinned knobs + closes the trace), then
-             * judge the captured render signatures + append the 'V' row. */
-            if (sc->trace_golden) { st_golden_finish(sc); st_render_golden_finish(sc); }
             st_reset_scenario_fields();
             st_next_step();
         }
@@ -3974,6 +3535,7 @@ static void st_tick_races(uint32_t now)
                     if (!td5_ai_traffic_dynamic_parked(s)) live++;
                 if (live > s_u_max_traffic) s_u_max_traffic = live;
             }
+            if (sc->strip_check && !s_x12_cap) st_x12_capture();   /* [round X item 12] */
             if (sc->laps_menu > 0 && !sc->roam) {   /* [round TA] t3-laps-shipped: laps the player completed */
                 const int l = td5_game_get_player_lap(0);
                 TD5_Actor *a0 = td5_game_get_actor(0);
@@ -4002,18 +3564,13 @@ static void st_tick_races(uint32_t now)
             }
             s_last_sim_tick = tick;
         }
-        /* [render golden] grab the composited frame at fixed sim ticks. */
-        if (sc->trace_golden)
-            st_render_capture_tick(tick - s_race_start_tick);
         /* [GPU TDR guard] Warm up each race at FF=1 (see s_race_warmup_ms) so
          * the cold first frames don't slam the GPU past the 2s TDR watchdog,
-         * then ramp to the suite FF. Applied AFTER the capture-tick FF logic so
-         * it wins during the window; captures start well past it (tick >=130 at
-         * 30 Hz vs ~45 ticks in a 1.5s FF=1 warm-up), so there is no conflict. */
+         * then ramp to the scenario FF. */
         if (s_race_warmup_ms > 0 &&
             (int32_t)(now - s_race_start_ms) < s_race_warmup_ms) {
             g_td5.ini.trace_fast_forward = 1.0f;
-        } else if (!sc->trace_golden) {
+        } else {
             g_td5.ini.trace_fast_forward = s_scenario_ff;
         }
         if (sc->ve_check) st_ve_race_frame(sc, now);   /* [round VE] the finish: data + frames */
@@ -4267,6 +3824,18 @@ void td5_selftest_tick(void)
             if ((int32_t)(now - s_first_menu_ms) >= s_start_delay_ms) {
                 TD5_LOG_I(LOG_TAG, "frontend live after %u ms — starting phases",
                           now - s_suite_start_ms);
+                if (s_no_rows_why[0] || (s_n_screens <= 0 && s_n_races <= 0)) {
+                    /* [round X item 3] nothing to run: fail cleanly, never index an empty list */
+                    StepRow *r = st_new_row("suite-no-rows", 'D');
+                    TD5_LOG_E(LOG_TAG, "no rows to run: %s",
+                              s_no_rows_why[0] ? s_no_rows_why : "0 screens and 0 races");
+                    if (r) { r->status = ST_FAIL;
+                             snprintf(r->note, sizeof(r->note), "%.*s", (int)sizeof(r->note) - 1,
+                                      s_no_rows_why[0] ? s_no_rows_why : "0 screens and 0 races"); }
+                    s_exit_code = 1;
+                    s_phase = PH_REPORT;
+                    break;
+                }
                 s_phase = (s_n_screens > 0) ? PH_SCREENS : PH_RACES;
                 s_step = 0;
                 s_sub = SS_ENTER;

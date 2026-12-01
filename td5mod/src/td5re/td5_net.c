@@ -2085,12 +2085,63 @@ static void ws2_send_pings(void)
  * Dispatch a magic-tagged control datagram received on the GAME socket: the
  * JOIN handshake (REQ/ACK/NAK) plus the lobby PING/PONG + ROSTER_INFO channel.
  */
+/* [round X item 6 2026-12-01] Source check for host-originated control traffic
+ * on a client. s_ws2_host_addr is the address the client DIALLED (the LAN
+ * session it picked: discovered IP + announced game port, or the direct-join
+ * IP:port) and it is set before the first JOIN_REQ goes out. The host answers
+ * from its game socket, the same socket the JOIN_REQ reached, so a genuine
+ * JOIN_ACK / JOIN_NAK / PING / ROSTER_INFO always arrives from exactly that
+ * IP:port: on the LAN, through loopback, and through a UPnP or manual port
+ * forward (the NAT rewrites the reply back to the forwarded external IP:port
+ * the client dialled; a hairpin NAT that did not rewrite the source would
+ * break every TCP/UDP reply, not just ours). Anything else is a spoofer and
+ * is dropped. Returns 1 when the datagram came from the host. */
+static int ws2_from_host(const SOCKADDR_IN *from_addr)
+{
+    return from_addr &&
+           from_addr->sin_addr.s_addr == s_ws2_host_addr.sin_addr.s_addr &&
+           from_addr->sin_port == s_ws2_host_addr.sin_port;
+}
+
+static void ws2_log_dropped_control(uint32_t type, const SOCKADDR_IN *from_addr, const char *why)
+{
+    static unsigned s_dropped;
+    char from_ip[32], host_ip[32];
+    if (++s_dropped > 32) return;   /* bounded: a flood must not flood the log */
+    snprintf(from_ip, sizeof from_ip, "%s", inet_ntoa(from_addr->sin_addr));
+    snprintf(host_ip, sizeof host_ip, "%s", inet_ntoa(s_ws2_host_addr.sin_addr));
+    TD5_LOG_W(NET_LOG, "Dropped control type %u from %s:%u (%s; host %s:%u)%s",
+              (unsigned)type, from_ip, (unsigned)ntohs(from_addr->sin_port), why,
+              host_ip, (unsigned)ntohs(s_ws2_host_addr.sin_port),
+              s_dropped == 32 ? " -- further drops not logged" : "");
+}
+
 static void ws2_handle_game_control(const void *buf, int size, const SOCKADDR_IN *from_addr)
 {
     uint32_t type;
     if (!buf || !from_addr || size < 8)
         return;
     type = ((const uint32_t *)buf)[1];   /* disc_type follows the magic */
+
+    /* [round X item 6] A client converses only with the host it dialled: the
+     * host-originated types are accepted from that address alone. */
+    if (!s_is_host &&
+        (type == WS2_DISC_JOIN_ACK || type == WS2_DISC_JOIN_NAK ||
+         type == WS2_DISC_PING || type == WS2_DISC_ROSTER_INFO) &&
+        !ws2_from_host(from_addr)) {
+        ws2_log_dropped_control(type, from_addr, "not the dialled host");
+        return;
+    }
+    /* [round X item 6] Host: a CAR_INFO must come from the joined peer that
+     * owns the slot it names (it used to let any sender set any slot's car). */
+    if (s_is_host && type == WS2_DISC_CAR_INFO && size >= WS2_CARINFO_MSG_V0_SIZE) {
+        const CarInfoMsg *cm = (const CarInfoMsg *)buf;
+        int sender_slot = find_slot_by_id(ws2_resolve_sender_id(from_addr));
+        if (sender_slot < 0 || sender_slot == s_local_slot || (uint32_t)sender_slot != cm->slot) {
+            ws2_log_dropped_control(type, from_addr, "CAR_INFO not from the slot's peer");
+            return;
+        }
+    }
 
     switch (type) {
     case WS2_DISC_JOIN_REQ:
@@ -2120,8 +2171,10 @@ static void ws2_handle_game_control(const void *buf, int size, const SOCKADDR_IN
                 s_roster[slot].id = dm->assigned_id ? dm->assigned_id : (uint32_t)(slot + 1);
                 s_roster[slot].active = 1;
                 if (!s_roster[0].active) { s_roster[0].id = 1; s_roster[0].active = 1; }
-                s_ws2_host_addr = *from_addr;
-                s_ws2_peer_addrs[0] = *from_addr;
+                /* [round X item 6] from_addr == s_ws2_host_addr here (checked
+                 * above), so the host address is no longer adopted from the
+                 * packet: it stays the one the client dialled. */
+                s_ws2_peer_addrs[0] = s_ws2_host_addr;
                 s_ws2_peer_valid[0] = 1;
                 TD5_LOG_I(NET_LOG, "JOIN_ACK: slot %d id %u (host %s:%u)",
                           slot, s_roster[slot].id, inet_ntoa(from_addr->sin_addr),
@@ -2674,6 +2727,13 @@ void td5_net_tick(void)
                 break;
 
             case WS2_DISC_JOIN_ACK:
+                /* [round X item 6] only the dialled host may assign our slot.
+                 * (The discovery socket is bound on the host side only, so a
+                 * client does not reach this today; kept consistent.) */
+                if (!s_is_host && s_local_slot < 0 && !ws2_from_host(&from_addr)) {
+                    ws2_log_dropped_control(WS2_DISC_JOIN_ACK, &from_addr, "legacy ACK not from the dialled host");
+                    break;
+                }
                 if (!s_is_host && s_local_slot < 0) {
                     /* [SEC 2026-06-15] Validate the assigned slot BEFORE storing
                      * it: an out-of-range value used to persist in s_local_slot

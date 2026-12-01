@@ -195,7 +195,7 @@ static const struct { int kind; int len; double sep; } k_fork_plan[6] = {
 const char *tg_fork_kind_name(int kind)
 {
     static const char *const k_names[TG_FORK_KIND_COUNT] =
-        { "AVENUE", "ISLAND", "WIDE", "SLIP", "MAJOR", "BYPASS", "LOOP" };
+        { "AVENUE", "ISLAND", "WIDE", "SLIP", "MAJOR", "BYPASS" };
     return (kind >= 0 && kind < TG_FORK_KIND_COUNT) ? k_names[kind] : "?";
 }
 

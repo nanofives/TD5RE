@@ -124,9 +124,11 @@ includers, no new compiler warnings per -W class.
   frame times) across repeated races. Report: `log/selftest_report.{csv,md}`;
   process exit code 0/1. Runner: `pwsh scripts/selftest.ps1 [-Suite full]`.
   See `td5mod/src/td5re/td5_selftest.c`; thresholds via `TD5RE_SELFTEST_*`.
-- **Golden traces: RETIRED 2026-08-07, by design.** No `k_races` scenario sets
-  `.trace_golden`, so `trace_goldens.txt` is never read and a full suite prints no
-  golden rows. The behavioral net is now the invariant checker on every race row
+- **Golden traces: RETIRED 2026-08-07, by design; the code is gone too (round X,
+  2026-12-01).** The `.trace_golden` field, the trace / render golden compare and
+  update code, `trace_goldens.txt` / `render_goldens.txt` and the knobs
+  `TD5RE_TRACE_GOLDEN_UPDATE`, `TD5RE_SELFTEST_RENDER_L1`, `TD5RE_SELFTEST_RENDER_CELL`
+  were removed from `td5_selftest.c` and the tree. The behavioral net is now the invariant checker on every race row
   (`ok (N samp) air=.. spd=.. jmp=.. prog=.. span=..`, `st_invariants_*` in
   `td5_selftest.c`), which is robust to intentional physics/AI tuning. CI can't
   run the suite (no game assets on runners), so CI gates on the structure lint.
@@ -225,6 +227,7 @@ comment — regenerate after adding/splitting modules with
 | `td5_track.c` | Track geometry, segment contacts, strip data |
 | `td5_track_parser.c` | MODELS.DAT parsing (S6 module split, see REFACTOR_PLAN.md) |
 | `td5_track_registry.c` | runtime registry for custom (user-built) tracks. |
+| `td5_strip_overrides_data.c` | per-track strip surface overrides (g_perTrackStripAttributeOverrides 0x0046CB10) |
 | `td5_geo.c` | GEO TRACK: real-world terrain source for the auto-track |
 | `td5_geo_roads.c` | GEO TRACK: real OSM road graph (ROADS.JSON) reader (PORT-ONLY) |
 | `td5_roam_cache.c` | GEO FREE ROAM: the cache ROADS reader (PORT-ONLY). |

@@ -1,4 +1,6 @@
-# TD5RE Live-Control MCP Server — Implementation Plan (APPROVED 2026-07-21, NOT EXECUTED)
+# TD5RE Live-Control MCP Server — Implementation Plan (APPROVED 2026-07-21)
+
+Status (2026-12-01): **shipped**: `td5mod/src/td5re/td5_control.c` + `scripts/td5re_mcp/`.
 
 > Hand-off: execute on **claude2 (account2)**. claude2 CANNOT run the game — verification is
 > build-only (`build_all.bat` clean + lint ratchets green). Final deliverable includes

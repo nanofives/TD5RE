@@ -7463,9 +7463,9 @@ static int hud_minimap_streets(float offset_x, float offset_z,
  * once. The rule is therefore: named streets of rank STREET or MAJOR (service
  * roads and lanes stay silent), ONE label per name however many ways carry it,
  * placed on the chord of that street nearest the player (outside a keep-clear
- * box around the player dot), the street the player is driving ON left out (the
- * "ON <street>" line already says it, and its label would sit on the route),
- * nearest streets first, at most MM_LABELS_MAX, and a label that would overlap
+ * box around the player dot; the street the player is driving on is not
+ * excluded since round SA removed the source that named it), nearest streets
+ * first, at most MM_LABELS_MAX, and a label that would overlap
  * an accepted one or the player box is dropped. Labels are horizontal -- the
  * map rotates with the heading, and text rotated through every angle shimmers
  * and blurs at 7-10 px -- and are shifted along x to stay inside the window.

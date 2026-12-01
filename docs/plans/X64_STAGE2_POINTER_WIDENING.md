@@ -1,6 +1,7 @@
 # x64 Stage 2 — pointer widening (still 32-bit)
 
-Status: **SCOPED, NOT STARTED** (2026-07-28)
+Status (2026-12-01): **done**. The port is x86_64 only since 2026-07-30 (i686 retired), see
+`X64_DXR_ROADMAP.md`. Original status: SCOPED, NOT STARTED (2026-07-28)
 
 ## Context
 

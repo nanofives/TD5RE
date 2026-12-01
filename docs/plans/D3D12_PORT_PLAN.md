@@ -1,6 +1,9 @@
 # D3D12 Port Plan — full ddraw_wrapper backend migration (D3D11 → D3D12)
 
-Status: **PLANNED** (authored 2026-07-30, not started). Execute on a dedicated branch
+Status (2026-12-01): **shipped**. D3D12 became the only backend at the P6a cutover (`539463a3`,
+2026-07-31), and DXR followed (see `X64_DXR_ROADMAP.md`). The plan below is kept as written.
+
+Original status: **PLANNED** (authored 2026-07-30, not started). Execute on a dedicated branch
 (suggested: `d3d12-port`). Raster feature parity ONLY — raytracing/DXR is explicitly
 out of scope (shelved; see `docs/plans/X64_DXR_ROADMAP.md` for the abandoned RT plan).
 This port is what later *unblocks* DXR (Tier 12 confirmed on the RTX 5070 Ti in x64)

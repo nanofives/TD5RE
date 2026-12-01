@@ -7,9 +7,9 @@
  * Ghidra-shift fidelity). Each macro is a pure syntactic wrapper around the
  * exact same shift the ported code always did -- same operator, same
  * operand, same integer type/width/signedness -- so every call site is
- * bit-identical to its pre-migration form. Verified per-module via the
- * golden traces (trace_goldens.txt): any accidental semantic drift shows
- * up immediately as a hash mismatch.
+ * bit-identical to its pre-migration form. Verified per-module, at the time,
+ * via the golden traces (trace_goldens.txt, since retired and removed): any
+ * accidental semantic drift showed up as a hash mismatch.
  *
  * FP_TO_FLOAT(x)/FP_* for NEW port-only float math (see td5_vfx.c's
  * FP_TO_FLOAT local, td5_render.c) are a different, pre-existing thing --

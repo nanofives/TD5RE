@@ -303,12 +303,8 @@ int     td5_physics_hull_points(int slot);                  /* 0 when no valid s
 /* Actor-table globals. g_actor_table_base is owned by td5_game.c (declared
  * identically in td5_game.h); declared here too so the physics TUs can see it
  * without including td5_game.h (the game_h_includers lint ratchet only allows
- * that include set to shrink). g_actor_base is NOT in td5_game.h: it currently
- * has TWO -fcommon-merged tentative definitions with DIFFERENT pointer types
- * (void* in td5_game.c, char* in td5_ai.c/td5_ai_internal.h) -- a pre-existing
- * landmine; unifying the owner/type is its own follow-up, so this header keeps
- * the void* view the physics TUs have always used. */
-extern void    *g_actor_base;
+ * that include set to shrink). g_actor_base (char*) is defined once in
+ * td5_ai.c and declared once in td5_ai.h [round X item 8, 2026-12-01]. */
 extern uint8_t *g_actor_table_base;
 
 #endif /* TD5_PHYSICS_INTERNAL_H */

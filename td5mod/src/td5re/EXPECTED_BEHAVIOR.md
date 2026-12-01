@@ -204,12 +204,10 @@ the port rule, and the acceptance criteria.
   SUN & SKY (CLASSIC/AUTO), LIGHTS (BASIC/REALISTIC). Rows 1–7 are HIGH-only and
   appear greyed/inert at LOW; row 0 (LIGHTING QUALITY) is always live when DXR
   exists. All persist to `[Lighting]` and map onto the `TD5RE_RT_*` env knobs
-  (an explicitly-set env still wins, for A/B). Most tier changes take effect on
-  the next race (the RT passes cache their env read); LIGHTING QUALITY applies
-  live. Residuals (see docs/plans/RT_LIGHTING2_PLAN.md P8 as-built): the
-  half-res dispatch (SHADOW DETAIL HALF / REFLECTIONS HALF) currently renders
-  FULL, and SUN & SKY CLASSIC only drops the sun disc (full zone-sun override
-  pending).
+  (an explicitly-set env still wins, for A/B). Every row applies live (round UA,
+  `d5df6fce`). Status (2026-12-01): the two old residuals are fixed in round UA:
+  HALF renders at half resolution, and SUN & SKY CLASSIC is the zone sun with
+  no disc.
 
 ## CHAOS CO-OP (MP mode 5) — one car per team, many drivers
 

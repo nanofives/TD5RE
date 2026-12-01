@@ -4246,6 +4246,16 @@ static int tg_scenery_entry(int e)
             TG_ZONE_END(TG_ZONE_GUARDVAL);
         }
 
+        if (ok && nmesh > TG_ENTRY_MESH_CAP) {
+            /* [round X item 9] Readers drop a block over 256 meshes whole (road
+             * and all). Ship the first 256 instead: road, rails and pavement are
+             * emitted first, so the tail cut is late scenery of the entry. */
+            TD5_LOG_W(LOG_TAG, "trackgen: entry %d has %d meshes, over the %d "
+                      "the MODELS readers accept -- shipping the first %d, "
+                      "dropping %d scenery mesh(es)", e, nmesh, TG_ENTRY_MESH_CAP,
+                      TG_ENTRY_MESH_CAP, nmesh - TG_ENTRY_MESH_CAP);
+            nmesh = TG_ENTRY_MESH_CAP;
+        }
         if (ok) {
             TG_ZONE_BEGIN(TG_ZONE_ASSEMBLE);
             const unsigned int hdr = (unsigned)(4 + nmesh * 4);

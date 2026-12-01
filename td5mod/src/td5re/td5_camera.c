@@ -5814,13 +5814,12 @@ uint32_t td5_compute_heading_delta(void *route_entry) {
  *     callers. No observable divergence vs sibling 0x0042DB40.
  *
  *   0x0042E030  ExtractEulerAnglesFromMatrix
- *     [ARCH-DIVERGENCE: recovery-mode Euler decomp not ported; L5 sweep 2026-05-21]
  *     Orig extracts (yaw, pitch, roll) from rotation matrix via
  *     AngleFromVector12 (atan2-12bit) at 3 sites, with a gimbal-lock
- *     branch when |pitch|=0x400. Sole caller is RefreshScriptedVehicleTransforms
- *     @ 0x00409BF0, which is itself NOT ported (vehicle_mode==1 scripted
- *     recovery — see td5_physics.c:996-1009). When port wires that branch,
- *     this function must come with it. Not currently observable.
+ *     branch when |pitch|=0x400. Ported in td5_physics.c as
+ *     td5_physics_extract_euler_angles_from_matrix, together with its sole
+ *     caller RefreshScriptedVehicleTransforms @ 0x00409BF0 (not in this
+ *     module).
  */
 
 /* [GEO FREE ROAM F9b] World-origin rebase: the roam world frame moved by (-sx, -sz) world units,

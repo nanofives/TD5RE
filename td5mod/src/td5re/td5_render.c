@@ -3166,11 +3166,8 @@ void td5_render_apply_track_lighting(int slot, TD5_Actor *actor)
  *   3=world anchor) all map 1:1 onto port fields. The chain
  *   UpdateActorTrackLightState (orig 0x0040CD10) -> ConfigureActorProjection
  *   Effect (orig 0x0040CBD0) -> SetProjectionEffectState (orig 0x0043E210)
- *   collapses into this single port function. Note one [UNCERTAIN] mode-1
- *   param (which 3-float vector ConfigureActorProjectionEffect passes)
- *   inline at the mode-1 branch — port picks linear_velocity for the
- *   forward-scroll semantic; orig binary disasm is ambiguous at the call
- *   site. */
+ *   collapses into this single port function. The mode-1 vector is
+ *   linear_velocity, confirmed against the orig (see the mode-1 branch). */
 void td5_render_update_projection_effect(int slot, TD5_Actor *actor)
 {
     /*

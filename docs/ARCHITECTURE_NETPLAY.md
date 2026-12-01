@@ -1,5 +1,9 @@
 # TD5RE Netplay Architecture
 
+> Status (2026-12-01): kick now exists: the host lobby has per-row KICK buttons that send LOBBY_KICK
+> (DXPDATA 0x12 + target slot), and the targeted client sets `s_kicked_flag` (`td5_fe_net.c`). The
+> "nothing sets `s_kicked_flag` remotely" lines below are out of date. "No retransmit" is still true.
+
 Source-port replacement for the original game's DirectPlay 4A layer (DXPlay in M2DX.dll). Implementation: `td5mod/src/td5re/td5_net.c` (+`td5_net.h`), UPnP in `td5_upnp.c`, lobby/browse UI in `td5_fe_net.c`, lockstep consumption in `td5_game.c`. The model is **input lockstep with NO correction**: only per-frame input bitmasks + the host's frame dt cross the wire; every machine runs the full simulation and must stay bit-identical. The port's wire format is **not** interoperable with original `TD5_d3d.exe` peers (`td5_fe_net.c` ~line 789 `[ARCH-DIVERGENCE: DXPTYPE]`).
 
 ## 1. Transport

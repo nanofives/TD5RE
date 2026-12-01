@@ -1,5 +1,9 @@
 # x64 / DXR roadmap
 
+Status (2026-12-01): **all stages landed**: x86_64 only since 2026-07-30, D3D12 backend since
+`539463a3`, DXR ray-traced lighting in `d3d12_dxr.c` + `td5_rt.c`. The text below is the
+2026-07-28 snapshot.
+
 Status as of **2026-07-28**. Working branch `x64-stage1-sse2` (5 commits, not pushed).
 
 ## Why any of this exists
@@ -45,7 +49,7 @@ Port inline-asm sites: 5 → 1.
 ### Stage 1b — the one stage that moves the goldens
 Measured on an identical seeded race, with a same-binary control that came back IDENTICAL
 (the harness `frame` column is wall-clock and must be excluded — which is why
-`trace_goldens.txt` hashes rows "frame column stripped").
+`trace_goldens.txt` hashes rows "frame column stripped"; that file and its code were removed in round X, 2026-12-01).
 
 - First divergence is a SINGLE field: `motion` tick 2, `vel_y` −64 → −192 — one 24.8 quantum.
 - Everything after is **chaotic amplification, not regression**: AI `controls` diverge at tick

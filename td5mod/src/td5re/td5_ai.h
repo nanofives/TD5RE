@@ -44,6 +44,14 @@ extern int16_t g_wanted_damage_state[TD5_MAX_RACER_SLOTS];
 extern int32_t g_cop_siren_warn_tick[TD5_MAX_RACER_SLOTS];
 extern int32_t g_wanted_hit_tick[TD5_MAX_RACER_SLOTS];
 
+/* Base of the actor table (orig 0x4AB108). ONE definition, in td5_ai.c; this
+ * is its ONE declaration. Bound by td5_ai_bind_actor_table() and also written
+ * by td5_game.c (race init) and td5_physics.c (vehicle init). [round X item 8
+ * 2026-12-01] It used to be defined twice with different types (void* in
+ * td5_game.c, char* in td5_ai.c) and linked only through
+ * --allow-multiple-definition. */
+extern char *g_actor_base;
+
 /* Returns a pointer to the 128-byte AI physics tuning template (DAT_00473DB0
  * in TD5_d3d.exe). Shared across all AI slots in the original. Used by the
  * physics init to point AI actors' tuning_data_ptr at this instead of each

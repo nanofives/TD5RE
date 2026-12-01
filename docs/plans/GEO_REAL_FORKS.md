@@ -1,5 +1,8 @@
 # GEO REAL FORKS (round 1013 F2 + F2b)
 
+> Status (2026-12-01): **dead**. The strip geo BUILD this describes was deleted in round S
+> (`docs/plans/geo_free_roam/S_STRIP_DELETED.md`). Kept as history only.
+
 Driveable forks built from the real map on a GEO track. Module: `td5_tg_realfork.c`.
 
 > "when there's avenues by default those should be driveable as forks, with the

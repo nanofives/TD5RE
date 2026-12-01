@@ -326,16 +326,15 @@ int td5_ai_find_nearest_route_peer(int *route_state_ptr) {
  * readers in the original listing, so the defensive dual-write was removed —
  * no discrepancy remains.
  *
- * NOTE on ResolveActorSegmentBoundary: 0x00443FF0 is ported in unmerged
- * branch precise-00443FF0 (SHA b99e36a) as td5_track_resolve_actor_segment_boundary.
- * Declared __attribute__((weak)) so the port links cleanly in master
- * (with NormalizeActorTrackWrapState as fallback) and uses the real RSB
- * once b99e36a merges.
+ * NOTE on ResolveActorSegmentBoundary: 0x00443FF0 is ported in td5_track.c
+ * as td5_track_resolve_actor_segment_boundary. The declaration below is
+ * still __attribute__((weak)), with NormalizeActorTrackWrapState as a
+ * fallback that only runs if the symbol were missing at link time.
  */
 
-/* Forward decl, weakly linked: real symbol comes from b99e36a's
- * td5_track.c port of ResolveActorSegmentBoundary @ 0x00443FF0.
- * If unresolved at link time, the address is NULL and the fallback runs. */
+/* Forward decl, weakly linked: the symbol is defined in td5_track.c
+ * (port of ResolveActorSegmentBoundary @ 0x00443FF0). If it were unresolved
+ * at link time, the address would be NULL and the fallback would run. */
 extern void td5_track_resolve_actor_segment_boundary(TD5_Actor *actor)
     __attribute__((weak));
 
@@ -699,11 +698,10 @@ void td5_ai_recycle_traffic_actor(void) {
             if (&td5_track_resolve_actor_segment_boundary != NULL) {
                 td5_track_resolve_actor_segment_boundary((TD5_Actor *)a);
             } else {
-                /* FIXME[precise-00443FF0]: NormalizeWrap is the closest in-tree
-                 * helper but does NOT handle the jump-table-decode case for
-                 * out-of-ring raw spans (>ring_length). Once b99e36a is
-                 * merged, the weak-linked RSB above takes over and the
-                 * fallback dies. */
+                /* Unreachable in this tree: td5_track.c defines the RSB port,
+                 * so the weak symbol always resolves. Kept as a link-safety
+                 * fallback only (NormalizeWrap does not decode out-of-ring
+                 * raw spans). */
                 td5_track_normalize_actor_wrap((TD5_Actor *)a);
             }
 

@@ -102,7 +102,7 @@ int     g_actorSlotForView[TD5_MAX_VIEWPORTS] = {0};
  * pointer to the actor table, redundant with the correctly-typed
  * g_actor_table_base / g_actor_base / g_actor_pool set beside it below. */
 void   *g_actor_pool            = NULL;
-void   *g_actor_base            = NULL;
+/* g_actor_base: owned by td5_ai.c, declared in td5_ai.h [round X item 8] */
 uint8_t *g_actor_table_base     = NULL;
 int     g_actor_slot_map[TD5_MAX_VIEWPORTS] = {0};
 int     g_racer_count           = 0;
@@ -4210,7 +4210,7 @@ static void init_race_spawn_actors(void)
 
         memset(s_actor_memory, 0, sizeof(s_actor_memory));
         g_actor_pool = s_actor_memory;
-        g_actor_base = s_actor_memory;
+        g_actor_base = (char *)s_actor_memory;
         g_actor_table_base = s_actor_memory;
         g_td5.total_actor_count = spawn_count;
         td5_ai_bind_actor_table(s_actor_memory);
@@ -8612,10 +8612,9 @@ static void frame_render(void)
          * camera-module "current", which now holds only the last pane's view). */
         td5_render_set_camera_prebaked(1);
 
-        /* Phase 2 — BUILD each pane's world into its CPU command list.
-         * [validation step] SERIAL on the main thread for now: if record+replay
-         * renders identically to the plain serial path, the command list is
-         * correct, and only this loop swaps to td5_jobs_parallel_for to thread it. */
+        /* Phase 2 — BUILD each pane's world into its CPU command list, one
+         * pane per job (TD5_MT_PARALLEL_BUILD is defined at the top of this
+         * file; the #else serial loop is the fallback when it is not). */
 #ifdef TD5_MT_PARALLEL_BUILD
         td5_jobs_parallel_for(n, mt_build_pane_rcmd, NULL);
 #else

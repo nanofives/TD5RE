@@ -11,7 +11,6 @@
  * re/analysis/global_naming/ T1-T5 consolidation 2026-05-20; only
  * HIGH-confidence renames that were successfully applied are included. */
 
-/* ---------------- T1: TODO writer-loss sites ---------------- */
 /* ---- Consolidated 2026-05-20 (T1-T7, deduplicated; last write wins) ---- */
 /* DAT_0045d4e4 -> g_dpuSessionStructPtr (T5.24) */
 /* DAT_0045d5d0 -> g_halfFloatConstant (T4.19) */
