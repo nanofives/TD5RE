@@ -60,6 +60,7 @@ sites; game.c 571, main.c 451):
 trace-stage seams) → static phase functions, PURE code motion, verified by:
 build + selftest + **golden traces** (`trace_goldens.txt` hashes catch any
 sim divergence — see CLAUDE.md "Golden traces").
+(Note 2026-12-01: the golden traces were retired 2026-08-07 and their code + `trace_goldens.txt` removed in round X; the selftest invariant checker is the net now, here and in section 4.)
 
 ## 4. Verification ladder for structural work
 

@@ -320,6 +320,7 @@ and out-and-back routes possible.
 
 It touches the span walker in `td5_track.c`, core position tracking shared with
 **every shipped track** and covered by the golden traces (`trace_goldens.txt`).
+(Note 2026-12-01: the golden traces were retired 2026-08-07 and removed in round X; the selftest invariant checker is the guard rail now.)
 That is the right guard rail, not a reason to avoid it: a behaviour change on a
 shipped track shows up immediately as a golden mismatch, and a change that is
 genuinely additive for geo tracks leaves the goldens untouched.
