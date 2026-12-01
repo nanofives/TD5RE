@@ -178,6 +178,9 @@ int  td5_ai_traffic_lane_is_authored(int span, int lane_count, int pol, int lane
 void td5_ai_traffic_note_offroad(int slot, int depth);
 /* Once-per-sim-tick driver (called from td5_ai_pre_tick). */
 void td5_ai_traffic_dynamic_tick(void);
+#ifndef TD5RE_RELEASE
+void td5_ai_progress_watch_tick(void);   /* [round Y YE] DEV: TD5RE_PROGRESS_WATCH=1 stall lines */
+#endif
 /* [TRAFFIC BATTLE HWM] Racer's cumulative furthest-progress mark, or -1. */
 int  td5_ai_traffic_battle_hwm(int slot);
 /* Race-start seeding (called from td5_ai_init_traffic_actors). */

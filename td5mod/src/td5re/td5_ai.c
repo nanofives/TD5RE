@@ -2209,6 +2209,9 @@ void td5_ai_tick(void) {
      * lives here, NOT in td5_ai_pre_tick — pre_tick has no callers in the
      * port's game loop; td5_ai_tick is the live per-tick AI entry. */
     td5_ai_traffic_dynamic_tick();
+#ifndef TD5RE_RELEASE
+    td5_ai_progress_watch_tick();   /* [round Y YE] DEV stall watch (TD5RE_PROGRESS_WATCH) */
+#endif
     if ((g_ai_frame_counter % 60u) == 0u) {
         int racer_count = g_traffic_slot_base;
         if (g_active_actor_count < racer_count)
