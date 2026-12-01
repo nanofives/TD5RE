@@ -211,6 +211,12 @@ static const uint32_t k_default_js_action_bind[TD5_JSBIND_ACTIONS] = {
 static int s_js_fail_streak[TD5_PLAT_MAX_JS_SLOTS]  = { 0 };
 static int s_js_lost[TD5_PLAT_MAX_JS_SLOTS]         = { 0 };
 static int s_js_reacq_holdoff[TD5_PLAT_MAX_JS_SLOTS] = { 0 };
+/* [round X item 7] pause-menu stick nav gate per EXCLUSIVE device slot (the
+ * td5_plat_input_joystick_nav twin of s_js_*_live / s_js_*_rest_ms). */
+static unsigned char s_jsn_x_live[TD5_PLAT_MAX_JS_SLOTS];
+static unsigned char s_jsn_y_live[TD5_PLAT_MAX_JS_SLOTS];
+static uint32_t      s_jsn_x_rest_ms[TD5_PLAT_MAX_JS_SLOTS];
+static uint32_t      s_jsn_y_rest_ms[TD5_PLAT_MAX_JS_SLOTS];
 
 /* Capture baseline (one remap active at a time). */
 static long     s_js_cap_axis_base[8];
@@ -1152,6 +1158,13 @@ int td5_plat_input_get_mouse_pos(int *client_x, int *client_y,
  * free camera's own input poll and the picker don't fight over the click. */
 int td5_plat_input_mouse_left_down(void)
 {
+    /* [round X item 5 2026-12-01] GetAsyncKeyState is the GLOBAL button: a
+     * click in another window moved geo-map pins and roam route points. Only
+     * report the button while the game window is the foreground window (same
+     * rule and window pick as td5_plat_input_poll). A focused window reads
+     * exactly as before. */
+    HWND target_hwnd = s_hwnd ? s_hwnd : (HWND)(DWORD_PTR)Backend_GetDisplayWindow();
+    if (target_hwnd && GetForegroundWindow() != target_hwnd) return 0;
     return (GetAsyncKeyState(VK_LBUTTON) & 0x8000) ? 1 : 0;
 }
 
@@ -1717,6 +1730,12 @@ void td5_plat_input_set_device(int slot, int device_index)
         /* Remember which enumerated device this slot is now bound to, so the FF
          * layer can identify it for XInput rumble routing. [#1 2026-06-15] */
         s_di_joystick_guid[slot] = s_device_guids[device_index];
+
+        /* [round X item 7 2026-12-01] Same rule afe6b62 gave scan_dev(): a fresh
+         * handle must re-prove its axes are at rest before they can assert a
+         * pause-menu direction (td5_plat_input_joystick_nav). */
+        s_jsn_x_live[slot] = 0;
+        s_jsn_y_live[slot] = 0;
 
         /* [R1026 K 2026-10-12] Keep every HRESULT of the (re)create sequence: a
          * pad that "steers but cannot accelerate" after a race or two is only
@@ -2481,10 +2500,19 @@ uint32_t td5_plat_input_joystick_nav(int device_slot)
     if (!td5_plat_js_read(device_slot, &js)) return 0;
     cx = js.lX - TD5_PLAT_JS_AXIS_CENTER;
     cy = js.lY - TD5_PLAT_JS_AXIS_CENTER;
-    if (cx < -T) db |= 1;
-    if (cx > T) db |= 2;
-    if (cy < -T) db |= 4;
-    if (cy > T) db |= 8;       /* stick up = lY low = UP */
+    /* [round X item 7 2026-12-01] Same stuck/bias rejection afe6b62 gave
+     * td5_plat_input_frontend_nav / _device_nav: an axis counts only after it
+     * was seen at rest since this handle was created, and drops out after
+     * TD5_PLAT_JS_NAV_IDLE_MS held off-centre. This reader is keyed by the
+     * per-player EXCLUSIVE device slot, a different index space from scan_dev(),
+     * so it keeps its own s_jsn_* state. The pause menu ORs every player's pad,
+     * so one drifted stick used to pin UP/LEFT for everyone. (X -> LEFT/RIGHT
+     * bits 1/2, Y -> UP/DOWN bits 4/8; stick up = lY low = UP.) */
+    if (device_slot >= 0 && device_slot < TD5_PLAT_MAX_JS_SLOTS) {
+        uint32_t tnow = (uint32_t)td5_plat_time_ms();
+        db |= td5_js_axis_nav_bits(cx, T, tnow, &s_jsn_x_live[device_slot], &s_jsn_x_rest_ms[device_slot], 1u, 2u);
+        db |= td5_js_axis_nav_bits(cy, T, tnow, &s_jsn_y_live[device_slot], &s_jsn_y_rest_ms[device_slot], 4u, 8u);
+    }
     if (!pov_centered(js.rgdwPOV[0])) {
         DWORD deg = js.rgdwPOV[0] / 100;
         if (deg > 270 || deg <  90) db |= 4;
