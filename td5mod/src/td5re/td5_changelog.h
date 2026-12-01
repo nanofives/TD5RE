@@ -32,6 +32,8 @@ static const TD5_ChangelogLine k_changelog_lines[] = {
     { CL_SECTION, "LAST 7 DAYS" },
     { CL_BLANK,   "" },
     { CL_DATE,    "December 1 (fixes: shadows, traffic, pads, net)" },
+    { CL_ITEM,    "Free roam: AI racers no longer overtake wide through" },
+    { CL_ITEM,    "  sharp turns and get stuck on the corner kerb." },
     { CL_ITEM,    "A click in another window no longer presses a menu" },
     { CL_ITEM,    "  button or pans / edits the map (both mouse buttons)." },
     { CL_ITEM,    "LIGHTING HIGH: cars get the soft ground shadow again" },
