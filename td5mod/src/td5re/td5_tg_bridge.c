@@ -119,17 +119,33 @@ static double tg_water_follow_y(double py, double x, double z)
 }
 
 /* Station heights along one node edge, inner (k=0) to outer (k=K). Returns 1 if
- * any station sits more than TD5_TG_WATER_FOLLOW_TOL under the flat plane. An
- * edge that does not need it keeps the flat height at every station, so it is
- * the identical straight edge the flat neighbour span draws: no crack, no step. */
+ * the flat plane would FLOOD something at a station: dry ground lying more than
+ * TD5_TG_WATER_FOLLOW_TOL under it, or a built cell (road, street, corridor,
+ * planner reservation) whose water surface is that far under it. A station that
+ * only has the same river a little lower beneath it is water over water and
+ * does not count: measured on 14 seeds, counting it split 86-689 planes per
+ * track for floods on one. An edge that does not need it keeps the flat height
+ * at every station, so it is the identical straight edge the flat neighbour
+ * span draws: no crack, no step. */
 static int tg_water_edge_stations(double nx, double nz, double lx, double lz,
                                   double e, double o, double py, double *ty)
 {
     int k, need = 0;
     for (k = 0; k <= TD5_TG_WATER_FOLLOW_K; k++) {
         const double d = e + (o - e) * (double)k / (double)TD5_TG_WATER_FOLLOW_K;
-        ty[k] = tg_water_follow_y(py, nx + lx * d, nz + lz * d);
-        if (ty[k] < py - TD5_TG_WATER_FOLLOW_TOL) need = 1;
+        const double x = nx + lx * d, z = nz + lz * d;
+        ty[k] = tg_water_follow_y(py, x, z);
+        /* The shoreline itself never counts: the plane starts 400 inside the
+         * bank on purpose, where the ground is just under it. */
+        if (!need && ty[k] < py - TD5_TG_WATER_FOLLOW_TOL) {
+            if (tg_world_is_water(x, z)) {
+                if (tg_world_occ(x, z) & (TG_WO_ROAD | TG_WO_STREET |
+                                          TG_WO_DRIVABLE | TG_WO_RESERVED))
+                    need = 1;
+            } else if (tg_world_h(x, z) < py - TD5_TG_WATER_FOLLOW_TOL) {
+                need = 1;
+            }
+        }
     }
     if (!need)
         for (k = 0; k <= TD5_TG_WATER_FOLLOW_K; k++) ty[k] = py;
@@ -200,20 +216,33 @@ int tg_water_plane_build(const TG_NodeList *nl, int si, double side,
         const int need0 = tg_water_edge_stations(n0->x, n0->z, lx0, lz0, e0, o0, sy0, ty0);
         const int need1 = tg_water_edge_stations(n1->x, n1->z, lx1, lz1, e1, o1, sy1, ty1);
         if (need0 || need1) {
-            int k;
+            int k = 0, q = 0;
             const double K = (double)TD5_TG_WATER_FOLLOW_K;
-            for (k = 0; k < TD5_TG_WATER_FOLLOW_K; k++) {
-                const double a = e0 + (o0 - e0) * (double)k / K;
-                const double b = e0 + (o0 - e0) * (double)(k + 1) / K;
-                const double c = e1 + (o1 - e1) * (double)k / K;
-                const double d = e1 + (o1 - e1) * (double)(k + 1) / K;
-                double *X = wp->px + 4 * k, *Y = wp->py + 4 * k, *Z = wp->pz + 4 * k;
-                X[0] = n0->x + lx0 * a; Z[0] = n0->z + lz0 * a; Y[0] = ty0[k];
-                X[1] = n1->x + lx1 * c; Z[1] = n1->z + lz1 * c; Y[1] = ty1[k];
-                X[2] = n1->x + lx1 * d; Z[2] = n1->z + lz1 * d; Y[2] = ty1[k + 1];
-                X[3] = n0->x + lx0 * b; Z[3] = n0->z + lz0 * b; Y[3] = ty0[k + 1];
+            while (k < TD5_TG_WATER_FOLLOW_K) {
+                /* A run of strips that are ALL at the flat height is one quad:
+                 * the stations of a flat run lie on the two straight flat edges,
+                 * so the merged quad is the same surface with fewer vertices. */
+                int k2 = k + 1;
+                if (ty0[k] == sy0 && ty1[k] == sy1)
+                    while (k2 < TD5_TG_WATER_FOLLOW_K && ty0[k2] == sy0 && ty1[k2] == sy1 &&
+                           ty0[k2 + 1] == sy0 && ty1[k2 + 1] == sy1 &&
+                           ty0[k + 1] == sy0 && ty1[k + 1] == sy1)
+                        k2++;
+                {
+                    const double a = e0 + (o0 - e0) * (double)k / K;
+                    const double b = e0 + (o0 - e0) * (double)k2 / K;
+                    const double c = e1 + (o1 - e1) * (double)k / K;
+                    const double d = e1 + (o1 - e1) * (double)k2 / K;
+                    double *X = wp->px + 4 * q, *Y = wp->py + 4 * q, *Z = wp->pz + 4 * q;
+                    X[0] = n0->x + lx0 * a; Z[0] = n0->z + lz0 * a; Y[0] = ty0[k];
+                    X[1] = n1->x + lx1 * c; Z[1] = n1->z + lz1 * c; Y[1] = ty1[k];
+                    X[2] = n1->x + lx1 * d; Z[2] = n1->z + lz1 * d; Y[2] = ty1[k2];
+                    X[3] = n0->x + lx0 * b; Z[3] = n0->z + lz0 * b; Y[3] = ty0[k2];
+                }
+                q++;
+                k = k2;
             }
-            wp->nq = TD5_TG_WATER_FOLLOW_K;
+            wp->nq = q;
             return 1;
         }
     }
@@ -285,7 +314,7 @@ int tg_emit_water(const TG_NodeList *nl, int si, double side,
     if (!tg_write_quad_mesh(m, wp.px, wp.py, wp.pz, uu, vv, nv, &seg_page, &seg_nq, 1))
         return 0;
     (*pn)++;
-    if (wp.nq > 1) s_yf_water_follow++;
+    if (wp.nq > 1 || wp.py[0] != wp.py[3]) s_yf_water_follow++;
     tg_acct_range(TG_ACCT_WATER, si, si + 1);   /* sea or river plane */
     return 1;
 }

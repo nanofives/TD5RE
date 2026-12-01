@@ -22,6 +22,7 @@ import subprocess
 import sys
 import time
 
+EXE = ["td5re.exe"]
 GFX = ["--Windowed=1", "--Lighting=0", "--Quality=0", "--SunShadows=0",
        "--Reflections=0", "--WetRoads=0", "--StreetLights=0", "--CarLights=0",
        "--LegacyShadows=0", "--GIQuality=0", "--ShadowRays=0",
@@ -64,7 +65,7 @@ def run_seed(wt_root: str, seed: str, out: str, extra: dict, timeout: int,
     lvl = os.path.join(wt_root, "re", "assets", "levels", "level090")
     if os.path.isdir(lvl):
         shutil.rmtree(lvl)
-    args = [os.path.join(wt_root, "td5re.exe"), "--AutoRace=1", "--SkipIntro=1",
+    args = [os.path.join(wt_root, EXE[0]), "--AutoRace=1", "--SkipIntro=1",
             "--DefaultTrack=60", "--VSync=0",
             "--RaceTraceMaxSimTicks=%d" % ticks] + GFX
     t0 = time.time()
@@ -97,7 +98,9 @@ def main() -> int:
     ap.add_argument("--tag", default="run")
     ap.add_argument("--timeout", type=int, default=900)
     ap.add_argument("--ticks", type=int, default=30)
+    ap.add_argument("--exe", default="td5re.exe")
     a = ap.parse_args()
+    EXE[0] = a.exe
     wt_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     extra = dict(kv.split("=", 1) for kv in a.env)
     seeds = [s for s in a.seeds.split(",") if s]
