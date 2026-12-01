@@ -853,6 +853,9 @@ void td5_plat_fx_end(void);
  *  (draw normally, no soft fade). */
 int  td5_plat_fx_soft_begin(void);
 void td5_plat_fx_soft_end(void);
+/* [round Y YI] soft-particle bind counters (selftest yi2 row): smoke draws that
+ * asked for the depth, and how many got it. */
+void td5_plat_fx_soft_stats(int *calls, int *ok, int reset);
 
 /** Draw pre-transformed lines (LINELIST, no texture, vertex color only).
  *  vert_count must be even — each consecutive pair forms one line segment.

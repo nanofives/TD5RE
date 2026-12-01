@@ -3680,9 +3680,20 @@ void td5_plat_fx_end(void)
  * resources exist (the caller passes that as the smoke shader's soft flag and
  * MUST call td5_plat_fx_soft_end() after the draw to restore the writable depth
  * target). Returns 0 (soft disabled) if the backend couldn't create them. */
+static int s_soft_calls, s_soft_ok;   /* [round Y YI] selftest yi2 counters */
 int td5_plat_fx_soft_begin(void)
 {
-    return Backend_BindSceneDepthReadonly();
+    int ok = Backend_BindSceneDepthReadonly();
+    s_soft_calls++;
+    if (ok) s_soft_ok++;
+    return ok;
+}
+
+void td5_plat_fx_soft_stats(int *calls, int *ok, int reset)
+{
+    if (calls) *calls = s_soft_calls;
+    if (ok)    *ok    = s_soft_ok;
+    if (reset) s_soft_calls = s_soft_ok = 0;
 }
 
 void td5_plat_fx_soft_end(void)

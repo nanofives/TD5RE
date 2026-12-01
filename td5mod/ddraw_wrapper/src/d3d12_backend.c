@@ -333,6 +333,13 @@ static BackendTexture  *s_gbuffer_tex;
 static int              s_gbuffer_enabled;   /* game requested it (per frame)     */
 static int              s_gbuf_bound;        /* RT1 currently bound (reset/frame)  */
 static ID3D12Resource  *s_sunvis_srv_res;    /* [RT2-P3] mask whose SRV is in ring slot 0 */
+/* [round Y YI item 2] Soft particles: while set, the scene depth is bound READ-ONLY
+ * (DSV slot 1, resource in DEPTH_READ|PIXEL_SHADER_RESOURCE) and draws bind its SRV
+ * at t1 (root param 5) from ring slot s_soft_depth_ring. Cleared by
+ * Backend_UnbindSceneDepthReadonly and defensively by every path that rebinds the
+ * writable DSV (frame begin, fullscreen pass, RT pass end). */
+static int              s_soft_depth_bound;
+static UINT             s_soft_depth_ring;
 
 /* [RT lighting P2b] HIGH mode: the deferred shadow/light passes run the RT
  * dispatch + composite instead of the screen-space march. Set per frame by the
@@ -1254,6 +1261,13 @@ static void d3d12_frame_begin(void)
 
     d3d12_resource_barrier(g_d3d12.backbuffers[idx],
         D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_RENDER_TARGET);
+    /* [round Y YI] a soft-particle bind never survives a frame: the clear below
+     * needs the depth writable. */
+    s_soft_depth_bound = 0;
+    if (s_depth_tex && s_depth_state != D3D12_RESOURCE_STATE_DEPTH_WRITE) {
+        d3d12_resource_barrier(s_depth_tex, s_depth_state, D3D12_RESOURCE_STATE_DEPTH_WRITE);
+        s_depth_state = D3D12_RESOURCE_STATE_DEPTH_WRITE;
+    }
 
     {
         D3D12_CPU_DESCRIPTOR_HANDLE rtv = d3d12_rtv_handle(idx);
@@ -1699,7 +1713,7 @@ static void d3d12_bind_and_draw(D3D_PRIMITIVE_TOPOLOGY topo, int topo_type,
      * (z_write ON, blend OFF). foliage-AA is dormant on D3D12 so the _g SV_Target0
      * output is byte-identical to the non-_g PS -> visible frame unchanged. */
     {
-        int gbuf_want = s_gbuffer_enabled && s_gbuffer_tex &&
+        int gbuf_want = s_gbuffer_enabled && s_gbuffer_tex && !s_soft_depth_bound &&
             (ds == DS_Z_ON_WRITE_ON || ds == DS_Z_OFF_WRITE_ON || ds == DS_Z_ON_WRITE_ON_ALWAYS) &&
             blend == BLEND_OPAQUE;
 
@@ -1737,7 +1751,7 @@ static void d3d12_bind_and_draw(D3D_PRIMITIVE_TOPOLOGY topo, int topo_type,
 
         if (gbuf_want != s_gbuf_bound) {
             D3D12_CPU_DESCRIPTOR_HANDLE rtvs[2];
-            D3D12_CPU_DESCRIPTOR_HANDLE dsvh = cpu_handle(s_dsv_heap, 0, s_dsv_size);
+            D3D12_CPU_DESCRIPTOR_HANDLE dsvh = cpu_handle(s_dsv_heap, s_soft_depth_bound ? 1 : 0, s_dsv_size);
             rtvs[0] = d3d12_rtv_handle(fi);
             rtvs[1] = gbuf_want ? cpu_handle(s_tex_rtv_heap, s_gbuffer_tex->rtv_slot, s_tex_rtv_size) : rtvs[0];
             ID3D12GraphicsCommandList_OMSetRenderTargets(cl, gbuf_want ? 2 : 1, rtvs, FALSE, s_dsv_heap ? &dsvh : NULL);
@@ -1801,6 +1815,8 @@ static void d3d12_bind_and_draw(D3D_PRIMITIVE_TOPOLOGY topo, int topo_type,
     ID3D12GraphicsCommandList_SetGraphicsRootDescriptorTable(cl, 3, gpu_handle(s_sampler_heap, samp, s_sampler_size));
     if (recv_shadow)   /* [RT2-P3] t1 = sunvis mask in reserved ring slot 0 */
         ID3D12GraphicsCommandList_SetGraphicsRootDescriptorTable(cl, 5, gpu_handle(s_srv_ring, 0, s_srv_stage_size));
+    else if (s_soft_depth_bound)   /* [round Y YI] t1 = scene depth (soft particles) */
+        ID3D12GraphicsCommandList_SetGraphicsRootDescriptorTable(cl, 5, gpu_handle(s_srv_ring, s_soft_depth_ring, s_srv_stage_size));
 
     if (topo != s_last_topo) { ID3D12GraphicsCommandList_IASetPrimitiveTopology(cl, topo); s_last_topo = topo; }
     vbv.BufferLocation = s_upload_gpu[fi]; vbv.SizeInBytes = D3D12_UPLOAD_RING_BYTES; vbv.StrideInBytes = stride;
@@ -2052,6 +2068,7 @@ static void d3d12_fullscreen_pass(const void *ps, SIZE_T ps_len, int blend,
     s_last_pso  = NULL;
     s_last_topo = (D3D_PRIMITIVE_TOPOLOGY)-1;
     s_gbuf_bound = 0;   /* restored single-RT above; a later world draw rebinds MRT */
+    s_soft_depth_bound = 0;   /* [round Y YI] writable DSV rebound above */
 }
 
 static BackendConstBuffer *d3d12_cb_create(UINT size)
@@ -3400,6 +3417,7 @@ void d3d12_priv_end_rt_pass(void)
     s_last_pso  = NULL;
     s_last_topo = (D3D_PRIMITIVE_TOPOLOGY)-1;
     s_gbuf_bound = 0;
+    s_soft_depth_bound = 0;   /* [round Y YI] writable DSV rebound above */
 }
 
 void d3d12_priv_restore_scene_inputs(void)
@@ -3629,7 +3647,59 @@ void Backend_ApplyStateCache(void) { }
  * (viewport/fog) and bound directly by the draw path. */
 void Backend_BindConstBuffer(UINT slot, BackendConstBuffer *cb) { if (slot == 1) s_cur_cb1 = cb; }
 void Backend_BindSampler(UINT slot, int sampler_idx) { (void)slot; (void)sampler_idx; }
-int  Backend_BindSceneDepthReadonly(void) { return 0; }
+/* [round Y YI item 2] Soft particles (smoke / dust): bind the scene depth as a
+ * shader input (t1) while it stays bound READ-ONLY as the depth target, so the
+ * hardware z-test still runs and the smoke PS fades each puff as it nears the
+ * geometry behind it (ps_fx_smoke.hlsl, g_p0 > 0.5). The resource sits in
+ * DEPTH_READ | PIXEL_SHADER_RESOURCE, the combined state D3D12 allows for a
+ * read-only DSV that is also sampled.
+ * Descriptor lifetime (the TDR fix a00b8af0 rule): no view is cached across
+ * frames here. The staging SRV at s_depth_srv_slot is rewritten in place by
+ * d3d12_create_depth whenever the depth buffer is (re)created (resize, render-
+ * scale change, device reset), and every bind copies it into a FRESH ring slot,
+ * so a draw can never read a view of a released depth texture. RenderScale < 100
+ * shrinks the swapchain and the depth buffer together, so SV_Position (the Load
+ * coordinate) and the depth texels share one pixel space.
+ * Returns 1 = bound (caller passes soft=1 to the shader and MUST call Unbind),
+ * 0 = unavailable (no depth / no frame / device lost / TD5RE_SOFT_PARTICLES=0). */
+int Backend_BindSceneDepthReadonly(void)
+{
+    static int s_soft_on = -1;
+    ID3D12GraphicsCommandList *cl = g_d3d12.list;
+    D3D12_CPU_DESCRIPTOR_HANDLE rtv, dsv;
+    const D3D12_RESOURCE_STATES rd =
+        D3D12_RESOURCE_STATE_DEPTH_READ | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+    if (s_soft_on < 0) {
+        const char *e = getenv("TD5RE_SOFT_PARTICLES");
+        s_soft_on = (e && e[0] == '0') ? 0 : 1;
+        WRAPPER_LOG("D3D12 soft particles: %s (TD5RE_SOFT_PARTICLES)",
+                    s_soft_on ? "ON (scene depth bound read-only at t1)" : "OFF (hard smoke edges)");
+    }
+    if (!s_soft_on || !g_d3d12.device || g_backend.device_removed) return 0;
+    if (!g_d3d12.frame_open || !s_depth_tex || !s_dsv_heap) return 0;
+    if (s_soft_depth_bound) return 1;
+
+    if (s_depth_state != rd) {
+        d3d12_resource_barrier(s_depth_tex, s_depth_state, rd);
+        s_depth_state = rd;
+    }
+    /* Colour target only (no G-buffer MRT: smoke is blended, never a G-buffer
+     * writer) + the READ-ONLY DSV. */
+    rtv = d3d12_rtv_handle(g_d3d12.frame_index);
+    dsv = cpu_handle(s_dsv_heap, 1, s_dsv_size);
+    ID3D12GraphicsCommandList_OMSetRenderTargets(cl, 1, &rtv, FALSE, &dsv);
+    s_gbuf_bound = 0;
+
+    /* Fresh ring slot for the depth SRV (slot 0 stays reserved for the sunvis mask). */
+    s_soft_depth_ring = s_srv_ring_next++;
+    if (s_srv_ring_next >= s_srv_ring_cap) s_srv_ring_next = 1;
+    ID3D12Device_CopyDescriptorsSimple(g_d3d12.device, 1,
+        cpu_handle(s_srv_ring, s_soft_depth_ring, s_srv_stage_size),
+        cpu_handle(s_srv_stage, s_depth_srv_slot, s_srv_stage_size),
+        D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+    s_soft_depth_bound = 1;
+    return 1;
+}
 void Backend_CaptureIfRequested(void) { }
 BackendConstBuffer *Backend_CreateConstBuffer(size_t size) { return d3d12_cb_create((UINT)size); }
 
@@ -4241,7 +4311,24 @@ void Backend_TextureRequestMips(BackendTexture *bt, int alpha_ref)
     bt->mip_alpha_ref = (alpha_ref > 0) ? alpha_ref : 0x80;
 }
 void Backend_UnbindRenderTargets(void) { }
-void Backend_UnbindSceneDepthReadonly(void) { }
+void Backend_UnbindSceneDepthReadonly(void)
+{
+    ID3D12GraphicsCommandList *cl = g_d3d12.list;
+    D3D12_CPU_DESCRIPTOR_HANDLE rtv, dsv;
+    if (!s_soft_depth_bound) return;
+    s_soft_depth_bound = 0;
+    if (!g_d3d12.device || !g_d3d12.frame_open || !s_depth_tex || !s_dsv_heap) return;
+    /* [round Y YI item 2] Back to the writable depth target for the draws that
+     * follow (frame begin resets the same way if a bracket was ever left open). */
+    if (s_depth_state != D3D12_RESOURCE_STATE_DEPTH_WRITE) {
+        d3d12_resource_barrier(s_depth_tex, s_depth_state, D3D12_RESOURCE_STATE_DEPTH_WRITE);
+        s_depth_state = D3D12_RESOURCE_STATE_DEPTH_WRITE;
+    }
+    rtv = d3d12_rtv_handle(g_d3d12.frame_index);
+    dsv = cpu_handle(s_dsv_heap, 0, s_dsv_size);
+    ID3D12GraphicsCommandList_OMSetRenderTargets(cl, 1, &rtv, FALSE, &dsv);
+    s_gbuf_bound = 0;   /* single RT bound; the next world draw rebinds MRT */
+}
 void Backend_UpdateConstBuffer(BackendConstBuffer *cb, const void *data, size_t size)
 {
     UINT n;
