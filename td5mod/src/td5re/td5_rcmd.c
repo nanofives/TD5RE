@@ -7,7 +7,8 @@
 
 typedef enum {
     RC_PRESET, RC_FOG, RC_BIND_TEX, RC_BIND_PAGE,
-    RC_VIEWPORT, RC_CLIP, RC_DRAW_TRIS, RC_DRAW_LINES, RC_CAR_SUN
+    RC_VIEWPORT, RC_CLIP, RC_DRAW_TRIS, RC_DRAW_LINES, RC_CAR_SUN,
+    RC_CALLBACK      /* [round Y YI] main-thread hook run at replay (deferred passes) */
 } RCType;
 
 typedef struct {
@@ -18,6 +19,7 @@ typedef struct {
     uint32_t voff;           /* byte offset into vtx arena (draws) */
     uint32_t ioff;           /* byte offset into idx arena (draws) */
     int      vc, ic;         /* vertex / index counts (draws) */
+    TD5_RCmdFn fn;           /* RC_CALLBACK: called as fn(a) on the replaying thread */
 } RCmd;
 
 struct RCmdList {
@@ -115,6 +117,18 @@ void td5_rcmd_draw_lines(const TD5_D3DVertex *v, int vc)
     c->vc   = vc;
 }
 
+void td5_rcmd_callback(TD5_RCmdFn fn, int arg)
+{
+    RCmdList *l = t_active;
+    RCmd *c;
+    if (!l || !fn) return;
+    c = push_cmd(l);
+    if (!c) return;
+    c->type = RC_CALLBACK;
+    c->fn   = fn;
+    c->a    = arg;
+}
+
 void td5_rcmd_replay(RCmdList *l)
 {
     int i;
@@ -142,6 +156,9 @@ void td5_rcmd_replay(RCmdList *l)
             break;
         case RC_DRAW_LINES:
             td5_plat_render_draw_lines((const TD5_D3DVertex *)(l->vtx + c->voff), c->vc);
+            break;
+        case RC_CALLBACK:
+            if (c->fn) c->fn(c->a);
             break;
         }
     }

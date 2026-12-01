@@ -131,6 +131,9 @@ int td5_game_get_racer_count(void);   /* racer slots only (no traffic/scenery) *
 int td5_game_get_minimap_checkpoint_count(void);
 int td5_game_get_minimap_checkpoint_span(int idx);
 int td5_game_get_player_lap(int slot);
+/* [round Y YI] ThreadedPanes deferred-pass hook counters (selftest yi1 row):
+ * threaded frames, per-pane hook runs, runs that had dynamic lights. */
+void td5_game_mt_pane_stats(int *frames, int *calls, int *lit, int reset);
 int td5_game_get_slot_span(int slot);   /* live track_span_normalized (+0x82) for a slot, 0 if none */
 int td5_game_get_slot_heaviness_q8(int slot); /* car heaviness Q8 (0x100=median, higher=heavier), 0 if none */
 int td5_game_get_slot_accel(int slot);        /* power-to-weight ACCEL score (torque*inv_mass), 0 if none */

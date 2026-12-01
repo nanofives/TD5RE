@@ -1164,8 +1164,16 @@ void td5_rt_frame(int vp, int pane_x, int pane_y, int pane_w, int pane_h)
      * already (same ~136180 scale as track verts and world_pos/256) -- do NOT
      * divide by 256 (verified via diag: /256 placed the camera 256x too close
      * to the origin, ~135k units from the scene). */
-    td5_camera_get_position(&cam[0], &cam[1], &cam[2]);
-    td5_camera_get_basis(right, up, fwd);
+    if (td5_render_camera_prebaked()) {
+        /* [round Y YI item 1] Threaded panes: this runs at replay time with the
+         * pane's g_rs bound; the camera module's "current" holds only the LAST
+         * pane's view, so take the pane's baked render camera instead. */
+        td5_render_get_camera_pos(cam);
+        td5_render_get_camera_axes(right, up, fwd);
+    } else {
+        td5_camera_get_position(&cam[0], &cam[1], &cam[2]);
+        td5_camera_get_basis(right, up, fwd);
+    }
     basis9[0]=right[0]; basis9[1]=right[1]; basis9[2]=right[2];
     basis9[3]=up[0];    basis9[4]=up[1];    basis9[5]=up[2];
     basis9[6]=fwd[0];   basis9[7]=fwd[1];   basis9[8]=fwd[2];

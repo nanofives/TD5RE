@@ -6771,6 +6771,58 @@ static int rcmd_pool_ensure(int count)
     return 1;
 }
 
+/* [round Y YI item 1] Threaded panes: the deferred screen-space passes (RT
+ * feed + TLAS on pane 0, sun shadow, sky GI, dynamic lights, reflections, sun
+ * disc) read this pane's depth as the opaque world left it, so they cannot be
+ * recorded as draws. The worker records a callback at the point the serial path
+ * runs them (after the opaque world, before the translucent flush); the main
+ * thread runs it during replay with the pane's g_rs bound, so the passes read
+ * this pane's camera, projection and zone sun. Before this hook the threaded
+ * path ran none of them: panes got no headlights, street or tunnel lamps.
+ * TD5RE_MT_PANE_LIGHTS=0 = the old behaviour (A/B). */
+static int mt_pane_lights_on(void)
+{
+    static int v = -1;
+    if (v < 0) {
+        v = td5_env_int("TD5RE_MT_PANE_LIGHTS", 1, 0, 1);
+        TD5_LOG_I(LOG_TAG, "ThreadedPanes deferred passes per pane: %s (TD5RE_MT_PANE_LIGHTS)",
+                  v ? "ON (replay-time hook)" : "OFF (old: no lights / shadows / reflections)");
+    }
+    return v;
+}
+
+/* [round Y YI] selftest counters (yi1-mt-pane-lights): threaded frames, hook
+ * runs, and hook runs that had dynamic lights to apply. */
+static int s_ymt_frames, s_ymt_calls, s_ymt_lit;
+void td5_game_mt_pane_stats(int *frames, int *calls, int *lit, int reset)
+{
+    if (frames) *frames = s_ymt_frames;
+    if (calls)  *calls  = s_ymt_calls;
+    if (lit)    *lit    = s_ymt_lit;
+    if (reset)  s_ymt_frames = s_ymt_calls = s_ymt_lit = 0;
+}
+
+static void mt_pane_deferred_passes(int vp)
+{
+    if (vp < 0 || vp >= g_td5.viewport_count) return;
+    if (td5_render_photobooth_active()) return;
+    s_ymt_calls++;
+    {
+        int nl = 0;
+        if (td5_light_enabled() && td5_light_list(&nl) && nl > 0) s_ymt_lit++;
+    }
+    td5_render_scratch_bind(vp);
+    td5_rt_frame(vp, s_viewports[vp].x, s_viewports[vp].y,
+                 s_viewports[vp].w, s_viewports[vp].h);
+    td5_render_apply_shadow_pass(vp, s_viewports[vp].x, s_viewports[vp].y);
+    td5_render_apply_gi_pass(s_viewports[vp].x, s_viewports[vp].y);
+    td5_render_apply_light_pass(s_viewports[vp].x, s_viewports[vp].y);
+    td5_render_apply_ssr_pass(s_viewports[vp].x, s_viewports[vp].y);
+    td5_render_draw_sun_disc();
+    /* Replay continues on the default instance (live texture-cache binds). */
+    td5_render_scratch_unbind();
+}
+
 /* Build ONE pane's world into its command list. Camera+projection were baked
  * into g_rs[vp] by the serial Phase-1 pass (camera_apply touches the global
  * g_depthFovFactor). Records draws + state into s_pane_cmd[vp]; issues NO GPU
@@ -6795,6 +6847,8 @@ static void mt_build_pane_rcmd(int vp, void *unused)
 
     td5_render_begin_world_pass();
     td5_render_actors_for_view(vp);
+    if (mt_pane_lights_on())
+        td5_rcmd_callback(mt_pane_deferred_passes, vp);   /* [round Y YI item 1] */
     td5_render_flush_translucent();
     td5_render_flush_projected_buckets();
     td5_render_flush_deferred_additive();
@@ -8611,6 +8665,8 @@ static void frame_render(void)
         /* From here, render uses each pane's baked camera (don't re-read the shared
          * camera-module "current", which now holds only the last pane's view). */
         td5_render_set_camera_prebaked(1);
+        (void)mt_pane_lights_on();   /* [round Y YI] read the knob on the main thread, before the workers */
+        s_ymt_frames++;
 
         /* Phase 2 — BUILD each pane's world into its CPU command list, one
          * pane per job (TD5_MT_PARALLEL_BUILD is defined at the top of this
@@ -12089,7 +12145,8 @@ static void loadscreen_draw_text(float x, float baseline, float cap_px,
  * also drains window messages so the window answers during a long load.
  *
  * rt_warmup rides the RT BLAS warmup inside this frame (0 = none, 1 = record one
- * bounded chunk, 2 = also create the pipeline objects first). Those calls MUST
+ * bounded chunk, 2 = also create the pipeline objects first, 3 = build the TLAS
+ * and trace one tiny ray grid once the BLAS wave is drained). Those calls MUST
  * sit between begin_scene and end_scene, which is the only reason the warmup
  * pump goes through here instead of owning its own copy of the scaffolding. */
 static void loadscreen_draw_frame_ex(int pct, int pump, int rt_warmup)
