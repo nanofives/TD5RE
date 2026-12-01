@@ -4393,6 +4393,18 @@ void td5_camera_bind_trackside_profiles(int pool_index_1based)
     g_tracksideCameraProfileCount = 0;  /* (re)counted by InitializeTracksideCameraProfiles */
 }
 
+int td5_camera_trackside_profile_count_for_pool(int pool_index_1based)
+{
+    const short *p;
+    int count = 0;
+    if (pool_index_1based < 1 || pool_index_1based > TD5_PER_TRACK_CAMERA_PROFILE_COUNT)
+        return 0;
+    p = s_per_track_camera_profiles[pool_index_1based - 1];
+    while (p[count * 8] != -1)   /* same scan as InitializeTracksideCameraProfiles */
+        count++;
+    return count;
+}
+
 /* True when the cinematic trackside replay camera has usable per-track profile
  * data (bound by td5_camera_bind_trackside_profiles + counted by
  * InitializeTracksideCameraProfiles). When false the replay path falls back to

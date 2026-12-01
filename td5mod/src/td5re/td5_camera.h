@@ -288,6 +288,11 @@ void td5_camera_bind_track_geometry(const void *span_base,
  * InitializeTracksideCameraProfiles. */
 void td5_camera_bind_trackside_profiles(int pool_index_1based);
 
+/* Profiles in the table td5_camera_bind_trackside_profiles would bind for this
+ * pool index (rows before the -1 sentinel), without touching any live state.
+ * 0 for an index with no table. Read-only query for the self-test. */
+int  td5_camera_trackside_profile_count_for_pool(int pool_index_1based);
+
 /* True when the replay trackside camera has usable profile data for this race. */
 int  td5_camera_replay_trackside_ready(void);
 

@@ -32,6 +32,8 @@ static const TD5_ChangelogLine k_changelog_lines[] = {
     { CL_SECTION, "LAST 7 DAYS" },
     { CL_BLANK,   "" },
     { CL_DATE,    "December 1 (fixes: shadows, traffic, pads, net)" },
+    { CL_ITEM,    "Montego Bay replay: the trackside cameras of the" },
+    { CL_ITEM,    "  original game, not only the chase camera." },
     { CL_ITEM,    "LIGHTING HIGH: cars get the soft ground shadow again" },
     { CL_ITEM,    "  (also in shade and tunnels), not the laggy RT one." },
     { CL_ITEM,    "Traffic keeps to the full road edge at checkpoints," },

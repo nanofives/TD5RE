@@ -4658,18 +4658,30 @@ static const int8_t s_schedule_to_pool_index[20] = {
     /* 18 BEZ        */ 17, /* 19 (invalid)  */ 19,
 };
 
-/* gTrackPoolSpanCountTable @ 0x00466D50 — 18 int32 entries. */
-static const int32_t s_track_pool_span_count_table[18] = {
+/* gTrackPoolSpanCountTable @ 0x00466D50 — 19 int32 entries, one per pool row the
+ * schedule table above reaches (rows 0..18).
+ * [round Y YC item 1] Was 18 entries, so Montego Bay (schedule 17 -> row 18) fell off
+ * the end: no replay trackside cameras, checkpoint resolver -1, traffic resolver
+ * "OOB". Entry [18] = 39 [CONFIRMED @ 0x00466D98 = 0x00466D50 + 18*4, exe bytes
+ * 27 00 00 00]; InitializeRaceSession reads it through the same index
+ * [CONFIRMED @ 0x0042AA10: *(int *)(&gTrackPoolSpanCountTable + pool * 4)]. Ghidra puts
+ * a label (gTrackModelVariantCountTable, indexed by pool number 1..40) on that dword,
+ * but the variant table's [0] is never read for a real track, so the dword is this
+ * table's row 18. 39 is also what td5_asset_level_number's own table holds for Montego. */
+static const int32_t s_track_pool_span_count_table[19] = {
      1,  2,  3,  4,  5,  6, 13, 14, 15,
     16, 17, 23, 25, 26, 27, 28, 29, 37,
+    39,
 };
 
-/* gTrackPoolReverseSpanCountTable @ 0x00466E3C — 15 int32 entries,
- * with -1 sentinels at indices 12..14 (reverse is unavailable for those). */
-static const int32_t s_track_pool_reverse_span_count_table[15] = {
+/* gTrackPoolReverseSpanCountTable @ 0x00466E3C — 19 int32 entries,
+ * with -1 sentinels at rows 12..18 (reverse is unavailable for those).
+ * [round Y YC item 1] Was 15 entries; rows 15..18 read -1 in the exe too
+ * [CONFIRMED @ 0x00466E3C..0x00466E87, 19 dwords, [12..18] = FF FF FF FF]. */
+static const int32_t s_track_pool_reverse_span_count_table[19] = {
      7,  8,  9, 10, 11, 12,
     18, 19, 20, 21, 22, 24,
-    -1, -1, -1,
+    -1, -1, -1, -1, -1, -1, -1,
 };
 
 /* g_trafficVehicleSkinTable @ 0x00474D74 — 25 int32 entries mapping pool_idx to
@@ -4818,9 +4830,8 @@ int td5_asset_track_pool_index(int track_index, int reverse)
  * actually loaded: forward = its level number, reverse = the reverse number of that level's pool.
  *
  * The forward level comes from td5_asset_level_number, whose own pool table has all 19 entries
- * (Montego Bay, pool 18 = level 39 = 0x00466D50[18]), so Montego gets list 39 without touching the
- * 18-entry s_track_pool_span_count_table the traffic / replay-camera / checkpoint lookups use.
- * Reverse needs only pools 0..11 (0x00466E3C[12..18] = -1), all inside that 18-entry table.
+ * (Montego Bay, pool 18 = level 39 = 0x00466D50[18]); s_track_pool_span_count_table has the same
+ * 19 since round Y YC. Reverse needs only pools 0..11 (0x00466E3C[12..18] = -1).
  *
  * No list (port-only content the original never loaded, or whose level numbers collide with
  * the original's list numbers): free roam, OverrideTrackZip, TD6 tracks (their levels 7..12 and

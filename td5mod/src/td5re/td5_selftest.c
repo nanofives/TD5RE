@@ -76,6 +76,7 @@
 #include "td5_police.h"       /* [round H HH] `police` rows: the pursuit layer on a stock track */
 #include "td5_render.h"  /* [CHAOS CO-OP] td5_render_actor_was_drawn (pane check)  */
 #include "td5_hud.h"     /* [round VC] finishing-place digit draw counter */
+#include "td5_asset.h"   /* [round Y YC] yc-montego-pool: the track-pool resolvers */
 #include "td5_track.h"   /* [round X item 12] strip surface override report + live byte +0x01 FNV */
 #include "td5_race_state.h"                       /* read-only actor roster + progress queries */
 #include "../../../re/include/td5_actor_struct.h" /* full TD5_Actor (world_pos, velocity, airborne) */
@@ -781,6 +782,15 @@ static const RaceScenario k_races[] = {
       .traffic=0, .opponents=2, .difficulty=0, .checkpoint_timers=1,
       .car_damage=0, .lane_assist=0, .auto_gearbox=1, .mp_mode=-1,
       .natural_finish=1, .end_checkpoint=1, .depth=ST_DEPTH_RUN_FINISH, .u_check=106 },
+    /* [round Y YC item 1] Montego Bay (track 17 -> pool row 18): every lookup keyed by the original's
+     * gTrackPoolSpanCountTable 0x00466D50[18] = 39. PASS = forward pool index 39, the replay camera finds the
+     * 13 trackside profiles of 0x004735C0 (= 0x00473780[38]), the checkpoint resolver agrees with the live
+     * record 38 (5 checkpoints, first span 35, 0x0046CBB0 + 38*24), traffic resolves to "none" through the
+     * pool >= 25 gate (LoadRaceVehicleAssets `< 0x19`), and reverse has no pool (0x00466E3C[18] = -1). */
+    { .name="yc-montego-pool",             .track=17, .car=-1, .game_type=0, .player_is_ai=1,
+      .traffic=1, .opponents=1, .difficulty=0, .checkpoint_timers=1,
+      .car_damage=0, .lane_assist=0, .auto_gearbox=1, .mp_mode=-1,
+      .depth=ST_DEPTH_COUNTDOWN, .u_check=120 },
     /* [round VD 2026-11-09] item 9: the free-roam race barriers leave no shortcut. In a free-roam session (La Plata
      * casco) plans 8 routes (Mariano's geo_map sprint among them), builds their barriers and runs the surface shortcut
      * census on each: PASS when every route plans, no arm is left open and no shortcut site is found. No drive. */
@@ -3358,6 +3368,22 @@ static void st_tick_races(uint32_t now)
                     case 106:  /* [round VC] SP cop chase: no place at the end, BUSTED / ESCAPED per speeder */
                         fail = st_v6_verdict(un, sizeof un);
                         break;
+                    case 120: { /* [round Y YC item 1] Montego track-pool lookups */
+                        const int pool = td5_asset_track_pool_index(17, 0);
+                        const int prof = td5_camera_trackside_profile_count_for_pool(pool);
+                        const int rec  = td5_asset_resolve_checkpoint_record_index(17, 0);
+                        const int traf = td5_asset_resolve_traffic_model_index(17, 0, 0);
+                        const int rpool = td5_asset_track_pool_index(17, 1);
+                        const int ccnt = td5_game_get_minimap_checkpoint_count();
+                        const int cs0  = td5_game_get_minimap_checkpoint_span(0);
+                        fail = !(s_u_track == 17 && pool == 39 && prof == 13 && rec == 38 && traf == -1 &&
+                                 rpool == 0 && ccnt == 5 && cs0 == 35);
+                        snprintf(un, sizeof un, "track %d: pool %d (want 39), replay cam profiles %d (want 13), "
+                                 "checkpoint record %d (want 38), live checkpoints %d first span %d (want 5/35), "
+                                 "traffic model %d (want -1), reverse pool %d (want 0), %d traffic cars live",
+                                 s_u_track, pool, prof, rec, ccnt, cs0, traf, rpool, s_u_max_traffic);
+                        break;
+                    }
                     case 63: { /* [round UE] shadows follow the drawn sun (RT off) */
                         const float d = s_ue_shadow[0] * s_ue_sky[0] + s_ue_shadow[1] * s_ue_sky[1] +
                                         s_ue_shadow[2] * s_ue_sky[2];
