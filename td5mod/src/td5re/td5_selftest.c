@@ -833,6 +833,15 @@ static const RaceScenario k_races[] = {
     { .name="x12-overrides-auto",          .track=60, .car=-1, .game_type=0, .player_is_ai=1,   /* AUTO TRACK, level 90 */
       .traffic=0, .opponents=0, .difficulty=0, .checkpoint_timers=0, .mp_mode=-1,
       .car_damage=0, .lane_assist=0, .auto_gearbox=1, .depth=ST_DEPTH_COUNTDOWN, .strip_check=2 },
+    /* [round Y YA item 2] gActorTrackSubProgress at the finish: full AI fields run to the real finish; race.log
+     * carries one "finish_subtick:" line per car (sub-progress, denominator, sub-tick). Circuit (Maui, 1 lap) and
+     * point-to-point (Edinburgh). Run alone with TD5RE_SELFTEST_ROWS. */
+    { .name="ya2-finish-circuit",          .track=6,  .car=-1, .game_type=0, .player_is_ai=1,
+      .traffic=0, .opponents=-1, .difficulty=0, .checkpoint_timers=0, .mp_mode=-1,
+      .car_damage=0, .lane_assist=0, .auto_gearbox=1, .natural_finish=1, .depth=ST_DEPTH_RUN_FINISH, .laps_menu=1 },
+    { .name="ya2-finish-p2p",              .track=1,  .car=-1, .game_type=0, .player_is_ai=1,
+      .traffic=0, .opponents=-1, .difficulty=0, .checkpoint_timers=1, .mp_mode=-1,
+      .car_damage=0, .lane_assist=0, .auto_gearbox=1, .natural_finish=1, .depth=ST_DEPTH_RUN_FINISH },
 };
 #define ST_RACE_COUNT  ((int)(sizeof(k_races) / sizeof(k_races[0])))
 static int s_t3_max_lap;   /* [round TA] t3-laps-shipped: highest lap the player completed */

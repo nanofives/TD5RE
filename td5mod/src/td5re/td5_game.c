@@ -9812,6 +9812,8 @@ static void seed_finish_subtick(TD5_Actor *actor, int slot)
     int32_t d16 = (int32_t)(int16_t)denom;   /* the exe divides by the int16 it stored (MOVSX) */
     if (d16 == 0) d16 = 1;                    /* only past 16M speed; the exe would #DE */
     actor->finish_time_subtick = (int16_t)((int32_t)((uint32_t)sub * 0x5DCu) / d16);
+    TD5_LOG_I(LOG_TAG, "finish_subtick: slot=%d sub_progress=%d denom=%d subtick=%d (orig 0x0040A11C)",
+              slot, (int)sub, (int)d16, (int)actor->finish_time_subtick);
 }
 
 static void tick_pending_finish_timer(int slot) {
@@ -10221,6 +10223,9 @@ static void advance_pending_finish_state(int slot, uint32_t sim_delta) {
                     actor->finish_time         = m->cumulative_timer;
                     actor->finish_time_aux     = (int16_t)denom;
                     actor->finish_time_subtick = (int16_t)((int32_t)((uint32_t)sub_prog * 0x5DCu) / denom);
+                    TD5_LOG_I(LOG_TAG, "finish_subtick: slot=%d sub_progress=%d denom=%d subtick=%d (orig 0x00409F76%s)",
+                              slot, (int)sub_prog, (int)denom, (int)actor->finish_time_subtick,
+                              td5_ai_track_sub_progress_enabled() ? "" : ", knob 0: projection");
                 }
                 s_slot_state[slot].companion_1 = 1;
                 /* [CONFIRMED @ 0x00409FCC] Original: param_1[1]='\x01' (companion_2=1),
@@ -11152,6 +11157,9 @@ static void update_race_order(void) {
                 uint32_t k0 = ((uint32_t)t0 << 8) - (uint32_t)(int32_t)f0->finish_time_subtick;
                 uint32_t k1 = ((uint32_t)t1 << 8) - (uint32_t)(int32_t)f1->finish_time_subtick;
                 slot0_first = (k0 < k1);
+                TD5_LOG_I(LOG_TAG, "finish_tiebreak: t0=%d sub0=%d k0=%u | t1=%d sub1=%d k1=%u -> slot %d first",
+                          (int)t0, (int)f0->finish_time_subtick, (unsigned)k0, (int)t1,
+                          (int)f1->finish_time_subtick, (unsigned)k1, slot0_first ? 0 : 1);
             }
         }
         if (slot0_first) {

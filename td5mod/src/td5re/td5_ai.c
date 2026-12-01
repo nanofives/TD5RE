@@ -1872,6 +1872,17 @@ static void td5_ai_compute_track_sub_progress(int32_t *rs, char *actor)
     if (det == -1 && (n0 == INT32_MIN || n1 == INT32_MIN)) return;   /* would be IDIV #DE */
     rs[RS_TRACK_SUB_PROGRESS] = n0 / det;
     rs[RS_TRACK_SUB_LATERAL]  = n1 / det;
+#ifndef TD5RE_RELEASE
+    /* DEV-ONLY: TD5RE_SUBPROG_LOG=<slot> logs that slot every AI tick (off by default). */
+    {
+        static int s_log_slot = -2;
+        if (s_log_slot == -2) s_log_slot = td5_env_int("TD5RE_SUBPROG_LOG", -1, -1, 63);
+        if (s_log_slot >= 0 && rs[RS_SLOT_INDEX] == s_log_slot)
+            TD5_LOG_I(LOG_TAG, "subprog: slot=%d span=%d type=%d lane=%d sub=%d lat=%d",
+                      s_log_slot, span_i, (int)sp->span_type, lane,
+                      (int)rs[RS_TRACK_SUB_PROGRESS], (int)rs[RS_TRACK_SUB_LATERAL]);
+    }
+#endif
 }
 
 int32_t td5_ai_get_track_sub_progress(int slot)

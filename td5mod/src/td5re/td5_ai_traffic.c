@@ -3557,6 +3557,27 @@ static int trf_brake_near_spans(void)
     return s;
 }
 
+/* [round Y YA item 2] TD5RE_TRAFFIC_TTC_GATE (default 1 = the exe): the peer-brake
+ * gates of UpdateTrafficRoutePlan read as the original does [CONFIRMED @
+ * 0x0043645C-0x0043658A / 0x004365BC-0x004365FE]:
+ *   - closing test: no peer brake unless self is faster than the peer along the
+ *     route (0x0043646A JLE / 0x004365CA JGE on gActorForwardTrackComponent);
+ *   - range: no peer brake when the peer is more than 0x18 spans ahead
+ *     (0x00436495 / 0x004365F5);
+ *   - speed: the proximity gate, the TTC threshold (speed >> 10) and the TTC
+ *     "moving" test use longitudinal_speed (actor+0x314, [EDI+0x4AB41C]), not
+ *     the forward track component.
+ * 0 = old port gates. Logged once. */
+static int trf_ttc_gate_faithful(void)
+{
+    static int s = -1;
+    if (s < 0) {
+        s = td5_env_flag_on("TD5RE_TRAFFIC_TTC_GATE");
+        TD5_LOG_I(LOG_TAG, "traffic_ttc_gate: TD5RE_TRAFFIC_TTC_GATE=%d (1=exe closing test, 0x18 range, longitudinal_speed @ 0x00436561)", s);
+    }
+    return s;
+}
+
 /* [traffic one-way] Make ALL traffic head the SAME direction (down-track). When
  * on, every lane's drive direction is forced forward (polarity 0): no oncoming
  * lanes, no junction cross-traffic, and no 180° heading flip on queue spawns.
@@ -6413,6 +6434,17 @@ void td5_ai_update_traffic_route_plan(int slot) {
             span_diff_dir = (int32_t)self_span - (int32_t)peer_span;
         }
 
+        /* [round Y YA item 2] Exe gates before any peer brake (see
+         * trf_ttc_gate_faithful). The port's forward components are the exe's negated
+         * for polarity 1, so "self faster along its own direction" is self > peer in
+         * both branches, and "peer more than 0x18 spans ahead" is span_diff_dir > 0x18.
+         * gate_speed = longitudinal_speed (+0x314), the exe's speed for the brake tests. */
+        int32_t gate_speed = self_speed;
+        if (trf_ttc_gate_faithful()) {
+            gate_speed = ACTOR_I32(actor, ACTOR_LONGITUDINAL_SPEED);
+            if (self_speed <= peer_speed || span_diff_dir > 0x18) goto ttc_done;
+        }
+
         /* [S20 smart-traffic] Lookahead: when the nearest peer is close AHEAD in
          * our lane and a clear adjacent lane exists, set up a lane change (next
          * tick) and ease the hard brake instead of ramming/stopping.
@@ -6435,7 +6467,7 @@ void td5_ai_update_traffic_route_plan(int slot) {
          * car ahead however far. Restore the near-zone upper bound; farther peers fall
          * through to the TTC formula below, which brakes only when actually closing.
          * Env TD5RE_TRAFFIC_BRAKE_NEAR (default 4) tunes the gate width. */
-        if (span_diff_dir > -4 && span_diff_dir < trf_brake_near_spans() && self_speed > 0) {
+        if (span_diff_dir > -4 && span_diff_dir < trf_brake_near_spans() && gate_speed > 0) {
             /* [traffic pile-up] A peer directly AHEAD within the minimum gap
              * overrides the smart-ease lane change: brake now and keep distance.
              * Easing here (brake off, gentle throttle) would roll us onto the peer
@@ -6507,11 +6539,11 @@ void td5_ai_update_traffic_route_plan(int slot) {
         }
 
         /* self_speed arithmetic right-shift by 10 [CONFIRMED @ 0x436561] */
-        speed_shifted = (self_speed + (self_speed >> 31 & 0x3FF)) >> 10;
+        speed_shifted = (gate_speed + (gate_speed >> 31 & 0x3FF)) >> 10;
 
         /* Brake condition [CONFIRMED @ 0x436561–0x43656E]:
          * ttc - 8 <= speed_shifted  &&  ttc >= 0  &&  self_speed > 0 */
-        if (iVar13 - 8 <= speed_shifted && iVar13 > -1 && self_speed > 0) {
+        if (iVar13 - 8 <= speed_shifted && iVar13 > -1 && gate_speed > 0) {
             /* [traffic pile-up] Same minimum-gap floor as the proximity gate: a
              * peer within the min gap directly ahead brakes regardless of a
              * found lane, so closing traffic keeps distance instead of overlapping. */
@@ -6525,7 +6557,8 @@ void td5_ai_update_traffic_route_plan(int slot) {
                 ACTOR_U8(actor, ACTOR_BRAKE_FLAG) = 1;
                 ACTOR_I16(actor, ACTOR_ENCOUNTER_STEER) = (int16_t)0xFF00; /* -256 */
                 if (brake_why == TRF_BRK_NONE) brake_why = TRF_BRK_TTC;
-                TD5_LOG_I(LOG_TAG, "ttc_brake: slot=%d ttc=%d spd_shifted=%d", slot, iVar13, speed_shifted);
+                TD5_LOG_I(LOG_TAG, "ttc_brake: slot=%d ttc=%d spd_shifted=%d d=%d self_fwd=%d peer_fwd=%d peer=%d",
+                          slot, iVar13, speed_shifted, iVar14, self_speed, peer_speed, peer);
             }
         }
     }
