@@ -50,6 +50,14 @@ void Backend_TextureRelease(BackendTexture *bt);
 void Backend_TextureUpload(BackendTexture *bt, const void *sys, LONG src_pitch,
                            DWORD w, DWORD h, DWORD src_bpp);
 
+/* [round Y YD 2026-12-01] Upload one rectangle (x,y,w,h) of a 32bpp CPU image
+ * (`sys`, pitch `src_pitch`, the WHOLE image) into the same rectangle of a
+ * single-mip BGRA8 texture. Returns 0 without doing anything when the texture
+ * cannot take a partial update (mipped, other format, rect out of bounds); the
+ * caller then falls back to Backend_TextureUpload. */
+int  Backend_TextureUploadRect(BackendTexture *bt, const void *sys, LONG src_pitch,
+                               DWORD x, DWORD y, DWORD w, DWORD h);
+
 /* [SF FENCE MIPS 2026-08-10] Flag a texture for coverage-preserving mipmaps and
  * record the alpha_ref its page draws with (type 2 = 0x80, type 1 = 1). Called by
  * the platform layer only for track alpha-keyed race pages (transparency type

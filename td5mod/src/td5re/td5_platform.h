@@ -1018,6 +1018,16 @@ void td5_plat_gpu_stats_dump(const char *path);
 /** Upload a texture page to the GPU. Returns 0 on failure. */
 int td5_plat_render_upload_texture(int page_index, const void *pixels, int width, int height, int format);
 
+/** [round Y YD 2026-12-01] Refresh ONE rectangle (x,y,w,h) of an already
+ *  uploaded 32bpp (format 2) page. `pixels` is the WHOLE width x height image;
+ *  only the rectangle is read, copied into the page's CPU copy (kept for
+ *  device-lost recovery) and sent to the GPU. Falls back to the full
+ *  td5_plat_render_upload_texture when the page has no live surface of that
+ *  size yet, is mipped, or the backend refuses a partial update. Returns 0 on
+ *  failure. Used by the glyph atlas so a new glyph costs its own bytes. */
+int td5_plat_render_update_texture_rect(int page_index, const void *pixels, int width, int height,
+                                        int x, int y, int w, int h);
+
 /** Flush pending texture uploads and BLOCK until they are GPU-resident. Call
  *  after a one-shot / on-entry upload (loading screen, frontend background) that
  *  will be sampled the same frame, so it doesn't read black on that first frame
