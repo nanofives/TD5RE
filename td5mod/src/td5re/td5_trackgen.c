@@ -3467,6 +3467,7 @@ static int tg_scenery_begin(const TG_NodeList *nl, int nspans, int lanes)
     /* [R12 PROPS] this round's two share counters, same lifetime. */
     s_r12_bench_form = 0;
     tg_furn_drop_reset();          /* [round Y YF item 2] same lifetime */
+    s_yf_water_follow = 0;         /* [round Y YF item 1] same lifetime */
     s_r12_sign_kept = 0;
     s_r12_sign_ctx = 0;
     s_r12_sign_rate = 0;

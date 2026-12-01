@@ -4246,6 +4246,12 @@ int td5_trackgen_build_level(const TD5_TrackGenSpec *spec, int level_num,
     /* [round Y YF item 2] The counters above are EMIT counts. This says how
      * many of each reached MODELS.DAT and which pass removed the rest. */
     tg_furn_drop_report();
+    /* [round Y YF item 1] How many side water planes had to follow the world
+     * instead of lying flat at the near bank (they would have flooded). */
+    TD5_LOG_I(LOG_TAG, "trackgen: [YF WATER] %ld side water plane(s) built as "
+              "%d world-following strips (knob TD5RE_YF_WATER_FOLLOW=%s)",
+              s_yf_water_follow, TD5_TG_WATER_FOLLOW_K,
+              td5_env_flag_on("TD5RE_YF_WATER_FOLLOW") ? "on" : "off");
     /* [R10 SPAN66 item 1] The PLACEMENT half's number. The ENFORCEMENT half's
      * numbers are the guard's own "rejects by kind: prop" and its residual line
      * -- the residual now re-tests furniture against the widened envelope, so

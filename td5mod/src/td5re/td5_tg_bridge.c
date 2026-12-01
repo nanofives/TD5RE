@@ -91,36 +91,73 @@ double tg_r11_sea_outer(const TG_NodeList *nl, int si)
          + (double)TD5_TG_WATER_EXTENT;
 }
 
-/* Emit the sea plane beside span si on `side`, recording its mesh offset.
+/* [round Y YF item 1] Height the side plane may take at world point (x,z), for a
+ * plane whose flat height there is `py`. "River water floods a low loop-back
+ * city" (R22 10c): the plane is laid flat at the NEAR bank's surface and reaches
+ * up to the far bank, 40-55k out, but the river's own surface (tg_world_water_y,
+ * the large-scale ground less TG_W_RIVER_SURF) is not flat over that distance.
+ * Measured on seed 2082186171: plane span 520 R at 4839 over a city at spans
+ * 586-596 whose road is at 4556 and whose river surface is 4066 -- water 283 up
+ * the walls of a city the world itself has dry.
  *
- * ONE quad, and its UVs come from the WORLD x/z of each corner rather than
- * running 0..1 per cell. Both changes fix the same fault: a 2 x 6 cell grid per
- * span mapped the page once per cell, so every cell boundary was a seam and the
- * whole field of them slid past as a marching pattern. Projecting the page onto
- * the world XZ grid instead makes neighbouring spans agree at their shared edge
- * by construction, so the sea reads as one continuous body. It is also 4
- * vertices instead of 48. */
-int tg_emit_water(const TG_NodeList *nl, int si, double side,
-                         TG_Buf *m, size_t *moff, int *pn)
+ * So the plane asks the WORLD, the same predicates every other water consumer
+ * uses: where the ground is above the plane it is hidden and stays put; where
+ * the world has water it lies at the world's surface (never above the flat
+ * plane, so no plane can rise and newly cover anything); where dry ground sits
+ * below the plane (a road bed, a pavement, a conformed cutting) it goes under
+ * that ground. */
+static double tg_water_follow_y(double py, double x, double z)
+{
+    const double h = tg_world_h(x, z);
+    double wy;
+    if (h >= py) return py;
+    if (tg_world_is_water(x, z)) {
+        wy = tg_world_water_y(x, z);
+        return wy < py ? wy : py;
+    }
+    return h - TD5_TG_WATER_FOLLOW_UNDER;
+}
+
+/* Station heights along one node edge, inner (k=0) to outer (k=K). Returns 1 if
+ * any station sits more than TD5_TG_WATER_FOLLOW_TOL under the flat plane. An
+ * edge that does not need it keeps the flat height at every station, so it is
+ * the identical straight edge the flat neighbour span draws: no crack, no step. */
+static int tg_water_edge_stations(double nx, double nz, double lx, double lz,
+                                  double e, double o, double py, double *ty)
+{
+    int k, need = 0;
+    for (k = 0; k <= TD5_TG_WATER_FOLLOW_K; k++) {
+        const double d = e + (o - e) * (double)k / (double)TD5_TG_WATER_FOLLOW_K;
+        ty[k] = tg_water_follow_y(py, nx + lx * d, nz + lz * d);
+        if (ty[k] < py - TD5_TG_WATER_FOLLOW_TOL) need = 1;
+    }
+    if (!need)
+        for (k = 0; k <= TD5_TG_WATER_FOLLOW_K; k++) ty[k] = py;
+    return need;
+}
+
+long s_yf_water_follow;     /* side planes built as world-following strips */
+
+int tg_water_plane_build(const TG_NodeList *nl, int si, double side,
+                         TG_WaterPlane *wp)
 {
     /* [TOPOLOGY-FIRST] One quad per span-side from the SHORE (the first wet
      * cell along the outward ray, per node so neighbouring spans share their
      * boundary) out to TD5_TG_WATER_EXTENT, at the water surface the shore
      * table recorded. Rivers beside the road and the sea are the same case. */
-    double px[4], py[4], pz[4], uu[4], vv[4];
-    const TG_Node *n0 = &nl->v[si];
-    const TG_Node *n1;
+    const TG_Node *n0, *n1;
     const int is_left = side > 0.0;
     double lx0, lz0, lx1, lz1, e0, e1, d0, d1, o0, o1, sy0, sy1;
-    int i, seg_page = TD5_TG_PAGE_WATER, seg_nq = 1;
 
-    if (si + 1 >= nl->count) return 1;
-    if (!tg_water_span_clear(si)) return 1;
+    wp->nq = 0;
+    if (si + 1 >= nl->count) return 0;
+    if (!tg_water_span_clear(si)) return 0;
     d0 = tg_road_shore_d(si, is_left);
     d1 = tg_road_shore_d(si + 1, is_left);
-    if (d0 > 1e8 && d1 > 1e8) return 1;
+    if (d0 > 1e8 && d1 > 1e8) return 0;
     if (d0 > 1e8) d0 = d1;
     if (d1 > 1e8) d1 = d0;
+    n0 = &nl->v[si];
     n1 = &nl->v[si + 1];
 
     lx0 = n0->tz * side; lz0 = -n0->tx * side;
@@ -156,21 +193,99 @@ int tg_emit_water(const TG_NodeList *nl, int si, double side,
         }
     }
 
-    px[0] = n0->x + lx0 * e0;                        pz[0] = n0->z + lz0 * e0;
-    px[1] = n1->x + lx1 * e1;                        pz[1] = n1->z + lz1 * e1;
-    px[2] = n1->x + lx1 * o1;                        pz[2] = n1->z + lz1 * o1;
-    px[3] = n0->x + lx0 * o0;                        pz[3] = n0->z + lz0 * o0;
-    py[0] = py[3] = sy0;
-    py[1] = py[2] = sy1;
-    for (i = 0; i < 4; i++) {
-        uu[i] = px[i] / TD5_TG_WATER_TILE;
-        vv[i] = pz[i] / TD5_TG_WATER_TILE;
+    /* [round Y YF item 1] Follow the world where the flat plane would flood
+     * something; everywhere else keep the one flat quad, byte for byte. */
+    if (td5_env_flag_on("TD5RE_YF_WATER_FOLLOW")) {
+        double ty0[TD5_TG_WATER_FOLLOW_K + 1], ty1[TD5_TG_WATER_FOLLOW_K + 1];
+        const int need0 = tg_water_edge_stations(n0->x, n0->z, lx0, lz0, e0, o0, sy0, ty0);
+        const int need1 = tg_water_edge_stations(n1->x, n1->z, lx1, lz1, e1, o1, sy1, ty1);
+        if (need0 || need1) {
+            int k;
+            const double K = (double)TD5_TG_WATER_FOLLOW_K;
+            for (k = 0; k < TD5_TG_WATER_FOLLOW_K; k++) {
+                const double a = e0 + (o0 - e0) * (double)k / K;
+                const double b = e0 + (o0 - e0) * (double)(k + 1) / K;
+                const double c = e1 + (o1 - e1) * (double)k / K;
+                const double d = e1 + (o1 - e1) * (double)(k + 1) / K;
+                double *X = wp->px + 4 * k, *Y = wp->py + 4 * k, *Z = wp->pz + 4 * k;
+                X[0] = n0->x + lx0 * a; Z[0] = n0->z + lz0 * a; Y[0] = ty0[k];
+                X[1] = n1->x + lx1 * c; Z[1] = n1->z + lz1 * c; Y[1] = ty1[k];
+                X[2] = n1->x + lx1 * d; Z[2] = n1->z + lz1 * d; Y[2] = ty1[k + 1];
+                X[3] = n0->x + lx0 * b; Z[3] = n0->z + lz0 * b; Y[3] = ty0[k + 1];
+            }
+            wp->nq = TD5_TG_WATER_FOLLOW_K;
+            return 1;
+        }
+    }
+
+    wp->px[0] = n0->x + lx0 * e0;                    wp->pz[0] = n0->z + lz0 * e0;
+    wp->px[1] = n1->x + lx1 * e1;                    wp->pz[1] = n1->z + lz1 * e1;
+    wp->px[2] = n1->x + lx1 * o1;                    wp->pz[2] = n1->z + lz1 * o1;
+    wp->px[3] = n0->x + lx0 * o0;                    wp->pz[3] = n0->z + lz0 * o0;
+    wp->py[0] = wp->py[3] = sy0;
+    wp->py[1] = wp->py[2] = sy1;
+    wp->nq = 1;
+    return 1;
+}
+
+/* Height of the built plane at (x,z), or 0 if (x,z) is outside it. Each quad is
+ * read as the two triangles (0,1,2) + (0,2,3). */
+static int tg_water_tri_y(const double *X, const double *Y, const double *Z,
+                          int a, int b, int c, double x, double z, double *y)
+{
+    const double d = (Z[b] - Z[c]) * (X[a] - X[c]) + (X[c] - X[b]) * (Z[a] - Z[c]);
+    double wa, wb, wc;
+    if (fabs(d) < 1e-9) return 0;
+    wa = ((Z[b] - Z[c]) * (x - X[c]) + (X[c] - X[b]) * (z - Z[c])) / d;
+    wb = ((Z[c] - Z[a]) * (x - X[c]) + (X[a] - X[c]) * (z - Z[c])) / d;
+    wc = 1.0 - wa - wb;
+    if (wa < -1e-9 || wb < -1e-9 || wc < -1e-9) return 0;
+    *y = wa * Y[a] + wb * Y[b] + wc * Y[c];
+    return 1;
+}
+
+int tg_water_plane_y_at(const TG_WaterPlane *wp, double x, double z, double *y)
+{
+    int q;
+    for (q = 0; q < wp->nq; q++) {
+        const double *X = wp->px + 4 * q, *Y = wp->py + 4 * q, *Z = wp->pz + 4 * q;
+        if (tg_water_tri_y(X, Y, Z, 0, 1, 2, x, z, y)) return 1;
+        if (tg_water_tri_y(X, Y, Z, 0, 2, 3, x, z, y)) return 1;
+    }
+    return 0;
+}
+
+/* Emit the sea plane beside span si on `side`, recording its mesh offset.
+ *
+ * ONE quad, and its UVs come from the WORLD x/z of each corner rather than
+ * running 0..1 per cell. Both changes fix the same fault: a 2 x 6 cell grid per
+ * span mapped the page once per cell, so every cell boundary was a seam and the
+ * whole field of them slid past as a marching pattern. Projecting the page onto
+ * the world XZ grid instead makes neighbouring spans agree at their shared edge
+ * by construction, so the sea reads as one continuous body. It is also 4
+ * vertices instead of 48. [round Y YF item 1] A plane that would flood is cut
+ * into lateral strips (tg_water_plane_build); the UVs stay world-projected, so
+ * the strips meet without a seam too. */
+int tg_emit_water(const TG_NodeList *nl, int si, double side,
+                         TG_Buf *m, size_t *moff, int *pn)
+{
+    TG_WaterPlane wp;
+    double uu[4 * TD5_TG_WATER_FOLLOW_K], vv[4 * TD5_TG_WATER_FOLLOW_K];
+    int i, nv, seg_page = TD5_TG_PAGE_WATER, seg_nq;
+
+    if (!tg_water_plane_build(nl, si, side, &wp)) return 1;
+    nv = 4 * wp.nq;
+    seg_nq = wp.nq;
+    for (i = 0; i < nv; i++) {
+        uu[i] = wp.px[i] / TD5_TG_WATER_TILE;
+        vv[i] = wp.pz[i] / TD5_TG_WATER_TILE;
     }
 
     moff[*pn] = m->len;
-    if (!tg_write_quad_mesh(m, px, py, pz, uu, vv, 4, &seg_page, &seg_nq, 1))
+    if (!tg_write_quad_mesh(m, wp.px, wp.py, wp.pz, uu, vv, nv, &seg_page, &seg_nq, 1))
         return 0;
     (*pn)++;
+    if (wp.nq > 1) s_yf_water_follow++;
     tg_acct_range(TG_ACCT_WATER, si, si + 1);   /* sea or river plane */
     return 1;
 }

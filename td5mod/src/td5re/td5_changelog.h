@@ -51,6 +51,8 @@ static const TD5_ChangelogLine k_changelog_lines[] = {
     { CL_ITEM,    "Road surfaces on 15 tracks and the drag strip now match" },
     { CL_ITEM,    "  the original game: grip, drag, smoke and tyre marks." },
     { CL_ITEM,    "  Most change: Washington, Moscow, Kyoto, Blue Ridge." },
+    { CL_ITEM,    "Auto track: a river no longer floods the streets" },
+    { CL_ITEM,    "  of a lower town where the road loops back to it." },
     { CL_BLANK,   "" },
     { CL_DATE,    "November 9 (menus: laps, drag, RANDOM)" },
     { CL_ITEM,    "Menus: no more one-frame flash between screens. The" },
