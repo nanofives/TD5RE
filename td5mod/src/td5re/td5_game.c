@@ -6120,7 +6120,7 @@ static void td5_game_trace_stage_impl(const char *stage, unsigned int stage_bit,
             TD5_TraceAiRouteRow r;
             int32_t f[4];
             if (!td5_trace_selected_slot(i)) continue;
-            if (i < TD5_MAX_RACER_SLOTS && s_slot_state[i].state == 3) continue;
+            if (i < g_traffic_slot_base && s_slot_state[i].state == 3) continue;   /* disabled racer */
             actor = td5_game_get_actor(i);
             if (!actor) continue;
             td5_ai_trace_route_fields(i, f);

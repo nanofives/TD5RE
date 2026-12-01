@@ -200,12 +200,13 @@ def main():
     ap.add_argument("--ff", default="8")
     ap.add_argument("--timeout", type=int, default=600)
     ap.add_argument("--exe", default="td5re.exe")
+    ap.add_argument("--extra", default="", help="extra CLI args for every launch, space separated (e.g. --StartSpanOffset=-75)")
     a = ap.parse_args()
     os.makedirs(OUT, exist_ok=True)
     if a.mode == "run":
         rl = list(runs(a.exp))
         for i, (name, env, extra) in enumerate(rl, 1):
-            launch(name, env, extra, a.ticks, a.timeout, a.ff, a.exe)
+            launch(name, env, extra + a.extra.split(), a.ticks, a.timeout, a.ff, a.exe)
             print(f"[{i}/{len(rl)}] {name} DONE", flush=True)
     (report_fwd if a.exp == "fwd" else report_edge)()
 
