@@ -8771,8 +8771,39 @@ static void mp_cop_pick_target(int cop_slot); /* defined below */
 /**
  * Dispatch a single racer slot based on its state.
  */
+/* [round Y YH item 7] The original keeps ONE slot-state table (gRaceSlotStateTable
+ * 0x004AADF4): CheckRaceCompletionState @ 0x00409E80 writes 2 into it when a racer
+ * finishes, and UpdateRaceActors @ 0x00436A70 reads the same bytes, so a finished AI
+ * car takes the state-2 brake. The port split it: td5_game.c's s_slot_state gets the
+ * 2, this file's g_slot_state never did, so finished AI kept racing at full throttle
+ * past the line (Edinburgh forward: two AI finished at ~224 km/h, held it for ~40
+ * ticks, read route row 0 past the table end and hit the strip-end wall at ~90 km/h,
+ * tumbling). Mirror the finish into the AI table. TD5RE_AI_FINISH_SYNC=0 = old.
+ * Cop chase is left alone (its suspects/cops have their own port-only lifecycle). */
+static void ai_sync_finished_slot(int slot)
+{
+    static int s_on = -1;
+    static uint8_t s_logged[TD5_MAX_RACER_SLOTS];
+    if (s_on < 0) {
+        s_on = td5_env_flag_on("TD5RE_AI_FINISH_SYNC");
+        TD5_LOG_I(LOG_TAG, "ai_finish_sync knob: TD5RE_AI_FINISH_SYNC=%d", s_on);
+    }
+    if (!s_on || slot < 0 || slot >= TD5_MAX_RACER_SLOTS) return;
+    if (g_slot_state[slot] != 0 || g_td5.wanted_mode_enabled) return;
+    if (td5_game_get_slot_state(slot) != 2) {
+        s_logged[slot] = 0;   /* racing: re-arm the one-shot log for the next finish */
+    } else {
+        g_slot_state[slot] = 2;
+        if (!s_logged[slot]) {
+            s_logged[slot] = 1;
+            TD5_LOG_I(LOG_TAG, "ai_finish_sync: slot=%d finished -> AI state 2 (brake)", slot);
+        }
+    }
+}
+
 static void ai_update_single_racer(int slot) {
     char *actor = actor_ptr(slot);
+    ai_sync_finished_slot(slot);
     int state = g_slot_state[slot];
 
     /* [MP COP CHASE 2026-06-23] An AI-driven cop racer (g_cop_is_cop, COP_CHASING)
