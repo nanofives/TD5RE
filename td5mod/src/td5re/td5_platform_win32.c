@@ -1242,6 +1242,16 @@ void td5_plat_input_inject_key(int scancode, int down)
     }
 }
 
+void td5_plat_input_inject_char(int ch)
+{
+    int next;
+    if (ch <= 0 || ch > 255) return;
+    next = (s_char_q_head + 1) % TD5_CHAR_QUEUE_SIZE;
+    if (next == s_char_q_tail) return;              /* full: drop, like WM_CHAR */
+    s_char_queue[s_char_q_head] = (unsigned char)ch;
+    s_char_q_head = next;
+}
+
 void td5_plat_input_inject_clear(void)
 {
     if (!s_inject_active) return;

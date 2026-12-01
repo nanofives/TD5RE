@@ -4324,6 +4324,21 @@ int td5_frontend_harness_select(int index) {
     return 1;
 }
 
+/* [round Y YD 2026-12-01] Focus the first live, visible button whose label
+ * matches `label` (case-insensitive). Returns its index, or -1. For scripted
+ * runs that must land on a row whose index depends on the mode and the page
+ * (the RACE OPTIONS rows), where counting geometric nav presses is fragile. */
+int td5_frontend_harness_select_label(const char *label) {
+    if (!label || !label[0]) return -1;
+    for (int i = 0; i < FE_MAX_BUTTONS; i++) {
+        if (!s_buttons[i].active || s_buttons[i].hidden || s_buttons[i].disabled) continue;
+        if (_stricmp(s_buttons[i].label, label) != 0) continue;
+        s_selected_button = i;
+        return i;
+    }
+    return -1;
+}
+
  void frontend_post_quit(void);   /* defined later; used by the credits-skip path */
 static void frontend_commit_text_input(void);  /* defined later; used by the name-entry confirm path (task#25) */
 

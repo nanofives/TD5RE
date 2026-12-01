@@ -334,6 +334,10 @@ int td5_plat_input_key_pressed(int scancode);
  *  nothing is injected. */
 void td5_plat_input_inject_key(int scancode, int down);
 void td5_plat_input_inject_clear(void);
+/** [round Y YD 2026-12-01] Queue one typed character exactly as WM_CHAR would
+ *  (td5_inputscript.c `type` verb), so text fields read it with
+ *  td5_plat_input_get_char(). Dropped when the queue is full. */
+void td5_plat_input_inject_char(int ch);
 
 /** Accumulated mouse-wheel delta since the last call (cleared on read). One notch
  *  is ±120 (WHEEL_DELTA); positive = wheel-up/away from the user. */
