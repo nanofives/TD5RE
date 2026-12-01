@@ -1100,6 +1100,7 @@ static int td5_apply_cli_overrides(const char *cmdline,
         { "AutoThrottleValue",    &g_td5.ini.auto_throttle_value },
         { "RaceTraceMaxSimTicks", &g_td5.ini.race_trace_max_sim_ticks },
         { "ExperimentalBiasClamp", &g_td5.ini.experimental_bias_clamp },
+        { "TrafficEdgePen",       &g_td5.ini.trace_traffic_edge_pen },   /* [round Y YB] tools/frida_csv/traffic_edge_pen_port.csv */
         /* SelfTest (dev builds; td5_selftest.c) */
         { "SelfTest",             &g_td5.ini.selftest_enabled },
         { "SelfTestSuite",        &g_td5.ini.selftest_suite },
