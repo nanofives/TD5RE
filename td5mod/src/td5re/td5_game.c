@@ -467,6 +467,26 @@ static int td6_cp_timer_enabled(void) {
     if (s < 0) { s = td5_env_flag_on("TD5RE_TD6_CP_TIMER"); }
     return s;
 }
+/* [round Y YH] TD5RE_TD6_CP_SAT (default 1): a TD6 checkpoint bonus saturates the
+ * packed 16-bit timer at 255 s 59 sub-ticks instead of wrapping it. */
+static int td6_cp_sat_enabled(void) {
+    static int s = -1;
+    if (s < 0) {
+        s = td5_env_flag_on("TD5RE_TD6_CP_SAT");
+        TD5_LOG_I(LOG_TAG, "td6_cp_sat knob: TD5RE_TD6_CP_SAT=%d", s);
+    }
+    return s;
+}
+/* [round Y YH] TD5RE_CP_TIMER_UNSIGNED (default 1): checkpoint timer expiry and the
+ * actor +0x344 mirror treat timer_ticks as the original's unsigned ushort. */
+static int cp_timer_unsigned(void) {
+    static int s = -1;
+    if (s < 0) {
+        s = td5_env_flag_on("TD5RE_CP_TIMER_UNSIGNED");
+        TD5_LOG_I(LOG_TAG, "cp_timer_unsigned knob: TD5RE_CP_TIMER_UNSIGNED=%d", s);
+    }
+    return s;
+}
 static int td6_cp_time_secs(void) {
     static int s = -1;
     if (s < 0) { const char *e = getenv("TD5RE_TD6_CP_TIME"); int v = (e && e[0]) ? atoi(e) : 0;
@@ -5755,7 +5775,7 @@ static void init_race_checkpoints(void)
             TD5_Actor *ai = td5_game_get_actor(i);
             if (ai) {
                 ai->pending_finish_timer =
-                    (s_metrics[i].timer_ticks > 0)
+                    (cp_timer_unsigned() || s_metrics[i].timer_ticks > 0)
                         ? (uint16_t)s_metrics[i].timer_ticks
                         : 0;
             }
@@ -9897,7 +9917,11 @@ static void tick_pending_finish_timer(int slot) {
         }
     }
 
-    if (m->timer_ticks <= 0) {
+    /* [round Y YH] The original reads +0x344 as an UNSIGNED ushort (hi byte = seconds
+     * 0..255) and expires only on the hi-byte underflow [CONFIRMED @ 0x0040A2B0]. The
+     * signed `<= 0` here expired any timer of 128 s or more on the spot. The underflow
+     * path above stores 0, so expiry == unsigned zero. TD5RE_CP_TIMER_UNSIGNED=0 = old. */
+    if (cp_timer_unsigned() ? ((uint16_t)m->timer_ticks == 0) : (m->timer_ticks <= 0)) {
         /* Timer expired - race-fail-on-timeout. Equivalent to the original's
          * state promotion at 0x0040A34F: post-finish metrics seeded and slot
          * flipped into state 2. Fall back to cumulative_timer when
@@ -9982,7 +10006,20 @@ static void advance_pending_finish_state(int slot, uint32_t sim_delta) {
             idx < (int)s_active_checkpoint.checkpoint_count) {
             int16_t bonus = (int16_t)s_active_checkpoint.checkpoints[idx].time_bonus;
             if (bonus != 0) {
-                m->timer_ticks += bonus;
+                /* [round Y YH] timer_ticks is the original's UNSIGNED packed ushort (secs<<8 | sub,
+                 * 0..255 s). The synthesized 90 s initial scales to 108 s at difficulty tier 0
+                 * (12/10), so a car at the first banner held 108 + 36 s; that read as negative
+                 * under the old signed expiry and ended its race on the spot (Rome: slot 0 at
+                 * sim tick 116; London reverse: five AI at their first banner). Add unsigned and
+                 * saturate at 255 s 59 sub-ticks so the 16-bit value can never wrap.
+                 * TD5RE_TD6_CP_SAT=0 restores the plain wrapping add. */
+                uint32_t sum = (uint32_t)(uint16_t)m->timer_ticks + (uint32_t)(uint16_t)bonus;
+                if (td6_cp_sat_enabled() && sum > 0xFF3Bu) {
+                    TD5_LOG_I(LOG_TAG, "TD6 checkpoint bonus saturated: slot=%d cp=%d %u -> 0xFF3B",
+                              slot, idx, (unsigned)sum);
+                    sum = 0xFF3Bu;
+                }
+                m->timer_ticks = (int16_t)(uint16_t)sum;
                 TD5_LOG_I(LOG_TAG,
                           "TD6 checkpoint bonus: slot=%d cp=%d +%ds (packed=%d) -> timer_ticks=%d",
                           slot, idx, (int)(bonus >> 8), (int)bonus, (int)m->timer_ticks);
@@ -10427,7 +10464,7 @@ static void sync_actor_race_metrics(int slot)
     }
 
     actor->finish_time = m->post_finish_metric_base;
-    actor->pending_finish_timer = (m->timer_ticks > 0) ? (uint16_t)m->timer_ticks : 0;
+    actor->pending_finish_timer = (cp_timer_unsigned() || m->timer_ticks > 0) ? (uint16_t)m->timer_ticks : 0;
     actor->timing_frame_counter = (int16_t)m->cumulative_timer;
     for (int i = 0; i < 9; i++)
         actor->checkpoint_split_times[i] = m->lap_split_times[i];

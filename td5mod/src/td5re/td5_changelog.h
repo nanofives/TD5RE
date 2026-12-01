@@ -34,6 +34,8 @@ static const TD5_ChangelogLine k_changelog_lines[] = {
     { CL_DATE,    "December 1 (fixes: shadows, traffic, pads, net)" },
     { CL_ITEM,    "AI cars that finish brake after the line, as in the" },
     { CL_ITEM,    "  original, instead of racing on into the wall." },
+    { CL_ITEM,    "TD6 city tracks (Rome, London...): the race no longer" },
+    { CL_ITEM,    "  ends by time-out at the first checkpoint banner." },
     { CL_ITEM,    "Very steep climbs (Edinburgh reverse): the car no" },
     { CL_ITEM,    "  longer shakes from side to side every frame." },
     { CL_ITEM,    "LIGHTING HIGH: cars get the soft ground shadow again" },
