@@ -2166,6 +2166,23 @@ void Backend_RTWarmupTrace(void)
     ID3D12GraphicsCommandList_SetComputeRootConstantBufferView(cl, 0, cbva);   /* b0 view */
     ID3D12GraphicsCommandList_SetComputeRootDescriptorTable(cl, 4, dxr_gpu(g_dxr.heap, DXR_SLOT_TABLE_BASE));
     ID3D12GraphicsCommandList_SetComputeRootDescriptorTable(cl, 5, dxr_gpu(g_dxr.heap, DXR_BINDLESS_BASE));
+    /* Every root CBV the hit / miss shaders can read must be bound: chit_refl
+     * and miss_refl read the reflection constants (b3 sr_sun / sr_params), and
+     * an unbound root CBV hung the GPU (DXGI_ERROR_DEVICE_HUNG on the first
+     * test run). Zeroed constants: sr_sun.w = 0 -> no sun shadow ray from the
+     * hit, so the trace stays at depth 1. b1 / b2 too, and b4 (RTScaleCB). */
+    {
+        static const unsigned char k_zero[sizeof(LightCB) > sizeof(SSRCB)
+                                          ? (sizeof(LightCB) > sizeof(ShadowCB) ? sizeof(LightCB) : sizeof(ShadowCB))
+                                          : (sizeof(SSRCB) > sizeof(ShadowCB) ? sizeof(SSRCB) : sizeof(ShadowCB))];
+        D3D12_GPU_VIRTUAL_ADDRESS zva = d3d12_priv_ring_cb(k_zero, (UINT)sizeof(k_zero));
+        UINT rc[4] = { 0, 0, 0, 0 };
+        if (!zva) return;
+        ID3D12GraphicsCommandList_SetComputeRootConstantBufferView(cl, 1, zva);   /* b1 ShadowCB */
+        ID3D12GraphicsCommandList_SetComputeRootConstantBufferView(cl, 2, zva);   /* b2 LightCB  */
+        ID3D12GraphicsCommandList_SetComputeRootConstantBufferView(cl, 3, zva);   /* b3 SSRCB    */
+        ID3D12GraphicsCommandList_SetComputeRoot32BitConstants(cl, 6, 4, rc, 0);   /* b4 RTScaleCB */
+    }
     ZeroMemory(&d, sizeof(d));
     d.RayGenerationShaderRecord.StartAddress = g_dxr.sbt_va + DXR_SBT_RAYGEN_OFF + (UINT64)DXR_RAYGEN_DEBUG * DXR_SBT_RAYGEN_STRIDE;
     d.RayGenerationShaderRecord.SizeInBytes  = DXR_SHADER_ID_SIZE;
