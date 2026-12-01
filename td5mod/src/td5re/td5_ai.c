@@ -9499,6 +9499,20 @@ void td5_ai_cop_chase_setup(int cop_slot, int is_ai) {
     TD5_LOG_I(LOG_TAG, "cop_chase_setup: slot=%d AI cop armed", cop_slot);
 }
 
+/* [round Y YE item 3] INFECT: keep the current target only while it is still a
+ * SUSPECT. Infection resets the converted car's g_wanted_damage_state to 0x1000,
+ * so the old keep test (damage > 0 only) held a cop on a car that had just become
+ * a fellow cop whenever no other suspect was COP_RETARGET_MARGIN spans closer.
+ * TD5RE_COP_KEEP_SUSPECT_ONLY=0 restores the old test. TD5RE-only. */
+static int cop_keep_suspect_only(void) {
+    static int s = -1;
+    if (s < 0) {
+        s = td5_env_flag_on("TD5RE_COP_KEEP_SUSPECT_ONLY");
+        TD5_LOG_I(LOG_TAG, "cop_retarget knob: TD5RE_COP_KEEP_SUSPECT_ONLY=%d", s);
+    }
+    return s;
+}
+
 /* Pick the nearest still-active suspect (by track span) as the AI cop's chase
  * target — gives cop_drive its catch-up speed reference. */
 static void mp_cop_pick_target(int cop_slot) {
@@ -9530,13 +9544,17 @@ static void mp_cop_pick_target(int cop_slot) {
     }
 
     cur = g_cop_target[cop_slot];
-    if (cur >= 0 && cur < nsusp && cur != cop_slot && g_wanted_damage_state[cur] > 0) {
+    if (cur >= 0 && cur < nsusp && cur != cop_slot && g_wanted_damage_state[cur] > 0 &&
+        (!cop_keep_suspect_only() || !td5_game_cop_chase_is_cop(cur))) {
         int cd = (int)ACTOR_I16(actor_ptr(cur), ACTOR_SPAN_RAW) - cop_span;
         cur_d = (cd < 0) ? -cd : cd;
         /* Keep the current suspect unless another is meaningfully closer. */
         if (best < 0 || best == cur || best_d + COP_RETARGET_MARGIN >= cur_d)
             return;
     }
+    if (cur >= 0 && cur != best && cur < nsusp && td5_game_cop_chase_is_cop(cur))
+        TD5_LOG_I(LOG_TAG, "cop_retarget: cop=%d drops target %d (now a cop) -> %d",
+                  cop_slot, cur, best);
     g_cop_target[cop_slot] = best;
 }
 

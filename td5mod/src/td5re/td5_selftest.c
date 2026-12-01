@@ -781,6 +781,13 @@ static const RaceScenario k_races[] = {
       .traffic=0, .opponents=2, .difficulty=0, .checkpoint_timers=1,
       .car_damage=0, .lane_assist=0, .auto_gearbox=1, .mp_mode=-1,
       .natural_finish=1, .end_checkpoint=1, .depth=ST_DEPTH_RUN_FINISH, .u_check=106 },
+    /* [round Y YE item 3] cop chase + INFECT: an AI cop pane (slot 1, TD5RE_AUTORACE_COP_MASK=2) chases; once it
+     * has a target the row INFECTS that target (td5_game_infect_request, the arrest path's call). PASS = the
+     * target became a cop and the AI cop stopped chasing it within 3 ticks. TD5RE_COP_KEEP_SUSPECT_ONLY=0 is the
+     * control (the old keep test): it must FAIL when no other suspect is clearly closer. */
+    { .name="ye3-infect-retarget",         .track=0,  .car=-1, .game_type=8, .player_is_ai=1,
+      .traffic=0, .difficulty=0, .checkpoint_timers=0, .car_damage=0,
+      .lane_assist=0, .auto_gearbox=1, .mp_mode=3, .mp_ai_players=3, .depth=ST_DEPTH_RUN_20S, .u_check=201 },
     /* [round VD 2026-11-09] item 9: the free-roam race barriers leave no shortcut. In a free-roam session (La Plata
      * casco) plans 8 routes (Mariano's geo_map sprint among them), builds their barriers and runs the surface shortcut
      * census on each: PASS when every route plans, no arm is left open and no shortcut site is found. No drive. */
@@ -917,6 +924,38 @@ static void st_v6_tick(int rel)
     }
 }
 /* Verdict: 0 = pass. */
+/* [round Y YE item 3] ye3-infect-retarget: script one infection of the AI cop's target */
+#define YE3_COP 1
+static int s_ye3_victim, s_ye3_infect_rel, s_ye3_conv_rel, s_ye3_kept, s_ye3_after;
+static void st_ye3_tick(int rel)
+{
+    const int t = td5_ai_cop_target(YE3_COP);
+    if (s_ye3_victim < 0) {
+        if (rel >= 150 && t >= 0 && !td5_game_cop_chase_is_cop(t)) {
+            s_ye3_victim = t;
+            s_ye3_infect_rel = rel;
+            td5_game_infect_request(t);
+            TD5_LOG_I(LOG_TAG, "ye3: rel=%d cop %d chases %d -> INFECT %d", rel, YE3_COP, t, t);
+        }
+        return;
+    }
+    if (s_ye3_conv_rel < 0) {
+        if (!td5_game_cop_chase_is_cop(s_ye3_victim)) return;
+        s_ye3_conv_rel = rel;
+    }
+    s_ye3_after++;
+    if (t == s_ye3_victim) s_ye3_kept++;
+}
+static int st_ye3_verdict(char *un, size_t cap)
+{
+    const int fail = s_ye3_victim < 0 || s_ye3_conv_rel < 0 || s_ye3_after < 30 || s_ye3_kept > 3;
+    snprintf(un, cap, "infect at rel=%d victim=%d converted rel=%d; cop %d kept the new cop as target %d of %d "
+             "ticks after (max 3), target now %d, suspect=%d", s_ye3_infect_rel, s_ye3_victim, s_ye3_conv_rel,
+             YE3_COP, s_ye3_kept, s_ye3_after, td5_ai_cop_target(YE3_COP),
+             s_ye3_victim >= 0 ? td5_game_cop_chase_is_suspect(s_ye3_victim) : -1);
+    return fail;
+}
+
 static int st_v6_verdict(char *un, size_t cap)
 {
     int s, fail = 0, n_sus = 0;
@@ -1279,6 +1318,8 @@ static void st_reset_scenario_fields(void)
     _putenv("TD5RE_AUTORACE_LAPS_AFTER_CONFIG=");   /* [round TA] t3-laps-* */
     _putenv("TD5RE_AUTORACE_OPTS_AFTER_CONFIG=");   /* [round UB] u5-* */
     _putenv("TD5RE_AUTORACE_RANDOM=");              /* [round UB] u4-random-pick */
+    _putenv("TD5RE_AUTORACE_COP_MASK=");            /* [round Y YE] ye3-infect-retarget */
+    _putenv("TD5RE_AUTORACE_COP_INFECT=");
     _putenv("TD5RE_ROAM_CIRCUIT_LAPS=");
     td5_chaos_commit_config(NULL);
     /* [MP DRAG LEAK FIX 2026-10-01] This used to reset mp_mode_config.mode for
@@ -2079,6 +2120,11 @@ static void st_apply_scenario(const RaceScenario *sc)
     /* [round UB] u-rows: the RACE OPTIONS edit made after the race type was configured */
     s_u_cap = 0; s_u_max_traffic = 0;
     s_v6_injected = 0; s_v6_bust_ok = 0; s_v6_ram_calls = 0; s_v6_faded = 0; s_v6_place_seen = 0;   /* [round VC] */
+    s_ye3_victim = -1; s_ye3_infect_rel = -1; s_ye3_conv_rel = -1; s_ye3_kept = 0; s_ye3_after = 0;  /* [round Y YE] */
+    if (sc->u_check == 201) {
+        _putenv("TD5RE_AUTORACE_COP_MASK=2");
+        _putenv("TD5RE_AUTORACE_COP_INFECT=1");
+    }
     s_v6_draws0 = td5_hud_finish_position_draws();
     if (sc->u_check == 106) frontend_vc_reset_drawn_outcomes();
     if (sc->u_check == 4) _putenv("TD5RE_AUTORACE_RANDOM=1");
@@ -3358,6 +3404,9 @@ static void st_tick_races(uint32_t now)
                     case 106:  /* [round VC] SP cop chase: no place at the end, BUSTED / ESCAPED per speeder */
                         fail = st_v6_verdict(un, sizeof un);
                         break;
+                    case 201:  /* [round Y YE] item 3: an infected target is dropped by the AI cop */
+                        fail = st_ye3_verdict(un, sizeof un);
+                        break;
                     case 63: { /* [round UE] shadows follow the drawn sun (RT off) */
                         const float d = s_ue_shadow[0] * s_ue_sky[0] + s_ue_shadow[1] * s_ue_sky[1] +
                                         s_ue_shadow[2] * s_ue_sky[2];
@@ -3529,6 +3578,7 @@ static void st_tick_races(uint32_t now)
                 }
                 /* [round UE] ue-shadow-sun: sample a few ticks in (the sky + zone lights are live by then) */
                 if (sc->u_check == 106) st_v6_tick(tick - s_race_start_tick);   /* [round VC] */
+                if (sc->u_check == 201) st_ye3_tick(tick - s_race_start_tick);  /* [round Y YE] */
                 if (sc->u_check == 63 && s_ue_shadow_cls == -99 && tick - s_race_start_tick >= 5)
                     s_ue_shadow_cls = td5_render_shadow_sun_query(s_ue_shadow, s_ue_sky, &s_ue_sky_cls);
                 for (s = g_traffic_slot_base; s < total; s++)
