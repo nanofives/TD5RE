@@ -85,7 +85,7 @@ int     g_track_type_mode       = 0;
  * 0x436A70  UpdateRaceActors                    -- DONE (td5_ai.c td5_ai_update_race_actors)
  * 0x42F5B0  UpdateRaceOrder                     -- DONE
  * 0x435930  InitializeTrafficActorsFromQueue    -- DONE
- * 0x4353B0  RecycleTrafficActorFromQueue        -- STUB ONLY (real port in td5_ai.c)
+ * 0x4353B0  RecycleTrafficActorFromQueue        -- DONE (td5_ai_traffic.c)
  * ======================================================================== */
 
 /* ========================================================================
@@ -6476,12 +6476,8 @@ static void update_position_recursive(int16_t *track_state, int32_t pos_x, int32
  *     orig (D1 in audit: NO ROUND-TO-ZERO IDIOM — confirmed match).
  *
  * KNOWN DIVERGENCES (re/analysis/pilot_004440F0_audit.md):
- *   D2     Case 1 (FORWARD) — orig performs secondary cross-product on
- *          previous-lane forward edge (psVar2[-3] read). Port just calls
- *          resolve_neighbor(0x01) without the secondary retest. May
- *          matter at lane-boundary onsets where actor barely crosses
- *          FWD edge.
- *   D3     Case 4 (BACKWARD) — symmetric to D2.
+ *   D2/D3  CLOSED: cases 1 (FORWARD) and 4 (BACKWARD) now run the orig's
+ *          3-way secondary retest (DA-T2 Fixes 1-2, see the walker loop).
  *   D4     `s_loaded_tuning` / `s_jump_entries` fallback (port-only
  *          safety net for out-of-bounds new_span). Orig has no such
  *          net — branches via type-8/9/10/11 dispatch.
@@ -6498,8 +6494,8 @@ static void update_position_recursive(int16_t *track_state, int32_t pos_x, int32
  *   - chassis-snap chain ownership (downstream consumer)
  *
  * Audit reference: re/analysis/pilot_004440F0_audit.md (pool10, 2026-05-14).
- * Effective level: L4 (byte-faithful overall; D2/D3 secondary-retest
- * gaps tracked as cascade-unwind work).
+ * Effective level: L4 (byte-faithful overall; D4-D7 are port-only
+ * safety nets and stubs).
  */
 void td5_track_update_actor_position(TD5_Actor *actor)
 {

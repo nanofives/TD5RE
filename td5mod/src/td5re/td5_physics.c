@@ -1430,47 +1430,13 @@ void td5_physics_update_vehicle_actor(TD5_Actor *actor)
          *   → UpdateVehicleEngineSpeedSmoothed → IntegrateScriptedVehicleMotion.
          * The 59-frame reset gate lives inside integrate_scripted_motion.
          *
-         * [DEFERRED 2026-05-25 traffic-scripted-recovery-latch; orig 0x00443ED0
-         *  + 0x00408082-840A heavy-impact branch in ApplyVehicleCollisionImpulse]
-         *  [SUPERSEDED 2026-06-02 v2v-heavy-scatter-faithfulness] The traffic
-         *  heavy-impact writer side IS now ported: td5_physics_apply_traffic_
-         *  crash_spin() (called from the ApplyVehicleCollisionImpulse heavy
-         *  branch for slot>=6) sets vehicle_mode=1 + frame_counter=0 and latches
-         *  the spin/orientation matrices, so traffic DOES enter the
-         *  vehicle_mode==1 dispatch below and visibly tumbles. The historical
-         *  "traffic slots are skipped entirely" / "Future work" text that
-         *  follows is kept for context but no longer describes the live code.
-         *  This dispatch is slot-agnostic and would handle traffic (slot>=6)
-         *  too IF the writer side were ported. It currently is NOT:
-         *    - Orig 0x4079C0 heavy-impact branch (impact_mag > 90000) writes a
-         *      random rotation matrix to +0xC0 (collision_spin_matrix), sets
-         *      actor->vehicle_mode = 1, and zeros the +0x338 frame_counter for
-         *      traffic slots (slot>=6). Port-side at td5_physics.c:3753-3777
-         *      ONLY processes slot_index<6 (racers receive angular scatter +
-         *      vertical bounce); traffic slots are skipped entirely.
-         *    - Orig 0x00409150 ResolveVehicleContacts gates the simple-vs-full
-         *      collision response on (gap_0376[3]==0 && gap_0376[6]<0xF) — i.e.
-         *      scripted-mode traffic uses ResolveSimpleActorSeparation. Port
-         *      lacks the scripted-mode branch entirely so this gate is moot.
-         *
-         *  Net effect: traffic actors in the port NEVER enter vehicle_mode==1.
-         *  They continue physics integration through td5_physics_update_traffic
-         *  even after a heavy hit. Behavioral cost: traffic doesn't visibly
-         *  spin/tumble on heavy impact, doesn't snap-respawn after 59 frames,
-         *  and doesn't escalate g_actor_traffic_recovery_stage from collisions
-         *  (only from heading-misalignment in route-plan). Recovery still
-         *  happens implicitly via queue recycle.
-         *
-         *  Future work (separate session — too risky to land alongside Tier 2):
-         *  port the 0x4079C0 traffic heavy-impact branch (random spin matrix
-         *  init via GetDamageRulesStub + vehicle_mode=1 + frame_counter=0),
-         *  then audit integrate_scripted_motion for traffic-safety (no wheel
-         *  ground-snap, no per-axle suspension calls — uses
-         *  ComputeActorWorldBoundingVolume for body-probe contacts only).
-         *  Reference re/analysis/subsystems/traffic-ai-system.md L213-240 and
-         *  re/analysis/global_naming/batch_03_traffic_init.md for the 12-slot
-         *  g_actor_traffic_recovery_stage state machine that gates route-plan
-         *  during recovery. */
+         * This dispatch is slot-agnostic and also runs for traffic (slot>=6):
+         * the heavy-impact branch of ApplyVehicleCollisionImpulse (orig
+         * 0x00408082-840A) calls td5_physics_apply_traffic_crash_spin()
+         * (td5_physics_collision.c), which sets vehicle_mode=1 +
+         * frame_counter=0 and latches the spin/orientation matrices, so a
+         * heavily hit traffic car tumbles here. Scripted cars (vehicle_mode
+         * != 0) take the bounding-sphere ResolveSimpleActorSeparation path. */
         td5_physics_refresh_scripted_vehicle_transforms(actor);
 
         /* D11 — Scripted-mode euler-accumulator RESYNC [CONFIRMED @ 0x004067A8-0x004067D8]:

@@ -4848,8 +4848,9 @@ static inline uint32_t smart_hash_u32(uint32_t x) {
  * the authoritative switch, via td5_ai_driver_mode():
  *   CLASSIC -> SmartAI OFF (byte-faithful original AI)
  *   SMART   -> SmartAI ON, faithful execution layer
- *   DRIVER  -> SmartAI ON (the driver model layers on top; in P0 it forwards
- *              to SmartAI, so DRIVER behaves exactly like SMART for now)
+ *   DRIVER  -> SmartAI ON, with the closed-loop driver model of
+ *              td5_ai_driver.c owning steering/speed for its cars (not in the
+ *              AI MODEL row; reached only via AIModel=2 / TD5RE_AI_MODEL=2)
  * The legacy [GameOptions] SmartAI flag is retained in the INI/CLI surface but
  * no longer gates here — the RACE OPTIONS "AI MODEL" row supersedes it. */
  int td5_ai_smart_active(void) {
@@ -8651,8 +8652,8 @@ void td5_ai_update_encounter_control(int slot) {
  *          this dispatcher. PER-TICK TIMING may lag by one sub-tick.
  *   D3     Forward-track-component formula uses (>>12) instead of orig's
  *          FILD+FSQRT+IDIV by sqrt(sin²+cos²) — sub-LSB magnitude.
- *   D4     State-2 (finished) 5-byte cluster zero-fill at +0x371..+0x376
- *          not yet written by port.
+ *   D4     CLOSED: the state-2 (finished) 5-byte cluster at +0x371..+0x376
+ *          is written below (the "precise-port D4 fix" block).
  *   D6-D8  Loop / slot iteration LOW-impact differences (audited).
  *
  * KNOWN TODO CHAIN OWNERS:

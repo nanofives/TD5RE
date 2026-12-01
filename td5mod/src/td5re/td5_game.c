@@ -8612,10 +8612,9 @@ static void frame_render(void)
          * camera-module "current", which now holds only the last pane's view). */
         td5_render_set_camera_prebaked(1);
 
-        /* Phase 2 — BUILD each pane's world into its CPU command list.
-         * [validation step] SERIAL on the main thread for now: if record+replay
-         * renders identically to the plain serial path, the command list is
-         * correct, and only this loop swaps to td5_jobs_parallel_for to thread it. */
+        /* Phase 2 — BUILD each pane's world into its CPU command list, one
+         * pane per job (TD5_MT_PARALLEL_BUILD is defined at the top of this
+         * file; the #else serial loop is the fallback when it is not). */
 #ifdef TD5_MT_PARALLEL_BUILD
         td5_jobs_parallel_for(n, mt_build_pane_rcmd, NULL);
 #else

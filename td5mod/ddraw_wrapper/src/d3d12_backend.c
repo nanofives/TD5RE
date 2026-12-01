@@ -3575,9 +3575,8 @@ int Backend_SceneSnapshotBlit(void)
 
 /* Screen-space ray-marched sun shadow: multiplicative fullscreen pass that
  * reconstructs world pos from scene depth (t0) and darkens shadowed pixels.
- * t1 (gbuffer) is the depth SRV placeholder for now -- the gbuffer is not yet
- * populated (Phase 4 later), which matches the port's largely-empty gbuffer on
- * the PlatDrawTris path. BLEND_MULT so out = dst*src. */
+ * t1 is the G-buffer when the game produced one this frame, else unbound
+ * (see below). BLEND_MULT so out = dst*src. */
 /* [round UG] The march only counts an occluder whose G-buffer texel has a
  * material id (gbuf.a > 0: real geometry, not a camera-facing billboard), and
  * skips receivers that face away from the sun. Before round UG t1 was always the

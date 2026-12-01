@@ -1749,20 +1749,12 @@ static int vfx_alloc_slot_index(void) {
  * cursor. Scans forward from cursor, wraps to 0 if needed.
  * Returns pool slot index, or -1 if no free slot found.
  *
- * [L5-AUDIT 2026-05-21 — LEFT AT L4]
+ * [L5-AUDIT 2026-05-21]
  *   Allocator math (two-pass scan, cursor wrap, descriptor write at +0xd8/d9/da)
  *   matches orig at 0x0043F030 byte-faithfully.
  *
- *   Divergence: orig anchor source is actor base + wheel_idx*0xc + 0xf0
- *   (probe-position field at +0xf0..+0xfb). Port reads actor + 0x298 +
- *   wheel_index*12 ("hires wheel positions"). These are different actor
- *   struct fields. If 0xf0 in orig is probe_y (a low-res ground-contact
- *   sample) the port's higher-res +0x298 will lag by 1 sim tick when the
- *   wheel translates. Visual effect: tire tracks lag wheel motion by 1
- *   frame. Net: subtle but observable.
- *
- *   Recommendation: verify against td5_actor_struct.h which field at +0xf0
- *   is, and switch read site. Tracked as L4 pending confirmation.
+ *   Anchor source: actor + 0xf0 + wheel_index*12 (wheel_contact_pos[]),
+ *   as in the orig, via vfx_read_wheel_world_pos.
  */
 static int vfx_acquire_tire_track_emitter(int wheel_id, int actor_slot,
                                            int wheel_index, uint8_t alpha,
@@ -2621,7 +2613,7 @@ static void vfx_spawn_smoke_at_position(TD5_Actor *actor, float wx, float wy,
  * Allocates emitters if needed, spawns smoke on random probability
  * proportional to lateral slip, and modulates track intensity.
  *
- * [L5-AUDIT 2026-05-21 — LEFT AT L4, port-side extension noted]
+ * [L5-AUDIT 2026-05-21]
  *   Control flow vs orig 0x0043F7E0:
  *     - Contact gate (bit 0) match
  *     - Two emitter allocs at wheels 2,3 with alpha=0x37 width=0x1A match
@@ -2630,16 +2622,9 @@ static void vfx_spawn_smoke_at_position(TD5_Actor *actor, float wx, float wy,
  *     - Wheel Y+0x7800 offset before float conversion match
  *     - Intensity = lateral_slip >> 2 match
  *     - Surface halve set {2,4,5,6,9} match
- *
- *   Divergences:
- *     1. Wheel anchor source +0xf0+wheel*0xc (orig) vs +0x298+wheel*0xc
- *        (port) — same probe-vs-hires wheel position as
- *        AcquireTireTrackEmitter audit.
- *     2. [ARCH-DIVERGENCE: port-introduced tire-mark spawn]
- *        Port adds vfx_tire_mark_spawn calls (lines 2225-2242) using a
- *        float ring buffer to lay down visible track quads independent
- *        of the int16 strip builder. Orig has no equivalent. This is
- *        a port-side visual enhancement, not a faithful port — intended.
+ *     - Wheel anchor source +0xf0+wheel*0xc match (vfx_read_wheel_world_pos)
+ *     - Track quads come only from the strip builder (the port-only float
+ *       ring was removed 2026-05-28)
  */
 static void vfx_update_rear_tire_effects(TD5_Actor *actor, uint8_t contact_flags) {
     if ((contact_flags & 1) == 0) return; /* no rear contact */
@@ -2691,7 +2676,7 @@ static void vfx_update_rear_tire_effects(TD5_Actor *actor, uint8_t contact_flags
         /* Pick random left(2) or right(3) wheel, spawn dual smoke variants */
         int which = 2 + (rand() & 1);
 
-        /* Read wheel world position from actor+0x298 + wheel * 12 */
+        /* Read wheel world position from actor+0xF0 + wheel * 12 */
         int32_t wx, wy, wz;
         vfx_read_wheel_world_pos(actor, which, &wx, &wy, &wz);
 
@@ -2742,12 +2727,10 @@ static void vfx_update_rear_tire_effects(TD5_Actor *actor, uint8_t contact_flags
  * Mirror of UpdateRearTireEffects for front wheels (0,1).
  * Gated by bit 1 of contact_flags (front axle contact).
  *
- * [L5-AUDIT 2026-05-21 — LEFT AT L4]
+ * [L5-AUDIT 2026-05-21]
  *   Symmetric to UpdateRearTireEffects audit above. Wheels 0,1; alpha=0x28
- *   (vs rear 0x37); contact gate bit 1 (front axle). Same wheel-anchor
- *   offset divergence (+0xf0+wheel*0xc vs +0x298+wheel*0xc); same
- *   port-introduced vfx_tire_mark_spawn extension. Rest matches orig
- *   0x0043F960 byte-faithfully.
+ *   (vs rear 0x37); contact gate bit 1 (front axle). Wheel anchor
+ *   +0xf0+wheel*0xc as in the orig. Matches orig 0x0043F960.
  */
 static void vfx_update_front_tire_effects(TD5_Actor *actor, uint8_t contact_flags) {
     if ((contact_flags & 2) == 0) return; /* no front contact */
@@ -2824,24 +2807,21 @@ static void vfx_update_front_tire_effects(TD5_Actor *actor, uint8_t contact_flag
  * spawns smoke, allocates tire track emitter, sets intensity proportional
  * to (speed - 15000) >> 11. Below threshold: releases emitter.
  *
- * [L5-AUDIT 2026-05-21 — LEFT AT L4]
+ * [L5-AUDIT 2026-05-21]
  *   Control flow, threshold (0x3A99=15001), excess gate (>0x5000),
  *   surface-set check (white smoke for surfaces 1,3,5,10; dark always),
  *   tire-track emitter alpha/width (0x28, 0x1A), hard-surface intensity
  *   halve — all match orig 0x0043F420.
  *
- *   Divergences:
- *     1. Wheel anchor source +0xf0 (orig probe-position) vs +0x298 (port
- *        hires wheel) — see AcquireTireTrackEmitter audit.
- *     2. Intensity formula: orig `(excess + (excess>>31 & 0x7FF)) >> 11`
+ *   Wheel anchor source +0xf0+wheel*0xc matches the orig.
+ *
+ *   Divergence:
+ *     Intensity formula: orig `(excess + (excess>>31 & 0x7FF)) >> 11`
  *        (rounded-toward-zero SAR11). Port `excess >> 11` (round-toward
  *        -infinity for negatives). For excess > 0 (the only branch
  *        reachable via the >0x5000 gate) values are identical; rounding
  *        diff is unreachable in this hot path. Cosmetic L5 concern but
  *        not observable.
- *
- *   Recommend re-port wheel anchor offsets and fix the SAR pattern for
- *   audit hygiene even though latter is unreachable.
  */
 static void vfx_update_front_wheel_sound_effects(TD5_Actor *actor, int speed) {
     uint8_t *ap = (uint8_t *)actor;
@@ -2938,10 +2918,9 @@ static void vfx_update_front_wheel_sound_effects(TD5_Actor *actor, int speed) {
  * Mirror of front wheel sound effects for rear wheels (2,3) with
  * speed threshold 10001. Uses alpha=0x37 instead of 0x28.
  *
- * [L5-AUDIT 2026-05-21 — LEFT AT L4]
- *   Symmetric to UpdateFrontWheelSoundEffects (audit above): same wheel
- *   offset divergence (+0xf0 + 2*0xc = +0x108 for wheel 2 in orig;
- *   port reads +0x298 + wheel_index*12). Threshold 0x2711 (10001),
+ * [L5-AUDIT 2026-05-21]
+ *   Symmetric to UpdateFrontWheelSoundEffects (audit above): wheel anchor
+ *   +0xf0 + wheel_index*0xc as in the orig. Threshold 0x2711 (10001),
  *   excess gate >0x5000, contact mask bit 1 (front) vs bit 0 (rear) —
  *   gate matches. Alpha 0x37, width 0x1A — match. Hard-surface halve
  *   set {2,4,5,6,9} — match. SAR11-rounded intensity unreachable for
