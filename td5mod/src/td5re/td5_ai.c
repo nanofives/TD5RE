@@ -48,7 +48,7 @@
 #include "td5_roam_mode.h"   /* [GEO FREE ROAM F3-B] td5_roam_active: one-actor roam layout */
 
 int32_t *g_route_state_base;     /* 0x4AFB60 */
-char    *g_actor_base;           /* 0x4AB108 */
+char    *g_actor_base = NULL;    /* 0x4AB108 -- the one definition; declared in td5_ai.h */
 const uint8_t *g_route_tables[2];
 size_t         g_route_table_sizes[2];
 

@@ -4429,7 +4429,7 @@ void td5_physics_init_vehicle_runtime(void)
     }
 
     g_actor_pool = g_actor_table_base;
-    g_actor_base = g_actor_table_base;
+    g_actor_base = (char *)g_actor_table_base;
 
     /* Invalidate pre-snap wheel transform data — init path transforms
      * differ from in-race transforms and cause huge gap_270 transients.

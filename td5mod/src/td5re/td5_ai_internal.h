@@ -13,6 +13,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include "td5_types.h"
+#include "td5_ai.h"   /* g_actor_base (its one declaration) */
 /* [x64 Stage 2] full TD5_Actor layout, so the raw ACTOR_* byte offsets below
  * can be cross-checked against the real struct with _Static_assert.
  * NOTE: td5_types.h MUST precede this (the actor header guards on it). */
@@ -195,7 +196,7 @@ _Static_assert(ACTOR_ENCOUNTER_STATE     == 0x384, "ACTOR_ENCOUNTER_STATE drifte
  * ======================================================================== */
 
 extern int32_t *g_route_state_base;     /* 0x4AFB60 */
-extern char    *g_actor_base;           /* 0x4AB108 */
+/* g_actor_base (0x4AB108): declared in td5_ai.h, defined in td5_ai.c */
 extern const uint8_t *g_route_tables[2];
 extern size_t         g_route_table_sizes[2];
 

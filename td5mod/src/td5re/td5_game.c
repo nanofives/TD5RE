@@ -102,7 +102,7 @@ int     g_actorSlotForView[TD5_MAX_VIEWPORTS] = {0};
  * pointer to the actor table, redundant with the correctly-typed
  * g_actor_table_base / g_actor_base / g_actor_pool set beside it below. */
 void   *g_actor_pool            = NULL;
-void   *g_actor_base            = NULL;
+/* g_actor_base: owned by td5_ai.c, declared in td5_ai.h [round X item 8] */
 uint8_t *g_actor_table_base     = NULL;
 int     g_actor_slot_map[TD5_MAX_VIEWPORTS] = {0};
 int     g_racer_count           = 0;
@@ -4210,7 +4210,7 @@ static void init_race_spawn_actors(void)
 
         memset(s_actor_memory, 0, sizeof(s_actor_memory));
         g_actor_pool = s_actor_memory;
-        g_actor_base = s_actor_memory;
+        g_actor_base = (char *)s_actor_memory;
         g_actor_table_base = s_actor_memory;
         g_td5.total_actor_count = spawn_count;
         td5_ai_bind_actor_table(s_actor_memory);
