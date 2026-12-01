@@ -5364,6 +5364,58 @@ static void init_race_viewports_and_hud(void)
     }
 }
 
+/* [round Y YD 2026-12-01] PORT DECISION: a native circuit raced in reverse (the
+ * port's addition: the original never reverses a circuit, see the block in
+ * init_race_checkpoints) has no reverse checkpoint record, so it used to take
+ * the FORWARD record as is. A reversed circuit runs on STRIPB, whose span i is
+ * forward span ring - i (the mapping the reverse start span already uses,
+ * init_race_spawn_actors), so forward thresholds pointed at the mirrored
+ * physical place. Map every in-ring threshold to ring - fwd and keep each
+ * bonus with its place, then sort ascending, the order a reverse driver
+ * meets them. Thresholds at or past the ring (the circuit records' template
+ * entries, e.g. Cheddar 1511..3120 on a 683-span ring) never match a span in
+ * either direction and are kept as they are, after the in-ring ones.
+ * Consumers on a circuit: the minimap checkpoint connector quads (td5_hud.c);
+ * the checkpoint TIMER stays off on every circuit (g_special_encounter, see
+ * InitRace), so no time is awarded there in either direction.
+ * TD5RE_REV_CIRCUIT_CP_MIRROR=0 restores the forward record unchanged. */
+static void mirror_checkpoints_for_reverse_circuit(int tidx, int record_idx)
+{
+    const int ring = g_td5.track_span_ring_length;
+    int n = (int)s_active_checkpoint.checkpoint_count;
+    int i, j, mapped = 0;
+    if (n > 5) n = 5;
+    if (ring <= 1) {
+        TD5_LOG_W(LOG_TAG, "Reverse circuit checkpoints: track=%d record=%d ring=%d, not mirrored",
+                  tidx, record_idx, ring);
+        return;
+    }
+    for (i = 0; i < n; i++) {
+        int s = (int)s_active_checkpoint.checkpoints[i].span_threshold;
+        if (s > 0 && s < ring) {
+            s_active_checkpoint.checkpoints[i].span_threshold = (uint16_t)(ring - s);
+            mapped++;
+        }
+    }
+    /* Insertion sort on (in-ring first, then span): stable, n <= 5. */
+    for (i = 1; i < n; i++) {
+        const uint16_t ks = s_active_checkpoint.checkpoints[i].span_threshold;
+        const uint16_t kb = s_active_checkpoint.checkpoints[i].time_bonus;
+        const int kin = (ks > 0 && ks < ring);
+        for (j = i - 1; j >= 0; j--) {
+            const uint16_t ps = s_active_checkpoint.checkpoints[j].span_threshold;
+            const int pin = (ps > 0 && ps < ring);
+            if (pin == kin ? ps <= ks : pin) break;
+            s_active_checkpoint.checkpoints[j + 1] = s_active_checkpoint.checkpoints[j];
+        }
+        s_active_checkpoint.checkpoints[j + 1].span_threshold = ks;
+        s_active_checkpoint.checkpoints[j + 1].time_bonus     = kb;
+    }
+    TD5_LOG_I(LOG_TAG, "Reverse circuit checkpoints: track=%d fwd_record=%d mirrored %d of %d "
+              "thresholds onto STRIPB (ring=%d, span -> ring - span)",
+              tidx, record_idx, mapped, n, ring);
+}
+
 static void init_race_checkpoints(void)
 {
     /* [GEO FREE ROAM F2-A] roam has no checkpoints, laps, timers or finish: zero every
@@ -5390,6 +5442,7 @@ static void init_race_checkpoints(void)
     {
         int tidx = g_td5.track_index;
         int record_idx = -1;
+        int mirror_rev_circuit = 0;   /* [round Y YD] see the reverse block below */
         memset(&s_active_checkpoint, 0, sizeof(s_active_checkpoint));
         if (g_td5.game_type == TD5_GAMETYPE_DRAG_RACE || td5_game_drag_mp_active()) {
             /* Drag race: original LoadTrackRuntimeData(pool=30) reads the
@@ -5426,7 +5479,25 @@ static void init_race_checkpoints(void)
              *  record 18 {665,1081,1679,2250,2635} init=15419, vs forward
              *  record 13 {486,1057,1655,2071,2658} init=10299. 1081 == the
              *  stage-2 banner span.] Falls back to the forward record when the
-             * track ships no reverse data (resolver returns -1). */
+             * track ships no reverse data (resolver returns -1).
+             *
+             * [round Y YD 2026-12-01] WHICH TRACKS HAVE REVERSE DATA. The
+             * original offers reverse only where the per-schedule unlock byte
+             * gNpcRacerCheatFlags (0x004A2C9C) is set, and it sets that byte only
+             * for schedules whose g_npcRacerGroupTable[s*0xA4] byte is 0
+             * [CONFIRMED @ AwardCupCompletionUnlocks 0x00421DA0 and the cheat loop
+             * in RunFrontendDisplayLoop 0x00414B50; toggle gated @ 0x00427630].
+             * Group 0 = the 12 point-to-point schedules (Moscow, Edinburgh,
+             * Sydney, Blue Ridge, Honolulu, Tokyo, Keswick, SF, Bern, Kyoto,
+             * Washington, Munich), whose pool rows 0..11 all have a reverse level
+             * in 0x00466E3C (7..12, 18..22, 24); the reverse level's record is
+             * g_perTrackCheckpointTableSourcePtrs[level] (0x0046CF6C) =
+             * 0x0046CBB0 + (level-1)*24 [CONFIRMED, exe bytes: all 40 pointers].
+             * Group 1 = the 7 circuits (Jarash, Newcastle, Maui, Courmayeur,
+             * Cheddar, Montego, Bez): never reversed in the original; their pool
+             * rows 12..18 read -1 at 0x00466E3C+row*4 [CONFIRMED, exe bytes].
+             * So the fallback below only ever runs for a circuit the PORT lets
+             * you reverse (STRIPB from gen_reverse_track.py). */
             if (g_td5.reverse_direction) {
                 int rev_rec = td5_asset_resolve_checkpoint_record_index(tidx, 1);
                 if (rev_rec >= 0) {
@@ -5434,6 +5505,9 @@ static void init_race_checkpoints(void)
                               "Reverse checkpoint record: track=%d fwd_record=%d -> rev_record=%d",
                               tidx, record_idx, rev_rec);
                     record_idx = rev_rec;
+                } else if (g_track_is_circuit &&
+                           td5_env_flag_on("TD5RE_REV_CIRCUIT_CP_MIRROR")) {
+                    mirror_rev_circuit = 1;   /* applied after the copy below */
                 } else {
                     TD5_LOG_W(LOG_TAG,
                               "Reverse requested but no reverse checkpoint record for track=%d; using forward record=%d",
@@ -5443,6 +5517,8 @@ static void init_race_checkpoints(void)
         }
         if (record_idx >= 0 && record_idx < 40) {
             memcpy(&s_active_checkpoint, k_checkpoint_table[record_idx], 24);
+            if (mirror_rev_circuit)
+                mirror_checkpoints_for_reverse_circuit(tidx, record_idx);
             TD5_LOG_I(LOG_TAG, "Checkpoint record loaded: track=%d record=%d count=%d initial_time=%u",
                       tidx, record_idx, (int)s_active_checkpoint.checkpoint_count,
                       (unsigned)s_active_checkpoint.initial_time);
