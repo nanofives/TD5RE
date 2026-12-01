@@ -925,6 +925,20 @@ static int    s_r9_wet_count;
  * on the list itself makes the invariant hold no matter who forgets to reset. */
 static const TG_NodeList *s_r9_wet_nl;
 
+/* [round Y YF] The side-water plane of each side entry AS EMITTED
+ * (tg_water_plane_build), so the audit asks whether a mesh stands over water
+ * that is actually drawn there, not over the flat 50000-wide rectangle laid at
+ * the near bank's height. nq = 0 = no plane. Built with the table. */
+static TG_WaterPlane *s_r9_wet_plane;
+static int            s_r9_wet_plane_cap;
+long s_yf_audit_spared;                     /* meshes the plane test kept */
+long s_yf_audit_spared_kind[TG_GK_COUNT];
+
+static int tg_yf_water_audit_on(void)
+{
+    return td5_env_flag_on("TD5RE_YF_WATER_AUDIT");
+}
+
 static int    s_r9_wet_nl_count;
 
 int tg_r9_water_table_stale(const TG_NodeList *nl)
@@ -959,6 +973,24 @@ void tg_r9_water_table_build(const TG_NodeList *nl)
                                           + tg_road_shore_d(s, side > 0.0);
             s_r9_wet_side[s_r9_wet_count] = side;
             s_r9_wet_count++;
+        }
+    }
+    /* [round Y YF] One emitted-plane per side entry (bridge-run river entries
+     * keep their own rectangle test). */
+    s_yf_audit_spared = 0;
+    memset(s_yf_audit_spared_kind, 0, sizeof(s_yf_audit_spared_kind));
+    if (s_r9_wet_count > s_r9_wet_plane_cap) {
+        TG_WaterPlane *np = (TG_WaterPlane *)realloc(
+            s_r9_wet_plane, (size_t)s_r9_wet_count * sizeof(TG_WaterPlane));
+        if (np) { s_r9_wet_plane = np; s_r9_wet_plane_cap = s_r9_wet_count; }
+    }
+    if (s_r9_wet_plane) {
+        int w2;
+        for (w2 = 0; w2 < s_r9_wet_count && w2 < s_r9_wet_plane_cap; w2++) {
+            s_r9_wet_plane[w2].nq = 0;
+            if (s_r9_wet_side[w2] != 0.0)
+                tg_water_plane_build(nl, s_r9_wet_span[w2], s_r9_wet_side[w2],
+                                     &s_r9_wet_plane[w2]);
         }
     }
     /* [S0] READY LAST. This used to be set at the TOP of the function, before
@@ -1031,6 +1063,52 @@ static int tg_r13_wet_geom_hit(const unsigned char *b, size_t off, size_t mlen,
     return 0;
 }
 
+/* [round Y YF] "Does this mesh stand over WATER?" against the side plane as
+ * it is emitted. A sample point counts only where the emitted plane covers it
+ * AND lies above the ground there (water you can see); the mesh is condemned
+ * only if it rises more than TD5_TG_R9_WET_LIFT above the water at that point.
+ * The old rectangle test (the near bank's surface over a flat rectangle out to
+ * TD5_TG_WATER_EXTENT) also took dry land under a far-reaching river plane, so
+ * a town on the far side of a loop, or a bench on its pavement, was dropped as
+ * if it stood in the river. Same sample points as tg_r13_wet_geom_hit, and the
+ * rectangle stays a prefilter, so this can only KEEP meshes the old test kept. */
+static int tg_yf_wet_plane_point(const TG_WaterPlane *wp, double ytop,
+                                 double x, double z)
+{
+    double py;
+    if (!tg_water_plane_y_at(wp, x, z, &py)) return 0;
+    if (py <= tg_world_h(x, z) + 1.0) return 0;     /* plane under the ground */
+    return ytop > py + TD5_TG_R9_WET_LIFT;
+}
+
+static int tg_yf_wet_plane_hit(const unsigned char *b, size_t off, size_t mlen,
+                               size_t vtxoff, unsigned vtxcnt,
+                               double ox, double oz, const TG_Node *n0,
+                               double len, double inner, double outer,
+                               double side, const TG_WaterPlane *wp, double ytop)
+{
+    double qx = 0.0, qz = 0.0;
+    unsigned vi, inq = 0;
+    if (!wp || wp->nq <= 0) return 0;
+    for (vi = 0; vi < vtxcnt; vi++) {
+        const unsigned char *vp = b + off + vtxoff + (size_t)vi * TD5_TG_VTX_SIZE;
+        double vx, vz;
+        if ((size_t)(vp + 12 - b) > off + mlen) break;
+        vx = ox + (double)tg_rd_f32(vp);
+        vz = oz + (double)tg_rd_f32(vp + 8);
+        if (tg_r13_wet_point(n0, len, inner, outer, side, vx, vz) &&
+            tg_yf_wet_plane_point(wp, ytop, vx, vz)) return 1;
+        qx += vx; qz += vz;
+        if (++inq == 4) {
+            const double cx = qx * 0.25, cz = qz * 0.25;
+            if (tg_r13_wet_point(n0, len, inner, outer, side, cx, cz) &&
+                tg_yf_wet_plane_point(wp, ytop, cx, cz)) return 1;
+            qx = 0.0; qz = 0.0; inq = 0;
+        }
+    }
+    return 0;
+}
+
 static int tg_r9_water_audit_mesh(const TG_NodeList *nl, const unsigned char *b,
                                   size_t off, size_t mlen, int kind)
 {
@@ -1044,7 +1122,7 @@ static int tg_r9_water_audit_mesh(const TG_NodeList *nl, const unsigned char *b,
     double ox = 0.0, oy = 0.0, oz = 0.0;
     double x0 = 0.0, x1 = 0.0, z0 = 0.0, z1 = 0.0, ytop = -1e30;
     unsigned vi;
-    int w, have = 0;
+    int w, have = 0, spared = 0;
 
     if (!td5_env_flag_on("TD5RE_R9_BRIDGE_REPORT")) return 0;
     if (tg_r9_wet_kind_ok(kind)) return 0;
@@ -1105,6 +1183,23 @@ static int tg_r9_water_audit_mesh(const TG_NodeList *nl, const unsigned char *b,
                     hit = tg_r13_wet_point(n0, len, inner, outer, side,
                                            (c & 1) ? x1 : x0, (c & 2) ? z1 : z0);
             }
+            /* [round Y YF] A side-water hit must also stand over the water
+             * as emitted; a dry-land hit is spared and the next entry may
+             * still condemn it. */
+            if (hit && side != 0.0 && tg_yf_water_audit_on() &&
+                td5_env_flag_on("TD5RE_R13_FACES_WATERGEOM") &&
+                w < s_r9_wet_plane_cap && s_r9_wet_plane &&
+                !tg_yf_wet_plane_hit(b, off, mlen, vtxoff, vtxcnt, ox, oz, n0,
+                                     len, inner, outer, side,
+                                     &s_r9_wet_plane[w], ytop)) {
+                if (!spared && s_yf_audit_spared < 12)
+                    TD5_LOG_I(LOG_TAG, "[YF WATERAUDIT] kept %s mesh (%u verts, top %.0f) "
+                              "over dry land at span %d %s: flat rectangle surface %.0f",
+                              k_guard_kind_name[kind], vtxcnt, ytop, s,
+                              side > 0.0 ? "L" : "R", surf);
+                spared = 1;
+                continue;
+            }
             if (!hit) continue;
             s_r9_wet_total++;
             s_r9_wet_kind[kind]++;
@@ -1128,6 +1223,10 @@ static int tg_r9_water_audit_mesh(const TG_NodeList *nl, const unsigned char *b,
                           k_guard_kind_name[kind], s, ytop - surf, vtxcnt);
             return 1;                          /* one strike per mesh: DROP it */
         }
+    }
+    if (spared) {                          /* [round Y YF] kept by the plane test */
+        s_yf_audit_spared++;
+        s_yf_audit_spared_kind[kind]++;
     }
     return 0;
 }
@@ -1287,6 +1386,24 @@ void tg_furn_drop_report(void)
     for (p = 0; p < TG_FDROP_N; p++)
         d[p] = s_fdrop_prop[p][PP_SHEEP] + s_fdrop_prop[p][PP_DEER];
     tg_furn_drop_row("animal", s_yf_animal_emit, d);
+    /* [round Y YF] meshes the old flat-rectangle over-water test would have
+     * dropped and the emitted-plane test kept (dry land under a river plane). */
+    {
+        char kinds[256];
+        size_t w = 0;
+        kinds[0] = 0;
+        for (k = 0; k < TG_GK_COUNT; k++) {
+            if (!s_yf_audit_spared_kind[k]) continue;
+            w += (size_t)snprintf(kinds + w, sizeof(kinds) - w, "%s%s=%ld",
+                                  w ? " " : "", k_guard_kind_name[k],
+                                  s_yf_audit_spared_kind[k]);
+            if (w >= sizeof(kinds) - 24) break;
+        }
+        TD5_LOG_I(LOG_TAG, "trackgen: [YF WATERAUDIT] %ld mesh(es) over dry land "
+                  "under a side water plane kept, not dropped as over-water [%s] "
+                  "(knob TD5RE_YF_WATER_AUDIT=%s)", s_yf_audit_spared, kinds,
+                  tg_yf_water_audit_on() ? "on" : "off");
+    }
 }
 
 void tg_r14_coast_report(void)
