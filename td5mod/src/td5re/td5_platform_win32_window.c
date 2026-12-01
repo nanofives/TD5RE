@@ -30,18 +30,11 @@
 #include <string.h>
 /* Frame-dump PNG encoder (dev tool, see td5_plat_dump_frame_png).
  *
- * [x64 Stage 3] This is a SECOND, independent zlib dependency -- COMPRESSION,
- * unrelated to TD5_INFLATE_USE_ZLIB which only selects the DEFLATE decoder in
- * td5_inflate.c. It is easy to miss: dropping the inflate define does not free
- * the build of zlib, and the link fails on crc32/compressBound/compress2.
- *
- * The x86_64 toolchain ships no libz.a, so that build uses the self-contained
- * fallback below. Framedump is kept working rather than compiled out because it
- * is the ONLY reliable screenshot path (desktop capture of the D3D11 swapchain
- * comes back black). */
-#ifdef TD5_PNG_USE_ZLIB
-#include <zlib.h>
-#endif
+ * [x64 Stage 3] The x86_64 toolchain ships no libz.a, so the encoder supplies
+ * the three zlib entry points it needs itself (zlib-free block below).
+ * Framedump is kept working rather than compiled out because it is the ONLY
+ * reliable screenshot path (desktop capture of the swapchain comes back
+ * black). */
 
 #include "td5_platform.h"
 #include "td5_platform_internal.h"
@@ -485,7 +478,6 @@ int td5_plat_pump_messages(void)
 /* Backbuffer readback (staging texture) lives in the backend now
  * (Backend_CaptureBackbufferRGBA). */
 
-#ifndef TD5_PNG_USE_ZLIB
 /* ---- zlib-free PNG support (x64 Stage 3) -------------------------------
  * Only three zlib entry points are used here, and all three are small enough
  * to supply directly rather than take a dependency on a 64-bit zlib build.
@@ -576,7 +568,6 @@ static int compress2(unsigned char *out, uLongf *outlen,
     *outlen = (uLongf)(p - out);
     return Z_OK;
 }
-#endif /* !TD5_PNG_USE_ZLIB */
 
 static void td5_png_chunk(FILE *f, const char *type, const unsigned char *data, unsigned len) {
     unsigned char be[4];
