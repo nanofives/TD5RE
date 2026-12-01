@@ -4243,6 +4243,9 @@ int td5_trackgen_build_level(const TD5_TrackGenSpec *spec, int level_num,
               s_r13_animal_kept + s_r13_animal_town,
               s_r13_animal_kept, s_r13_animal_town,
               td5_env_flag_on("TD5RE_R13_ANIMAL_CTX") ? "on" : "off");
+    /* [round Y YF item 2] The counters above are EMIT counts. This says how
+     * many of each reached MODELS.DAT and which pass removed the rest. */
+    tg_furn_drop_report();
     /* [R10 SPAN66 item 1] The PLACEMENT half's number. The ENFORCEMENT half's
      * numbers are the guard's own "rejects by kind: prop" and its residual line
      * -- the residual now re-tests furniture against the widened envelope, so

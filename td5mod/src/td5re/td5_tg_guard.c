@@ -1230,6 +1230,65 @@ static void tg_r14_coast_audit_mesh(const TG_NodeList *nl, const unsigned char *
     }
 }
 
+/* ================= [round Y YF item 2] furniture lost after its counter ======
+ * One row per R9 street-furniture page (box pieces are tallied by their FIRST
+ * command's page, which is unique per piece: bench = BENCHEND, bin = BINBODY,
+ * awning = CANOPY, ...) plus one row per prop billboard page. */
+static long s_fdrop_infra[TG_FDROP_N][TD5_TG_R9_INFRA_N];
+static long s_fdrop_prop[TG_FDROP_N][TD5_TG_PROP_COUNT];
+long s_yf_animal_emit;
+
+void tg_furn_drop_reset(void)
+{
+    memset(s_fdrop_infra, 0, sizeof(s_fdrop_infra));
+    memset(s_fdrop_prop, 0, sizeof(s_fdrop_prop));
+    s_yf_animal_emit = 0;
+}
+
+void tg_furn_drop_note(const unsigned char *b, size_t off, size_t len, int path)
+{
+    size_t cmdoff;
+    unsigned ncmd;
+    int page;
+    if (path < 0 || path >= TG_FDROP_N || !b || off + 0x38 > len) return;
+    ncmd = tg_rd_u32(b + off + 0x04);
+    cmdoff = (size_t)tg_rd_u32(b + off + 0x2C);
+    if (ncmd == 0 || off + cmdoff + 16 > len) return;
+    page = (int)tg_rd_u16(b + off + cmdoff + 2);
+    if (page >= TD5_TG_PAGE_R9_INFRA && page < TD5_TG_PAGE_R9_INFRA + TD5_TG_R9_INFRA_N)
+        s_fdrop_infra[path][page - TD5_TG_PAGE_R9_INFRA]++;
+    else if (page >= TD5_TG_PAGE_PROP && page < TD5_TG_PAGE_PROP + TD5_TG_PROP_COUNT)
+        s_fdrop_prop[path][page - TD5_TG_PAGE_PROP]++;
+}
+
+static void tg_furn_drop_row(const char *name, long emitted, const long *d)
+{
+    const long lost = d[TG_FDROP_ROAD] + d[TG_FDROP_WATER] + d[TG_FDROP_PAIR]
+                    + d[TG_FDROP_CAP];
+    TD5_LOG_I(LOG_TAG, "trackgen: [YF FURN] %-8s emitted=%ld dropped=%ld "
+              "(on-road %ld, over-water %ld, pair %ld, 256-cap %ld) shipped=%ld",
+              name, emitted, lost, d[TG_FDROP_ROAD], d[TG_FDROP_WATER],
+              d[TG_FDROP_PAIR], d[TG_FDROP_CAP], emitted - lost);
+}
+
+void tg_furn_drop_report(void)
+{
+    long d[TG_FDROP_N], all[TG_FDROP_N];
+    int p, k;
+    memset(all, 0, sizeof(all));
+    for (p = 0; p < TG_FDROP_N; p++)
+        for (k = 0; k < TD5_TG_R9_INFRA_N; k++) all[p] += s_fdrop_infra[p][k];
+    /* emitted counts are the existing emit-time counters */
+    tg_furn_drop_row("furnitur", s_r9_infra_props, all);
+    for (p = 0; p < TG_FDROP_N; p++) d[p] = s_fdrop_infra[p][TG_INFRA_BENCHEND];
+    tg_furn_drop_row("bench", s_r12_bench_form, d);
+    for (p = 0; p < TG_FDROP_N; p++) d[p] = s_fdrop_infra[p][TG_INFRA_CANOPY];
+    tg_furn_drop_row("awning", s_r13_awn_form, d);
+    for (p = 0; p < TG_FDROP_N; p++)
+        d[p] = s_fdrop_prop[p][PP_SHEEP] + s_fdrop_prop[p][PP_DEER];
+    tg_furn_drop_row("animal", s_yf_animal_emit, d);
+}
+
 void tg_r14_coast_report(void)
 {
     int k;
@@ -1789,6 +1848,7 @@ int tg_guard_validate_entry(const TG_NodeList *nl, int ring, int s0,
             if (onroad) {
                 keep = 0;
                 rejected++;
+                tg_furn_drop_note(b, off, meshes->len, TG_FDROP_ROAD);
                 s_guard_rejects++;
                 s_guard_rej_kind[kind]++;
                 tg_acct(TG_ACCT_GUARD_REJECT, si);
@@ -1820,6 +1880,7 @@ int tg_guard_validate_entry(const TG_NodeList *nl, int ring, int s0,
             if (wet) {
                 keep = 0;
                 rejected++;
+                tg_furn_drop_note(b, off, meshes->len, TG_FDROP_WATER);
             }
         }
         /* [R15 PAIR items 10 + 11] The scenery-vs-scenery verdict, decided
@@ -1830,6 +1891,7 @@ int tg_guard_validate_entry(const TG_NodeList *nl, int ring, int s0,
         if (keep && pair_drop[oi]) {
             keep = 0;
             rejected++;
+            tg_furn_drop_note(b, off, meshes->len, TG_FDROP_PAIR);
             if (s_r15_pair_drop <= 8)
                 TD5_LOG_W(LOG_TAG, "pair guard: dropped %s mesh at span %d "
                           "(overlapped a higher-priority neighbour)",
