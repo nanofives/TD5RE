@@ -3461,13 +3461,21 @@ void update_vehicle_pose_from_physics(TD5_Actor *actor)
         for (int i = 0; i < 4; i++) {
             if (lock & (1 << i)) continue;        /* airborne — skip */
             /* [round Y YA item 1] The original rotates each grounded wheel's body
-             * offset with the matrix rebuilt AFTER the switch (LoadRenderRotation-
-             * Matrix @ 0x0040650B, then ConvertFloatVec3ToShortAngles per wheel in
-             * this loop) [CONFIRMED @ 0x004063A0 tail]. The cached offset is from
-             * refresh_wheel_contacts (pre-switch matrix), so when the switch moved
-             * roll/pitch, redo the cache's own formula with the rebuilt matrix.
-             * Unchanged angles give the cached value bit for bit. */
-            if (pose_att_changed) {
+             * offset (wheel_display_angles[i].x, cwy - sp/256 - href*0xB5/256,
+             * wheel_display_angles[i].z) with the matrix rebuilt AFTER the switch
+             * (LoadRenderRotationMatrix @ 0x0040650B, ConvertFloatVec3ToShortAngles
+             * into +0x230+i*8 per wheel) and sums the Y for the snap [CONFIRMED @
+             * 0x00406510-0x004065F0]. +0x230 is read next tick by
+             * ApplyMissingWheelVelocityCorrection @ 0x00403EB0 (MOVSX [EDX+2] @
+             * 0x00403F0E) BEFORE integrate rewrites it, so it is written here too,
+             * with the helper integrate_pose uses for the same field. The snap Y keeps
+             * the refresh cache's own formula; only when the switch moved roll/pitch
+             * is it redone with the rebuilt matrix (the matrix Y row has no yaw term,
+             * so unchanged roll/pitch give the cached value bit for bit). +0x212
+             * (wheel_display_angles[i][1]) is left as integrate wrote it: the exe
+             * stores cwy - sp/256 there, the same value, since sp does not move in
+             * a contact callback. */
+            if (pose_wheel_attitude_enabled()) {
                 const float *rot2 = actor->rotation_matrix.m;
                 int32_t sp = actor->wheel_suspension_pos[i];
                 int32_t sp_div = FP_TRUNC((sp + (int32_t)((uint32_t)(sp >> 31) & 0xFFu)));
@@ -3476,8 +3484,16 @@ void update_vehicle_pose_from_physics(TD5_Actor *actor)
                 int16_t wx = (int16_t)actor->wheel_display_angles[i][0];
                 int16_t wy = (int16_t)((int32_t)CDEF_S(actor, CDEF_WHEEL_Y_BASE + i * 8) - sp_div - href_pre);
                 int16_t wz = (int16_t)actor->wheel_display_angles[i][2];
-                float by_tmp = (float)wy * rot2[4] + (float)wx * rot2[3] + (float)wz * rot2[5];
-                s_wheel_offset_y_world[slot][i] = (int32_t)(int16_t)lrintf(by_tmp) * 256;
+                const int16_t src[3] = { wx, wy, wz };
+                int16_t rot_v3[3];
+                rotate_body_to_world_vec3(actor, src, rot_v3);
+                actor->wheel_contact_normals[i][0] = rot_v3[0];
+                actor->wheel_contact_normals[i][1] = rot_v3[1];
+                actor->wheel_contact_normals[i][2] = rot_v3[2];
+                if (pose_att_changed) {
+                    float by_tmp = (float)wy * rot2[4] + (float)wx * rot2[3] + (float)wz * rot2[5];
+                    s_wheel_offset_y_world[slot][i] = (int32_t)(int16_t)lrintf(by_tmp) * 256;
+                }
             }
             target_sum += (int64_t)actor->wheel_contact_pos[i].y
                         - (int64_t)s_wheel_offset_y_world[slot][i];
