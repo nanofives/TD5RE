@@ -50,6 +50,9 @@ def main():
     ap.add_argument("--launches", type=int, default=15)
     ap.add_argument("--min-respawns", type=int, default=0, help="stop once this many respawns were seen (0 = run all)")
     ap.add_argument("--timeout", type=float, default=900.0)
+    ap.add_argument("--vary", action="store_true",
+                    help="vary each launch: TD5RE_ROAM_TRAFFIC_SEED=launch*7919, TD5RE_SELFTEST_ROAM_SPOT=(launch-1)%%6, "
+                         "TD5RE_SELFTEST_DETERMINISTIC=0 (the rows are deterministic otherwise: N launches = 1 run)")
     ap.add_argument("-e", action="append", default=[], help="KEY=VALUE env for the game")
     a = ap.parse_args()
     exe = os.path.abspath(a.exe)
@@ -65,11 +68,19 @@ def main():
         title = "td5re-yg-census-%d-%d" % (os.getpid(), i)
         env["TD5RE_WINDOW_TITLE"] = title
         env["TD5RE_SELFTEST_ROWS"] = a.rows
+        if a.vary:
+            env["TD5RE_ROAM_TRAFFIC_SEED"] = str(i * 7919)
+            env["TD5RE_SELFTEST_ROAM_SPOT"] = str((i - 1) % 6)
+            env["TD5RE_SELFTEST_DETERMINISTIC"] = "0"
         for kv in a.e:
             k, v = kv.split("=", 1)
             env[k] = v
-        for p in glob.glob(os.path.join(logdir, "roam_ai_*.txt")):
-            os.remove(p)
+        # clear this run's inputs: old dumps and the rotated logs (engine.1.log held the previous launch's lines)
+        for p in glob.glob(os.path.join(logdir, "roam_ai_*.txt")) + glob.glob(os.path.join(logdir, "*.log")):
+            try:
+                os.remove(p)
+            except OSError:
+                pass
         cmd = [sys.executable, SLOT, exe, "--SelfTest=1", "--Windowed=1", "--LogEnabled=1"]
         t0 = time.time()
         pr = subprocess.Popen(cmd, cwd=root, env=env)
@@ -100,6 +111,7 @@ def main():
         n["respawn_net"] = len(RX_RESPAWN.findall(text))
         tot.update(n)
         with open(os.path.join(od, "RUN.txt"), "w") as f:
+            f.write("knobs: %s\n" % {k: env[k] for k in env if k.startswith("TD5RE_")})
             f.write("cmd: %s\nenv: %s\nrc: %d\nsecs: %.1f\nrows in report: %d\n" % (" ".join(cmd), " ".join(a.e), rc, dt, n_rows))
         print("[%d/%d] launch_%02d %s rows=%d respawns=%d (net %d) launches=%d offroads=%d secs=%.0f" %
               (i, a.launches, i, "PASS" if rc == 0 else "FAIL rc=%d" % rc, n_rows, n["respawn"], n["respawn_net"],
