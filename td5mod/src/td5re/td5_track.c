@@ -7440,6 +7440,7 @@ int32_t td5_track_compute_contact_height_bestlane(int span_index,
  * 2026-05-27 slope-roll (which was bestlane re-selecting a FAR lane across a
  * transition). When the walker's carry is already correct this is a no-op.
  */
+static int s_last_bounded_lane = -1;
 int32_t td5_track_compute_contact_height_bounded(int span_index, int carried_sub_lane,
                                                  int32_t world_x, int32_t world_z,
                                                  int16_t *out_normal)
@@ -7475,8 +7476,12 @@ int32_t td5_track_compute_contact_height_bounded(int span_index, int carried_sub
         if (score < best_score) { best_score = score; best_lane = cand[k]; }
     }
 
+    s_last_bounded_lane = best_lane;   /* [round Y YH] per-wheel lane diagnostic */
     return probe_span_lane_height(sp, best_lane, world_x, world_z, out_normal);
 }
+
+/* [round Y YH] lane the most recent td5_track_compute_contact_height_bounded() sampled. */
+int td5_track_last_bounded_lane(void) { return s_last_bounded_lane; }
 
 /* ========================================================================
  * [task#4] Stable per-node ground probe for the conforming vehicle SHADOW.

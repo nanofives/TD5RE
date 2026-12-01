@@ -675,6 +675,18 @@ static int     s_descent_prev_valid[16];
  * On a STEEP grade driven roughly STRAIGHT, the true roll should be ~0, so scale
  * the computed roll toward level. Cornering / banked turns keep their real roll
  * (high yaw rate gates the damp off). Default ON; TD5RE_ROLL_DAMP=0 reverts. */
+#ifndef TD5RE_RELEASE
+/* [round Y YH] per-wheel lane diagnostic state (slot 0 only, DEV only) */
+static int     s_yh_span[4], s_yh_carried[4], s_yh_lane[4];
+static int32_t s_yh_x[4], s_yh_z[4], s_yh_g[4], s_yh_w[4];
+static int wheel_lane_log_enabled(void)
+{
+    static int s_en = -1;
+    if (s_en < 0) s_en = td5_env_flag_off("TD5RE_WHEEL_LANE_LOG");
+    return s_en;
+}
+#endif
+
 static int roll_damp_enabled(void)
 {
     static int s_en = -1;
@@ -693,6 +705,24 @@ static int roll_damp_enabled(void)
  * 0x50 ≈ 0.31 → most of the spurious slope-tilt removed, a little kept so the
  * transition isn't a hard snap. */
 #define ROLL_DAMP_KEEP_Q8   0x50
+
+/* [round Y YH item 1] TD5RE_ROLL_DAMP_AXES (default 1). td5_physics_attitude_from_wheels
+ * returns out_roll = atan(front-rear wheel height) = the car's PHYSICAL PITCH and
+ * out_pitch = atan(left-right) = its PHYSICAL ROLL (wcp[1]+wcp[4]-wcp[7]-wcp[10] vs
+ * wcp[1]-wcp[4]+wcp[7]-wcp[10]). The 2026-06-21 damp read those names literally, so it
+ * gated on the physical ROLL and flattened the physical PITCH: on a straight steep climb it
+ * never fired. 1 = gate on |physical pitch| and scale the physical roll, as intended;
+ * 0 = the old swapped behaviour. */
+static int roll_damp_axes_fixed(void)
+{
+    static int s_en = -1;
+    if (s_en < 0) {
+        s_en = td5_env_flag_on("TD5RE_ROLL_DAMP_AXES");
+        TD5_LOG_I(LOG_TAG, "roll_damp axes: TD5RE_ROLL_DAMP_AXES=%d (%s)", s_en,
+                  s_en ? "steep grade damps the physical roll" : "old swapped axes");
+    }
+    return s_en;
+}
 
 static void descent_damp_apply(TD5_Actor *actor)
 {
@@ -2661,7 +2691,7 @@ void td5_physics_integrate_pose(TD5_Actor *actor)
              * STRAIGHT, scale the wheel-derived roll toward level (the spurious
              * over-walk tilt). Cornering keeps its roll (yaw-rate gate). See
              * roll_damp_enabled(). */
-            if (roll_damp_enabled()) {
+            if (roll_damp_enabled() && !roll_damp_axes_fixed()) {
                 int32_t pitch_abs = (int32_t)new_pitch & 0xFFF;       /* 12-bit */
                 if (pitch_abs > 0x800) pitch_abs = 0x1000 - pitch_abs; /* fold to [0,2048] */
                 int32_t yaw_rate = actor->angular_velocity_yaw;
@@ -2680,6 +2710,21 @@ void td5_physics_integrate_pose(TD5_Actor *actor)
 
         /* PITCH axis: written only for full solver OR pitch-only (C variant). */
         if (t2_full || t2_pitch_only) {
+            /* [round Y YH item 1] corrected slope damp: new_roll is the physical pitch (the
+             * grade), new_pitch the physical roll. Applied BEFORE the delta so the angular
+             * velocity the renderer extrapolates matches the damped roll. */
+            if (roll_damp_enabled() && roll_damp_axes_fixed()) {
+                int32_t grade_abs = (int32_t)new_roll & 0xFFF;
+                if (grade_abs > 0x800) grade_abs = 0x1000 - grade_abs;
+                int32_t yaw_rate = actor->angular_velocity_yaw;
+                if (yaw_rate < 0) yaw_rate = -yaw_rate;
+                if (grade_abs > ROLL_DAMP_PITCH_MIN && yaw_rate < ROLL_DAMP_YAW_MAX) {
+                    int32_t roll_s = (int32_t)new_pitch & 0xFFF;
+                    if (roll_s > 0x800) roll_s -= 0x1000;
+                    roll_s = FP_TRUNC((roll_s * ROLL_DAMP_KEEP_Q8));
+                    new_pitch = (int16_t)(roll_s & 0xFFF);
+                }
+            }
             int32_t d_pitch = td5_physics_wrap_angle_delta((int32_t)new_pitch,
                                                            (int32_t)t2_old_disp_pitch) * 0x100;
             if (d_pitch >  6000) d_pitch =  6000;
@@ -3845,6 +3890,13 @@ void td5_physics_refresh_wheel_contacts(TD5_Actor *actor)
                     actor->wheel_contact_pos[i].x,
                     actor->wheel_contact_pos[i].z,
                     span_normal);
+#ifndef TD5RE_RELEASE
+                if (actor->slot_index == 0) {   /* [round Y YH] per-wheel lane log */
+                    s_yh_span[i]    = probe_span;
+                    s_yh_carried[i] = (int)actor->wheel_probes[i].sub_lane_index;
+                    s_yh_lane[i]    = td5_track_last_bounded_lane();
+                }
+#endif
                 /* Resolve surface_type from the probe's span+lane attributes
                  * instead of echoing the stale actor->surface_type_chassis
                  * (which is zero on tick 1 from the actor memset). Use the
@@ -3927,6 +3979,28 @@ void td5_physics_refresh_wheel_contacts(TD5_Actor *actor)
          * are all in the same raw scale.
          * [CONFIRMED @ 0x00403720] */
         int32_t force = (wheel_y - ground_y) + g_gravity_constant;
+#ifndef TD5RE_RELEASE
+        /* [round Y YH] TD5RE_WHEEL_LANE_LOG=1: one line per tick for slot 0 with each wheel's
+         * walked span, carried sub-lane, lane the height read used, wheel XZ, ground Y and
+         * transform Y. Built to prove the source of the slope roll limit cycle. DEV only. */
+        if (actor->slot_index == 0 && wheel_lane_log_enabled()) {
+            s_yh_x[i] = actor->wheel_contact_pos[i].x;
+            s_yh_z[i] = actor->wheel_contact_pos[i].z;
+            s_yh_g[i] = ground_y;
+            s_yh_w[i] = wheel_y;
+            if (i == 3) {
+                TD5_LOG_I(LOG_TAG, "WLANE t=%u disp_r=%d disp_p=%d"
+                          " | %d/%d/%d %d,%d g=%d w=%d | %d/%d/%d %d,%d g=%d w=%d"
+                          " | %d/%d/%d %d,%d g=%d w=%d | %d/%d/%d %d,%d g=%d w=%d",
+                          (unsigned)g_td5.simulation_tick_counter,
+                          (int)actor->display_angles.roll, (int)actor->display_angles.pitch,
+                          s_yh_span[0], s_yh_carried[0], s_yh_lane[0], s_yh_x[0], s_yh_z[0], s_yh_g[0], s_yh_w[0],
+                          s_yh_span[1], s_yh_carried[1], s_yh_lane[1], s_yh_x[1], s_yh_z[1], s_yh_g[1], s_yh_w[1],
+                          s_yh_span[2], s_yh_carried[2], s_yh_lane[2], s_yh_x[2], s_yh_z[2], s_yh_g[2], s_yh_w[2],
+                          s_yh_span[3], s_yh_carried[3], s_yh_lane[3], s_yh_x[3], s_yh_z[3], s_yh_g[3], s_yh_w[3]);
+            }
+        }
+#endif
 
         /* gap_270[i] = frame-to-frame wheel contact position delta >> 8.
          * MUST compare pre-snap transform results from two consecutive frames.
