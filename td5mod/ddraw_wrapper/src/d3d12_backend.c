@@ -172,6 +172,9 @@ static UINT                   s_upload_off[D3D12_FRAME_COUNT];   /* bump cursor 
 typedef struct { UINT64 key; ID3D12PipelineState *pso; } PSOEntry;
 #define D3D12_PSO_CACHE_MAX 256
 static PSOEntry s_pso_cache[D3D12_PSO_CACHE_MAX];
+/* [round X item 4] a retired key: real keys use bits 0..22 only, so this never
+ * matches a lookup. */
+#define D3D12_PSO_KEY_DEAD (~(UINT64)0)
 static int      s_pso_count;
 
 /* Builtin pixel shaders indexed by PS_* (SM5.0 bytecode blobs). */
@@ -3646,9 +3649,21 @@ BackendPixelShader *Backend_CreatePixelShader(const void *bytecode, size_t len)
     memcpy(copy, bytecode, len);
     ps->bc = copy; ps->len = (SIZE_T)len;
     ps->id = PS_MODULATE;   /* fallback if the registry is full */
-    if (s_custom_ps_count < D3D12_CUSTOM_PS_MAX) {
-        ps->id = PS_COUNT + s_custom_ps_count;
-        s_custom_ps[s_custom_ps_count++] = ps;
+    {   /* [round X item 4 2026-12-01] reuse the lowest slot a release freed
+         * before growing the table, so device-lost cycles (every generation
+         * change releases + recreates the FX / vector-UI shaders) can never
+         * exhaust it. A live shader keeps its slot: ids never move. */
+        int ci;
+        for (ci = 0; ci < s_custom_ps_count; ci++)
+            if (!s_custom_ps[ci]) break;
+        if (ci < s_custom_ps_count || s_custom_ps_count < D3D12_CUSTOM_PS_MAX) {
+            ps->id = PS_COUNT + ci;
+            s_custom_ps[ci] = ps;
+            if (ci == s_custom_ps_count) s_custom_ps_count++;
+        } else {
+            WRAPPER_LOG("D3D12 CreatePixelShader: custom PS table full (%d live), falling back to PS_MODULATE",
+                        D3D12_CUSTOM_PS_MAX);
+        }
     }
     return ps;
 }
@@ -3881,7 +3896,20 @@ void Backend_ReleasePixelShader(BackendPixelShader *ps)
     if (!ps) return;
     d3d12_api_note("ReleasePixelShader");   /* [H4 CRASH] object-lifetime breadcrumb */
     ci = ps->id - PS_COUNT;
-    if (ci >= 0 && ci < s_custom_ps_count && s_custom_ps[ci] == ps) s_custom_ps[ci] = NULL;
+    if (ci >= 0 && ci < s_custom_ps_count && s_custom_ps[ci] == ps) {
+        int i;
+        s_custom_ps[ci] = NULL;
+        /* [round X item 4] the slot is now reusable by the next create, so a
+         * PSO cached under this ps_id would hand the NEXT shader in the slot
+         * this one's pipeline. Retire those cache keys (key bits 4..9 = ps_id).
+         * The PSO objects stay in the array (an in-flight command list may
+         * still reference them) and are released with the rest of the cache
+         * in d3d12_render_core_shutdown(). */
+        for (i = 0; i < s_pso_count; i++)
+            if (s_pso_cache[i].key != D3D12_PSO_KEY_DEAD &&
+                (int)((s_pso_cache[i].key >> 4) & 0x3F) == (ps->id & 0x3F))
+                s_pso_cache[i].key = D3D12_PSO_KEY_DEAD;
+    }
     free((void *)ps->bc);
     free(ps);
 }
