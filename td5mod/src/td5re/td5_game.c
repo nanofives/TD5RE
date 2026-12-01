@@ -9796,6 +9796,24 @@ static int check_race_completion(uint32_t sim_delta) {
  * race-fail-on-timeout path for P2P.
  * ======================================================================== */
 
+/* [round Y YA item 2] The finish denominator + sub-tick the original seeds at every
+ * finish (circuit 0x00409F4C-0x00409F91, P2P 0x0040A0E9-0x0040A137, timeout
+ * 0x0040A355-0x0040A38F):
+ *   actor+0x334 = max(1, longitudinal_speed(+0x314) / 256)   (CDQ/AND 0xFF/SAR 8)
+ *   actor+0x336 = (int16)((gActorTrackSubProgress[slot] * 0x5DC) / actor+0x334)
+ * 32-bit IMUL/IDIV. UpdateRaceOrder @ 0x0042F639 reads +0x336 as the tie-break. */
+static void seed_finish_subtick(TD5_Actor *actor, int slot)
+{
+    int32_t ls = actor->longitudinal_speed;
+    int32_t denom = (ls + (int32_t)((uint32_t)(ls >> 31) & 0xFFu)) >> 8;
+    if (denom < 1) denom = 1;
+    int32_t sub = td5_ai_get_track_sub_progress(slot);
+    actor->finish_time_aux     = (int16_t)denom;
+    int32_t d16 = (int32_t)(int16_t)denom;   /* the exe divides by the int16 it stored (MOVSX) */
+    if (d16 == 0) d16 = 1;                    /* only past 16M speed; the exe would #DE */
+    actor->finish_time_subtick = (int16_t)((int32_t)((uint32_t)sub * 0x5DCu) / d16);
+}
+
 static void tick_pending_finish_timer(int slot) {
     ActorRaceMetric *m = &s_metrics[slot];
 
@@ -9894,6 +9912,12 @@ static void tick_pending_finish_timer(int slot) {
             m->post_finish_metric_base = (m->cumulative_timer != 0)
                 ? m->cumulative_timer
                 : 1;  /* nonzero sentinel = "finished" for aggregator */
+            /* [round Y YA item 2] +0x334/+0x336 as AdvancePendingFinishState
+             * seeds them [CONFIRMED @ 0x0040A355-0x0040A38F]. */
+            if (td5_ai_track_sub_progress_enabled()) {
+                TD5_Actor *fa = td5_game_get_actor(slot);
+                if (fa) seed_finish_subtick(fa, slot);
+            }
         }
         s_slot_state[slot].companion_1 = 1;
         s_slot_state[slot].companion_2 = 2;
@@ -10135,12 +10159,9 @@ static void advance_pending_finish_state(int slot, uint32_t sim_delta) {
                  *   slot.state             = 2
                  *   slot.companion_state_2 = 2
                  *
-                 * [UNCERTAIN] track_sub_progress is not mirrored in the
-                 * port. gActorTrackSubProgress @ 0x004afc3c is a per-slot
-                 * int32 (stride 0x11C) written by route/traffic code and
-                 * consumed here for sub-tick tie-breaking. Writing 0 for
-                 * the numerator matches the port's current behaviour and
-                 * leaves lap-count and timer correct. */
+                 * track_sub_progress = gActorTrackSubProgress @ 0x004afc3c,
+                 * mirrored since round Y YA item 2 as RS[0x37] (writer
+                 * RenderTrackSegmentNearActor @ 0x00433CE0, td5_ai.c). */
                 if (m->post_finish_metric_base == 0) {
                     m->post_finish_metric_base = m->cumulative_timer;
 
@@ -10162,7 +10183,12 @@ static void advance_pending_finish_state(int slot, uint32_t sim_delta) {
                      * at finish-line crossing. [INFERRED from UpdateTrafficRoutePlan read:
                      * span*0x100 + gActorTrackSubProgress = composite track progress.] */
                     int32_t sub_prog = 0;
-                    {
+                    if (td5_ai_track_sub_progress_enabled()) {
+                        /* [round Y YA item 2] The exe reads gActorTrackSubProgress
+                         * itself: MOV EAX,[EBX] with EBX walking 0x004AFC3C by
+                         * 0x11C [CONFIRMED @ 0x00409EB8 / 0x00409F76]. No clamp. */
+                        sub_prog = td5_ai_get_track_sub_progress(slot);
+                    } else {
                         int span_i = (int)actor->track_span_raw;
                         TD5_StripSpan *sp_cur  = td5_track_get_span(span_i);
                         TD5_StripSpan *sp_next = td5_track_get_span(span_i + 1);
@@ -10194,7 +10220,7 @@ static void advance_pending_finish_state(int slot, uint32_t sim_delta) {
                      * consumers see the same values the original wrote. */
                     actor->finish_time         = m->cumulative_timer;
                     actor->finish_time_aux     = (int16_t)denom;
-                    actor->finish_time_subtick = (int16_t)((sub_prog * 0x5DC) / denom);
+                    actor->finish_time_subtick = (int16_t)((int32_t)((uint32_t)sub_prog * 0x5DCu) / denom);
                 }
                 s_slot_state[slot].companion_1 = 1;
                 /* [CONFIRMED @ 0x00409FCC] Original: param_1[1]='\x01' (companion_2=1),
@@ -10389,6 +10415,13 @@ static void advance_pending_finish_state(int slot, uint32_t sim_delta) {
         /* Check if all checkpoints passed (skip if checkpoint data not loaded) */
         if (s_active_checkpoint.checkpoint_count > 0 &&
             m->checkpoint_index >= s_active_checkpoint.checkpoint_count) {
+            /* [round Y YA item 2] Gated on finish_time (+0x328) == 0 like the exe
+             * [CONFIRMED @ 0x0040A0E2]: seed +0x334/+0x336 from gActorTrackSub-
+             * Progress (0x0040A11C reads [EDI], EDI = 0x004AFC3C + slot*0x11C). */
+            if (m->post_finish_metric_base == 0 && actor &&
+                td5_ai_track_sub_progress_enabled()) {
+                seed_finish_subtick(actor, slot);
+            }
             m->post_finish_metric_base = m->cumulative_timer;
             if (m->average_speed_raw > 0) {
                 int avg = (actor_span * 1500) / m->average_speed_raw;
@@ -11108,7 +11141,20 @@ static void update_race_order(void) {
         s_metrics[1].post_finish_metric_base != 0) {
         int32_t t0 = s_metrics[0].post_finish_metric_base;
         int32_t t1 = s_metrics[1].post_finish_metric_base;
-        if (t0 <= t1) {
+        int slot0_first = (t0 <= t1);
+        if (td5_ai_track_sub_progress_enabled()) {
+            /* [round Y YA item 2] UpdateRaceOrder @ 0x0042F639-0x0042F666:
+             *   key = (finish_time << 8) - (int16)finish_time_subtick, compared
+             *   UNSIGNED, JAE -> slot 1 first: slot 0 wins only on a strictly
+             *   smaller key (a dead heat goes to slot 1). */
+            TD5_Actor *f0 = td5_game_get_actor(0), *f1 = td5_game_get_actor(1);
+            if (f0 && f1) {
+                uint32_t k0 = ((uint32_t)t0 << 8) - (uint32_t)(int32_t)f0->finish_time_subtick;
+                uint32_t k1 = ((uint32_t)t1 << 8) - (uint32_t)(int32_t)f1->finish_time_subtick;
+                slot0_first = (k0 < k1);
+            }
+        }
+        if (slot0_first) {
             s_metrics[0].display_position = 0;
             s_metrics[1].display_position = 1;
         } else {

@@ -34,6 +34,8 @@ static const TD5_ChangelogLine k_changelog_lines[] = {
     { CL_DATE,    "December 1 (fixes: shadows, traffic, pads, net)" },
     { CL_ITEM,    "After a crash or a wall hit the car settles onto its" },
     { CL_ITEM,    "  wheels at once, as in the original game." },
+    { CL_ITEM,    "Photo finishes and traffic braking use the exact spot" },
+    { CL_ITEM,    "  of each car on the road, as in the original game." },
     { CL_ITEM,    "LIGHTING HIGH: cars get the soft ground shadow again" },
     { CL_ITEM,    "  (also in shade and tunnels), not the laggy RT one." },
     { CL_ITEM,    "Traffic keeps to the full road edge at checkpoints," },

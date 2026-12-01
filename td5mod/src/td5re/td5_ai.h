@@ -103,6 +103,15 @@ void     td5_ai_invalidate_actor_track_state(void);
  * directly and need the same bound td5_ai.c's internal accessor applies. */
 int      td5_ai_route_span_valid(int32_t handle, int span);
 int32_t *td5_ai_get_route_state(int slot);
+/* [round Y YA item 2] gActorTrackSubProgress @ 0x004AFC3C (route state +0xDC):
+ * the forward fraction of the actor across its current sub-lane quad, x0x100
+ * (0 at the span start, ~256 at its end), refreshed every AI tick for every
+ * actor (writer RenderTrackSegmentNearActor @ 0x00433CE0). 0 for a bad slot. */
+int32_t td5_ai_get_track_sub_progress(int slot);
+/* TD5RE_TRACK_SUB_PROGRESS (default 1): the finish tie-break and the traffic
+ * time-to-collision read gActorTrackSubProgress as the original does. 0 = old
+ * port (finish: span-axis projection; traffic: sub-progress 0, own sign). */
+int td5_ai_track_sub_progress_enabled(void);
 
 /* [x64 Stage 2] RS_ROUTE_TABLE_PTR (slot 0x00) holds a small HANDLE, not a
  * pointer -- the route-state array is int32_t (it mirrors the original's DAT

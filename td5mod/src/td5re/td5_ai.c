@@ -1799,6 +1799,98 @@ static int td5_ai_classify_track_offset_clamp(int slot, int track_offset_bias) {
     return 0;
 }
 
+/* ========================================================================
+ * [round Y YA item 2] RenderTrackSegmentNearActor @ 0x00433CE0 (port).
+ *
+ * Despite the Ghidra name this is SIM code: UpdateRaceActors @ 0x00436A70
+ * calls it for EVERY actor (racers and traffic, loop bound = total actor
+ * count) right after ComputeTrackSpanProgress and before
+ * UpdateActorTrackBounds [CONFIRMED @ 0x00436A70]. It is the ONLY writer of
+ * route state +0xDC / +0xE0: a scan of every instruction in the exe finds
+ * one store `MOV [ECX+0xDC],EAX` in a route-state context, at 0x00433F75.
+ * The five absolute references to 0x004AFC3C are reads (0x00409EB8,
+ * 0x0040A062, 0x0040A371, 0x004364DC, 0x0043663C), and the traffic TTC also
+ * reads its own copy through [EBX+0xDC] with EBX = the route-state pointer
+ * (0x00436509 / 0x00436669). The 2026-05-18 "dead write" note (Step 5 in
+ * td5_ai_refresh_route_state_slot) missed those reads.
+ *
+ * Math [CONFIRMED @ 0x00433CE0-0x00433F8A]: strip span = span_raw (+0x80),
+ * lane = (signed char) actor+0x8C, row0 = vertex[left_vertex_index],
+ * row1 = vertex[right_vertex_index] (the two cross-sections of the span).
+ * By span_type (byte +0, jump table 0x00433F98, types 1..7):
+ *   1,2,5 : A = row0[lane],   F = row1[lane]   - A, L = row0[lane+1] - A
+ *   3,4   : lane = max(lane,1); A = row0[lane-1], F = row1[lane] - A,
+ *           L = row0[lane] - A
+ *   6,7   : lane = max(lane,1); A = row0[lane],   F = row1[lane-1] - A,
+ *           L = row0[lane+1] - A
+ *   P = (world_pos >> 8) - A - span origin. Every difference is /2
+ *   (CDQ; SUB; SAR 1 = truncate toward zero).
+ *   det = L.z*F.x - L.x*F.z;  if det != 0:
+ *     RS[0x37] = ((L.z*P.x - L.x*P.z) << 8) / det     (forward fraction)
+ *     RS[0x38] = ((P.z*F.x - P.x*F.z) << 8) / det     (lateral fraction)
+ *   32-bit IMUL / SHL / IDIV: products wrap like the exe.
+ * Any other type (0, > 7) reaches 0x00433F3C, which loads the SAME stale
+ * stack slots into both operands of each product, so det = 0 and nothing
+ * is written: the previous value stays [CONFIRMED @ 0x00433F3C-0x00433F5E].
+ * ======================================================================== */
+static int32_t ts_half(int32_t v) { return v / 2; }   /* CDQ; SUB EAX,EDX; SAR EAX,1 */
+static int32_t ts_mul(int32_t a, int32_t b) { return (int32_t)((uint32_t)a * (uint32_t)b); }
+
+static void td5_ai_compute_track_sub_progress(int32_t *rs, char *actor)
+{
+    int span_i = (int)ACTOR_I16(actor, ACTOR_SPAN_RAW);
+    const TD5_StripSpan *sp = td5_track_get_span(span_i);
+    if (!sp) return;
+    int lane = (int)(int8_t)ACTOR_U8(actor, ACTOR_SUB_LANE_INDEX);
+    int row0 = (int)sp->left_vertex_index, row1 = (int)sp->right_vertex_index;
+    int i_a, i_f, i_l;                     /* vertex indices: A, F end, L end */
+    switch (sp->span_type) {
+    case 1: case 2: case 5:
+        i_a = row0 + lane;     i_f = row1 + lane;     i_l = row0 + lane + 1; break;
+    case 3: case 4:
+        if (lane == 0) lane = 1;
+        i_a = row0 + lane - 1; i_f = row1 + lane;     i_l = row0 + lane;     break;
+    case 6: case 7:
+        if (lane == 0) lane = 1;
+        i_a = row0 + lane;     i_f = row1 + lane - 1; i_l = row0 + lane + 1; break;
+    default:
+        return;                            /* det = 0 in the exe: no write */
+    }
+    const TD5_StripVertex *va = td5_track_get_vertex(i_a);
+    const TD5_StripVertex *vf = td5_track_get_vertex(i_f);
+    const TD5_StripVertex *vl = td5_track_get_vertex(i_l);
+    if (!va || !vf || !vl) return;
+    int32_t ax = va->x, az = va->z;
+    int32_t fx = ts_half((int32_t)vf->x - ax), fz = ts_half((int32_t)vf->z - az);
+    int32_t lx = ts_half((int32_t)vl->x - ax), lz = ts_half((int32_t)vl->z - az);
+    int32_t px = ts_half((ACTOR_I32(actor, ACTOR_WORLD_POS_X) >> 8) - ax - sp->origin_x);
+    int32_t pz = ts_half((ACTOR_I32(actor, ACTOR_WORLD_POS_Z) >> 8) - az - sp->origin_z);
+    int32_t det = ts_mul(lz, fx) - ts_mul(lx, fz);
+    if (det == 0) return;
+    int32_t n0 = (int32_t)((uint32_t)(ts_mul(lz, px) - ts_mul(lx, pz)) << 8);
+    int32_t n1 = (int32_t)((uint32_t)(ts_mul(pz, fx) - ts_mul(px, fz)) << 8);
+    if (det == -1 && (n0 == INT32_MIN || n1 == INT32_MIN)) return;   /* would be IDIV #DE */
+    rs[RS_TRACK_SUB_PROGRESS] = n0 / det;
+    rs[RS_TRACK_SUB_LATERAL]  = n1 / det;
+}
+
+int32_t td5_ai_get_track_sub_progress(int slot)
+{
+    if (slot < 0 || slot >= TD5_MAX_TOTAL_ACTORS || !g_route_state_base) return 0;
+    return route_state(slot)[RS_TRACK_SUB_PROGRESS];
+}
+
+int td5_ai_track_sub_progress_enabled(void)
+{
+    static int s_en = -1;
+    if (s_en < 0) {
+        s_en = td5_env_flag_on("TD5RE_TRACK_SUB_PROGRESS");
+        TD5_LOG_I(LOG_TAG, "track_sub_progress: TD5RE_TRACK_SUB_PROGRESS=%d "
+                  "(1=finish tie-break + traffic TTC read gActorTrackSubProgress @ 0x004AFC3C)", s_en);
+    }
+    return s_en;
+}
+
 static void td5_ai_refresh_route_state_slot(int slot) {
     int32_t *rs;
     char *actor;
@@ -1815,6 +1907,12 @@ static void td5_ai_refresh_route_state_slot(int slot) {
 
     rs = route_state(slot);
     actor = actor_ptr(slot);
+
+    /* gActorTrackSubProgress (RS[0x37]/RS[0x38]) for every actor, racers and
+     * traffic alike, as UpdateRaceActors @ 0x00436A70 calls 0x00433CE0 for all
+     * of them. Nothing in this function reads it; the consumers are the finish
+     * tie-break (td5_game.c) and the traffic TTC (td5_ai_traffic.c). */
+    td5_ai_compute_track_sub_progress(rs, actor);
 
     /* Per-tick branch-vs-main selector update [CONFIRMED @ 0x00436AAD..0x00436C9B].
      *
@@ -2031,43 +2129,11 @@ static void td5_ai_refresh_route_state_slot(int slot) {
         }
 
         /* Step 5: RenderTrackSegmentNearActor @ 0x00433CE0 writes RS[0x37]
-         * and RS[0x38], neither of which is consumed elsewhere in the port.
-         * Skipping it (no state effect on lateral_bias cascade).
-         *
-         * [L5 audit 2026-05-18, TD5_pool0 read-only]
-         *
-         * Despite the name, this is SIM math, NOT render. It is called from
-         * UpdateRaceActors @ 0x00436A70 (callers={UpdateRaceActors}, the
-         * SIM-side per-actor update loop, NOT the render pipeline). It takes
-         * the per-actor RS-table pointer (gActorRouteStateTable + slot*0x47)
-         * and writes ONLY two int32s at +0xdc/+0xe0 of that table — i.e.
-         * RS[0x37] (dword index 0xdc/4 = 55) and RS[0x38] (224/4 = 56).
-         *
-         * The body (decompiled @ 0x00433CE0):
-         *   switch on strip-type (1/2/5 vs 3/4 vs 6/7) computes
-         *     a 2x2 linear system [iVar9*iVar6 - iVar7*iVar8] = det,
-         *     RS[0x37] = (cross_num * 0x100) / det,
-         *     RS[0x38] = (cross_num2 * 0x100) / det.
-         *   The math is span-local barycentric coords ("actor's x/z relative
-         *   to the span's vertex parallelogram", scaled <<8). Per Wave 5
-         *   confidence-map notes: "computes actor's field_0xdc/0xe0 — local-
-         *   space x/z relative to span". The actor->field_0xdc and 0xe0 are
-         *   NOT actor-struct fields — they are RS_TABLE[+0xdc/+0xe0].
-         *
-         * Original-program consumer audit: zero. A program-wide instruction
-         * scan for `MOV ESI,[EBX+0xdc]` style reads returns hits only inside
-         * UpdateTrafficRoutePlan @ 0x00435E80, where EBX holds an ACTOR base
-         * (stride 0x388), NOT the RS-table — reading actor field +0xdc which
-         * is a separate, unrelated location. No instruction in the binary
-         * reads gActorRouteStateTable[+0xdc] or +0xe0.
-         *
-         * Conclusion: byte-faithful skipping is the correct port — these RS
-         * slots are dead writes in the original. Promoting to L5. If a future
-         * Frida sweep ever turns up a hidden reader (e.g. unanalyzed DLL or
-         * fastcall thunk), the math is trivial to bring online; the helper
-         * `td5_track_compute_span_progress()` already gives us the parallel
-         * primitive. Confidence map (re/analysis/ghidra_confidence_map_*.csv)
-         * should be updated to L5 + UNUSED-IN-PORT tag. */
+         * (gActorTrackSubProgress) and RS[0x38]. Ported as
+         * td5_ai_compute_track_sub_progress, called at the top of this
+         * function for every slot (the original runs it for racers AND
+         * traffic, not only inside this racer-gated block). RS[0x37] is read
+         * by the finish tie-break and the traffic TTC [round Y YA item 2]. */
 
         /* Step 6: UpdateActorTrackBounds — caches min/max progress + signed
          * offsets that feed the boundary writebacks below. */

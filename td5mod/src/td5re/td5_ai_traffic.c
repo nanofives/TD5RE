@@ -6458,19 +6458,52 @@ void td5_ai_update_traffic_route_plan(int slot) {
             goto ttc_done;
         }
 
-        /* Combined progress delta (sub_progress approximated as 0) */
-        iVar14 = span_diff_dir * 0x100;
-
         /* TTC formula [CONFIRMED @ 0x4364EE]:
          * iVar7 = ((iVar14 * peer_speed * 0x5DC) / speed_delta + iVar14 * 0x5DC) / self_speed
          * Right-shift by 8 with arithmetic rounding → iVar13 */
-        if (speed_delta != 0 && self_speed != 0) {
-            int64_t tmp = ((int64_t)iVar14 * peer_speed * 0x5DC) / speed_delta
-                        + (int64_t)iVar14 * 0x5DC;
-            iVar7  = (int32_t)(tmp / self_speed);
-            iVar13 = (iVar7 + ((int32_t)iVar7 >> 31 & 0xFF)) >> 8;
+        if (td5_ai_track_sub_progress_enabled()) {
+            /* [round Y YA item 2] Progress delta exactly as the exe builds it, in BOTH
+             * polarity branches [CONFIRMED @ 0x004364C0-0x00436521 / 0x00436620-0x00436689]:
+             *   peer = span_raw(actor[RS_peer[0x35]]) * 0x100 + gActorTrackSubProgress[peer]
+             *   self = span_raw(actor[RS_self[0x35]]) * 0x100 + RS_self[+0xDC]
+             *   d    = peer - self          (same in both branches)
+             * then 32-bit IMUL / LEA x1500 / IDIV, so the products wrap like the exe.
+             * In the exe the speeds carry the direction: gActorForwardTrackComponent
+             * has no polarity flip (only writer UpdateRaceActors @ 0x00436BCF), so a
+             * polarity-1 car has a NEGATIVE forward speed. The port flips the heading
+             * by 0x800 for polarity 1 (td5_ai_refresh_route_state_slot), so its speeds
+             * are the exe's negated. Negating d with them gives the SAME iVar13 bit for
+             * bit: a, q, b all flip sign and trunc(-x / -y) == trunc(x / y). */
+            int32_t *peer_rs = route_state(peer);
+            int ref_self = rs[RS_SLOT_INDEX], ref_peer = peer_rs[RS_SLOT_INDEX];
+            if (ref_self < 0 || ref_self >= TD5_MAX_TOTAL_ACTORS) ref_self = slot;
+            if (ref_peer < 0 || ref_peer >= TD5_MAX_TOTAL_ACTORS) ref_peer = peer;
+            int32_t peer_prog = (int32_t)ACTOR_I16(actor_ptr(ref_peer), ACTOR_SPAN_RAW) * 0x100
+                              + peer_rs[RS_TRACK_SUB_PROGRESS];
+            int32_t self_prog = (int32_t)ACTOR_I16(actor_ptr(ref_self), ACTOR_SPAN_RAW) * 0x100
+                              + rs[RS_TRACK_SUB_PROGRESS];
+            iVar14 = (polarity == 0) ? (int32_t)((uint32_t)peer_prog - (uint32_t)self_prog)
+                                     : (int32_t)((uint32_t)self_prog - (uint32_t)peer_prog);
+            if (speed_delta != 0 && self_speed != 0) {
+                int32_t a = (int32_t)((uint32_t)iVar14 * (uint32_t)peer_speed * 0x5DCu);
+                int32_t q = (speed_delta == -1 && a == INT32_MIN) ? a : a / speed_delta;
+                int32_t b = (int32_t)((uint32_t)q + (uint32_t)iVar14 * 0x5DCu);
+                iVar7  = (self_speed == -1 && b == INT32_MIN) ? b : b / self_speed;
+                iVar13 = (iVar7 + ((int32_t)iVar7 >> 31 & 0xFF)) >> 8;
+            } else {
+                iVar13 = 0x2EE00; /* no closing rate — far away */
+            }
         } else {
-            iVar13 = 0x2EE00; /* no closing rate — far away */
+            /* TD5RE_TRACK_SUB_PROGRESS=0: old port (sub-progress 0, own sign, 64-bit). */
+            iVar14 = span_diff_dir * 0x100;
+            if (speed_delta != 0 && self_speed != 0) {
+                int64_t tmp = ((int64_t)iVar14 * peer_speed * 0x5DC) / speed_delta
+                            + (int64_t)iVar14 * 0x5DC;
+                iVar7  = (int32_t)(tmp / self_speed);
+                iVar13 = (iVar7 + ((int32_t)iVar7 >> 31 & 0xFF)) >> 8;
+            } else {
+                iVar13 = 0x2EE00; /* no closing rate — far away */
+            }
         }
 
         /* self_speed arithmetic right-shift by 10 [CONFIRMED @ 0x436561] */
