@@ -1013,8 +1013,7 @@ static TD5_ZipEntry *find_entry(TD5_Archive *arc, const char *name)
  *   inflate state machine (ReadTrackStaticDataChunk + DecompressTrack-
  *   DataStream consume one chunk at a time). Port reads the full local
  *   header + compressed payload into memory and decompresses via
- *   td5_inflate_mem_to_mem (zlib-backed when TD5_INFLATE_USE_ZLIB is set,
- *   own implementation otherwise). ZIP local-header field offsets,
+ *   td5_inflate_mem_to_mem (embedded tinfl decoder). ZIP local-header field offsets,
  *   compression-method codes (0=stored, 8=deflate) and CRC32 checks are
  *   ZIP-format byte-faithful. */
 

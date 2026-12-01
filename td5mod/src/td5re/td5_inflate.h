@@ -4,11 +4,8 @@
  * This provides a single function: td5_inflate_mem_to_mem()
  * which decompresses raw DEFLATE data (no zlib/gzip headers).
  *
- * Implementation uses miniz's tinfl decompressor. To use:
- *   1. Add miniz.c from https://github.com/richgel999/miniz to the build, OR
- *   2. Define TD5_INFLATE_USE_ZLIB and link against zlib
- *
- * If neither is available, a compile error is produced with instructions.
+ * Implementation: an embedded copy of miniz's tinfl decompressor
+ * (td5_inflate.c), no external dependency.
  */
 
 #ifndef TD5_INFLATE_H

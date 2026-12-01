@@ -2,19 +2,10 @@
  * td5_inflate.c -- DEFLATE decompressor bridge
  *
  * Provides td5_inflate_mem_to_mem() which the asset module uses for ZIP
- * decompression. This file bridges to whichever inflate implementation
- * is available in the build.
- *
- * Priority:
- *   1. If MINIZ_HEADER_FILE_ONLY is not defined and miniz.h is found,
- *      use tinfl_decompress_mem_to_mem directly.
- *   2. If TD5_INFLATE_USE_ZLIB is defined, use zlib's inflate.
- *   3. Otherwise, provide a self-contained implementation based on
- *      the public-domain tinfl decompressor from miniz.
- *
- * For the TD5RE source port, option 3 is the default -- we embed a
- * minimal standalone inflate that handles all DEFLATE streams used by
- * TD5's ZIP archives (stored, fixed Huffman, dynamic Huffman).
+ * decompression, through a self-contained implementation based on the
+ * public-domain tinfl decompressor from miniz. It handles all DEFLATE
+ * streams used by TD5's ZIP archives (stored, fixed Huffman, dynamic
+ * Huffman). The port has no zlib dependency.
  */
 
 #include "td5_inflate.h"
@@ -24,55 +15,7 @@
 #include <stdint.h>
 
 /* ========================================================================
- * Option 1: Use miniz if available (add miniz.c to the build)
- * ======================================================================== */
-
-#if defined(TD5_INFLATE_USE_MINIZ)
-
-#include "miniz.h"
-
-size_t td5_inflate_mem_to_mem(void *out_buf, size_t out_buf_len,
-                              const void *src_buf, size_t src_buf_len)
-{
-    return tinfl_decompress_mem_to_mem(out_buf, out_buf_len,
-                                       src_buf, src_buf_len, 0);
-}
-
-/* ========================================================================
- * Option 2: Use system zlib
- * ======================================================================== */
-
-#elif defined(TD5_INFLATE_USE_ZLIB)
-
-#include <zlib.h>
-
-size_t td5_inflate_mem_to_mem(void *out_buf, size_t out_buf_len,
-                              const void *src_buf, size_t src_buf_len)
-{
-    z_stream strm;
-    memset(&strm, 0, sizeof(strm));
-
-    strm.next_in  = (Bytef *)src_buf;
-    strm.avail_in = (uInt)src_buf_len;
-    strm.next_out = (Bytef *)out_buf;
-    strm.avail_out = (uInt)out_buf_len;
-
-    /* -MAX_WBITS = raw deflate (no zlib header) */
-    if (inflateInit2(&strm, -MAX_WBITS) != Z_OK)
-        return 0;
-
-    int ret = inflate(&strm, Z_FINISH);
-    size_t result = strm.total_out;
-    inflateEnd(&strm);
-
-    if (ret != Z_STREAM_END)
-        return 0;
-
-    return result;
-}
-
-/* ========================================================================
- * Option 3: Self-contained DEFLATE decompressor
+ * Self-contained DEFLATE decompressor
  *
  * Based on the public-domain tinfl decompressor by Rich Geldreich
  * (extracted from miniz, simplified for our single use case).
@@ -87,8 +30,6 @@ size_t td5_inflate_mem_to_mem(void *out_buf, size_t out_buf_len,
  *   - Output buffer must be large enough for the entire result
  *   - No zlib/gzip header parsing (raw DEFLATE only, which is what ZIP uses)
  * ======================================================================== */
-
-#else
 
 /* Huffman decoding tables */
 #define TINFL_MAX_HUFF_TABLES    3
@@ -424,16 +365,12 @@ size_t td5_inflate_mem_to_mem(void *out_buf, size_t out_buf_len,
     return (size_t)(state.out_ptr - state.out_start);
 }
 
-#endif /* inflate backend selection */
-
 /* ============================================================
  * [ARCH-DIVERGENCE: zlib inflate collapse] Phase 2 manifest (2026-05-21)
  *
  * The original binary inlined a hand-rolled zlib inflate
  * implementation. td5_inflate.c collapses all 9 inflate-internal
- * helpers into a single call to zlib's inflate() via the bundled libz
- * (linked through td5mod/deps/mingw/i686-w64-mingw32/lib/libz.a). The
- * TD5_INFLATE_USE_ZLIB compile flag in the Makefile selects this path.
+ * helpers into one call to the embedded tinfl decoder above.
  *
  * Per build_confidence_map.py:104-126 docstring, [ARCH-DIVERGENCE]
  * is the audited, documented deviation marker - functionally
