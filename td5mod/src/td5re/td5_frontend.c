@@ -39,11 +39,10 @@
 #include "td5_pending.h"       /* PENDING TO TEST checklist (list/state/overlay) */
 #include "deps/cjson/cJSON.h"  /* track-marker JSON (retired trak_markers*.dat) */
 #include "../../ddraw_wrapper/src/wrapper.h"
-#include "../../ddraw_wrapper/src/shaders/ps_msdf_bytes.h"       /* g_ps_msdf bytecode */
-#include "../../ddraw_wrapper/src/shaders/ps_roundrect_bytes.h"  /* g_ps_roundrect bytecode */
-#include "../../ddraw_wrapper/src/shaders/ps_arrow_bytes.h"       /* g_ps_arrow bytecode */
-#include "../../ddraw_wrapper/src/shaders/ps_cursor_bytes.h"      /* g_ps_cursor bytecode */
-#include "../../ddraw_wrapper/src/shaders/ps_gauge_bytes.h"       /* g_ps_gauge bytecode */
+/* The frontend pixel-shader bytecode (ps_*_bytes*.h: generated, NON-static arrays) is
+ * included ONLY by td5_fe_menu.c, the one file that creates those shaders (FE_PS). A second
+ * include here defined g_ps_msdf / _roundrect / _arrow / _cursor / _gauge twice (linked only
+ * through --allow-multiple-definition). [round Y YC] */
 
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
