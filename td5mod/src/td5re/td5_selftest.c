@@ -77,6 +77,7 @@
 #include "td5_render.h"  /* [CHAOS CO-OP] td5_render_actor_was_drawn (pane check)  */
 #include "td5_hud.h"     /* [round VC] finishing-place digit draw counter */
 #include "td5_track.h"   /* [round X item 12] strip surface override report + live byte +0x01 FNV */
+#include "td5_vfx.h"     /* [round Y YI] yi2-soft-smoke: smoke puffs on the player car */
 #include "td5_race_state.h"                       /* read-only actor roster + progress queries */
 #include "../../../re/include/td5_actor_struct.h" /* full TD5_Actor (world_pos, velocity, airborne) */
 
@@ -294,6 +295,18 @@ typedef struct {
     int strip_check;
     int strip_list;
     unsigned strip_fnv_on, strip_fnv_raw;
+    /* [round Y YI 2026-12-01] lighting / render rows (0 = none):
+     *   1 yi1-mt-pane-lights : 4 panes, ThreadedPanes ON, scene forced dark. PASS = the threaded path
+     *                          ran, the per-pane deferred-pass hook ran once per pane per threaded
+     *                          frame, and it had dynamic lights (headlights) to apply.
+     *                          TD5RE_MT_PANE_LIGHTS=0 = the control (no hook runs: FAIL).
+     *   2 yi2-soft-smoke     : smoke puffs spawned on the player car every other tick. PASS = smoke drew
+     *                          and every smoke draw got the scene depth (the D3D12 read-only bind).
+     *                          TD5RE_SOFT_PARTICLES=0 = the control (0 binds: FAIL).
+     *   3 yi3-rt-warmup      : RT HIGH. PASS = the loading screen ran the TLAS + trace warmup (2 frames);
+     *                          the note lists the first 10 race frame times (ms).
+     *                          TD5RE_RT_WARMUP_TRACE=0 = the control (FAIL). */
+    int y_check;
 } RaceScenario;
 
 /* Plaza Moreno, La Plata (the lawn between the cathedral and the town hall) */
@@ -648,6 +661,16 @@ static const RaceScenario k_races[] = {
       .traffic=0, .opponents=1, .difficulty=0, .checkpoint_timers=0,
       .car_damage=0, .lane_assist=0, .auto_gearbox=1,
       .rt=1, .ff=1, .depth=ST_DEPTH_RUN_5S },
+    /* [round Y YI 2026-12-01] see RaceScenario.y_check. yi1 = 1 human + 3 AI panes (MP race). */
+    { .name="yi1-mt-pane-lights",    .track=0,  .car=-1, .game_type=0, .player_is_ai=1, .traffic=0,
+      .difficulty=0, .checkpoint_timers=0, .car_damage=0, .lane_assist=0, .auto_gearbox=1,
+      .mp_mode=0, .mp_ai_players=3, .ff=1, .depth=ST_DEPTH_RUN_5S, .y_check=1 },
+    { .name="yi2-soft-smoke",        .track=0,  .car=-1, .game_type=0, .player_is_ai=1, .traffic=0,
+      .opponents=0, .difficulty=0, .checkpoint_timers=0, .car_damage=0, .lane_assist=0, .auto_gearbox=1,
+      .mp_mode=-1, .ff=1, .depth=ST_DEPTH_RUN_5S, .y_check=2 },
+    { .name="yi3-rt-warmup",         .track=2,  .car=-1, .game_type=0, .player_is_ai=1, .traffic=0,
+      .opponents=1, .difficulty=0, .checkpoint_timers=0, .car_damage=0, .lane_assist=0, .auto_gearbox=1,
+      .mp_mode=-1, .rt=1, .ff=1, .depth=ST_DEPTH_RUN_5S, .y_check=3 },
 
     /* [round TA 2026-11-08] item 3: LAPS edited after the race type was picked (the menus' order) is the lap
      * count the race runs. Maui (circuit), previous pick 1 lap, LAPS -> 3, natural finish. Not Newcastle: there the
@@ -1234,8 +1257,90 @@ static void st_drive_disarm(void);   /* [R1026 K] defined with the human-drive h
 static void st_roam_disarm(void);    /* [roam F2-D] defined with the roam helpers below */
 
 /* Restore every scenario-touched INI field to its boot-time base value. */
+/* [round Y YI 2026-12-01] y-rows (RaceScenario.y_check). The INI knobs a row
+ * changes are restored from the values captured when it was armed. */
+static int    s_yi_armed, s_yi_base_tp, s_yi_base_dark;
+static int    s_yi3_runs0, s_yi3_n;
+static float  s_yi3_ft[10];
+static LARGE_INTEGER s_yi3_prev;
+
+static void st_yi_arm(const RaceScenario *sc)
+{
+    s_yi_base_tp   = g_td5.ini.threaded_panes;
+    s_yi_base_dark = g_td5.ini.light_dark_mode;
+    s_yi_armed = 1;
+    if (sc->y_check == 1) {
+        g_td5.ini.threaded_panes  = 1;   /* >2 panes + workers -> threaded path */
+        g_td5.ini.light_dark_mode = 1;   /* dark scene: headlights on for every car */
+        td5_game_mt_pane_stats(NULL, NULL, NULL, 1);
+    }
+    if (sc->y_check == 2) td5_plat_fx_soft_stats(NULL, NULL, 1);
+    s_yi3_runs0 = td5_rt_warmup_trace_runs();
+    s_yi3_n = 0; s_yi3_prev.QuadPart = 0;
+}
+
+static void st_yi_disarm(void)
+{
+    if (!s_yi_armed) return;
+    g_td5.ini.threaded_panes  = s_yi_base_tp;
+    g_td5.ini.light_dark_mode = s_yi_base_dark;
+    s_yi_armed = 0;
+}
+
+/* Per rendered race frame: yi3 keeps the first 10 frame intervals. */
+static void st_yi_frame(const RaceScenario *sc)
+{
+    LARGE_INTEGER now, f;
+    if (sc->y_check != 3 || s_yi3_n >= 10) return;
+    QueryPerformanceCounter(&now);
+    QueryPerformanceFrequency(&f);
+    if (s_yi3_prev.QuadPart)
+        s_yi3_ft[s_yi3_n++] = (float)((double)(now.QuadPart - s_yi3_prev.QuadPart) * 1000.0 / (double)f.QuadPart);
+    s_yi3_prev = now;
+}
+
+/* Verdict: 0 = pass, 1 = fail; `out` gets the evidence either way. */
+static int st_yi_verdict(const RaceScenario *sc, char *out, size_t cap)
+{
+    int fail = 0;
+    out[0] = 0;
+    switch (sc->y_check) {
+    case 1: {
+        int fr = 0, calls = 0, lit = 0, n = g_td5.viewport_count;
+        td5_game_mt_pane_stats(&fr, &calls, &lit, 0);
+        fail = !(fr > 0 && n > 2 && calls == fr * n && lit > 0);
+        snprintf(out, cap, "panes=%d threaded_frames=%d hook_runs=%d (want %d) with_lights=%d",
+                 n, fr, calls, fr * n, lit);
+        break;
+    }
+    case 2: {
+        int calls = 0, ok = 0;
+        td5_plat_fx_soft_stats(&calls, &ok, 0);
+        fail = !(calls > 0 && ok == calls);
+        snprintf(out, cap, "smoke draws=%d got scene depth=%d", calls, ok);
+        break;
+    }
+    case 3: {
+        int runs = td5_rt_warmup_trace_runs() - s_yi3_runs0, i, w;
+        size_t l;
+        fail = !(td5_rt_active() && runs == 2);
+        w = snprintf(out, cap, "rt=%d warmup_trace_runs=%d first%d_ms:", td5_rt_active(), runs, s_yi3_n);
+        (void)w;
+        for (i = 0; i < s_yi3_n; i++) {
+            l = strlen(out);
+            if (l + 8 >= cap) break;
+            snprintf(out + l, cap - l, " %.1f", (double)s_yi3_ft[i]);
+        }
+        break;
+    }
+    default: break;
+    }
+    return fail;
+}
+
 static void st_reset_scenario_fields(void)
 {
+    st_yi_disarm();                                     /* [round Y YI] */
     g_td5.ini.default_car       = s_base.car;
     g_td5.ini.default_game_type = s_base.game_type;
     g_td5.ini.default_reverse   = 0;
@@ -2076,6 +2181,7 @@ static void st_apply_scenario(const RaceScenario *sc)
         _putenv("TD5RE_CHAOS_TRIGGER=" ST_CHAOS_TRIGGER_TIME);
         _putenv("TD5RE_CHAOS_PERIOD="  ST_CHAOS_PERIOD_SECS);
     }
+    if (sc->y_check) st_yi_arm(sc);   /* [round Y YI] */
     /* [round UB] u-rows: the RACE OPTIONS edit made after the race type was configured */
     s_u_cap = 0; s_u_max_traffic = 0;
     s_v6_injected = 0; s_v6_bust_ok = 0; s_v6_ram_calls = 0; s_v6_faded = 0; s_v6_place_seen = 0;   /* [round VC] */
@@ -3416,6 +3522,13 @@ static void st_tick_races(uint32_t now)
                         (void)w;
                     }
                 }
+                /* [round Y YI] y-rows */
+                if (sc->y_check && status < ST_FAIL) {
+                    char yn[150];
+                    if (st_yi_verdict(sc, yn, sizeof yn)) status = ST_FAIL;
+                    int w = snprintf(note, sizeof(note), "%s%.110s", status == ST_FAIL ? "yi FAIL: " : "", yn);
+                    (void)w;   /* return used: a long note is cut, never a warning */
+                }
                 /* [round VB] v4-tunnel-no-shadow: no sun-shadow wedges under the tunnel roof. */
                 if (sc->vb_check && status < ST_FAIL) {
                     size_t nl = strlen(note);
@@ -3512,9 +3625,12 @@ static void st_tick_races(uint32_t now)
         int tick = g_td5.simulation_tick_counter;
         if (sc->ug_check) st_ug_frame();   /* [round UG] per rendered frame, not per sim tick */
         if (sc->vb_check) st_vb_frame();   /* [round VB] */
+        if (sc->y_check) st_yi_frame(sc);  /* [round Y YI] */
         if (tick != s_last_sim_tick) {          /* sim is advancing */
             st_histo_add(now);
             st_inv_sample();                    /* [NEW SUITE] per-tick damage check */
+            if (sc->y_check == 2 && (tick & 1) == 0)   /* [round Y YI] yi2: smoke on the player car */
+                td5_vfx_spawn_wreck_smoke(td5_game_get_actor(0));
             if (sc->u_check) {                      /* [round UB] what the race runs */
                 int s, live = 0;
                 const int total = td5_game_get_total_actor_count();
