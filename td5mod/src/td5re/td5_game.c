@@ -1627,6 +1627,19 @@ int td5_game_tick(void) {
              * result=1: normal race completion (fade finished) -> results screen
              * result=2: ESC/pause menu exit -> main menu */
 
+            /* [round Y YH item 9] A RaceTraceMaxSimTicks run whose race FINISHED before the
+             * cap (1-lap AI races on Newcastle / Courmayeur end at sim tick ~2400) sat on
+             * the results screen forever: the cap is only tested inside the race frame, so
+             * the harness killed the process and lost the unflushed logs. Quit cleanly here.
+             * TD5RE_TRACE_CAP_QUIT_ON_FINISH=0 keeps the old behaviour. */
+            if (result == 1 && g_td5.ini.race_trace_max_sim_ticks > 0 &&
+                td5_env_flag_on("TD5RE_TRACE_CAP_QUIT_ON_FINISH")) {
+                TD5_LOG_I(LOG_TAG, "Race finished at sim tick %d before RaceTraceMaxSimTicks=%d -> quit",
+                          (int)g_td5.simulation_tick_counter, g_td5.ini.race_trace_max_sim_ticks);
+                td5_trace_shutdown();
+                g_td5.quit_requested = 1;
+            }
+
             /* [REPLAY RESULTS PRESERVE 2026-06-27] If the race that just ended was
              * a View Replay, restore the real race results captured at replay-init
              * so the results / cup-standings screen shows the genuine outcome (not
