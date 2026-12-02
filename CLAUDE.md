@@ -116,6 +116,10 @@ includers, no new compiler warnings per -W class.
 - `[Trace] RaceTrace=1` — per-sim-tick CSV trace to `log/race_trace_*.csv`
   (modular via `Modules`/`Stages`; fixes the RNG seed for deterministic A/B runs).
 - `TD5RE_WINDOW_TITLE` env var — overrides the window caption (test harnesses).
+- `--InputScript=<file>` (dev builds; `[Trace] InputScript`) — scripted input; verb list in
+  `td5_inputscript.h`. Round Y YD added `focus <label>` (menu focus to the button with that
+  label, then `key enter press`) and `type <text>` (typed characters for text fields;
+  `\n` Enter, `\b` Backspace, `\s` space). Example: `inputscripts/yd2_span_entry.txt`.
 - **Self-test suite** (dev builds): `td5re.exe --SelfTest=1` (smoke, ~30 s) or
   `--SelfTest=1 --SelfTestSuite=1` (full, ~1 min; races at 8x) runs an in-session
   automated suite — frontend screen walk with nav-reachability checks + a
