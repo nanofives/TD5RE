@@ -2132,6 +2132,32 @@ void Backend_RTWarmupStep(void)
  * first race frame still paid the TLAS buffer allocation (both parities), the
  * first traversal and the first hit-shader execution, plus the half-res upsample
  * PSOs on first use. Same dispatch as Backend_RTDebugView minus the blit. */
+/* Bind EVERY global root argument for a primary-ray (DXR_RAYGEN_DEBUG) dispatch: b0 = the
+ * view, the fixed table (4) and the bindless table (5), and zeroed b1 / b2 / b3 / b4. The hit
+ * and miss shaders the debug raygen reaches read more than b0: chit_refl and miss_refl read the
+ * reflection constants (b3 sr_sun / sr_params) and chit_refl the bindless pages, and an unbound
+ * root CBV hung the GPU (DXGI_ERROR_DEVICE_HUNG, round Y YI warmup trace, 4e4ab0cd). Zeroed
+ * constants: sr_sun.w = 0 -> no sun shadow ray from a hit, so the trace stays at depth 1.
+ * [round Z ZD item 3a] shared by Backend_RTWarmupTrace and Backend_RTDebugView (which bound only
+ * b0 + table 4, the same bug). Returns 0 when the zero buffer cannot be allocated (no dispatch). */
+static int dxr_bind_primary_ray_args(ID3D12GraphicsCommandList *cl, D3D12_GPU_VIRTUAL_ADDRESS cbva)
+{
+    static const unsigned char k_zero[sizeof(LightCB) > sizeof(SSRCB)
+                                      ? (sizeof(LightCB) > sizeof(ShadowCB) ? sizeof(LightCB) : sizeof(ShadowCB))
+                                      : (sizeof(SSRCB) > sizeof(ShadowCB) ? sizeof(SSRCB) : sizeof(ShadowCB))];
+    D3D12_GPU_VIRTUAL_ADDRESS zva = d3d12_priv_ring_cb(k_zero, (UINT)sizeof(k_zero));
+    UINT rc[4] = { 0, 0, 0, 0 };
+    if (!zva) return 0;
+    ID3D12GraphicsCommandList_SetComputeRootConstantBufferView(cl, 0, cbva);   /* b0 view     */
+    ID3D12GraphicsCommandList_SetComputeRootConstantBufferView(cl, 1, zva);    /* b1 ShadowCB */
+    ID3D12GraphicsCommandList_SetComputeRootConstantBufferView(cl, 2, zva);    /* b2 LightCB  */
+    ID3D12GraphicsCommandList_SetComputeRootConstantBufferView(cl, 3, zva);    /* b3 SSRCB    */
+    ID3D12GraphicsCommandList_SetComputeRootDescriptorTable(cl, 4, dxr_gpu(g_dxr.heap, DXR_SLOT_TABLE_BASE));
+    ID3D12GraphicsCommandList_SetComputeRootDescriptorTable(cl, 5, dxr_gpu(g_dxr.heap, DXR_BINDLESS_BASE));
+    ID3D12GraphicsCommandList_SetComputeRoot32BitConstants(cl, 6, 4, rc, 0);   /* b4 RTScaleCB */
+    return 1;
+}
+
 void Backend_RTWarmupTrace(void)
 {
     d3d12_dxr_env e;
@@ -2163,26 +2189,7 @@ void Backend_RTWarmupTrace(void)
     ID3D12GraphicsCommandList_SetDescriptorHeaps(cl, 1, heaps);
     ID3D12GraphicsCommandList_SetComputeRootSignature(cl, g_dxr.global_rs);
     ID3D12GraphicsCommandList4_SetPipelineState1(cl4, g_dxr.so);
-    ID3D12GraphicsCommandList_SetComputeRootConstantBufferView(cl, 0, cbva);   /* b0 view */
-    ID3D12GraphicsCommandList_SetComputeRootDescriptorTable(cl, 4, dxr_gpu(g_dxr.heap, DXR_SLOT_TABLE_BASE));
-    ID3D12GraphicsCommandList_SetComputeRootDescriptorTable(cl, 5, dxr_gpu(g_dxr.heap, DXR_BINDLESS_BASE));
-    /* Every root CBV the hit / miss shaders can read must be bound: chit_refl
-     * and miss_refl read the reflection constants (b3 sr_sun / sr_params), and
-     * an unbound root CBV hung the GPU (DXGI_ERROR_DEVICE_HUNG on the first
-     * test run). Zeroed constants: sr_sun.w = 0 -> no sun shadow ray from the
-     * hit, so the trace stays at depth 1. b1 / b2 too, and b4 (RTScaleCB). */
-    {
-        static const unsigned char k_zero[sizeof(LightCB) > sizeof(SSRCB)
-                                          ? (sizeof(LightCB) > sizeof(ShadowCB) ? sizeof(LightCB) : sizeof(ShadowCB))
-                                          : (sizeof(SSRCB) > sizeof(ShadowCB) ? sizeof(SSRCB) : sizeof(ShadowCB))];
-        D3D12_GPU_VIRTUAL_ADDRESS zva = d3d12_priv_ring_cb(k_zero, (UINT)sizeof(k_zero));
-        UINT rc[4] = { 0, 0, 0, 0 };
-        if (!zva) return;
-        ID3D12GraphicsCommandList_SetComputeRootConstantBufferView(cl, 1, zva);   /* b1 ShadowCB */
-        ID3D12GraphicsCommandList_SetComputeRootConstantBufferView(cl, 2, zva);   /* b2 LightCB  */
-        ID3D12GraphicsCommandList_SetComputeRootConstantBufferView(cl, 3, zva);   /* b3 SSRCB    */
-        ID3D12GraphicsCommandList_SetComputeRoot32BitConstants(cl, 6, 4, rc, 0);   /* b4 RTScaleCB */
-    }
+    if (!dxr_bind_primary_ray_args(cl, cbva)) return;
     ZeroMemory(&d, sizeof(d));
     d.RayGenerationShaderRecord.StartAddress = g_dxr.sbt_va + DXR_SBT_RAYGEN_OFF + (UINT64)DXR_RAYGEN_DEBUG * DXR_SBT_RAYGEN_STRIDE;
     d.RayGenerationShaderRecord.SizeInBytes  = DXR_SHADER_ID_SIZE;
@@ -2233,8 +2240,11 @@ void Backend_RTDebugView(void)
     ID3D12GraphicsCommandList_SetDescriptorHeaps(cl, 1, heaps);
     ID3D12GraphicsCommandList_SetComputeRootSignature(cl, g_dxr.global_rs);
     ID3D12GraphicsCommandList4_SetPipelineState1(cl4, g_dxr.so);
-    ID3D12GraphicsCommandList_SetComputeRootConstantBufferView(cl, 0, cbva);   /* b0 view */
-    ID3D12GraphicsCommandList_SetComputeRootDescriptorTable(cl, 4, dxr_gpu(g_dxr.heap, DXR_SLOT_TABLE_BASE));
+    if (!dxr_bind_primary_ray_args(cl, cbva)) return;   /* [round Z ZD item 3a] all 7 root args */
+    {
+        static int s_logged;
+        if (!s_logged) { s_logged = 1; dxr_log("debug view: primary-ray dispatch with every root argument bound"); }
+    }
 
     ZeroMemory(&d, sizeof(d));
     d.RayGenerationShaderRecord.StartAddress = g_dxr.sbt_va + DXR_SBT_RAYGEN_OFF + (UINT64)DXR_RAYGEN_DEBUG * DXR_SBT_RAYGEN_STRIDE;
@@ -2266,6 +2276,12 @@ void Backend_RTDebugView(void)
     ID3D12GraphicsCommandList_RSSetScissorRects(cl, 1, &sc);
     ID3D12GraphicsCommandList_IASetPrimitiveTopology(cl, D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
     ID3D12GraphicsCommandList_DrawInstanced(cl, 3, 1, 0, 0);
+    /* [round Z ZD item 3a] Hand the list back like the lighting composite does: the
+     * scene keeps drawing after this blit, and without the restore its next draws ran
+     * on blit_rs / blit_pso with the backend's draw cache still believing its own root
+     * signature was bound (access violation in the NVIDIA user-mode driver on the first
+     * race frame with TD5RE_RT_DEBUGVIEW=1, round Z ZD launch). */
+    d3d12_priv_end_rt_pass();
 }
 
 /* ---- [round UA 2026-11-08] RT pipeline compile OFF the race-load path ------
