@@ -166,7 +166,7 @@ def one_run(job):
     args = [lexe, "--AutoRace=1", "--SkipIntro=1", f"--DefaultTrack={trk}",
             f"--DefaultReverse={1 if rev else 0}", "--DefaultOpponents=5", f"--Traffic={traffic}",
             "--Cops=0", f"--Difficulty={diff}", "--PlayerIsAI=1", "--AutoThrottle=0",
-            "--CarDamage=0", "--Windowed=1", "--VSync=0", "--SFXVolume=0", "--MusicVolume=0",
+            "--CarDamage=0", "--Windowed=1", "--VSync=0", "--SFXVolume=0", "--MusicVolume=0", "--RadioVolume=0",
             "--Width=640", "--Height=360", "--LogEnabled=1", "--LogRace=1",
             "--RaceTrace=1", "--RaceTraceSlot=0", f"--RaceTraceMaxSimTicks={ticks}",
             "--RaceTraceMaxFrames=4000000", f"--TraceModules={os.environ.get('ZC_TRACE_MODULES', 'track')}", f"--TraceStages={os.environ.get('ZC_TRACE_STAGES', 'post_track')}",

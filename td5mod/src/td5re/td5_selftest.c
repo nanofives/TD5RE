@@ -80,6 +80,7 @@
 #include "td5_track.h"   /* [round X item 12] strip surface override report + live byte +0x01 FNV */
 #include "td5_vfx.h"     /* [round Y YI] yi2-soft-smoke: smoke puffs on the player car */
 #include "td5_race_state.h"                       /* read-only actor roster + progress queries */
+#include "td5_ai_line.h"  /* [round Z ZC] zc-smart-line-*: the racing line + its read-only race stats */
 #include "../../../re/include/td5_actor_struct.h" /* full TD5_Actor (world_pos, velocity, airborne) */
 
 #define LOG_TAG "selftest"
@@ -309,6 +310,17 @@ typedef struct {
      *                          the note lists the first 10 race frame times (ms).
      *                          TD5RE_RT_WARMUP_TRACE=0 = the control (FAIL). */
     int y_check;
+    /* [round Z ZC 2026-12-02] SMART racing line rows (td5_ai_line.c), SMART AI, line stats forced on:
+     *   1 zc-smart-line-newcastle : full field, 2 laps, natural finish, the line forced on (Newcastle is
+ *                               off its default track list: +1.7% on average with traffic, see
+ *                               td5_ai_line.c k_line_tracks_default). PASS = the line was built, slot 0
+     *                               finished, and NO car stalled (< 24 u/t for 45 ticks) or spun (velocity
+     *                               135 deg off the heading) anywhere, the old DRIVER failure corner
+     *                               ("span 744" = lap progress 744 = span ~110, the start area) included.
+     *   2 zc-smart-line-tokyo     : slot 0 alone, natural finish. PASS = the line was built and slot 0
+     *                               finished under ZC_TOKYO_MAX_TICKS (plain SMART misses it:
+     *                               TD5RE_AI_SMART_LINE=0 is the control, it must FAIL). */
+    int zc_check;
 } RaceScenario;
 
 /* Plaza Moreno, La Plata (the lawn between the cathedral and the town hall) */
@@ -813,6 +825,15 @@ static const RaceScenario k_races[] = {
       .traffic=0, .opponents=2, .difficulty=0, .checkpoint_timers=1,
       .car_damage=0, .lane_assist=0, .auto_gearbox=1, .mp_mode=-1,
       .natural_finish=1, .end_checkpoint=1, .depth=ST_DEPTH_RUN_FINISH, .u_check=106 },
+    /* [round Z ZC] SMART racing line rows (see RaceScenario.zc_check). SMART is the boot default AI model. */
+    { .name="zc-smart-line-newcastle",     .track=5,  .car=-1, .game_type=0, .player_is_ai=1,
+      .traffic=0, .opponents=5, .difficulty=1, .checkpoint_timers=0,
+      .car_damage=0, .lane_assist=0, .auto_gearbox=1, .mp_mode=-1,
+      .natural_finish=1, .depth=ST_DEPTH_RUN_FINISH, .laps_menu=2, .zc_check=1 },
+    { .name="zc-smart-line-tokyo",         .track=9,  .car=-1, .game_type=0, .player_is_ai=1,
+      .traffic=0, .opponents=0, .difficulty=1, .checkpoint_timers=0,
+      .car_damage=0, .lane_assist=0, .auto_gearbox=1, .mp_mode=-1,
+      .natural_finish=1, .depth=ST_DEPTH_RUN_FINISH, .zc_check=2 },
     /* [round Y YC item 1] Montego Bay (track 17 -> pool row 18): every lookup keyed by the original's
      * gTrackPoolSpanCountTable 0x00466D50[18] = 39. PASS = forward pool index 39, the replay camera finds the
      * 13 trackside profiles of 0x004735C0 (= 0x00473780[38]), the checkpoint resolver agrees with the live
@@ -1607,6 +1628,28 @@ static void st_yi_frame(const RaceScenario *sc)
     s_yi3_prev = now;
 }
 
+/* [round Z ZC] zc-smart-line-* verdict: 0 = pass, 1 = fail; `out` gets the evidence. */
+#define ZC_TOKYO_MAX_TICKS 8200   /* measured 2026-12-02: line on 8019, line off (TD5RE_AI_SMART_LINE=0) 8423 */
+static int st_zc_verdict(const RaceScenario *sc, char *out, size_t cap)
+{
+    int s, fin0 = 0, t0 = 0, stalls = 0, spins = 0, line = td5_ai_line_active();
+    for (s = 0; s < TD5_MAX_RACER_SLOTS; s++) {
+        int ft = 0, st = 0, sp = 0, f;
+        if (td5_game_get_slot_state(s) == 3) continue;
+        f = td5_ai_line_stats_get(s, &ft, &st, &sp);
+        if (s == 0) { fin0 = f; t0 = ft; }
+        stalls += st; spins += sp;
+    }
+    if (sc->zc_check == 1) {
+        snprintf(out, cap, "line=%d laps=%d slot0_fin=%d tick=%d stalls=%d spins=%d (all cars)",
+                 line, g_td5.circuit_lap_count, fin0, t0, stalls, spins);
+        return !(line && fin0 && stalls == 0 && spins == 0);
+    }
+    snprintf(out, cap, "line=%d slot0_fin=%d finish_tick=%d (max %d) stalls=%d spins=%d",
+             line, fin0, t0, ZC_TOKYO_MAX_TICKS, stalls, spins);
+    return !(line && fin0 && t0 > 0 && t0 < ZC_TOKYO_MAX_TICKS);
+}
+
 /* Verdict: 0 = pass, 1 = fail; `out` gets the evidence either way. */
 static int st_yi_verdict(const RaceScenario *sc, char *out, size_t cap)
 {
@@ -1686,6 +1729,7 @@ static void st_reset_scenario_fields(void)
      *   3. mp_mode_config.mode — nothing else resets it: the AutoRace MP
      *      override only writes it when ini.mp_mode >= 0, which is -1 here. */
     _putenv("TD5RE_CHAOS_FAKE_SEATS=");
+    _putenv("TD5RE_AI_SMART_LINE_TRACKS=");   /* [round Z ZC] zc-smart-line-newcastle */
     _putenv("TD5RE_CHAOS_TRIGGER=");
     _putenv("TD5RE_CHAOS_PERIOD=");
     if (s_x12_drag_extra_set) { _putenv("TD5RE_DRAG_EXTRA="); s_x12_drag_extra_set = 0; }   /* [round X item 12] */
@@ -2493,6 +2537,10 @@ static void st_apply_scenario(const RaceScenario *sc)
         _putenv("TD5RE_CHAOS_PERIOD="  ST_CHAOS_PERIOD_SECS);
     }
     if (sc->y_check) st_yi_arm(sc);   /* [round Y YI] */
+    if (sc->zc_check) {   /* [round Z ZC] stats on; Newcastle is off the line's default track list, the row tests it anyway */
+        td5_ai_line_stats_force(1);
+        if (sc->zc_check == 1) _putenv("TD5RE_AI_SMART_LINE_TRACKS=all");
+    }
     /* [round UB] u-rows: the RACE OPTIONS edit made after the race type was configured */
     s_u_cap = 0; s_u_max_traffic = 0;
     s_v6_injected = 0; s_v6_bust_ok = 0; s_v6_ram_calls = 0; s_v6_faded = 0; s_v6_place_seen = 0;   /* [round VC] */
@@ -3978,6 +4026,13 @@ static void st_tick_races(uint32_t now)
                         int w = snprintf(note + nl, sizeof(note) - nl, " %.100s", s_ug_note);
                         (void)w;
                     }
+                }
+                /* [round Z ZC] zc-smart-line-* */
+                if (sc->zc_check && status < ST_FAIL) {
+                    char zn[150];
+                    if (st_zc_verdict(sc, zn, sizeof zn)) status = ST_FAIL;
+                    int w = snprintf(note, sizeof(note), "%s%.110s", status == ST_FAIL ? "zc FAIL: " : "", zn);
+                    (void)w;   /* return used: a long note is cut, never a warning */
                 }
                 /* [round Y YI] y-rows */
                 if (sc->y_check && status < ST_FAIL) {

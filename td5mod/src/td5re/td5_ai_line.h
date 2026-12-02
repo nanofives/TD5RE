@@ -33,13 +33,15 @@ void   td5_ai_line_build(int ring, int circuit, const float *lo, const float *hi
 /* Drop the table (CLASSIC races, line off). */
 void   td5_ai_line_clear(void);
 
-/* Knob: the line is wanted this race (TD5RE_AI_SMART_LINE, minus the per-track
- * exclusion list). Read at race init only. */
+/* Knob: the line is wanted this race (TD5RE_AI_SMART_LINE, and the track is on
+ * the measured track list / TD5RE_AI_SMART_LINE_TRACKS, and not on
+ * TD5RE_AI_SMART_LINE_EXCLUDE). Read at race init only. */
 int    td5_ai_line_wanted(int track_index, int reverse, int td6_level);
 /* A table is built and valid for this race. */
 int    td5_ai_line_active(void);
-/* Speed mode (TD5RE_AI_SMART_LINE_SPEED): 0 = cap only, 1 = the line speed
- * replaces the authored coast gate (and still caps), 2 = no speed effect. */
+/* Speed mode (TD5RE_AI_SMART_LINE_SPEED): 0 = extra cap on top of SMART's own
+ * corner slow-in (default), 1 = the line speed replaces the authored coast gate
+ * and the slow-in (and still caps), 2 = no speed effect. */
 int    td5_ai_line_speed_mode(void);
 /* SMART aims at the line (TD5RE_AI_SMART_LINE_AIM, default 1) and a table exists. */
 int    td5_ai_line_aim_on(void);
@@ -47,6 +49,10 @@ int    td5_ai_line_aim_on(void);
 double td5_ai_line_u(int span);
 /* Planned speed (units/tick, along the track) at a ring span, or -1. */
 double td5_ai_line_speed(int span);
+/* Line weight at a ring span: 0 at a road discontinuity (lane count / width
+ * jump: fork, merge, TD6 gate), ramping to 1 over TD5RE_AI_SMART_LINE_PAD spans.
+ * SMART blends its own authored line back in by (1 - weight). 0 when inactive. */
+double td5_ai_line_weight(int span);
 /* Raw line radius (track units) at a ring span, or -1. */
 double td5_ai_line_radius(int span);
 /* Per-slot skill scale on the planned speed. */
@@ -58,5 +64,9 @@ double td5_ai_line_skill_scale(float skill);
 void   td5_ai_line_stats_reset(void);
 void   td5_ai_line_stats_tick(int slot);
 void   td5_ai_line_stats_report(const char *why);
+/* Selftest: force the stats on (before the race), then read one slot back:
+ * returns 1 when it finished; fin_tick / stalls / spins may be NULL. */
+void   td5_ai_line_stats_force(int on);
+int    td5_ai_line_stats_get(int slot, int *fin_tick, int *stalls, int *spins);
 
 #endif /* TD5_AI_LINE_H */

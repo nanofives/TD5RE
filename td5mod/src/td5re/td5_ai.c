@@ -6449,14 +6449,27 @@ static void td5_ai_smart_lane_bias(int slot) {
             target_u = u_base * (1.0 - w) + anchor * w + se.avoid_u;
         } else if (td5_ai_line_aim_on() && span_raw < ring_len) {
             /* [round Z ZC] the computed racing line instead of the ray brain's
-             * apex shift. The aim point sits on span+4 (route byte of span+4 +
-             * this bias), while the bias is measured from u_base (span+2), so
-             * the line u is shifted by that difference to land on span+4. */
+             * apex shift. The aim point sits on span+4 (lin_span: route byte of
+             * span+4 + RS_TRACK_OFFSET_BIAS, a lateral shift in TRACK UNITS), and
+             * the bias below is (cu - u_base) * cwidth (this span's width). So the
+             * line's offset from this car's own route line at span+4 is turned
+             * into track units with span+4's width, then into this span's u.
+             * (As fractions alone they double where the road halves in width:
+             * Moscow reverse 882-884, 10.9k -> 5.3k units, car parked on the rail.)
+             * The line weight (0 near a fork / merge / width jump) blends back to
+             * SMART's own target (the ray brain on the car's authored line) there. */
             const int ls = (span + 4) % ring_len;            /* = lin_span of the aim */
-            double lu = td5_ai_line_u(ls), rb4 = u_base;
+            double lu = td5_ai_line_u(ls), rb4 = u_base, w4 = cwidth;
+            double flx, flz, fex, fez, fw;
             const uint8_t *rt4 = td5_ai_route_table(rs[RS_ROUTE_TABLE_PTR]);
             if (rt4) rb4 = (double)ai_route_byte(rt4, ls, 0) / 256.0;
-            target_u = (lu >= 0.0 ? lu - rb4 + u_base : co.u_line) + se.avoid_u;
+            if (smart_span_frame(ls, &flx, &flz, &fex, &fez, &fw) && fw > 1.0) w4 = fw;
+            if (lu >= 0.0 && cwidth > 1.0) {
+                const double lt = u_base + (lu - rb4) * w4 / cwidth;
+                target_u = co.u_line + td5_ai_line_weight(ls) * (lt - co.u_line) + se.avoid_u;
+            } else {
+                target_u = co.u_line + se.avoid_u;
+            }
         } else {
             target_u = co.u_line + se.avoid_u;             /* racing line + ray avoidance */
         }
