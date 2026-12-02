@@ -402,4 +402,10 @@ int td5_game_drag_length_finish_span(int start, int base_ring);
  * keys the SP post-race drag high-score table. */
 int td5_game_drag_length_level(void);
 
+/* [round Z ZF item 1] TD6 checkpoint timer state for the selftest: active this race; per slot timed out,
+ * least time left (s) on reaching a banner (-1 = none reached), banners reached, least VIRTUAL time left
+ * (budget so far - race time, at every banner and the line; 0x7FFF = none). */
+int td5_game_td6_cp_timer_active(void);
+int td5_game_td6_cp_slot_report(int slot, int *timed_out, int *min_left_secs, int *banners, int *vmin_secs);
+
 #endif /* TD5_GAME_H */

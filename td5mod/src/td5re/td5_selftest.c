@@ -314,6 +314,23 @@ typedef struct {
      *                          the note lists the first 10 race frame times (ms).
      *                          TD5RE_RT_WARMUP_TRACE=0 = the control (FAIL). */
     int y_check;
+    /* [round Z ZF 2026-12-02] (0 = none):
+     *   601 zf1-td6-timer-off         : Rome, RACE OPTIONS CHECKPOINT TIMERS OFF, full AI field, 20 s. PASS = the
+     *                                   TD6 checkpoint timer is not armed (no countdown digit: g_special_encounter 0),
+     *                                   no slot times out, every slot's timer is the disabled 0x7FFF.
+     *                                   TD5RE_TD6_CP_OBEY_OPTION=0 = the control (timer armed: FAIL).
+     *   602 zf1-td6-timer-budget-rome : Rome, timers ON, full AI field, Hard, run until EVERY car finished or timed
+     *                                   out (TD5RE_RACE_WAIT_ALL_AI). PASS = the timer was armed, every slot finished
+     *                                   on the line, none timed out, and every slot's least VIRTUAL time left (budget
+     *                                   so far - race time, at each banner and the line) is >= 0: the original runs the
+     *                                   timer for the player only (0x0040A2DC), so this says whether the AI field would
+     *                                   have made it. Note: " sN fin vS" per slot. TD5RE_TD6_CP_SIZED=0 = the control
+     *                                   (the flat 90 s + 30 s per banner: slot 0 times out).
+     *                                   DEV measurement: TD5RE_SELFTEST_ZF1_TRACK=32..36 (Paris, New York, Rome, Hong
+     *                                   Kong, London), TD5RE_SELFTEST_ZF1_DIFF=0..2 run the same row elsewhere.
+     *   A full TD6 race trips the 450-frame airborne invariant (the port's airborne_frame_counter adds up over
+     *   the race's jumps, see yh2r), so 602 lifts that one limit. */
+    int z_check;
 } RaceScenario;
 
 /* Plaza Moreno, La Plata (the lawn between the cathedral and the town hall) */
@@ -963,6 +980,13 @@ static const RaceScenario k_races[] = {
     { .name="yh7-ai-finish-brake",         .track=1,  .car=-1, .reverse=0, .game_type=0, .player_is_ai=1,
       .traffic=0, .opponents=-1, .difficulty=0, .checkpoint_timers=1, .mp_mode=-1, .span_offset=2200,
       .car_damage=0, .lane_assist=0, .auto_gearbox=1, .natural_finish=1, .depth=ST_DEPTH_RUN_FINISH, .u_check=304 },
+    /* [round Z ZF item 1] the TD6 checkpoint timer obeys the option and is sized from the track (see z_check). */
+    { .name="zf1-td6-timer-off",           .track=34, .car=-1, .game_type=0, .player_is_ai=1,
+      .traffic=0, .opponents=-1, .difficulty=0, .checkpoint_timers=0, .mp_mode=-1,
+      .car_damage=0, .lane_assist=0, .auto_gearbox=1, .depth=ST_DEPTH_RUN_20S, .z_check=601 },
+    { .name="zf1-td6-timer-budget-rome",   .track=34, .car=-1, .game_type=0, .player_is_ai=1,
+      .traffic=0, .opponents=-1, .difficulty=2, .checkpoint_timers=1, .mp_mode=-1,
+      .car_damage=0, .lane_assist=0, .auto_gearbox=1, .natural_finish=1, .depth=ST_DEPTH_RUN_FINISH, .z_check=602 },
 };
 #define ST_RACE_COUNT  ((int)(sizeof(k_races) / sizeof(k_races[0])))
 static int s_t3_max_lap;   /* [round TA] t3-laps-shipped: highest lap the player completed */
@@ -1124,6 +1148,50 @@ static int st_ye3_verdict(char *un, size_t cap)
              "ticks after (max 3), target now %d, suspect=%d", s_ye3_infect_rel, s_ye3_victim, s_ye3_conv_rel,
              YE3_COP, s_ye3_kept, s_ye3_after, td5_ai_cop_target(YE3_COP),
              s_ye3_victim >= 0 ? td5_game_cop_chase_is_suspect(s_ye3_victim) : -1);
+    return fail;
+}
+
+/* [round Z ZF] z rows 601/602 (see z_check). Per sim tick while the race runs. */
+static int s_zf_ticks, s_zf_armed_seen, s_zf_bad_timer, s_zf_special;
+static void st_zf_reset(void)
+{
+    s_zf_ticks = 0; s_zf_armed_seen = 0; s_zf_bad_timer = 0; s_zf_special = 0;
+}
+static void st_zf_tick(void)
+{
+    int s, n = td5_game_get_racer_count();
+    if (n > TD5_MAX_RACER_SLOTS) n = TD5_MAX_RACER_SLOTS;
+    s_zf_ticks++;
+    if (td5_game_td6_cp_timer_active()) s_zf_armed_seen = 1;
+    if (g_special_encounter) s_zf_special = 1;
+    for (s = 0; s < n; s++) {
+        TD5_Actor *a = td5_game_get_actor(s);
+        if (a && td5_game_get_slot_state(s) != 2 && (uint16_t)a->pending_finish_timer != 0x7FFF) s_zf_bad_timer++;
+    }
+}
+static int st_zf_verdict(int code, char *un, size_t cap)
+{
+    int s, n = td5_game_get_racer_count(), fail = 0, outs = 0, fins = 0, unfin = 0, short_ai = 0;
+    size_t l;
+    if (n > TD5_MAX_RACER_SLOTS) n = TD5_MAX_RACER_SLOTS;
+    if (code == 601) {
+        for (s = 0; s < n; s++) { int to = 0; td5_game_td6_cp_slot_report(s, &to, NULL, NULL, NULL); outs += to; }
+        fail = s_zf_ticks < 100 || s_zf_armed_seen || s_zf_special || outs > 0 || s_zf_bad_timer > 0;
+        snprintf(un, cap, "%d ticks: timer armed %d, countdown digit gate %d, time-outs %d, slot-ticks with a live "
+                 "timer %d (want 0 0 0 0)", s_zf_ticks, s_zf_armed_seen, s_zf_special, outs, s_zf_bad_timer);
+        return fail;
+    }
+    l = (size_t)snprintf(un, cap, "track %d tier %d ai_model %d armed %d:", g_td5.track_index,
+                         g_td5.difficulty_tier, g_td5.ini.ai_model, s_zf_armed_seen);
+    for (s = 0; s < n; s++) {
+        int to = 0, left = -1, cps = 0, vmin = 0x7FFF, st = td5_game_get_slot_state(s);
+        td5_game_td6_cp_slot_report(s, &to, &left, &cps, &vmin);
+        if (to) outs++; else if (st == 2) fins++; else unfin++;
+        if (vmin < 0) short_ai++;
+        if (l < cap) l += (size_t)snprintf(un + l, cap - l, " s%d %s v%d", s, to ? "OUT" : st == 2 ? "fin" : "run",
+                                            vmin);
+    }
+    fail = !s_zf_armed_seen || outs > 0 || unfin > 0 || fins == 0 || short_ai > 0;
     return fail;
 }
 
@@ -1735,6 +1803,7 @@ static void st_reset_scenario_fields(void)
     _putenv("TD5RE_AUTORACE_COP_MASK=");            /* [round Y YE] ye3-infect-retarget */
     _putenv("TD5RE_AUTORACE_COP_INFECT=");
     _putenv("TD5RE_TD6_CP_TIMER=");                 /* [integ round Y] yh2-rome-finish */
+    _putenv("TD5RE_RACE_WAIT_ALL_AI=");             /* [round Z ZF] zf1-td6-timer-budget-* */
     _putenv("TD5RE_ROAM_CIRCUIT_LAPS=");
     td5_chaos_commit_config(NULL);
     /* [MP DRAG LEAK FIX 2026-10-01] This used to reset mp_mode_config.mode for
@@ -1961,6 +2030,7 @@ static int st_roam_done(void)
  * tracks legitimately sit far from origin, but a car never MOVES that far in the
  * few sim ticks between samples). */
 static int s_inv_max_world, s_inv_max_jump, s_inv_max_vel, s_inv_max_speed, s_inv_max_air;
+static int s_inv_air_row;   /* [round Z ZF] > 0 = this row's airborne limit (zf1 budget: a full TD6 race) */
 /* WARN tier (display units): well below the FAIL caps, above normal peaks, so the
  * suite FLAGS misbehaving-but-not-catastrophic runs (cop-chase launches, the
  * FF=2x sim perturbation) instead of silently passing. */
@@ -2291,7 +2361,7 @@ static void st_inv_sample(void)
             st_inv_flag(ST_FAIL, "slot%d speed insane %d", slot, a->longitudinal_speed);
         if ((int)a->airborne_frame_counter > s_inv.peak_air)
             s_inv.peak_air = (int)a->airborne_frame_counter;
-        if ((int)a->airborne_frame_counter > s_inv_max_air)
+        if ((int)a->airborne_frame_counter > (s_inv_air_row > 0 ? s_inv_air_row : s_inv_max_air))
             st_inv_flag(ST_FAIL, "slot%d airborne %d frames (launched)",
                         slot, (int)a->airborne_frame_counter);
         prog = td5_game_get_slot_progress(slot);
@@ -2540,6 +2610,17 @@ static void st_apply_scenario(const RaceScenario *sc)
     s_ye1_wreck = -1; s_ye1_plant_rel = -1; s_ye1_pass_rel = -1; s_ye1_wspan = -1;
     st_yh_reset();                                   /* [integ round Y] yh rows */
     if (sc->u_check == 303) _putenv("TD5RE_TD6_CP_TIMER=0");   /* yh2-rome-finish: TD6 timer off */
+    st_zf_reset();                                   /* [round Z ZF] */
+    s_inv_air_row = 0;
+    if (sc->z_check == 602) {
+        int t = td5_env_int("TD5RE_SELFTEST_ZF1_TRACK", sc->track, 0, 36);
+        int d = td5_env_int("TD5RE_SELFTEST_ZF1_DIFF", sc->difficulty, 0, 2);
+        g_td5.ini.default_track = t;
+        g_td5.ini.difficulty    = d;
+        _putenv("TD5RE_RACE_WAIT_ALL_AI=1");
+        s_inv_air_row = 100000;
+        TD5_LOG_I(LOG_TAG, "zf1 budget row: track %d difficulty %d, run until every car is done", t, d);
+    }
     if (sc->u_check == 201) {
         _putenv("TD5RE_AUTORACE_COP_MASK=2");
         _putenv("TD5RE_AUTORACE_COP_INFECT=1");
@@ -3672,6 +3753,12 @@ static int st_tick_sample_on(void)
 static void st_sim_sample(const RaceScenario *sc, int tick)
 {
     st_inv_sample();                    /* [NEW SUITE] per-tick damage check */
+    if (sc->z_check == 601 || sc->z_check == 602) st_zf_tick();   /* [round Z ZF] */
+    /* [round Y YI] yi2: tyre smoke at the rear wheels every other tick. [round Z ZF] Moved here from the
+     * per-frame block: the spawn calls rand() (smoke lifetime, 0x0042a290), so once per rendered frame made
+     * the row's sim state depend on the frame rate; per sim tick it is deterministic. */
+    if (sc->y_check == 2 && (tick & 1) == 0)
+        td5_vfx_selftest_spawn_tyre_smoke(td5_game_get_actor(0), 0);
     if (sc->u_check) {                      /* [round UB] what the race runs */
         int s, live = 0;
         const int total = td5_game_get_total_actor_count();
@@ -4019,6 +4106,14 @@ static void st_tick_races(uint32_t now)
                         (void)w;
                     }
                 }
+                /* [round Z ZF] z-rows */
+                if ((sc->z_check == 601 || sc->z_check == 602) && status < ST_FAIL) {
+                    char zn[220];
+                    if (st_zf_verdict(sc->z_check, zn, sizeof zn)) status = ST_FAIL;
+                    TD5_LOG_I(LOG_TAG, "zf verdict %s: %s", sc->name, zn);
+                    int w = snprintf(note, sizeof(note), "%s%.100s", status == ST_FAIL ? "zf FAIL: " : "", zn);
+                    (void)w;   /* return used: a long note is cut, never a warning */
+                }
                 /* [round Y YI] y-rows */
                 if (sc->y_check && status < ST_FAIL) {
                     char yn[150];
@@ -4125,8 +4220,6 @@ static void st_tick_races(uint32_t now)
         if (sc->y_check) st_yi_frame(sc);  /* [round Y YI] */
         if (tick != s_last_sim_tick) {          /* sim is advancing */
             st_histo_add(now);
-            if (sc->y_check == 2 && (tick & 1) == 0)   /* [round Y YI] yi2: tyre smoke at the rear wheels */
-                td5_vfx_selftest_spawn_tyre_smoke(td5_game_get_actor(0), 0);
             /* [round Y YK] the race samples run per SIM TICK from td5_selftest_sim_tick (TD5RE_SELFTEST_TICK_SAMPLE=0:
              * here, once per rendered frame on the frame's last tick, as before) */
             if (!st_tick_sample_on()) st_sim_sample(sc, tick);

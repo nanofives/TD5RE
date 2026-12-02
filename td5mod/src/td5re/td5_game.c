@@ -502,6 +502,90 @@ static int td6_cp_bonus_secs(void) {
                  s = (v >= 0 && v <= 250) ? v : 30; }
     return s;
 }
+/* [round Z ZF item 1] TD5RE_TD6_CP_OBEY_OPTION (default 1): the TD6 checkpoint timer runs only when
+ * the race would run one on a stock track (g_special_encounter: RACE OPTIONS > CHECKPOINT TIMERS on,
+ * single race, single screen, no net, not a circuit). 0 = the 2026-06-19 rule (always on). */
+static int td6_cp_obey_option(void) {
+    return td5_env_flag_on("TD5RE_TD6_CP_OBEY_OPTION");
+}
+/* [round Z ZF item 1] TD5RE_TD6_CP_SIZED (default 1): size the TD6 timer from the track (below);
+ * 0 = the flat TD5RE_TD6_CP_TIME / TD5RE_TD6_CP_BONUS values (90 s + 30 s per banner). */
+static int td6_cp_sized(void) {
+    return td5_env_flag_on("TD5RE_TD6_CP_SIZED");
+}
+/* Road length (integer world units) along the loaded strip from span a to span b (a < b): the sum
+ * of the steps between consecutive near-row midpoints. */
+static double td6_cp_road_length(int a, int b) {
+    double len = 0.0;
+    int pa[3], pb[3], prev[3], have = 0, i;
+    if (a < 0) a = 0;
+    for (i = a; i <= b; i++) {
+        int cur[3];
+        if (!td5_track_get_span_row_ends(i, pa, pb)) continue;
+        cur[0] = (pa[0] + pb[0]) / 2; cur[1] = (pa[1] + pb[1]) / 2; cur[2] = (pa[2] + pb[2]) / 2;
+        if (have) {
+            double dx = cur[0] - prev[0], dy = cur[1] - prev[1], dz = cur[2] - prev[2];
+            len += sqrt(dx * dx + dy * dy + dz * dz);
+        }
+        prev[0] = cur[0]; prev[1] = cur[1]; prev[2] = cur[2]; have = 1;
+    }
+    return len;
+}
+/* Seconds for one stretch of road: length x rate. The rate comes from the stock checkpoint
+ * records (k_checkpoint_table, the 12 point-to-point tracks): their time over the road from the
+ * grid to the last checkpoint is 0.053 (Sydney) to 0.072 (Honolulu, Munich) s per 1000 world
+ * units, mean 0.067, Moscow 0.063 (scratchpad cp_ratio2.py, same road-length measure as here).
+ * The stock records are tuned for the PLAYER only (the original runs the timer for state-1 slots,
+ * 0x0040A2DC): measured on Moscow with them, the AI-driven slot 0 timed out at Hard and 3 of 5 AI
+ * opponents would have run out at Easy. The TD6 budget instead has to carry the whole field: the
+ * default TD5RE_TD6_CP_RATE = 120 ms per 1000 units (1.8x the stock mean, 1.7x the stock maximum)
+ * and TD5RE_TD6_CP_START = 30 s on the first stretch (standing start + the grid bunching out; the
+ * stock records give their first stretch 20-30% more per unit than the others) left every car of a
+ * full SMART field at least +10 s at every banner and the line on all five TD6 point-to-point tracks,
+ * Easy and Hard (round Z ZF, selftest zf1-td6-timer-budget-*; tightest London Easy). The first
+ * stretch is at least 20 s (Rome's first banner is its start gantry). Every value is held in
+ * [10, 212] s so the Easy x1.2 of adjust_checkpoint_timers stays within the timer's 255 s byte. */
+static int td6_cp_stretch_secs(double len, int first) {
+    static int s_rate = -1, s_start = -1;
+    double secs;
+    if (s_rate < 0) {
+        s_rate  = td5_env_int("TD5RE_TD6_CP_RATE", 120, 30, 300);
+        s_start = td5_env_int("TD5RE_TD6_CP_START", 30, 0, 60);
+    }
+    secs = len * (double)s_rate / 1000000.0 + (first ? (double)s_start : 0.0);
+    if (secs < (first ? 20.0 : 10.0)) secs = first ? 20.0 : 10.0;
+    if (secs > 212.0) secs = 212.0;
+    return (int)(secs + 0.5);
+}
+/* [round Z ZF item 1] per-slot record of the TD6 checkpoint timer (selftest + log): timed out,
+ * the smallest time left when reaching a banner (before its bonus), the banners reached. */
+static uint8_t s_td6_cp_timed_out[TD5_MAX_RACER_SLOTS];
+static int16_t s_td6_cp_min_left[TD5_MAX_RACER_SLOTS];
+/* VIRTUAL time left: the budget so far (initial + the bonuses of the banners passed, as scaled for the
+ * difficulty) minus the slot's race time. The original runs the timer only for slots in state 1 (the
+ * human player, gate @ 0x0040A2DC): AI opponents never time out, so this is what says whether the AI
+ * field WOULD have made it on the same budget. 0x7FFF = not measured. */
+static int16_t s_td6_cp_vmin[TD5_MAX_RACER_SLOTS];
+static int td6_cp_virtual_left(const ActorRaceMetric *m, int banners_passed) {
+    int b = (int)((s_active_checkpoint.initial_time >> 8) & 0xFF), j;
+    for (j = 0; j < banners_passed && j < (int)s_active_checkpoint.checkpoint_count && j < 5; j++)
+        b += (int)((s_active_checkpoint.checkpoints[j].time_bonus >> 8) & 0xFF);
+    return b - m->cumulative_timer / 30;
+}
+int td5_game_td6_cp_slot_report(int slot, int *timed_out, int *min_left_secs, int *banners, int *vmin_secs) {
+    if (slot < 0 || slot >= TD5_MAX_RACER_SLOTS) return 0;
+    if (timed_out) *timed_out = s_td6_cp_timed_out[slot];
+    if (min_left_secs) *min_left_secs = s_td6_cp_min_left[slot];
+    if (banners) *banners = s_td6_cp_index[slot];
+    if (vmin_secs) *vmin_secs = s_td6_cp_vmin[slot];
+    return 1;
+}
+/* [round Z ZF] DEV: TD5RE_RACE_WAIT_ALL_AI=1 (selftest zf1 budget rows) keeps a race running after the humans
+ * finished until every AI car finished, timed out or broke down. Read at race init; never in RELEASE. */
+static int s_wait_all_ai = 0;
+int td5_game_td6_cp_timer_active(void) {
+    return g_active_td6_level > 0 && s_td6_cp_count > 0 && g_special_encounter != 0;
+}
 
 /* LEVELINF.DAT additional fields */
 static int32_t s_levelinf_track_subvariant;  /* +0x54: 36 for race, -1 for cup */
@@ -5836,10 +5920,42 @@ static void init_race_checkpoints(void)
      * and BEFORE Step 21 (which seeds the timer). Values are tunable invented
      * defaults (packed hi-byte = whole seconds; lo 0x3B matches the originals). */
     int td6_cp_active = 0;
-    if (g_active_td6_level > 0 && s_td6_cp_count > 0 && td6_cp_timer_enabled()) {
+#ifndef TD5RE_RELEASE
+    s_wait_all_ai = getenv("TD5RE_RACE_WAIT_ALL_AI") && getenv("TD5RE_RACE_WAIT_ALL_AI")[0] == '1';
+    if (s_wait_all_ai) TD5_LOG_I(LOG_TAG, "TD5RE_RACE_WAIT_ALL_AI: the race ends when every AI car is done");
+#endif
+    memset(s_td6_cp_timed_out, 0, sizeof(s_td6_cp_timed_out));
+    for (int i = 0; i < TD5_MAX_RACER_SLOTS; i++) { s_td6_cp_min_left[i] = -1; s_td6_cp_vmin[i] = 0x7FFF; }
+    if (g_active_td6_level > 0 && s_td6_cp_count > 0 && td6_cp_timer_enabled() &&
+        g_special_encounter == 0 && td6_cp_obey_option()) {
+        /* [round Z ZF item 1] the option (or the mode) has the checkpoint timer off: no timer on
+         * TD6 either, same as a stock track (no countdown digit, no time-out). */
+        TD5_LOG_I(LOG_TAG, "TD6 checkpoint timer: off (cp_timers=%d gt=%d split=%d net=%d; "
+                  "TD5RE_TD6_CP_OBEY_OPTION=0 = always on)", g_td5.checkpoint_timers_enabled,
+                  (int)g_td5.game_type, g_td5.split_screen_mode, g_td5.network_active);
+    } else if (g_active_td6_level > 0 && s_td6_cp_count > 0 && td6_cp_timer_enabled()) {
         int cp_secs    = td6_cp_time_secs();
         int bonus_secs = td6_cp_bonus_secs();
         int n = s_td6_cp_count; if (n > 5) n = 5;
+        int sized_secs[6];
+        int sized = td6_cp_sized();
+        if (sized) {
+            /* [round Z ZF item 1] stretch k = (grid -> banner 0), (banner i -> banner i+1), and the
+             * last (banner n-1 -> finish). Banner i grants the stretch AFTER it. The grid's rear
+             * row sits 18 spans behind the start span (s_staggered_span_offsets). */
+            const int grid = g_td5.track_start_span_index - 18;
+            const int fin  = (s_td6_finish_span > 0) ? s_td6_finish_span : td5_track_get_ring_length() - 1;
+            int k, from = grid;
+            for (k = 0; k <= n; k++) {
+                int to = (k < n) ? s_td6_cp_spans[k] : fin;
+                double len = (to > from) ? td6_cp_road_length(from, to) : 0.0;
+                sized_secs[k] = td6_cp_stretch_secs(len, k == 0);
+                TD5_LOG_I(LOG_TAG, "TD6 checkpoint stretch %d: span %d -> %d, road %.0f units, %d s",
+                          k, from, to, len, sized_secs[k]);
+                if (to > from) from = to;
+            }
+            cp_secs = sized_secs[0];
+        }
         memset(&s_active_checkpoint, 0, sizeof(s_active_checkpoint));
         s_active_checkpoint.checkpoint_count = (uint16_t)n;
         s_active_checkpoint.initial_time     = (uint16_t)(((cp_secs & 0xFF) << 8) | 0x3B);
@@ -5853,18 +5969,24 @@ static void init_race_checkpoints(void)
          * banner's bonus even before the crossing-side bug below. */
         int last_cp_is_finish = (s_td6_finish_span <= 0);
         for (int ci = 0; ci < n; ci++) {
+            int b = sized ? sized_secs[ci + 1] : bonus_secs;
             s_active_checkpoint.checkpoints[ci].span_threshold = (uint16_t)s_td6_cp_spans[ci];
             s_active_checkpoint.checkpoints[ci].time_bonus =
                 (last_cp_is_finish && ci == n - 1)
                     ? 0
-                    : (uint16_t)((bonus_secs & 0xFF) << 8);
+                    : (uint16_t)((b & 0xFF) << 8);
         }
         s_levelinf_checkpoint_config = 1;   /* enable the per-tick checkpoint watch (gate @ 6746) */
         g_special_encounter          = 1;   /* enable the timer decrement + the HUD digit */
         td6_cp_active = 1;
         TD5_LOG_I(LOG_TAG,
-            "TD6 checkpoint timer synthesized: level=%d count=%d initial=%ds bonus=%ds/cp",
-            g_active_td6_level, n, cp_secs, bonus_secs);
+            "TD6 checkpoint timer synthesized: level=%d count=%d initial=%ds bonus=%s %d,%d,%d,%d,%d s "
+            "(TD5RE_TD6_CP_SIZED=%d)", g_active_td6_level, n, cp_secs, sized ? "sized" : "flat",
+            (int)(s_active_checkpoint.checkpoints[0].time_bonus >> 8),
+            (int)(s_active_checkpoint.checkpoints[1].time_bonus >> 8),
+            (int)(s_active_checkpoint.checkpoints[2].time_bonus >> 8),
+            (int)(s_active_checkpoint.checkpoints[3].time_bonus >> 8),
+            (int)(s_active_checkpoint.checkpoints[4].time_bonus >> 8), sized);
     }
 
     /* ---- Step 21: Adjust checkpoint timers by difficulty ---- */
@@ -10167,7 +10289,7 @@ static int check_race_completion(uint32_t sim_delta) {
             if (s_slot_state[i].companion_1 == 0) {     /* not finished */
                 /* Unfinished AI (incl. AI-driven players) don't hold up the
                  * results once all real humans are done. */
-                if (!is_human && all_humans_done) continue;
+                if (!is_human && all_humans_done && !s_wait_all_ai) continue;
                 all_finished = 0;
                 break;
             }
@@ -10350,6 +10472,7 @@ static void tick_pending_finish_timer(int slot) {
         s_slot_state[slot].companion_1 = 1;
         s_slot_state[slot].companion_2 = 2;
         s_slot_state[slot].state = 2;
+        if (slot >= 0 && slot < TD5_MAX_RACER_SLOTS) s_td6_cp_timed_out[slot] = 1;   /* [round Z ZF] */
         TD5_LOG_I(LOG_TAG,
                   "Actor finish: slot=%d mode=p2p-timeout timer=0 cumulative=%d cp=%d",
                   slot, m->cumulative_timer, (int)m->checkpoint_index);
@@ -10420,6 +10543,15 @@ static void advance_pending_finish_state(int slot, uint32_t sim_delta) {
         if (g_special_encounter != 0 &&
             idx < (int)s_active_checkpoint.checkpoint_count) {
             int16_t bonus = (int16_t)s_active_checkpoint.checkpoints[idx].time_bonus;
+            {   /* [round Z ZF item 1] time left on reaching the banner */
+                int left = (int)(((uint16_t)m->timer_ticks >> 8) & 0xFF);
+                int vleft = td6_cp_virtual_left(m, idx);
+                if (s_td6_cp_min_left[slot] < 0 || left < s_td6_cp_min_left[slot])
+                    s_td6_cp_min_left[slot] = (int16_t)left;
+                if (vleft < s_td6_cp_vmin[slot]) s_td6_cp_vmin[slot] = (int16_t)vleft;
+                TD5_LOG_I(LOG_TAG, "TD6 checkpoint margin: slot=%d cp=%d left=%ds virtual=%ds", slot, idx + 1,
+                          left, vleft);
+            }
             if (bonus != 0) {
                 /* [round Y YH] timer_ticks is the original's UNSIGNED packed ushort (secs<<8 | sub,
                  * 0..255 s). The synthesized 90 s initial scales to 108 s at difficulty tier 0
@@ -10787,6 +10919,13 @@ static void advance_pending_finish_state(int slot, uint32_t sim_delta) {
                           "Actor finish: slot=%d mode=td6-p2p raw=%d norm=%d finish=%d timer=%d",
                           slot, (int)raw_acc, (int)actor_span, s_td6_finish_span,
                           m->cumulative_timer);
+                if (g_special_encounter != 0 && s_td6_cp_count > 0 && slot < TD5_MAX_RACER_SLOTS) {
+                    /* [round Z ZF item 1] virtual time left at the line */
+                    int vleft = td6_cp_virtual_left(m, s_td6_cp_index[slot]);
+                    if (vleft < s_td6_cp_vmin[slot]) s_td6_cp_vmin[slot] = (int16_t)vleft;
+                    TD5_LOG_I(LOG_TAG, "TD6 checkpoint margin: slot=%d finish virtual=%ds race=%ds", slot, vleft,
+                              m->cumulative_timer / 30);
+                }
             }
             return;   /* TD6 P2P: this is the only finish path (no checkpoints) */
         }
