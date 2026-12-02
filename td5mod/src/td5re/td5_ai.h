@@ -305,6 +305,11 @@ void td5_ai_mark_actor_broken_down(int slot);
 void td5_ai_clear_actor_broken_down(int slot);
 /* [ROUND 1024 H] Cancel `slot`'s scripted recovery program (see td5_ai.c). */
 void td5_ai_cancel_recovery_script(int slot);
+/* [round Z ZB] The REVERSE-OUT command shared by the free-roam route driver's reverse-and-retry (td5_roam_ai.c)
+ * and the span-AI wedge reverse (td5_physics_assists.c): full steering lock against `herr12` (the 12-bit heading
+ * error, aim angle - car heading), so reversing swings the nose toward the aim; 3/4 reverse throttle, no brakes.
+ * Returns the steering command written. */
+int32_t td5_ai_command_reverse_out(TD5_Actor *a, int herr12);
 /* Nearest chasing cop to a listener world pos (24.8), or -1 — drives the siren. */
 int  td5_ai_nearest_chasing_cop(int32_t listener_x, int32_t listener_z);
 

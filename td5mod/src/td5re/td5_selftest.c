@@ -144,7 +144,8 @@ typedef enum {
     ST_DEPTH_ROAM_CORNERS = 5,
     ST_DEPTH_ROAM_SPRINT = 6,    /* [roam F6-B] the sprint ends itself at the finish; leash only */
     ST_DEPTH_ROAM_SOAK   = 7,    /* [roam F8] the 10-min traffic soak ends itself; leash only */
-    ST_DEPTH_ROAM_PARTIDO = 8    /* [roam F9b] the partido drive ends itself on arrival; leash only */
+    ST_DEPTH_ROAM_PARTIDO = 8,   /* [roam F9b] the partido drive ends itself on arrival; leash only */
+    ST_DEPTH_RUN_100S    = 9     /* [round Z ZB] ~100 sim-seconds: a planted wedge / a far split-screen gap */
 } StDepth;
 
 /* -1 (or -2 where -1 is meaningful) = keep the boot-time base value. */
@@ -830,6 +831,19 @@ static const RaceScenario k_races[] = {
      * broken-down traffic WRECK is planted 5 spans ahead in slot 0's own lane. PASS = slot 0 is 2+ spans past the
      * wreck within 240 ticks. TD5RE_RACER_PASS_STOPPED=0 is the control (the steer-around releases while still
      * behind the wreck and the racing line drives back into it). */
+    /* [round Z ZB item 1] AI WEDGE: reverse out first. zb1-wedge-reverse: AUTO TRACK (seed 99991 under the pinned seed),
+     * slot 0 AI-driven, ONE AI opponent, no traffic. At race tick 60 slot 1 is planted nose into the LEFT road edge on the
+     * first straight multi-lane span >= 30 spans ahead of it (td5_physics_ai_wedge_dev_plant: the selection rule) and
+     * held there at full throttle until the wedge logic acts (12 s without progress). PASS = at least one reverse attempt,
+     * at least one FREED, NO reset, and slot 1 ends >= 10 spans past the plant. TD5RE_AI_WEDGE_REVERSE=0 is the control:
+     * the reset runs, so the row FAILS. zb1-wedge-census: the measurement (full field, real finish), always PASS, the
+     * note carries the attempt / freed / reset counts; run it with several TD5RE_AUTOTRACK_SEED values. */
+    { .name="zb1-wedge-reverse",           .track=60, .car=-1, .game_type=0, .player_is_ai=1,
+      .traffic=0, .opponents=1, .difficulty=0, .checkpoint_timers=0, .car_damage=0,
+      .lane_assist=0, .auto_gearbox=1, .mp_mode=-1, .depth=ST_DEPTH_RUN_100S, .u_check=401 },
+    { .name="zb1-wedge-census",            .track=60, .car=-1, .game_type=0, .player_is_ai=1,
+      .traffic=1, .opponents=-1, .difficulty=0, .checkpoint_timers=0, .car_damage=0,
+      .lane_assist=0, .auto_gearbox=1, .mp_mode=-1, .natural_finish=1, .depth=ST_DEPTH_RUN_FINISH, .u_check=402 },
     { .name="ye1-pass-wreck",              .track=0,  .car=-1, .game_type=0, .player_is_ai=1,
       .traffic=1, .opponents=0, .difficulty=0, .checkpoint_timers=0, .car_damage=0,
       .lane_assist=0, .auto_gearbox=1, .mp_mode=-1, .depth=ST_DEPTH_RUN_20S, .u_check=202 },
@@ -1053,6 +1067,34 @@ static int st_ye1_verdict(char *un, size_t cap)
     snprintf(un, cap, "wreck slot %d planted rel=%d at span %d; slot 0 past it after %d ticks (max 240, -1 = never)",
              s_ye1_wreck, s_ye1_plant_rel, s_ye1_wspan, took);
     return s_ye1_wreck < 0 || took < 0 || took > 240;
+}
+
+/* [round Z ZB item 1] zb1-wedge-reverse: plant a wedge, see whether the car reverses out without the reset */
+#define ZB1_SLOT 1
+static void st_inv_forget_slot(int slot);   /* a placement, not a jump (defined with the invariant checker) */
+static int s_zb1_plant_span, s_zb1_plant_rel, s_zb1_end_span;
+static void st_zb1_tick(int rel)
+{
+    if (s_zb1_plant_rel < 0 && rel >= 60) {
+        s_zb1_plant_rel = rel;
+        s_zb1_plant_span = td5_physics_ai_wedge_dev_plant(ZB1_SLOT, 30);
+        st_inv_forget_slot(ZB1_SLOT);
+    }
+    if (s_zb1_plant_rel >= 0) s_zb1_end_span = td5_game_get_slot_span(ZB1_SLOT);
+}
+static int st_zb1_verdict(int u, char *un, size_t cap)
+{
+    int att = 0, freed = 0, resets = 0, ft = 0;
+    td5_physics_ai_wedge_stats(&att, &freed, &resets, &ft);
+    if (u == 402) {
+        snprintf(un, cap, "wedges on seed %s: attempts %d, freed %d (avg %d ticks), resets %d",
+                 getenv("TD5RE_AUTOTRACK_SEED") ? getenv("TD5RE_AUTOTRACK_SEED") : "?", att, freed,
+                 freed > 0 ? ft / freed : -1, resets);
+        return 0;
+    }
+    snprintf(un, cap, "slot %d planted rel=%d on span %d, ends on span %d; attempts %d, freed %d (avg %d ticks), resets %d",
+             ZB1_SLOT, s_zb1_plant_rel, s_zb1_plant_span, s_zb1_end_span, att, freed, freed > 0 ? ft / freed : -1, resets);
+    return s_zb1_plant_span < 0 || att < 1 || freed < 1 || resets != 0 || s_zb1_end_span < s_zb1_plant_span + 10;
 }
 
 /* [round Y YE item 3] ye3-infect-retarget: script one infection of the AI cop's target */
@@ -2143,6 +2185,13 @@ static int st_drive_result(char *note, size_t n)
 /* [roam F9a] the generic checker's jump metric is span/strip shaped: a roam row's cars are put on a grid (and the
  * opponents parked / unparked) with td5_roam_place_actor, which read as 24 m "jumps" (peak jump 10514 / 14490 WARNs on
  * the AI rows). In a roam row the step metric restarts after every placement and is reported in metres. */
+static void st_inv_forget_slot(int slot)
+{
+    if (slot < 0 || slot >= ST_INV_MAX_SLOTS) return;
+    s_inv.haspos[slot] = 0;
+    s_inv.moving[slot] = 0;
+}
+
 static void st_inv_sample(void)
 {
     int n, slot;
@@ -2336,6 +2385,8 @@ static int st_depth_ticks(int depth)
         return td5_env_int("TD5RE_SELFTEST_COUNTDOWN_TICKS", 120, 30, 4000);
     case ST_DEPTH_RUN_5S:
         return td5_env_int("TD5RE_SELFTEST_RUN5S_TICKS", 300, 60, 8000);
+    case ST_DEPTH_RUN_100S:
+        return td5_env_int("TD5RE_SELFTEST_RUN100S_TICKS", 3000, 600, 20000);
     case ST_DEPTH_RUN_20S:   /* [CHAOS CO-OP] see the enum comment for the 600 */
         return td5_env_int("TD5RE_SELFTEST_RUN20S_TICKS", 600, 300, 8000);
     case ST_DEPTH_ROAM:           /* [roam F2-D] a leash above the drive's own 300 s cap */
@@ -2498,6 +2549,7 @@ static void st_apply_scenario(const RaceScenario *sc)
     s_v6_injected = 0; s_v6_bust_ok = 0; s_v6_ram_calls = 0; s_v6_faded = 0; s_v6_place_seen = 0;   /* [round VC] */
     s_ye3_victim = -1; s_ye3_infect_rel = -1; s_ye3_conv_rel = -1; s_ye3_kept = 0; s_ye3_after = 0;  /* [round Y YE] */
     s_ye1_wreck = -1; s_ye1_plant_rel = -1; s_ye1_pass_rel = -1; s_ye1_wspan = -1;
+    s_zb1_plant_span = -1; s_zb1_plant_rel = -1; s_zb1_end_span = -1;   /* [round Z ZB] */
     st_yh_reset();                                   /* [integ round Y] yh rows */
     if (sc->u_check == 303) _putenv("TD5RE_TD6_CP_TIMER=0");   /* yh2-rome-finish: TD6 timer off */
     if (sc->u_check == 201) {
@@ -3648,6 +3700,7 @@ static void st_sim_sample(const RaceScenario *sc, int tick)
         if (sc->u_check == 106) st_v6_tick(tick - s_race_start_tick);   /* [round VC] */
         if (sc->u_check == 201) st_ye3_tick(tick - s_race_start_tick);  /* [round Y YE] */
         if (sc->u_check == 202) st_ye1_tick(tick - s_race_start_tick);  /* [round Y YE] */
+        if (sc->u_check == 401) st_zb1_tick(tick - s_race_start_tick);  /* [round Z ZB] */
         if (sc->u_check >= 301 && sc->u_check <= 304)                   /* [integ round Y] yh rows */
             st_yh_tick(sc->u_check, tick - s_race_start_tick);
         if (sc->u_check == 63 && s_ue_shadow_cls == -99 && tick - s_race_start_tick >= 5)
@@ -3718,6 +3771,9 @@ static void st_tick_races(uint32_t now)
             const char *only = getenv("TD5RE_SELFTEST_ONLY");
             if (only && only[0] && !strstr(sc->name, only)) { st_next_step(); return; }
         }
+        /* [round Z ZB] the MEASUREMENT row (zb1-wedge-census: minutes of real-finish racing,
+         * always PASS) run only when named in TD5RE_SELFTEST_ROWS, never in the smoke / full suite */
+        if (!s_row_map_on && sc->u_check == 402) { st_next_step(); return; }
         /* One race can take a while on first asset load; generous budget. */
         st_begin_step(sc->name, 60000);
         row = st_new_row(sc->name, 'R');
@@ -3912,6 +3968,9 @@ static void st_tick_races(uint32_t now)
                                  s_u_track, pool, prof, rec, ccnt, cs0, traf, rpool, s_u_max_traffic);
                         break;
                     }
+                    case 401: case 402:  /* [round Z ZB] item 1: AI wedge reverse out */
+                        fail = st_zb1_verdict(sc->u_check, un, sizeof un);
+                        break;
                     case 202:  /* [round Y YE] item 1: an AI racer gets past a wreck in its lane */
                         fail = st_ye1_verdict(un, sizeof un);
                         break;
