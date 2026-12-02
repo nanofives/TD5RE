@@ -4045,7 +4045,14 @@ static int td5_ai_classify_track_offset_clamp_v2(int param_1, int param_2) {
     return 1;
 }
 
+static int s_peer_skip_parked = -1;   /* [integ round Z] read once per process, below */
+
 int td5_ai_find_offset_peer(int *route_state_ptr) {
+    if (s_peer_skip_parked < 0) {
+        s_peer_skip_parked = td5_env_flag_on("TD5RE_PEER_SKIP_PARKED");
+        TD5_LOG_I(LOG_TAG, "find_offset_peer: TD5RE_PEER_SKIP_PARKED=%d (despawned traffic %s)",
+                  s_peer_skip_parked, s_peer_skip_parked ? "is not a peer" : "counts as a peer (old)");
+    }
     int slot = route_state_ptr[RS_SLOT_INDEX];
     char *self = actor_ptr(slot);
     int self_slot = slot;
@@ -4082,6 +4089,12 @@ int td5_ai_find_offset_peer(int *route_state_ptr) {
             /* [PER-VIEWPORT TRAFFIC] skip other-partition peers so a car's lateral
              * avoidance ignores its cross-partition twin (gated; no-op when off). */
             if (td5_ai_traffic_pair_blocked(self_slot, i)) continue;
+            /* [integ round Z] a DESPAWNED dynamic-traffic slot (faded out, parked in place and
+             * invisible: a retired wreck, round Z ZB, or any recycled car) is not on the road. With
+             * the route chain on traffic (round Z ZE) its bounds stay current at the parking spot, so
+             * a racer steered around a car nobody can see. The original has no despawn (no dynamic
+             * spawner); SMART already skips these (ai_peer_is_present). TD5RE_PEER_SKIP_PARKED=0 = old. */
+            if (s_peer_skip_parked && td5_ai_traffic_dynamic_parked(i)) continue;
             /* Route-id match: rs[3] [CONFIRMED @ 0x00433832] */
             if (route_state_ptr[3] != peer_rs[3]) continue;
             /* self.field_0x82 <= peer.field_0x82 [CONFIRMED @ 0x00433851] */
