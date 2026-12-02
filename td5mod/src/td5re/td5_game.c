@@ -912,6 +912,10 @@ static void reset_race_countdown(void);
 #ifndef TD5RE_RELEASE
 static void td5_game_tickhash_race_begin(void);   /* [round Y YK] TICK HASH section */
 static void td5_game_tickhash_race_end(void);
+#else
+#define td5_game_tickhash_race_begin() ((void)0)
+#define td5_game_tickhash_race_end()   ((void)0)
+#define td5_game_tickhash_tick(p)      ((void)0)
 #endif
 static void tick_race_countdown(void);
 static void tick_resume_countdown(void);   /* [RESUME COUNTDOWN 2026-08-05] */
@@ -7388,10 +7392,6 @@ static void td5_game_tickhash_tick(char phase)
     }
     s_th_seq++;
 }
-#else
-#define td5_game_tickhash_race_begin() ((void)0)
-#define td5_game_tickhash_race_end()   ((void)0)
-#define td5_game_tickhash_tick(p)      ((void)0)
 #endif
 
 /* [GEO FREE ROAM F6-B] the city-race flow (sprint setup / results keys, self-gated) and the 3-2-1 it asks for: the
