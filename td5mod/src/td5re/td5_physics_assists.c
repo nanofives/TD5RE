@@ -2620,8 +2620,8 @@ void td5_physics_update_stuck_recovery(void)
  * past its furthest span at any point ends the attempt (FREED). Only when every attempt (TD5RE_AI_WEDGE_TRIES) ran
  * out without progress does the old in-place reset run. TD5RE_AI_WEDGE_REVERSE=0: straight to the reset, as before.
  * Pure sim state (spans, pose, tick counts): tick-exact and lockstep-safe. Controls are written by
- * td5_physics_apply_ai_wedge_controls at the top of td5_physics_tick, after td5_ai_tick wrote this tick's AI
- * controls and before the integration reads them. */
+ * td5_physics_apply_ai_wedge_controls_slot from td5_physics_tick_slot, after that slot's AI wrote this tick's
+ * controls and before its integration reads them. */
 enum { WEDGE_IDLE = 0, WEDGE_REVERSE = 1, WEDGE_FORWARD = 2, WEDGE_WATCH = 3 };
 #define WEDGE_AIM_SPANS 3
 static int     s_wedge_init = 0;
@@ -2891,42 +2891,49 @@ int td5_physics_ai_wedge_dev_plant(int slot, int spans_ahead)
 #endif
 
 /* Top of td5_physics_tick: the controls of a car that is reversing out / pulling away (see above). */
-void td5_physics_apply_ai_wedge_controls(void)
+/* [integ round Z] one slot, called from td5_physics_tick_slot right before that slot integrates: with
+ * TD5RE_ACTOR_ORDER_FAITHFUL=1 that is after the slot's OWN td5_ai_tick_slot (a call from the head of
+ * td5_physics_tick_begin would run before the slot's AI and be overwritten by it); with the old order it is
+ * after all AI, as before. It reads only the slot's own pose and span, which no other slot's integration
+ * touches before V2V, so both orders write the same controls as the old all-slot pass. */
+void td5_physics_apply_ai_wedge_controls_slot(int slot)
 {
-    int slot, nslots;
     if (s_wedge_ticks <= 0 || !g_actor_table_base || g_game_paused) return;
-    nslots = g_traffic_slot_base;
-    if (nslots > TD5_MAX_RACER_SLOTS) nslots = TD5_MAX_RACER_SLOTS;
-    for (slot = 0; slot < nslots; slot++) {
-        TD5_Actor *actor;
-        int herr, side;
+    if (slot < 0 || slot >= g_traffic_slot_base || slot >= TD5_MAX_RACER_SLOTS) return;
+    TD5_Actor *actor;
+    int herr, side;
 #ifndef TD5RE_RELEASE
-        if (s_wedge_dev_push[slot]) {
-            if (s_wedge_phase[slot] != WEDGE_IDLE) s_wedge_dev_push[slot] = 0;
-            else {
-                actor = (TD5_Actor *)(g_actor_table_base + (size_t)slot * TD5_ACTOR_STRIDE);
-                actor->steering_command = 0;
-                actor->encounter_steering_cmd = (int16_t)0x100;
-                actor->brake_flag = 0; actor->handbrake_flag = 0; actor->throttle_state = 0;
-                continue;
-            }
-        }
-#endif
-        if (!s_wedge_reverse) continue;
-        if (s_wedge_phase[slot] != WEDGE_REVERSE && s_wedge_phase[slot] != WEDGE_FORWARD) continue;
-        actor = (TD5_Actor *)(g_actor_table_base + (size_t)slot * TD5_ACTOR_STRIDE);
-        herr = wedge_aim_herr(actor, &side);
-        if (s_wedge_phase[slot] == WEDGE_REVERSE) {
-            td5_ai_command_reverse_out(actor, herr);
-        } else {
-            int32_t sc = herr * 0x60;   /* 0x400 (90 degrees) = full lock */
-            if (sc > 0x18000) sc = 0x18000;
-            if (sc < -0x18000) sc = -0x18000;
-            actor->steering_command       = sc;
-            actor->encounter_steering_cmd = (int16_t)0xC0;
+    if (s_wedge_dev_push[slot]) {
+        if (s_wedge_phase[slot] != WEDGE_IDLE) s_wedge_dev_push[slot] = 0;
+        else {
+            actor = (TD5_Actor *)(g_actor_table_base + (size_t)slot * TD5_ACTOR_STRIDE);
+            actor->steering_command = 0;
+            actor->encounter_steering_cmd = (int16_t)0x100;
             actor->brake_flag = 0; actor->handbrake_flag = 0; actor->throttle_state = 0;
+            return;
         }
     }
+#endif
+    if (!s_wedge_reverse) return;
+    if (s_wedge_phase[slot] != WEDGE_REVERSE && s_wedge_phase[slot] != WEDGE_FORWARD) return;
+    actor = (TD5_Actor *)(g_actor_table_base + (size_t)slot * TD5_ACTOR_STRIDE);
+    herr = wedge_aim_herr(actor, &side);
+    if (s_wedge_phase[slot] == WEDGE_REVERSE) {
+        td5_ai_command_reverse_out(actor, herr);
+    } else {
+        int32_t sc = herr * 0x60;   /* 0x400 (90 degrees) = full lock */
+        if (sc > 0x18000) sc = 0x18000;
+        if (sc < -0x18000) sc = -0x18000;
+        actor->steering_command       = sc;
+        actor->encounter_steering_cmd = (int16_t)0xC0;
+        actor->brake_flag = 0; actor->handbrake_flag = 0; actor->throttle_state = 0;
+    }
+}
+
+void td5_physics_apply_ai_wedge_controls(void)
+{
+    int slot;
+    for (slot = 0; slot < TD5_MAX_RACER_SLOTS; slot++) td5_physics_apply_ai_wedge_controls_slot(slot);
 }
 
 /* ========================================================================

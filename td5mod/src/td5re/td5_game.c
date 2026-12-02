@@ -389,6 +389,8 @@ typedef struct ActorRaceMetric {
     int16_t  lap_split_times[9];        /* per-lap split deltas, 9 entries mirroring actor+0x34E
                                          * [CONFIRMED: checkpoint_split_times[9] in td5_actor_struct.h]
                                          * Circuit: delta loop @ 0x00409E98; P2P: raw at crossing. */
+    int32_t  finish_time_1000;          /* [round Z ZE] the original's DRAG finish value
+                                         * ticks*1000 - subtick*1000/256 [0x0040A13B]; 0 = n/a */
 } ActorRaceMetric;
 
 static ActorRaceMetric s_metrics[TD5_MAX_RACER_SLOTS];
@@ -974,6 +976,11 @@ static void restore_replay_results_snapshot(void);   /* [REPLAY RESULTS PRESERVE
 static void sort_results_by_time_asc(void);
 static void sort_results_by_score_desc(void);
 static void update_race_order(void);
+static int  actor_order_faithful(void);
+static int  finish_time_1000_on(void);
+static int  two_car_flag(void);
+static void actor_tick_interleaved(int paused_split, int race_end_brake);
+static void race_end_brake_slot(int fb);
 static void td5_game_force_finish_race(void); /* [END RACE NOW 2026-06-30] pause-menu force-finish */
 static void td5_game_pause_execute_action(int which); /* [PAUSE CONFIRM 2026-07-02] RESTART/QUIT/EXIT body */
 static int  active_racer_count(void);   /* # of participating racers (state != 3) */
@@ -8334,7 +8341,10 @@ static int frame_run_sim_loop(int net_lockstep, int net_decoupled)
              * (0x00434FE0) unconditionally per sub-tick. UpdateActorTrackBehavior
              * does NOT check g_gamePaused — the AI cascade writes
              * steering_command (+0x30C) every paused sub-tick. */
-            if (!td5_roam_active()) td5_ai_tick();   /* roam: no AI (F0b td5_ai.c:2189 gate) */
+            /* [round Z ZE item 1] per-car order on the countdown ticks too (traffic integrates
+             * every countdown tick, so a later traffic car reads an earlier one's new pose) */
+            const int cd_interleave = !td5_roam_active() && actor_order_faithful();
+            if (!td5_roam_active() && !cd_interleave) td5_ai_tick();   /* roam: no AI (F0b td5_ai.c:2189 gate) */
 
             /* Physics during countdown: run on first + last 3 paused
              * sub-ticks; skip the middle ~117 sub-ticks.
@@ -8402,9 +8412,12 @@ static int frame_run_sim_loop(int net_lockstep, int net_decoupled)
                      g_cameraTransitionActive <= 3 * TD5_COUNTDOWN_DECR);
 
                 if (s_countdown_physics_ticks < 1 || is_last_paused) {
-                    td5_physics_tick();
+                    if (cd_interleave) actor_tick_interleaved(0, 0);
+                    else td5_physics_tick();
                     if (s_countdown_physics_ticks < 1)
                         s_countdown_physics_ticks++;
+                } else if (cd_interleave) {
+                    actor_tick_interleaved(1, 0);   /* engine step (racers) + traffic step, per slot */
                 } else {
                     /* Mirror the engine-RPM portion of orig's paused branch
                      * (UpdateVehicleActor @ 0x00406881-0x00406908). The full
@@ -8634,6 +8647,14 @@ static int frame_run_sim_loop(int net_lockstep, int net_decoupled)
         } else {
         /* [GEO FREE ROAM F2-A] one human racer, no AI/traffic/rubber band/cops: gating the
          * whole tick also removes the phantom-peer search (every slot is span -1, dist 0) */
+        /* [round Z ZE item 1] TD5RE_ACTOR_ORDER_FAITHFUL=1 (default): the original's per-car
+         * order, AI(i) then physics(i) for each slot, V2V once after [UpdateRaceActors
+         * 0x00436A70; ResolveVehicleContacts 0x0042BA0C], so a later car's AI reads an earlier
+         * car's position from THIS tick. =0: all AI, then all physics (the old port order).
+         * Free roam keeps the split order (TD5RE-only; its AI is td5_roam_*). */
+        if (!td5_roam_active() && actor_order_faithful()) {
+            actor_tick_interleaved(0, 1);
+        } else {
         if (!td5_roam_active()) td5_ai_tick();
         else {
             td5_roam_ai_tick();    /* [GEO FREE ROAM F7] the opponents' route driver (no-op without a race) */
@@ -8657,29 +8678,10 @@ static int frame_run_sim_loop(int net_lockstep, int net_decoupled)
          * slot's state flips to 2, so td5_input_update_player_control already
          * stopped feeding it input (it coasts); forcing the brake here brings it
          * to rest instead of drifting on momentum. */
-        {
-            int hp = g_td5.num_human_players;
-            if (hp < 1) hp = 1;
-            if (hp > TD5_MAX_RACER_SLOTS) hp = TD5_MAX_RACER_SLOTS;
-            for (int fb = 0; fb < hp; fb++) {
-                /* [DEMO FIX #3] An AI-driven slot 0 keeps driving and is never
-                 * force-braked: player_is_ai (debug) OR the attract demo, which
-                 * drops slot 0 to state==0 above. Mirrors the original, where
-                 * slot[0].state = 1-(demo|benchmark) makes the demo car AI. */
-                if (fb == 0 && (g_td5.ini.player_is_ai || s_demo_mode)) continue;  /* attract slot keeps driving */
-                if (fb > 0 && g_td5.ini.others_ai)     continue;  /* AI-driven co-op slots */
-                if (g_td5.race_end_fade_state == 0 &&
-                    s_slot_state[fb].companion_1 == 0) continue;  /* still racing */
-                TD5_Actor *fa = td5_game_get_actor(fb);
-                if (!fa) continue;
-                fa->steering_command       = 0;   /* steering centred */
-                fa->encounter_steering_cmd = 0;   /* throttle off */
-                fa->brake_flag             = 1;   /* brake on (byte boolean) */
-                fa->handbrake_flag         = 0;   /* handbrake off */
-            }
-        }
+        for (int fb = 0; fb < TD5_MAX_RACER_SLOTS; fb++) race_end_brake_slot(fb);
 
         td5_physics_tick();
+        }   /* end split order */
 
         /* [#10 race telemetry] Accumulate per-racer summary metrics for this
          * LIVE race sim tick (top/avg speed, collisions, air time, drifts).
@@ -10226,7 +10228,12 @@ static int check_race_completion(uint32_t sim_delta) {
     /* Phase 1: Check if all required actors have finished */
     int all_finished = 1;
 
-    if (g_td5.time_trial_enabled) {
+    /* [round Z ZE item 2] with 0x004AAF6C set the exe ends the race when slots 0 AND 1 have
+     * finished [CONFIRMED @ 0x0040A1AB..0x0040A1C9], so a 2-car drag waits for the opponent and
+     * the results show its real time instead of a pace estimate. */
+    if (g_td5.time_trial_enabled ||
+        (finish_time_1000_on() && two_car_flag() && active_racer_count() == 2 &&
+         !g_td5.network_active)) {
         /* Time trial: only require slots 0 and 1 (human players) */
         for (i = 0; i < 2; i++) {
             if (s_slot_state[i].state != 3 &&
@@ -10613,7 +10620,9 @@ static void advance_pending_finish_state(int slot, uint32_t sim_delta) {
      *   g_trackTotalSpanCount (g_td5.track_span_ring_length)  — ring length
      *   gCircuitLapCount      (g_td5.circuit_lap_count)       — laps to finish
      */
-    if (g_td5.track_type == TD5_TRACK_CIRCUIT) {
+    /* [round Z ZE item 2] the exe takes this branch only with 0x004AAF6C clear
+     * [CONFIRMED @ 0x00409E9E]: with the drag flag set a circuit uses the checkpoint path. */
+    if (g_td5.track_type == TD5_TRACK_CIRCUIT && !(finish_time_1000_on() && two_car_flag())) {
         int32_t track_start = g_td5.track_start_span_index;
         int32_t total_spans = g_td5.track_span_ring_length;
 
@@ -11004,14 +11013,29 @@ static void advance_pending_finish_state(int slot, uint32_t sim_delta) {
             /* [round Y YA item 2] Gated on finish_time (+0x328) == 0 like the exe
              * [CONFIRMED @ 0x0040A0E2]: seed +0x334/+0x336 from gActorTrackSub-
              * Progress (0x0040A11C reads [EDI], EDI = 0x004AFC3C + slot*0x11C). */
-            if (m->post_finish_metric_base == 0 && actor &&
+            int first_finish = (m->post_finish_metric_base == 0);
+            if (first_finish && actor &&
                 td5_ai_track_sub_progress_enabled()) {
                 seed_finish_subtick(actor, slot);
             }
             m->post_finish_metric_base = m->cumulative_timer;
-            if (m->average_speed_raw > 0) {
-                int avg = (actor_span * 1500) / m->average_speed_raw;
-                m->speed_bonus += (avg * 1000 - m->average_speed_raw * 1000 / 256);
+            /* [round Z ZE item 2] The exe rescales the finish time when 0x004AAF6C is set
+             * [CONFIRMED @ 0x0040A13B: MOV EAX,[0x004AAF6C]; TEST; JZ]:
+             *   +0x328 = +0x328 * 1000 - (int)(+0x336 * 1000) / 256   (CDQ/AND 0xFF/SAR 8)
+             * 0x004AAF6C is the DRAG flag (ConfigureGameTypeFlags 0x00410E6C, frontend type 7 =
+             * Drag Race; InitializeRaceSession 0x0042AD79, the drag strip as the track), so only a
+             * drag finish is in these units: 1/30000 s, which the drag results show as mm:ss.mmm
+             * [0x00422248]. The port keeps post_finish_metric_base in ticks (order, results sort,
+             * cup totals and the HUD all read ticks) and stores the exe's value beside it for the
+             * results screen. The old line here added (span*1500/avg)*1000 - avg*1000/256 into
+             * speed_bonus: a garbled copy of this rescale, read by nothing a player sees. */
+            if (first_finish && actor && finish_time_1000_on() && two_car_flag()) {
+                int32_t x = (int32_t)actor->finish_time_subtick * 1000;
+                m->finish_time_1000 = m->cumulative_timer * 1000
+                                    - ((x + (int32_t)((uint32_t)(x >> 31) & 0xFFu)) >> 8);
+                TD5_LOG_I(LOG_TAG, "finish_time_1000: slot=%d ticks=%d subtick=%d value=%d (orig 0x0040A13B)",
+                          slot, (int)m->cumulative_timer, (int)actor->finish_time_subtick,
+                          (int)m->finish_time_1000);
             }
             s_slot_state[slot].companion_1 = 1;
             s_slot_state[slot].companion_2 = 1;
@@ -11654,6 +11678,164 @@ static void sort_results_by_score_desc(void) {
  * Called every sim tick inside RunRaceFrame.
  * ======================================================================== */
 
+/* ========================================================================
+ * [round Z ZE item 1] Per-car update order (UpdateRaceActors 0x00436A70)
+ *
+ * The original, for one sim tick [RunRaceFrame 0x0042B580 sim loop]:
+ *   UpdatePlayerVehicleControlState (human slots)            0x0042B7AD
+ *   UpdateRaceActors                                         0x0042B7C7
+ *     ComputeAIRubberBandThrottle                            0x00436A70 head
+ *     route chain for EVERY actor 0..count-1 (selector, forward component,
+ *       span progress, RenderTrackSegmentNearActor, UpdateActorTrackBounds,
+ *       ClassifyTrackOffsetClamp, surface/contact zeroing, boundary writes)
+ *     racers 0..min(6,count)-1, per slot:
+ *       state 0: UpdateActorTrackBehavior (AI)               0x00436F0F
+ *       state 2: brake cluster
+ *       state != 3: UpdateVehicleActor                       0x00436F23
+ *         = dynamics, IntegrateVehiclePoseAndContacts 0x00405E80 (which calls
+ *           UpdateActorTrackPosition 0x004440F0), then the three wall-contact
+ *           passes with UpdateVehiclePoseFromPhysicsState 0x004063A0
+ *     traffic 6..count-1, per slot: UpdateTrafficRoutePlan + UpdateTrafficActorMotion
+ *       (slot 9 encounter: UpdateActorTrackBehavior + UpdateVehicleActor)
+ *     UpdateSpecialTrafficEncounter
+ *   ResolveVehicleContacts (V2V, once)                       0x0042BA0C
+ *   UpdateTireTrackPool, UpdateRaceOrder, chase camera, particles, ...
+ * So car i+1's AI sees car i AFTER its dynamics, track position and wall contacts
+ * of this tick, but BEFORE this tick's V2V.
+ *
+ * Port hooks between the two phases and where each sits here:
+ *   td5_ai_tick head (rubber band, dynamic traffic spawn, progress watch) +
+ *     route chain                              -> td5_ai_tick_begin, before the loop
+ *   td5_physics_tick head (prev-pos snapshot, MP/hard catch-up, slipstream)
+ *                                              -> td5_physics_tick_begin, before the loop
+ *                                                 (all pure reads of state the loop has
+ *                                                 not touched yet); the prev-pos snapshot
+ *                                                 is retaken per slot right before it
+ *                                                 integrates (a traffic recycle in its
+ *                                                 own AI moves it first, as before)
+ *   human race-end brake                       -> per slot, between its AI and physics
+ *   special encounter + police + orphan sweep  -> td5_ai_tick_end, after the traffic
+ *                                                 loop (UpdateSpecialTrafficEncounter's
+ *                                                 place); a car they move gets its
+ *                                                 prev-pos shifted by the same delta
+ *   FF signals, V2V, ghost window, stuck recovery, AI wedge, battle anti-reverse
+ *                                              -> td5_physics_tick_end, after everything
+ *   metrics, ghost replay, roam                -> unchanged (outside / split order)
+ * paused_split = 1: the middle countdown ticks (engine step + traffic step only, no
+ * snapshot, no V2V, exactly as the split path runs them).
+ * ======================================================================== */
+/* [round Z ZE item 2] Port mirror of 0x004AAF6C. Ghidra names it g_selectedGameType, but it is
+ * written 1 only by ConfigureGameTypeFlags case 7 [0x00410E6C] (frontend type 7 = DRAG RACE in the
+ * original: RaceTypeCategoryMenuStateMachine 0x004168B0, button 4 -> 7, button 3 (Time Trials) -> 9)
+ * and by InitializeRaceSession when the schedule index is < 0 [0x0042AD79], the drag strip
+ * (level030); it is cleared for every other type [0x00410CC0] and by the menus [0x004154DC,
+ * 0x004168F9, 0x0041AE88], and restored from a cup save [0x004113A6]. The port's drag sets
+ * drag_race_enabled; time_trial_enabled is td5_save.c's copy of the saved byte. */
+static int two_car_flag(void)
+{
+    return g_td5.drag_race_enabled || g_td5.time_trial_enabled;
+}
+
+static int finish_time_1000_on(void)
+{
+    static int s = -1;
+    if (s < 0) {
+        s = td5_env_flag_on("TD5RE_FINISH_TIME_1000");
+        TD5_LOG_I(LOG_TAG, "finish time: TD5RE_FINISH_TIME_1000=%d (drag: exe's 1/30000 s value + "
+                  "2-car end and tie-break [0x0040A13B 0x0040A1AB 0x0042F62D])", s);
+    }
+    return s;
+}
+
+int32_t td5_game_get_finish_time_1000(int slot)
+{
+    if (slot < 0 || slot >= TD5_MAX_RACER_SLOTS) return 0;
+    return s_metrics[slot].finish_time_1000;
+}
+
+static int actor_order_faithful(void)
+{
+    static int s = -1;
+    if (s < 0) {
+        s = td5_env_flag_on("TD5RE_ACTOR_ORDER_FAITHFUL");
+        TD5_LOG_I(LOG_TAG, "actor order: TD5RE_ACTOR_ORDER_FAITHFUL=%d (%s)", s,
+                  s ? "per car: AI(i) then physics(i), V2V after [0x00436A70]"
+                    : "all AI, then all physics (old port order)");
+    }
+    return s;
+}
+
+/* [S26 2026-06-05 / MP per-viewport finish 2026-06-13] Race-end auto-brake for one HUMAN
+ * slot: once the finish line triggers the end transition, or that player finishes, the
+ * car brakes itself to a stop. Runs after that slot's AI (a finished slot that gets
+ * AI-coasted is overridden) and before its physics (the brake integrates this tick). */
+static void race_end_brake_slot(int fb)
+{
+    int hp = g_td5.num_human_players;
+    if (hp < 1) hp = 1;
+    if (hp > TD5_MAX_RACER_SLOTS) hp = TD5_MAX_RACER_SLOTS;
+    if (fb < 0 || fb >= hp) return;
+    /* [DEMO FIX #3] An AI-driven slot 0 keeps driving and is never force-braked:
+     * player_is_ai (debug) OR the attract demo. Mirrors the original, where
+     * slot[0].state = 1-(demo|benchmark) makes the demo car AI. */
+    if (fb == 0 && (g_td5.ini.player_is_ai || s_demo_mode)) return;  /* attract slot keeps driving */
+    if (fb > 0 && g_td5.ini.others_ai)     return;  /* AI-driven co-op slots */
+    if (g_td5.race_end_fade_state == 0 &&
+        s_slot_state[fb].companion_1 == 0) return;  /* still racing */
+    TD5_Actor *fa = td5_game_get_actor(fb);
+    if (!fa) return;
+    fa->steering_command       = 0;   /* steering centred */
+    fa->encounter_steering_cmd = 0;   /* throttle off */
+    fa->brake_flag             = 1;   /* brake on (byte boolean) */
+    fa->handbrake_flag         = 0;   /* handbrake off */
+}
+
+static void actor_tick_interleaved(int paused_split, int race_end_brake)
+{
+    td5_ai_tick_begin();
+    int ptotal = paused_split ? td5_game_get_total_actor_count() : td5_physics_tick_begin();
+    if (ptotal > TD5_MAX_TOTAL_ACTORS) ptotal = TD5_MAX_TOTAL_ACTORS;
+    int n = ptotal;
+    int racers = td5_ai_tick_racer_count();
+    int tend   = td5_ai_tick_traffic_end();
+    if (racers > n) n = racers;
+    if (tend > n)   n = tend;
+    if (n > TD5_MAX_TOTAL_ACTORS) n = TD5_MAX_TOTAL_ACTORS;
+
+    for (int slot = 0; slot < n; slot++) {
+        td5_ai_tick_slot(slot);
+        if (race_end_brake) race_end_brake_slot(slot);
+        if (slot < ptotal) {
+            if (paused_split) {
+                td5_physics_paused_slot(slot);
+            } else {
+                td5_physics_snapshot_prev_world_pos_slot(slot);
+                td5_physics_tick_slot(slot);
+            }
+        }
+    }
+
+    /* The tail hooks (encounter, police) may place cars: keep a placement out of the
+     * render lerp, as it was when they ran before the snapshot. */
+    TD5_Vec3_Fixed before[TD5_MAX_TOTAL_ACTORS];
+    int nb = (!paused_split && ptotal > 0) ? ptotal : 0;
+    for (int slot = 0; slot < nb; slot++) {
+        TD5_Actor *a = td5_game_get_actor(slot);
+        if (a) before[slot] = a->world_pos;
+    }
+    td5_ai_tick_end();
+    for (int slot = 0; slot < nb; slot++) {
+        TD5_Actor *a = td5_game_get_actor(slot);
+        if (!a) continue;
+        if (a->world_pos.x != before[slot].x || a->world_pos.y != before[slot].y ||
+            a->world_pos.z != before[slot].z)
+            td5_physics_shift_prev_world_pos(slot, a->world_pos.x - before[slot].x,
+                                             a->world_pos.y - before[slot].y,
+                                             a->world_pos.z - before[slot].z);
+    }
+    if (!paused_split && ptotal > 0) td5_physics_tick_end();
+}
+
 static void update_race_order(void) {
     /* UpdateRaceOrder @ 0x0042F5B0 — original sorts g_raceOrderTable[6]
      * by actor+0x86 (track_span_high_water) DESCENDING, not by +0x82.
@@ -11739,7 +11921,11 @@ static void update_race_order(void) {
 
     /* Time trial tiebreaker: if both slots 0 and 1 finished, compare by
      * finish_time * 256 - post_finish_metric for ms-level precision */
-    if (g_td5.time_trial_enabled &&
+    /* [round Z ZE item 2] the exe gates this on 0x004AAF6C [CONFIRMED @ 0x0042F62D], the drag
+     * flag; the port's drag sets drag_race_enabled, and its field may be wider than the
+     * original's 2 cars, so the 2-car tie-break runs for a 2-car drag field only. */
+    if ((g_td5.time_trial_enabled ||
+         (finish_time_1000_on() && two_car_flag() && active_racer_count() == 2)) &&
         s_metrics[0].post_finish_metric_base != 0 &&
         s_metrics[1].post_finish_metric_base != 0) {
         int32_t t0 = s_metrics[0].post_finish_metric_base;

@@ -10732,6 +10732,27 @@ void  fe_draw_small_text(float x, float y, const char *text, uint32_t color, flo
 float fe_measure_small_text(const char *text);
 void  frontend_format_score_time(char *buf, size_t cap, int raw_ticks, int type);
 
+/* [round Z ZE item 2] A finisher's TIME cell. A drag finish carries the exe's 1/30000 s value
+ * (td5_game_get_finish_time_1000), shown the way the drag results panel shows it
+ * [DrawRaceDataSummaryPanel 0x00422248, unsigned]: min = v/1800000, sec = (v%1800000)/30000,
+ * ms = (v%1800000%30000)/30, "%2.2d:%2.2d.%3.3d". Anything else: ticks, mm:ss.cc as before. */
+static void results_finish_time_text(char *buf, size_t cap, int slot, int32_t ticks)
+{
+    uint32_t v = (uint32_t)td5_game_get_finish_time_1000(slot);
+    if (v == 0) {
+        frontend_format_score_time(buf, cap, ticks, 0);
+        return;
+    }
+    uint32_t mn = v / 1800000u, r = v - mn * 1800000u;
+    uint32_t sc = r / 30000u,   ms = (r - sc * 30000u) / 30u;
+    snprintf(buf, cap, "%2.2u:%2.2u.%3.3u", (unsigned)mn, (unsigned)sc, (unsigned)ms);
+    static uint32_t s_logged[TD5_MAX_RACER_SLOTS];
+    if (slot >= 0 && slot < TD5_MAX_RACER_SLOTS && s_logged[slot] != v) {
+        s_logged[slot] = v;
+        TD5_LOG_I(LOG_TAG, "results_time_1000: slot=%d value=%u text=%s ticks=%d", slot, (unsigned)v, buf, (int)ticks);
+    }
+}
+
 /* [round VC] Cut `buf` until it measures <= `max_w` canvas px (small font). */
 static void fe_cop_chase_fit(char *buf, float max_w) {
     size_t n = strlen(buf);
@@ -11098,7 +11119,7 @@ void frontend_render_race_summary_overlay(float sx, float sy) {
                 if (td5_game_slot_is_finished(slot)) {
                     int32_t ft = td5_game_get_result_primary(slot);
                     if (ft <= 0) ft = td5_game_get_race_timer(slot, 0);
-                    frontend_format_score_time(tb, sizeof(tb), ft, 0);
+                    results_finish_time_text(tb, sizeof(tb), slot, ft);
                 } else {
                     int cur_lap = td5_game_get_player_lap(slot);
                     if (cur_lap < 0) cur_lap = 0;
@@ -11228,7 +11249,7 @@ void frontend_render_race_summary_overlay(float sx, float sy) {
             if (td5_game_slot_is_finished(slot)) {
                 int32_t ft = td5_game_get_result_primary(slot);
                 if (ft <= 0) ft = td5_game_get_race_timer(slot, 0);
-                frontend_format_score_time(tb, sizeof(tb), ft, 0);
+                results_finish_time_text(tb, sizeof(tb), slot, ft);
             } else {
                 int cur_lap = td5_game_get_player_lap(slot);
                 if (cur_lap < 0) cur_lap = 0;

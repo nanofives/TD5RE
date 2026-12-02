@@ -44,6 +44,14 @@
 int  td5_physics_init(void);
 void td5_physics_shutdown(void);
 void td5_physics_tick(void);
+/* [round Z ZE] td5_physics_tick split (begin returns the slot count, 0 = skip slots + end) for
+ * the per-car order of UpdateRaceActors 0x00436A70; see td5_game.c actor_tick_interleaved. */
+int  td5_physics_tick_begin(void);
+void td5_physics_tick_slot(int slot);
+void td5_physics_tick_end(void);
+void td5_physics_paused_slot(int slot);   /* one slot of the middle-countdown engine/traffic steps */
+void td5_physics_snapshot_prev_world_pos_slot(int slot);
+void td5_physics_shift_prev_world_pos(int slot, int32_t dx, int32_t dy, int32_t dz);
 
 /* Paused-branch engine-smoothing helper for countdown sub-ticks where
  * the full td5_physics_tick() is skipped by the td5_game.c gate. Mirrors
@@ -125,7 +133,8 @@ int  td5_physics_recover_player(int slot);
 void td5_physics_update_stuck_recovery(void);
 void td5_physics_update_ai_wedge(void);        /* [ROUND 1024 H] AI wedge reset (TD5RE_AI_WEDGE_RESET) */
 void td5_physics_ai_wedge_reset_state(void);
-void td5_physics_apply_ai_wedge_controls(void); /* [round Z ZB] reverse-out controls, top of td5_physics_tick */
+void td5_physics_apply_ai_wedge_controls(void); /* [round Z ZB] reverse-out controls, every racer slot */
+void td5_physics_apply_ai_wedge_controls_slot(int slot); /* [integ round Z] one slot, from td5_physics_tick_slot */
 void td5_physics_ai_wedge_stats(int *attempts, int *freed, int *resets, int *freed_ticks);
 int  td5_physics_ai_wedge_phase(int slot);       /* 0 idle, 1 reversing, 2 forward, 3 watching */
 #ifndef TD5RE_RELEASE
