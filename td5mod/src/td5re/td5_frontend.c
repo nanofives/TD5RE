@@ -4550,7 +4550,7 @@ static void frontend_apply_nav_event(unsigned code) {
 static void frontend_poll_input(void) {
     POINT pt;
     HWND hwnd;
-    SHORT mouse_state;
+    int mouse_state;                 /* [round Y YG] the helper's pressed-since bit */
     int mouse_btn;
     int mouse_moved;
     int left_now;
@@ -4582,6 +4582,7 @@ static void frontend_poll_input(void) {
         /* Discard any nav presses captured while unfocused so they don't fire on
          * refocus (the old code achieved this by draining the latch every frame). */
         td5_plat_input_flush_nav();
+        (void)td5_plat_input_mouse_left_state(NULL);   /* [round Y YG] drop a click made in another window */
         s_prev_left_state = 1;
         s_prev_right_state = 1;
         s_prev_up_state = 1;
@@ -4683,9 +4684,11 @@ static void frontend_poll_input(void) {
         frontend_set_cursor_visible(1);
 
     /* Mouse click: catch both held-edge presses and short clicks between frames. */
-    mouse_state = GetAsyncKeyState(VK_LBUTTON);
-    mouse_btn = (mouse_state & 0x8000) ? 1 : 0;
-    if ((mouse_state & 0x0001) != 0) {
+    /* [round Y YG item 2] through the platform helper: 0 unless the game window is
+     * in front, also while a harness forces the menu input on for a background
+     * window (a click in another window no longer presses a menu button). */
+    mouse_btn = td5_plat_input_mouse_left_state(&mouse_state);
+    if (mouse_state) {
         s_mouse_click_latched = 1;
     }
     s_mouse_clicked = s_mouse_click_latched || (mouse_btn && !s_prev_mouse_btn);

@@ -717,7 +717,7 @@ static void geo_handle_mouse(void)
     const unsigned presses = td5_plat_input_mouse_left_presses(&press_cx, &press_cy);
 
     lmb = td5_plat_input_mouse_left_down();
-    rmb = (GetAsyncKeyState(VK_RBUTTON) & 0x8000) ? 1 : 0;
+    rmb = td5_plat_input_mouse_right_down();   /* [round Y YG item 2] focus-gated like the left button */
     l_edge = (lmb && !s_prev_lmb);
     l_rel  = (!lmb && s_prev_lmb);
     r_edge = (rmb && !s_prev_rmb);
@@ -1878,7 +1878,7 @@ static void geo_screen_init(void)
     s_prev_lmb = td5_plat_input_mouse_left_down();   /* a click carried in from
                                                         the previous screen must
                                                         not place a point */
-    s_prev_rmb = (GetAsyncKeyState(VK_RBUTTON) & 0x8000) ? 1 : 0;
+    s_prev_rmb = td5_plat_input_mouse_right_down();
     s_prev_presses = td5_plat_input_mouse_left_presses(NULL, NULL);
     s_moved_while_down = 0;
     (void)td5_plat_input_get_mouse_wheel();          /* drop queued wheel */

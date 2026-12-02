@@ -1156,16 +1156,39 @@ int td5_plat_input_get_mouse_pos(int *client_x, int *client_y,
 /* Current physical left-mouse-button state (for the picker's own click-edge
  * detection). Independent of td5_plat_input_poll's read-and-clear latch, so the
  * free camera's own input poll and the picker don't fight over the click. */
+/* [round X item 5 2026-12-01] GetAsyncKeyState is the GLOBAL button: a click in
+ * another window moved geo-map pins and roam route points. The mouse-button
+ * helpers below only report a button while the game window is the foreground
+ * window (same rule and window pick as td5_plat_input_poll). [round Y YG item 2]
+ * One rule for every button: the state is read even when the window is not in
+ * front, so the "pressed since the last call" bit a click elsewhere left behind
+ * is consumed there and never fires on refocus. A focused window reads exactly
+ * as before. */
+static int plat_mouse_button(int vk, int *pressed_since)
+{
+    const SHORT st = GetAsyncKeyState(vk);
+    HWND target_hwnd = s_hwnd ? s_hwnd : (HWND)(DWORD_PTR)Backend_GetDisplayWindow();
+    if (target_hwnd && GetForegroundWindow() != target_hwnd) {
+        if (pressed_since) *pressed_since = 0;
+        return 0;
+    }
+    if (pressed_since) *pressed_since = (st & 0x0001) ? 1 : 0;
+    return (st & 0x8000) ? 1 : 0;
+}
+
 int td5_plat_input_mouse_left_down(void)
 {
-    /* [round X item 5 2026-12-01] GetAsyncKeyState is the GLOBAL button: a
-     * click in another window moved geo-map pins and roam route points. Only
-     * report the button while the game window is the foreground window (same
-     * rule and window pick as td5_plat_input_poll). A focused window reads
-     * exactly as before. */
-    HWND target_hwnd = s_hwnd ? s_hwnd : (HWND)(DWORD_PTR)Backend_GetDisplayWindow();
-    if (target_hwnd && GetForegroundWindow() != target_hwnd) return 0;
-    return (GetAsyncKeyState(VK_LBUTTON) & 0x8000) ? 1 : 0;
+    return plat_mouse_button(VK_LBUTTON, NULL);
+}
+
+int td5_plat_input_mouse_right_down(void)
+{
+    return plat_mouse_button(VK_RBUTTON, NULL);
+}
+
+int td5_plat_input_mouse_left_state(int *pressed_since)
+{
+    return plat_mouse_button(VK_LBUTTON, pressed_since);
 }
 
 /* Copy UTF-8 text onto the Windows clipboard as CF_UNICODETEXT. Returns 1 on

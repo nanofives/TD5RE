@@ -70,6 +70,9 @@ typedef struct {
     double rec_along;                            /* [F8b] where the last recovery started     */
     int    rec_same;                             /*       recoveries in a row at that spot    */
     long   respawns;
+    long   rec_t0;                               /* [round Y YG] race tick of the first recovery of this series */
+    int    ev_pend; long ev_pend_t, ev_last_t;   /* [round Y YG] DEV history: launch (1) / off-road (2) armed */
+    double bend;                                 /* [round Y YG] sin of the path's turn over L + 10 m (+ = right) */
     double v_t;                                  /* last target speed (trace)            */
     int    braking_bend;                         /* brake on with a bend < 50 km/h within 40 m */
     double bend_d;                               /* metres to that bend                   */
@@ -119,6 +122,8 @@ static struct {
     int    kd, rate;
     int    rb_on; double rb_behind_m, rb_ahead_m, rb_boost, rb_trim;
     int    see_traffic;                          /* [F8c] TD5RE_ROAM_AI_SEE_TRAFFIC (1; 0 = the pre-F8c blind test) */
+    int    bend_pass;                            /* [round Y YG] TD5RE_ROAM_AI_BEND_PASS (1; 0 = pass offsets ignore bends) */
+    long   bend_trims;                           /* [round Y YG] ticks a pass offset was held to the lane in a sharp bend (log) */
     int    brake_prop;                           /* [F8c] TD5RE_ROAM_AI_BRAKE_PROP (1; 0 = the idle -32 brake)      */
     double headway;                              /* [F8c] TD5RE_ROAM_AI_HEADWAY, seconds of follow gap (0 = none)   */
     int    impact_ring;                          /* [F8c] DEV TD5RE_ROAM_AI_IMPACT_RING (0; 1 = dump on IMPACT)    */
@@ -159,6 +164,7 @@ static void ra_read_knobs(void)
     A.rb_boost    = td5_env_int("TD5RE_ROAM_AI_RB_BOOST", 8, 0, 50) / 100.0;
     A.rb_trim     = td5_env_int("TD5RE_ROAM_AI_RB_TRIM", 8, 0, 50) / 100.0;
     A.see_traffic = td5_env_int("TD5RE_ROAM_AI_SEE_TRAFFIC", 1, 0, 1);
+    A.bend_pass   = td5_env_int("TD5RE_ROAM_AI_BEND_PASS", 1, 0, 1);
     A.brake_prop  = td5_env_int("TD5RE_ROAM_AI_BRAKE_PROP", 1, 0, 1);
     A.headway     = td5_env_int("TD5RE_ROAM_AI_HEADWAY", 80, 0, 300) / 100.0;   /* cs */
     A.impact_ring = td5_env_int("TD5RE_ROAM_AI_IMPACT_RING", 0, 0, 1);
@@ -606,6 +612,8 @@ void td5_roam_ai_session_init(void)
 
 #ifndef TD5RE_RELEASE
 static void ra_ring_reset(void);
+static void ra_hist_reset(void);      /* [round Y YG] */
+static void ra_hist_summary(void);
 #endif
 
 static void ra_place(int k)
@@ -705,6 +713,7 @@ int td5_roam_ai_race_start(const double *px, const double *pz, const double *dis
     if (td5_roam_stream_active()) td5_roam_stream_wait_area(start_px, start_pz, -1);
     if (!ra_build_path()) { TD5_LOG_W(LOG_TAG, "ROAM_AI: no driver path (route too short?)"); ra_free_path(); return 0; }
     memset(&A.stats, 0, sizeof A.stats);
+    A.bend_trims = 0;
     A.stats.circuit_laps = A.circ ? A.laps : 0;
     placed = ra_build_grid(n_ai + nh - 1);       /* [roam RA] START + these = one spot per racer */
     if (placed <= 0) { TD5_LOG_W(LOG_TAG, "ROAM_AI: no grid spot behind START fits a car: no opponents"); ra_free_path(); return 0; }
@@ -764,6 +773,7 @@ int td5_roam_ai_race_start(const double *px, const double *pz, const double *dis
     A.nfin = 0;
 #ifndef TD5RE_RELEASE
     ra_ring_reset();
+    ra_hist_reset();
 #endif
     for (k = 0; k < A.n + A.npilot; k++) {
         RaCar *c = &A.car[k];
@@ -814,8 +824,13 @@ void td5_roam_ai_race_end(void)
 {
     if (A.trc) { fclose(A.trc); A.trc = NULL; }
     if (A.on) {
-        TD5_LOG_I(LOG_TAG, "ROAM_AI: race over: %d/%d opponent(s) finished, stuck>5s %ld, recoveries %ld, passes %ld; parked",
-                  A.stats.finished, A.n, A.stats.stuck_long, A.stats.recoveries, A.stats.passes);
+#ifndef TD5RE_RELEASE
+        ra_hist_summary();
+#endif
+        TD5_LOG_I(LOG_TAG, "ROAM_AI: race over: %d/%d opponent(s) finished, stuck>5s %ld, recoveries %ld, respawns %ld, passes %ld "
+                  "(%ld ticks a pass offset was held to the lane in a sharp bend%s); parked", A.stats.finished, A.n, A.stats.stuck_long,
+                  A.stats.recoveries, A.stats.respawns, A.stats.passes, A.bend_trims,
+                  A.bend_pass ? "" : ", TD5RE_ROAM_AI_BEND_PASS=0");
         td5_game_roam_set_racer_field(0);
     }
     A.on = 0;                 /* A.n, the cars and the counters stay readable for the verdict */
@@ -843,6 +858,231 @@ static double ra_lane_fit(double s, double off, int32_t y)
     }
     return 0.0;
 }
+
+#ifndef TD5RE_RELEASE
+/* [round Y YG] DEV: a per-opponent HISTORY of the last RA_HIST driven ticks (position, velocity, the wheels'
+ * contact normals and airborne bits, the chassis hit from the provider: prim, tile, patch or ribbon, ground
+ * height; the world origin; the nearest car; the provider's per-slot event counters). Written out, with a
+ * one-line classification, when the respawn net fires (the series that pinned the car, from 60 ticks before
+ * its first recovery) and when a LAUNCH (vertical speed past 3 m/s or 8+ ticks with every wheel up) or an
+ * OFF-ROAD (chassis 2 m past the road edge) starts. Files: log/roam_ai_<kind>_s<slot>_t<race tick>.txt.
+ * Knob TD5RE_ROAM_AI_HISTORY (1; 0 = off). A struct copy per car per tick, no file I/O until an event. */
+#define RA_HIST       600                        /* 20 s */
+#define RA_LAUNCH_VY  3.0                        /* m/s up */
+#define RA_LAUNCH_AIR 8                          /* ticks with all four wheels up */
+#define RA_OFF_M      2.0                        /* chassis this far past the road edge */
+typedef struct {
+    long    rt, st;
+    float   s, lat, kmh, vy;                     /* vy: m/s, + = up */
+    int32_t wx, wy, wz, ox, oz;                  /* world units (FP_TRUNC) and the world origin (place units) */
+    int32_t vx, vyr, vz;                         /* raw 24.8 per tick */
+    int16_t wny[4];                              /* each wheel's contact normal y (as the physics holds it) */
+    int16_t airn;                                /* the actor's airborne_frame_counter (NOT a run: it keeps counting over touchdowns) */
+    int16_t air_run;                             /* consecutive ticks with all four wheels up, this one included */
+    uint8_t air;                                 /* wheel_contact_bitmask: 1 = that wheel is up */
+    int8_t  rec;
+    int     near_slot; float near_m;
+    int32_t steer; int16_t thr; uint8_t brake;   /* the commands the driver left on the actor (last tick's) */
+    float   bend;                                /* the car's bend measure that tick */
+    float   vt, off, lane;                       /* target speed km/h, aim offset and lane, metres */
+    TD5_RoamPhysBrief pb;
+} RaHist;
+static struct { RaHist e[RA_HIST]; int head, n; } s_hist[TD5_ROAM_AI_MAX];
+static int s_hist_on = -1;
+static struct { long respawns, launches, offroads; long cls[16]; } s_dev;
+
+static const char *const k_cls_name[] = {
+    "none", "provider-rescue", "rebase", "normal-sign", "junction-step", "height-step", "tile-seam",
+    "traffic-contact", "racer-contact", "race-barrier", "road-wall", "pinch", "airborne"
+};
+#define RA_CLS_N ((int)(sizeof k_cls_name / sizeof k_cls_name[0]))
+
+static void ra_hist_reset(void)
+{
+    memset(s_hist, 0, sizeof s_hist);
+    memset(&s_dev, 0, sizeof s_dev);
+    s_hist_on = td5_env_int("TD5RE_ROAM_AI_HISTORY", 1, 0, 1);
+}
+
+static const RaHist *ra_hist_at(int k, int back)          /* back = 0: the newest */
+{
+    if (k < 0 || k >= TD5_ROAM_AI_MAX || back < 0 || back >= s_hist[k].n) return NULL;
+    return &s_hist[k].e[(s_hist[k].head - 1 - back + 2 * RA_HIST) % RA_HIST];
+}
+
+static void ra_hist_push(RaCar *c, const TD5_Actor *a, double v)
+{
+    const int k = (int)(c - A.car);
+    int32_t ox, oz;
+    int j, w, total = td5_game_get_total_actor_count();
+    double x, z, bd = 1e300;
+    RaHist *e;
+    if (s_hist_on <= 0 || k < 0 || k >= TD5_ROAM_AI_MAX) return;
+    e = &s_hist[k].e[s_hist[k].head];
+    memset(e, 0, sizeof *e);
+    e->rt = A.race_ticks; e->st = (long)g_td5.simulation_tick_counter;
+    e->s = (float)c->s; e->lat = (float)c->lat; e->kmh = (float)(v * 3.6);
+    e->vyr = a->linear_velocity_y;
+    e->vy = (float)((double)a->linear_velocity_y / 256.0 * RA_HZ / RA_M);
+    e->vx = a->linear_velocity_x; e->vz = a->linear_velocity_z;
+    e->wx = (int32_t)FP_TRUNC(a->world_pos.x); e->wy = (int32_t)FP_TRUNC(a->world_pos.y); e->wz = (int32_t)FP_TRUNC(a->world_pos.z);
+    td5_roam_world_origin(&ox, &oz); e->ox = ox; e->oz = oz;
+    for (w = 0; w < 4; w++) e->wny[w] = a->wheel_contact_normals[w][1];
+    e->air = (uint8_t)(a->wheel_contact_bitmask & 0x0F); e->airn = a->airborne_frame_counter;
+    {
+        const RaHist *p = ra_hist_at(k, 0);
+        e->air_run = (int16_t)(e->air == 0x0F ? (p && p->air_run < 30000 ? p->air_run + 1 : 1) : 0);
+    }
+    e->rec = (int8_t)c->rec;
+    e->steer = a->steering_command; e->thr = a->encounter_steering_cmd; e->brake = a->brake_flag;
+    e->vt = (float)(c->v_t * 3.6); e->off = (float)c->off; e->lane = (float)c->lane; e->bend = (float)c->bend;
+    e->near_slot = -1; e->near_m = -1.0f;
+    ra_place_of(a, &x, &z);
+    for (j = 0; j < total; j++) {
+        const TD5_Actor *b;
+        double bx, bz, d;
+        if (j == c->slot || !ra_on_road(j)) continue;
+        b = td5_game_get_actor(j);
+        if (!b || !ra_place_of(b, &bx, &bz)) continue;
+        d = hypot(bx - x, bz - z) / RA_M;
+        if (d < bd) { bd = d; e->near_slot = j; e->near_m = (float)d; }
+    }
+    td5_roam_physics_dev_brief(c->slot, &e->pb);
+    s_hist[k].head = (s_hist[k].head + 1) % RA_HIST;
+    if (s_hist[k].n < RA_HIST) s_hist[k].n++;
+}
+
+/* the flags of the entries back0 (older) .. back1 (newer) and the dominant class (see k_cls_name) */
+static int ra_hist_classify(int k, int back0, int back1, char *flags, size_t fn)
+{
+    int b, w, f[RA_CLS_N];
+    double vy_max = 0.0, step_max = 0.0, jstep_max = 0.0, near_min = 1e9;
+    int air_max = 0, near_slot = -1, cls = 0, i;
+    char seam[64] = "";
+    memset(f, 0, sizeof f);
+    for (b = back0; b >= back1; b--) {
+        const RaHist *e = ra_hist_at(k, b), *p = ra_hist_at(k, b + 1);
+        if (!e) continue;
+        if (e->vy > vy_max) vy_max = e->vy;
+        if (e->air_run > air_max) air_max = e->air_run;
+        if (e->near_m >= 0.0f && e->near_m < near_min) { near_min = e->near_m; near_slot = e->near_slot; }
+        for (w = 0; w < 4; w++)                    /* a wheel on the ground with an UP-signed normal (strip sign is ny < 0) */
+            if (!(e->air & (1 << w)) && e->wny[w] > 0) f[3] = 1;
+        if (!p) continue;
+        if (e->pb.ev_rescue > p->pb.ev_rescue || e->pb.ev_rescue_y > p->pb.ev_rescue_y || e->pb.ev_teleport > p->pb.ev_teleport) f[1] = 1;
+        if (e->ox != p->ox || e->oz != p->oz) f[2] = 1;
+        if (e->pb.chassis_ok && p->pb.chassis_ok) {
+            const double dg = fabs((double)e->pb.ground_y - (double)p->pb.ground_y) / 256.0 / RA_M;
+            if (e->pb.patch != p->pb.patch) { if (dg > jstep_max) jstep_max = dg; }
+            else if (e->pb.prim != p->pb.prim && dg > step_max) step_max = dg;
+            if ((e->pb.tx != p->pb.tx || e->pb.tz != p->pb.tz) && !seam[0])
+                snprintf(seam, sizeof seam, "(%d,%d)->(%d,%d)@%ld", p->pb.tx, p->pb.tz, e->pb.tx, e->pb.tz, e->rt);
+        }
+        if (e->pb.ev_barrier > p->pb.ev_barrier) f[9] = 1;
+        if (e->pb.ev_wall > p->pb.ev_wall) f[10] = 1;
+        if (e->pb.ev_pinch > p->pb.ev_pinch) f[11] = 1;
+    }
+    if (jstep_max > 0.15) f[4] = 1;
+    if (step_max > 0.25) f[5] = 1;
+    if (seam[0]) f[6] = 1;
+    if (near_min < 3.0) f[near_slot >= g_traffic_slot_base ? 7 : 8] = 1;
+    if (air_max >= RA_LAUNCH_AIR || vy_max > RA_LAUNCH_VY) f[12] = 1;
+    for (i = 1; i < RA_CLS_N; i++) if (f[i]) { cls = i; break; }
+    snprintf(flags, fn, "class %s | flags%s%s%s%s%s%s%s%s%s%s%s%s | vy_max %.1f m/s air_max %d near %.1f m (slot %d%s) "
+             "jstep %.2f m step %.2f m seam %s",
+             k_cls_name[cls], f[1] ? " rescue" : "", f[2] ? " rebase" : "", f[3] ? " normal+" : "", f[4] ? " jstep" : "",
+             f[5] ? " hstep" : "", f[6] ? " seam" : "", f[7] ? " traffic" : "", f[8] ? " racer" : "", f[9] ? " barrier" : "",
+             f[10] ? " wall" : "", f[11] ? " pinch" : "", f[12] ? " air" : "", vy_max, air_max, near_min < 1e8 ? near_min : -1.0,
+             near_slot, near_slot >= g_traffic_slot_base ? " traffic" : "", jstep_max, step_max, seam[0] ? seam : "-");
+    return cls;
+}
+
+static void ra_hist_dump(const RaCar *c, const char *kind, int back0, const char *line)
+{
+    const int k = (int)(c - A.car);
+    char path[512];
+    const char *dir = td5_plat_log_dir();
+    FILE *f;
+    int b;
+    if (k < 0 || k >= TD5_ROAM_AI_MAX) return;
+    snprintf(path, sizeof path, "%sroam_ai_%s_s%d_t%ld.txt", dir ? dir : "", kind, c->slot, A.race_ticks);
+    f = fopen(path, "w");
+    if (!f) return;
+    fprintf(f, "slot %d car %d %s at race tick %ld along %.1f m: %s\n", c->slot, c->car_index, kind, A.race_ticks, c->along, line);
+    fprintf(f, "rt\tst\ts\tlat\tkmh\tvy\tpos\torigin\tvel\tair\tair_run\twny\trec\tnear\tchassis(ok in patch tile prim lane layer g push n)"
+               "\tev(wall pinch resc rescY tele barrier)\twall_t\tbar_t\tctl(steer thr brake vt_kmh off lane bend)\n");
+    for (b = back0; b >= 0; b--) {
+        const RaHist *e = ra_hist_at(k, b);
+        if (!e) continue;
+        fprintf(f, "%ld\t%ld\t%.2f\t%.2f\t%.1f\t%.2f\t(%d,%d,%d)\t(%d,%d)\t(%d,%d,%d)\t%X\t%d\t%d,%d,%d,%d\t%d\t%d@%.1f\t"
+                   "%d %d %d %d,%d %u %d %d %.2f %d (%d,%d,%d)\t%ld %ld %ld %ld %ld %ld\t%ld\t%ld\t%d %d %d %.1f %.2f %.2f %.2f\n",
+                e->rt, e->st, e->s, e->lat, e->kmh, e->vy, (int)e->wx, (int)e->wy, (int)e->wz, (int)e->ox, (int)e->oz,
+                (int)e->vx, (int)e->vyr, (int)e->vz, (unsigned)e->air, (int)e->air_run,
+                e->wny[0], e->wny[1], e->wny[2], e->wny[3], (int)e->rec, e->near_slot, e->near_m,
+                e->pb.chassis_ok, e->pb.inside, e->pb.patch, e->pb.tx, e->pb.tz, (unsigned)ROAM_PRIM_INDEX(e->pb.prim), e->pb.lane,
+                e->pb.layer, (double)e->pb.ground_y / 256.0 / RA_M, (int)e->pb.push_dist, e->pb.n[0], e->pb.n[1], e->pb.n[2],
+                e->pb.ev_wall, e->pb.ev_pinch, e->pb.ev_rescue, e->pb.ev_rescue_y, e->pb.ev_teleport, e->pb.ev_barrier,
+                e->pb.wall_tick, e->pb.barrier_tick, (int)e->steer, (int)e->thr, (int)e->brake, e->vt, e->off, e->lane, e->bend);
+    }
+    fclose(f);
+    TD5_LOG_I(LOG_TAG, "ROAM_AI: slot %d %s history -> %s", c->slot, kind, path);
+}
+
+/* the respawn: the series that pinned the car, from 300 ticks before its first recovery to now (classified
+ * over the 60 before it) */
+static void ra_hist_respawn(const RaCar *c)
+{
+    const int k = (int)(c - A.car);
+    char line[512], tail[512];
+    int back_first = (int)(A.race_ticks - c->rec_t0), cls, b0, bt;
+    if (s_hist_on <= 0 || k < 0 || k >= TD5_ROAM_AI_MAX || s_hist[k].n <= 0) return;
+    if (back_first < 0) back_first = 0;
+    b0 = back_first + 300;                    /* 10 s before the series: how the car got there */
+    if (b0 > s_hist[k].n - 1) b0 = s_hist[k].n - 1;
+    bt = 59 < s_hist[k].n - 1 ? 59 : s_hist[k].n - 1;
+    cls = ra_hist_classify(k, b0 < back_first + 60 ? b0 : back_first + 60, back_first > 10 ? back_first - 10 : 0, line, sizeof line);
+    ra_hist_classify(k, bt, 0, tail, sizeof tail);
+    s_dev.respawns++; s_dev.cls[cls]++;
+    TD5_LOG_W(LOG_TAG, "ROAM_AI: slot %d RESPAWN_WHY at %.0f m along (series from race tick %ld, %d ticks): before the pin: %s "
+              "|| last 60 ticks: %s", c->slot, c->along, c->rec_t0, back_first, line, tail);
+    ra_hist_dump(c, "respawn", b0, line);
+}
+
+/* a LAUNCH or an OFF-ROAD starts: armed now, written 30 ticks later (the flight / the excursion included) */
+static void ra_hist_watch(RaCar *c)
+{
+    const int k = (int)(c - A.car);
+    const RaHist *e = ra_hist_at(k, 0);
+    if (s_hist_on <= 0 || !e) return;
+    if (c->ev_pend && A.race_ticks >= c->ev_pend_t) {
+        char line[512];
+        const int b0 = 90 < s_hist[k].n - 1 ? 90 : s_hist[k].n - 1;
+        const int cls = ra_hist_classify(k, b0, 30 < b0 ? 30 : b0, line, sizeof line);
+        s_dev.cls[cls]++;
+        if (c->ev_pend == 1) s_dev.launches++; else s_dev.offroads++;
+        TD5_LOG_W(LOG_TAG, "ROAM_AI: slot %d %s at race tick %ld (%.0f m along): %s", c->slot, c->ev_pend == 1 ? "LAUNCH" : "OFFROAD",
+                  c->ev_pend_t - 30, c->along, line);
+        ra_hist_dump(c, c->ev_pend == 1 ? "launch" : "offroad", b0, line);
+        c->ev_pend = 0; c->ev_last_t = A.race_ticks;
+        return;
+    }
+    if (c->ev_pend || (c->ev_last_t && A.race_ticks - c->ev_last_t < 150) || c->finished) return;
+    if (e->vy > RA_LAUNCH_VY || e->air_run >= RA_LAUNCH_AIR) { c->ev_pend = 1; c->ev_pend_t = A.race_ticks + 30; }
+    else if (e->pb.chassis_ok && !e->pb.inside && e->pb.push_dist > RA_OFF_M * RA_M) { c->ev_pend = 2; c->ev_pend_t = A.race_ticks + 30; }
+}
+
+static void ra_hist_summary(void)
+{
+    char buf[512];
+    int i, n = 0;
+    if (s_hist_on <= 0) return;
+    buf[0] = 0;
+    for (i = 0; i < RA_CLS_N; i++)
+        if (s_dev.cls[i] && n < (int)sizeof buf - 40) n += snprintf(buf + n, sizeof buf - (size_t)n, " %s=%ld", k_cls_name[i], s_dev.cls[i]);
+    TD5_LOG_I(LOG_TAG, "ROAM_AI: event census: respawns %ld launches %ld offroads %ld | classes%s", s_dev.respawns, s_dev.launches,
+              s_dev.offroads, n ? buf : " -");
+}
+#endif
 
 /* [F8b] a car pinned where reversing does not free it (roam-circuit: thrown off its lane at speed into a side
  * street mouth, held between the race barrier and the street wall, 102 recoveries in place): put it back on its
@@ -875,6 +1115,9 @@ static int ra_respawn(RaCar *c, TD5_Actor *a)
         c->s = ra_path_proj(x, z, &c->di, &lat);
         c->lat = lat; c->off = off;
         c->respawns++; A.stats.respawns++;
+#ifndef TD5RE_RELEASE
+        ra_hist_respawn(c);
+#endif
         TD5_LOG_W(LOG_TAG, "ROAM_AI: slot %d RESPAWN %ld: pinned at %.0f m along after %ld recoveries, put back %.0f m on its path (lane %+.1f m)",
                   c->slot, c->respawns, c->along, c->recoveries, back, off);
         return 1;
@@ -1103,6 +1346,7 @@ static void ra_drive(RaCar *c, int hold)
     }
     c->v_prev = v;
     if (!hold && A.impact_ring) ra_ring_push(c, a);
+    if (!hold) { ra_hist_push(c, a, v); ra_hist_watch(c); }
 #endif
 
     if (hold) {
@@ -1143,6 +1387,22 @@ static void ra_drive(RaCar *c, int hold)
         double want = c->pass_dwell > 0 ? c->pass_off : c->lane;
         if (c->pass_dwell > 0) c->pass_dwell--;
         L = ra_clamp(A.look0 + A.lookk * v, A.look_min, A.look_max);
+        {
+            const int j0 = ra_path_index(c->s), j1 = ra_path_index(c->s + L + 10.0);
+            c->bend = A.tx[j1] * A.nx[j0] + A.tz[j1] * A.nz[j0];
+        }
+        if (A.bend_pass && c->pass_dwell > 0 && fabs(want) > A.lane_m) {
+            /* [round Y YG] In a sharp bend a pass offset is held to the lane. The pass clamp is 2.8 m and pure
+             * pursuit cuts a bend by about 1 m more, so a passing car crossed into the junction's corner flare (a
+             * wedge of patch outside the exit street's kerb that closes ahead) and pinned there: steering back swings
+             * the rear into the flare kerb, reversing gains under 1 m (roam-circuit-smoke 305 m, 3.6-3.9 m left of
+             * the path: the dominant respawn). bend = sin of the turn between here and L + 10 m ahead; past 20
+             * degrees no pass offset goes wider than the lane on either side. TD5RE_ROAM_AI_BEND_PASS=0: off. */
+            if (fabs(c->bend) > 0.34) {
+                want = want < 0.0 ? -A.lane_m : A.lane_m;
+                A.bend_trims++;
+            }
+        }
         want = ra_lane_fit(c->s + L, want, a->world_pos.y);
         if (want > c->off + 0.06) c->off += 0.06;
         else if (want < c->off - 0.06) c->off -= 0.06;
@@ -1165,6 +1425,7 @@ static void ra_drive(RaCar *c, int hold)
         if ((c->slow_t > 40 || (abs(herr) > 0x4E0 && v < 2.0 && c->cool_t == 0)) && c->cool_t == 0) {
             /* [F8b] the 4th recovery within 4 m of the last one: reversing does not free it, respawn */
             c->rec_same = (c->recoveries > 0 && fabs(c->along - c->rec_along) < 4.0) ? c->rec_same + 1 : 0;
+            if (c->rec_same == 0) c->rec_t0 = A.race_ticks;
             c->rec_along = c->along;
             if (c->rec_same >= 3 && ra_respawn(c, a)) return;
             c->rec = 1; c->rec_t = 0; c->slow_t = 0;
@@ -1173,7 +1434,8 @@ static void ra_drive(RaCar *c, int hold)
                 double td = -1.0;
                 const int ts = td5_roam_traffic_nearest(a->world_pos.x, a->world_pos.z, &td, NULL);
                 TD5_LOG_I(LOG_TAG, "ROAM_AI: slot %d recovery %ld at %.0f m along (herr %d, %.1f km/h): reverse | place (%.0f,%.0f) "
-                          "nearest traffic slot %d at %.1f m", c->slot, c->recoveries, c->along, herr, v * 3.6, x, z, ts, td);
+                          "nearest traffic slot %d at %.1f m | lat %.2f m lane %+.1f m", c->slot, c->recoveries, c->along, herr,
+                          v * 3.6, x, z, ts, td, c->lat, c->lane);
             }
         }
     }

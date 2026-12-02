@@ -785,7 +785,9 @@ void td5_roam_traffic_session_init(void)
     }
     T.on = T.pool > 0;
     td5_roam_rebase_listen(rt_world_shift);
-    T.rng = 0x5EED0F08u;
+    /* [round Y YG] TD5RE_ROAM_TRAFFIC_SEED (0 = the fixed seed): XORed in, so a test census can vary the
+     * traffic between otherwise identical runs. 0 keeps every run as before. */
+    T.rng = 0x5EED0F08u ^ (uint32_t)td5_env_int("TD5RE_ROAM_TRAFFIC_SEED", 0, 0, 0x7FFFFFFF);
     for (i = 0; i < T.pool; i++) {
         T.car[i].slot = T.base + i;
         rt_park(&T.car[i]);

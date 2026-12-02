@@ -73,6 +73,8 @@ typedef struct {
     int         wall_corner, wall_pinch;
     int32_t     wall_angle, wall_pen;
     uint64_t    wall_edge;
+    /* [round Y YG] per-slot event counters since the last spawn (the DEV roam AI history ring reads them) */
+    long        ev_wall, ev_pinch, ev_rescue, ev_rescue_y, ev_teleport, ev_barrier, barrier_tick;
 } RoamSlotState;
 
 #ifndef TD5RE_RELEASE
@@ -190,6 +192,29 @@ size_t td5_roam_physics_dev_slot_copy(int slot, void *out, size_t cap)
     b->sim_tick = (long)g_td5.simulation_tick_counter;
     b->ss = s_rp.slot[slot];
     return sizeof *b;
+}
+
+int td5_roam_physics_dev_brief(int slot, TD5_RoamPhysBrief *out)
+{
+    const TD5_RoamResident *rs = rp_rs();
+    const RoamSlotState *ss;
+    if (!out) return 0;
+    memset(out, 0, sizeof *out);
+    if (slot < 0 || slot >= RP_SLOTS) return 0;
+    ss = &s_rp.slot[slot];
+    out->chassis_ok = ss->chassis_ok;
+    if (ss->chassis_ok) {
+        out->prim = ss->chassis.prim; out->edge = ss->chassis.edge_key; out->ground_y = ss->chassis.ground_y;
+        out->n[0] = ss->chassis.normal[0]; out->n[1] = ss->chassis.normal[1]; out->n[2] = ss->chassis.normal[2];
+        out->inside = ss->chassis.inside; out->patch = ss->chassis.is_patch; out->lane = ss->chassis.lane;
+        out->layer = ss->chassis.layer; out->push_dist = ss->chassis.push_dist;
+        if (rs) rp_prim_tile(rs, ss->chassis.prim, &out->tx, &out->tz);
+    }
+    out->wall_tick = ss->wall_tick; out->barrier_tick = ss->barrier_tick;
+    out->ev_wall = ss->ev_wall; out->ev_pinch = ss->ev_pinch; out->ev_rescue = ss->ev_rescue;
+    out->ev_rescue_y = ss->ev_rescue_y; out->ev_teleport = ss->ev_teleport; out->ev_barrier = ss->ev_barrier;
+    out->hold_on = ss->hold_on;
+    return 1;
 }
 
 static void rp_dev_hit_print(FILE *f, const char *name, const TD5_RoamHit *h, uint32_t hint)
@@ -1277,6 +1302,7 @@ void td5_roam_resolve_walls(TD5_Actor *a)
             for (k = 0; k < np; k++)
                 if (out[k] && (deep < 0 || hk[k].push_dist > hk[deep].push_dist)) deep = k;
             td5_roam_race_wall_note_hit(a->slot_index);
+            ss->ev_barrier++; ss->barrier_tick = (long)g_td5.simulation_tick_counter;
         }
     }
     for (k = 0; k < np && !pinch; k++) {
@@ -1356,7 +1382,7 @@ void td5_roam_resolve_walls(TD5_Actor *a)
             td5_physics_wall_response(a, angle, -pen, 1, corner[deep].x, corner[deep].z);
             a->world_pos.x = sx; a->world_pos.z = sz;
             td5_physics_rebuild_pose(a);
-            s_rp.st.pinches++;
+            s_rp.st.pinches++; ss->ev_pinch++;
             pinch_out = s_rp.pinch_rescue;
             if (s_rp.st.pinches <= 40) {
                 int q;
@@ -1381,7 +1407,7 @@ void td5_roam_resolve_walls(TD5_Actor *a)
         } else {
             td5_physics_wall_response(a, angle, -pen, 1, corner[deep].x, corner[deep].z);
             td5_physics_rebuild_pose(a);
-            s_rp.st.wall_hits++;
+            s_rp.st.wall_hits++; ss->ev_wall++;
             if (s_rp.st.wall_hits <= RP_WALL_LOG_ALL || (s_rp.st.wall_hits % 50) == 0)
                 TD5_LOG_I(LOG_TAG, "ROAM_WALL slot=%d tick=%ld corner=%d edge=%016llx wall=%u dist=%d pen=%d angle=%d "
                           "pos=(%d,%d) (hit #%ld)",
@@ -1397,7 +1423,7 @@ void td5_roam_resolve_walls(TD5_Actor *a)
         const int ok = rp_locate(rs, a->world_pos.x, a->world_pos.z, a->world_pos.y, 1, ss->chassis_hint, &c);
         if (!ok || c.prim == ROAM_PRIM_NONE) {
             if (ss->good_valid) {
-                s_rp.st.teleports++;
+                s_rp.st.teleports++; ss->ev_teleport++;
                 TD5_LOG_W(LOG_TAG, "ROAM_TELEPORT slot=%d tick=%ld: chassis (%d,%d) over no resident tile -> last good (%d,%d,%d)",
                           (int)a->slot_index, (long)g_td5.simulation_tick_counter, (int)FP_TRUNC(a->world_pos.x), (int)FP_TRUNC(a->world_pos.z),
                           (int)FP_TRUNC(ss->good_x), (int)FP_TRUNC(ss->good_y), (int)FP_TRUNC(ss->good_z));
@@ -1426,7 +1452,7 @@ void td5_roam_resolve_walls(TD5_Actor *a)
                 const double ux = c.push_x / m, uz = c.push_z / m;
                 const double vout = -((double)a->linear_velocity_x * ux + (double)a->linear_velocity_z * uz);
                 const int32_t mx = rp_iround(c.push_x + ux * RP_RESCUE_IN), mz = rp_iround(c.push_z + uz * RP_RESCUE_IN);
-                s_rp.st.rescues++;
+                s_rp.st.rescues++; ss->ev_rescue++;
                 TD5_LOG_W(LOG_TAG, "ROAM_RESCUE slot=%d tick=%ld: chassis %d units outside edge %016llx wall %u, "
                           "snapped by (%d,%d) from (%d,%d)",
                           (int)a->slot_index, (long)g_td5.simulation_tick_counter, (int)c.push_dist, (unsigned long long)c.edge_key,
@@ -1440,7 +1466,7 @@ void td5_roam_resolve_walls(TD5_Actor *a)
                 td5_physics_rebuild_pose(a);
             }
         } else if (c.inside && a->world_pos.y < c.ground_y - RP_FALL_DEPTH) {
-            s_rp.st.rescues_y++;
+            s_rp.st.rescues_y++; ss->ev_rescue_y++;
             TD5_LOG_W(LOG_TAG, "ROAM_RESCUE_Y slot=%d tick=%ld: chassis y %d is %d units under its ground %d -> lifted",
                       (int)a->slot_index, (long)g_td5.simulation_tick_counter, (int)FP_TRUNC(a->world_pos.y),
                       (int)FP_TRUNC(c.ground_y - a->world_pos.y), (int)FP_TRUNC(c.ground_y));

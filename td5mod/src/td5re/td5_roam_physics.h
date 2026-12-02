@@ -142,6 +142,19 @@ double   td5_roam_dev_route_path(double *px, double *pz, int *np, int cap, doubl
 #define TD5_ROAM_PHYS_SLOT_BLOB 2048
 size_t   td5_roam_physics_dev_slot_copy(int slot, void *out, size_t cap);
 void     td5_roam_physics_dev_slot_print(void *file, const void *blob);
+/* [round Y YG] DEV: a compact per-tick view of one slot for the roam AI history ring: the chassis hit
+ * (prim, its tile, patch or ribbon, ground height, normal in the locator's up sign) and the slot's event
+ * counters since its last spawn (walls, pinches, rescues, teleports, race-barrier pushes). 0 = bad slot. */
+typedef struct {
+    int      chassis_ok, inside, patch, lane, layer, tx, tz, hold_on;
+    uint32_t prim;
+    uint64_t edge;
+    int32_t  ground_y, push_dist;
+    int16_t  n[3];
+    long     wall_tick, barrier_tick;
+    long     ev_wall, ev_pinch, ev_rescue, ev_rescue_y, ev_teleport, ev_barrier;
+} TD5_RoamPhysBrief;
+int      td5_roam_physics_dev_brief(int slot, TD5_RoamPhysBrief *out);
 #endif
 
 #endif /* TD5_ROAM_PHYSICS_H */
