@@ -2941,6 +2941,19 @@ int tg_finish_span(int ring)
 
 
     if (ring <= lo) return -1;
+    /* [integ round Z] RUN-OFF NONE (0 spans) put the finish ON span `ring`: past the
+     * end wall at ring - 3 (the collision sentinel td5_track.c sets and the wall mesh
+     * tg_emit_end_wall draws there), and not even a span, so no finish gantry was
+     * emitted and the field ended against the wall without crossing the line (race
+     * timed out; seed 99991, the selftest's pinned seed, rolls NONE). Every run-off
+     * keeps at least TD5RE_AUTOTRACK_RUNOFF_MIN spans (default 12: the line 9 spans
+     * before the wall). This is the ONE place the finish span comes from, so the
+     * strip's gantry, the LEVELINF checkpoints, the preview and the minimap move
+     * together. =0 restores the old (unfinishable) placement. */
+    {
+        int rmin = td5_env_int("TD5RE_AUTOTRACK_RUNOFF_MIN", 12, 0, 600);
+        if (runoff < rmin) runoff = rmin;
+    }
     /* A short track cannot afford the full run-off; give it what is left after
      * the minimum race distance rather than refusing to place a finish. */
     if (ring - runoff <= lo) runoff = ring - lo;
