@@ -841,6 +841,7 @@ static int s_corr_on = 0;
  * 2-3x past the branch's own wall (Pelton pit lane: bias -9094..-9661 on a 5800 wide
  * branch, main 15000). TD5RE_AI_BRANCH_FRAME=0 restores the main-span frame. */
 static int s_branch_frame_on = -1;   /* -1 = not read yet (za_knobs) */
+static int s_branch_frame_with_line = 0;   /* [integ round Z] TD5RE_AI_BRANCH_FRAME_WITH_LINE (za_knobs) */
 /* [round Z ZA] TD6 branch route line (PORT-ONLY, TD6 tracks). The original reads the
  * lane byte for a branch aim point from RIGHT.TRK at the MAIN row (norm + 4) and samples
  * it on the remapped BRANCH span [CONFIRMED @ 0x00434FE0: SampleTrackTargetPoint(iVar4
@@ -875,6 +876,10 @@ static void za_knobs(void)
     s_branch_frame_on     = td5_env_int("TD5RE_AI_BRANCH_FRAME", 1, 0, 1);
     s_td6_branch_route_on = td5_env_int("TD5RE_TD6_BRANCH_ROUTE", 2, 0, 2);
     s_td6_branch_sight_on = td5_env_int("TD5RE_TD6_BRANCH_SIGHT", 1, 0, 1);
+    s_branch_frame_with_line = td5_env_int("TD5RE_AI_BRANCH_FRAME_WITH_LINE", 0, 0, 1);
+    TD5_LOG_I(LOG_TAG, "branch frame: TD5RE_AI_BRANCH_FRAME=%d, with the racing line on a TD5 track %s "
+              "(TD5RE_AI_BRANCH_FRAME_WITH_LINE=%d)", s_branch_frame_on,
+              s_branch_frame_with_line ? "too" : "off", s_branch_frame_with_line);
 }
 static int ai_td6_branch_rb(const char *actor, int sample_span, int row, int rb)
 {
@@ -6559,8 +6564,16 @@ static void td5_ai_smart_lane_bias(int slot) {
      * belong to the corridor span the car is on / drives into next, not to the
      * parallel MAIN span (norm), whose half-width road is a different road. */
     const int corr_here = ai_corr_slot_on(slot) && on_branch && span_raw < span_count;
-    /* [round Z ZA] the same on any branch span: frame + lane count from the branch */
-    const int frame_raw = corr_here || (s_branch_frame_on > 0 && on_branch && span_raw < span_count);
+    /* [round Z ZA] the same on any branch span: frame + lane count from the branch.
+     * [integ round Z, check 2] ...except on a TD5 track while the racing line (round Z ZC) is on: the
+     * line's ON list was measured without this rule, and on Newcastle (forced on in
+     * zc-smart-line-newcastle) the two together gave 12 stalls at the end of branch 762-800 (spans
+     * 468-470) against 1 without it. ZA measured the rule on TD6 branches (and Moscow, line off),
+     * where it stays on. TD5RE_AI_BRANCH_FRAME_WITH_LINE=1 applies it with the line too (A/B). */
+    const int frame_line_ok = !(td5_ai_line_aim_on() && g_active_td6_level <= 0) ||
+                              s_branch_frame_with_line > 0;
+    const int frame_raw = corr_here ||
+                          (s_branch_frame_on > 0 && frame_line_ok && on_branch && span_raw < span_count);
 
     double clx, clz, cex, cez, cwidth;
     if (!smart_span_frame(frame_raw ? span_raw : span, &clx, &clz, &cex, &cez, &cwidth))
