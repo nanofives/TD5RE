@@ -108,8 +108,14 @@ static void line_read_knobs(void)
  * on average, or more stall episodes: 0r 1 2r 3 3r 5 6 8 8r 9r 10 11 13 13r 17
  * 18 26 32 33), and the rest (other TD6 slots, custom tracks, geo slots) were
  * not measured. In effect this is the per-track exclusion list of the brief,
- * with "not measured" counted as excluded. */
-static const char *k_line_tracks_default = "0,1r,2,4,7,9,10r,11r,12,12r,14,14r,15,15r,16,28,60";
+ * with "not measured" counted as excluded.
+ * [integ round Z, check 3] Re-measured on the integrated build (per-car AI-then-physics order,
+ * ZA's branch rules, ZB, the ring wrap, race-to-race resets) with the same runner, rule and
+ * seeds: 9 of the 17 came OFF (0 Moscow +1.5%/+3.4%, stalls 6>9; 1r stalls 7>8; 2 stalls
+ * 0>2; 4 +3.3%, stalls 0>6; 9 stalls 9>10; 10r +3.4% with traffic; 12 stalls 0>6 with
+ * traffic; 12r stalls 3>12; 28 +2.3%, stalls 9>18). Kept: 7, 11r, 14, 14r, 15, 15r, 16, 60
+ * (docs/plans/ROUND_Z_INTEGRATION.md). */
+static const char *k_line_tracks_default = "7,11r,14,14r,15,15r,16,60";
 
 static int list_has(const char *list, const char *key)
 {

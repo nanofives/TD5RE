@@ -56,3 +56,33 @@ per-track times move a few % at most; Newcastle +0.9 / +0.2 / -2.8 with 0 stalls
 
 Easy vs Hard (difficulty 0 vs 2, seed 0x1A2B3C4D, traffic 0), Easy slower than Hard by: base 18.6 / 14.6 / 12.9 / 29.5 / 15.9 / 22.9 %,
 line 12.5 / 16.8 / 13.1 / 26.4 / 32.5 / 22.7 % (Moscow, Sydney, Newcastle, Tokyo, Kyoto, Blue Ridge).
+
+## Re-measure on the integrated build (round Z ZI, check 3, 2026-12-02)
+
+Same runner (verify/zc_smart_line.py), same rule (ON only if not slower on average AND no added
+stall episodes, with traffic 0 and 3), same 3 seeds, on integ-roundZ (ZE's per-car order, ZA's
+branch rules, ZB, ring wrap, race-to-race resets). A = TD5RE_AI_SMART_LINE=0, B = line on.
+
+| Config | tr0 d% | tr0 stalls A>B | tr3 d% | tr3 stalls A>B | Verdict |
+|---|---|---|---|---|---|
+| 0 Moscow | +1.5 | 6>9 | +3.4 | 4>6 | OFF |
+| 1r Edinburgh rev | -6.6 | 7>8 | +1.6 | 11>11 | OFF |
+| 2 Sydney | -1.7 | 0>2 | -1.1 | 5>1 | OFF |
+| 4 Jarash | +3.3 | 0>6 | -1.1 | 0>0 | OFF |
+| 7 Courmayeur | -1.9 | 3>2 | -3.8 | 3>1 | ON |
+| 9 Tokyo | -0.4 | 9>10 | -3.7 | 25>15 | OFF |
+| 10r Keswick rev | -5.8 | 3>0 | +3.4 | 3>0 | OFF |
+| 11r San Francisco rev | -10.9 | 0>0 | -11.1 | 0>0 | ON |
+| 12 Bern | -15.0 | 6>0 | -11.8 | 0>6 | OFF |
+| 12r Bern rev | -5.4 | 3>12 | -2.8 | 6>3 | OFF |
+| 14 Washington | -14.5 | 0>0 | -8.2 | 0>0 | ON |
+| 14r Washington rev | -15.1 | 0>0 | -13.1 | 0>0 | ON |
+| 15 Munich | -8.6 | 3>0 | -2.9 | 0>0 | ON |
+| 15r Munich rev | -4.4 | 0>0 | -7.3 | 0>0 | ON |
+| 16 | -14.8 | 0>0 | -5.3 | 0>0 | ON |
+| 28 Lake Tahoe | +2.3 | 9>18 | -4.1 | 13>14 | OFF |
+| 60 auto track (1 seed) | -8.0 | 166>150 | -16.0 | 177>146 | ON |
+| 5 Newcastle (not on the list) | -25.1 | 1>1 | -1.5 | 25>12 | stays off (no additions) |
+
+New default list: `7,11r,14,14r,15,15r,16,60`. zc-smart-line-tokyo now forces the line on (as the
+Newcastle row does), since Tokyo is off the default list.

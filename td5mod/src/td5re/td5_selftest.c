@@ -2851,7 +2851,9 @@ static void st_apply_scenario(const RaceScenario *sc)
     if (sc->y_check) st_yi_arm(sc);   /* [round Y YI] */
     if (sc->zc_check) {   /* [round Z ZC] stats on; Newcastle is off the line's default track list, the row tests it anyway */
         td5_ai_line_stats_force(1);
-        if (sc->zc_check == 1) _putenv("TD5RE_AI_SMART_LINE_TRACKS=all");
+        /* [integ round Z] both rows force the line: Tokyo came off the default list in the check 3
+         * re-measure, and the row tests the line itself (its control is TD5RE_AI_SMART_LINE=0) */
+        if (sc->zc_check == 1 || sc->zc_check == 2) _putenv("TD5RE_AI_SMART_LINE_TRACKS=all");
     }
     /* [round UB] u-rows: the RACE OPTIONS edit made after the race type was configured */
     s_u_cap = 0; s_u_max_traffic = 0;
