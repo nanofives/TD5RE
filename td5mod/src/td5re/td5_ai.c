@@ -33,9 +33,9 @@
 #include "td5_hud.h"    /* g_wanted_msg_timer/index -- chase-event HUD banner */
 #include "td5_net.h"    /* td5_net_is_slot_active -- net-race slot gate */
 #include "td5_save.h"   /* td5_save_get_catchup_assist — CATCHUP level (S06) */
-#include "td5_input.h"  /* g_td5_steering_bias_max_swing — CATCHUP steering swing (S06) */
 #include "td5re.h"
 #include "td5_config.h"  /* td5_env_int/float/flag_* — TD5RE_* knob helpers */
+#include "td5_render.h"  /* [round Y YB] CosFixed12bit / SinFixed12bit: the original int trig LUT */
 #include "td5_trackgen.h"  /* [GEO CORNERS] td5_trackgen_is_auto_slot */
 #include <string.h>
 #include <math.h>
@@ -105,6 +105,17 @@ int32_t *td5_ai_get_route_state(int slot) {
     if (slot < 0 || slot >= TD5_MAX_TOTAL_ACTORS || !g_route_state_base)
         return NULL;
     return route_state(slot);
+}
+
+int td5_ai_trace_route_fields(int slot, int32_t out[4]) {
+    int32_t *rs = td5_ai_get_route_state(slot);
+    out[0] = out[1] = out[2] = out[3] = 0;
+    if (!rs) return 0;
+    out[0] = rs[RS_FORWARD_TRACK_COMP];
+    out[1] = rs[RS_TRACK_PROGRESS];
+    out[2] = rs[RS_TRACK_OFFSET_BIAS];
+    out[3] = rs[RS_ROUTE_TABLE_SELECTOR];
+    return 1;
 }
 
 
@@ -1799,6 +1810,143 @@ static int td5_ai_classify_track_offset_clamp(int slot, int track_offset_bias) {
     return 0;
 }
 
+/* [round Y YB item 3] UpdateActorSteeringBias 0x004340C0, fine band (deviation
+ * < 0x100): the original calls SinFixed12bit 0x0040A700, i.e. the ROUNDED int LUT
+ * [CONFIRMED @ 0x00434175 left, 0x00434227 right]. ai_sin_fixed12 is libm sin()*4096
+ * TRUNCATED: 1 off on 132 of the 256 angles of that band. Every AI model reaches
+ * this cascade (CLASSIC and SMART's faithful execution layer; DRIVER where it does
+ * not own the car). Logged once.
+ * [integ round Y] OPT-IN, default OFF (0 = the libm sine, as before round Y): on the
+ * one Moscow seed YB measured, the faithful sine made most AI cars slower (slot 4
+ * 206 spans behind), and one seed is not enough to change how every AI drives.
+ * TD5RE_AI_STEER_SIN_FAITHFUL=1 = the original's LUT sine, for the A/B. */
+static int32_t ai_steer_sin(int32_t angle) {
+    static int s = -1;
+    if (s < 0) {
+        s = td5_env_flag_off("TD5RE_AI_STEER_SIN_FAITHFUL");
+        TD5_LOG_I(LOG_TAG, "steering bias: TD5RE_AI_STEER_SIN_FAITHFUL=%d (%s)", s,
+                  s ? "orig LUT SinFixed12bit @0x004340C0" : "previous libm sine");
+    }
+    return s ? (int32_t)SinFixed12bit(angle) : ai_sin_fixed12(angle);
+}
+
+/* [round Y YB item 1] TD5RE_AI_FWD_COMP_FAITHFUL (default 1): forward track
+ * component with the original's int trig LUT and chopped sqrt divisor (see the
+ * use site). Resolved once per process, logged once. */
+static int ai_fwd_comp_faithful(void) {
+    static int s = -1;
+    if (s < 0) {
+        s = td5_env_flag_on("TD5RE_AI_FWD_COMP_FAITHFUL");
+        TD5_LOG_I(LOG_TAG, "route state: TD5RE_AI_FWD_COMP_FAITHFUL=%d (%s)", s,
+                  s ? "orig LUT trig + chopped sqrt divisor @0x00436B43"
+                    : "previous libm trig + rounded divisor");
+    }
+    return s;
+}
+
+/* ========================================================================
+ * [round Y YA item 2] RenderTrackSegmentNearActor @ 0x00433CE0 (port).
+ *
+ * Despite the Ghidra name this is SIM code: UpdateRaceActors @ 0x00436A70
+ * calls it for EVERY actor (racers and traffic, loop bound = total actor
+ * count) right after ComputeTrackSpanProgress and before
+ * UpdateActorTrackBounds [CONFIRMED @ 0x00436A70]. It is the ONLY writer of
+ * route state +0xDC / +0xE0: a scan of every instruction in the exe finds
+ * one store `MOV [ECX+0xDC],EAX` in a route-state context, at 0x00433F75.
+ * The five absolute references to 0x004AFC3C are reads (0x00409EB8,
+ * 0x0040A062, 0x0040A371, 0x004364DC, 0x0043663C), and the traffic TTC also
+ * reads its own copy through [EBX+0xDC] with EBX = the route-state pointer
+ * (0x00436509 / 0x00436669). The 2026-05-18 "dead write" note (Step 5 in
+ * td5_ai_refresh_route_state_slot) missed those reads.
+ *
+ * Math [CONFIRMED @ 0x00433CE0-0x00433F8A]: strip span = span_raw (+0x80),
+ * lane = (signed char) actor+0x8C, row0 = vertex[left_vertex_index],
+ * row1 = vertex[right_vertex_index] (the two cross-sections of the span).
+ * By span_type (byte +0, jump table 0x00433F98, types 1..7):
+ *   1,2,5 : A = row0[lane],   F = row1[lane]   - A, L = row0[lane+1] - A
+ *   3,4   : lane = max(lane,1); A = row0[lane-1], F = row1[lane] - A,
+ *           L = row0[lane] - A
+ *   6,7   : lane = max(lane,1); A = row0[lane],   F = row1[lane-1] - A,
+ *           L = row0[lane+1] - A
+ *   P = (world_pos >> 8) - A - span origin. Every difference is /2
+ *   (CDQ; SUB; SAR 1 = truncate toward zero).
+ *   det = L.z*F.x - L.x*F.z;  if det != 0:
+ *     RS[0x37] = ((L.z*P.x - L.x*P.z) << 8) / det     (forward fraction)
+ *     RS[0x38] = ((P.z*F.x - P.x*F.z) << 8) / det     (lateral fraction)
+ *   32-bit IMUL / SHL / IDIV: products wrap like the exe.
+ * Any other type (0, > 7) reaches 0x00433F3C, which loads the SAME stale
+ * stack slots into both operands of each product, so det = 0 and nothing
+ * is written: the previous value stays [CONFIRMED @ 0x00433F3C-0x00433F5E].
+ * ======================================================================== */
+static int32_t ts_half(int32_t v) { return v / 2; }   /* CDQ; SUB EAX,EDX; SAR EAX,1 */
+static int32_t ts_mul(int32_t a, int32_t b) { return (int32_t)((uint32_t)a * (uint32_t)b); }
+
+static void td5_ai_compute_track_sub_progress(int32_t *rs, char *actor)
+{
+    int span_i = (int)ACTOR_I16(actor, ACTOR_SPAN_RAW);
+    const TD5_StripSpan *sp = td5_track_get_span(span_i);
+    if (!sp) return;
+    int lane = (int)(int8_t)ACTOR_U8(actor, ACTOR_SUB_LANE_INDEX);
+    int row0 = (int)sp->left_vertex_index, row1 = (int)sp->right_vertex_index;
+    int i_a, i_f, i_l;                     /* vertex indices: A, F end, L end */
+    switch (sp->span_type) {
+    case 1: case 2: case 5:
+        i_a = row0 + lane;     i_f = row1 + lane;     i_l = row0 + lane + 1; break;
+    case 3: case 4:
+        if (lane == 0) lane = 1;
+        i_a = row0 + lane - 1; i_f = row1 + lane;     i_l = row0 + lane;     break;
+    case 6: case 7:
+        if (lane == 0) lane = 1;
+        i_a = row0 + lane;     i_f = row1 + lane - 1; i_l = row0 + lane + 1; break;
+    default:
+        return;                            /* det = 0 in the exe: no write */
+    }
+    const TD5_StripVertex *va = td5_track_get_vertex(i_a);
+    const TD5_StripVertex *vf = td5_track_get_vertex(i_f);
+    const TD5_StripVertex *vl = td5_track_get_vertex(i_l);
+    if (!va || !vf || !vl) return;
+    int32_t ax = va->x, az = va->z;
+    int32_t fx = ts_half((int32_t)vf->x - ax), fz = ts_half((int32_t)vf->z - az);
+    int32_t lx = ts_half((int32_t)vl->x - ax), lz = ts_half((int32_t)vl->z - az);
+    int32_t px = ts_half((ACTOR_I32(actor, ACTOR_WORLD_POS_X) >> 8) - ax - sp->origin_x);
+    int32_t pz = ts_half((ACTOR_I32(actor, ACTOR_WORLD_POS_Z) >> 8) - az - sp->origin_z);
+    int32_t det = ts_mul(lz, fx) - ts_mul(lx, fz);
+    if (det == 0) return;
+    int32_t n0 = (int32_t)((uint32_t)(ts_mul(lz, px) - ts_mul(lx, pz)) << 8);
+    int32_t n1 = (int32_t)((uint32_t)(ts_mul(pz, fx) - ts_mul(px, fz)) << 8);
+    if (det == -1 && (n0 == INT32_MIN || n1 == INT32_MIN)) return;   /* would be IDIV #DE */
+    rs[RS_TRACK_SUB_PROGRESS] = n0 / det;
+    rs[RS_TRACK_SUB_LATERAL]  = n1 / det;
+#ifndef TD5RE_RELEASE
+    /* DEV-ONLY: TD5RE_SUBPROG_LOG=<slot> logs that slot every AI tick (off by default). */
+    {
+        static int s_log_slot = -2;
+        if (s_log_slot == -2) s_log_slot = td5_env_int("TD5RE_SUBPROG_LOG", -1, -1, 63);
+        if (s_log_slot >= 0 && rs[RS_SLOT_INDEX] == s_log_slot)
+            TD5_LOG_I(LOG_TAG, "subprog: slot=%d span=%d type=%d lane=%d sub=%d lat=%d",
+                      s_log_slot, span_i, (int)sp->span_type, lane,
+                      (int)rs[RS_TRACK_SUB_PROGRESS], (int)rs[RS_TRACK_SUB_LATERAL]);
+    }
+#endif
+}
+
+int32_t td5_ai_get_track_sub_progress(int slot)
+{
+    if (slot < 0 || slot >= TD5_MAX_TOTAL_ACTORS || !g_route_state_base) return 0;
+    return route_state(slot)[RS_TRACK_SUB_PROGRESS];
+}
+
+int td5_ai_track_sub_progress_enabled(void)
+{
+    static int s_en = -1;
+    if (s_en < 0) {
+        s_en = td5_env_flag_on("TD5RE_TRACK_SUB_PROGRESS");
+        TD5_LOG_I(LOG_TAG, "track_sub_progress: TD5RE_TRACK_SUB_PROGRESS=%d "
+                  "(1=finish tie-break + traffic TTC read gActorTrackSubProgress @ 0x004AFC3C)", s_en);
+    }
+    return s_en;
+}
+
 static void td5_ai_refresh_route_state_slot(int slot) {
     int32_t *rs;
     char *actor;
@@ -1815,6 +1963,12 @@ static void td5_ai_refresh_route_state_slot(int slot) {
 
     rs = route_state(slot);
     actor = actor_ptr(slot);
+
+    /* gActorTrackSubProgress (RS[0x37]/RS[0x38]) for every actor, racers and
+     * traffic alike, as UpdateRaceActors @ 0x00436A70 calls 0x00433CE0 for all
+     * of them. Nothing in this function reads it; the consumers are the finish
+     * tie-break (td5_game.c) and the traffic TTC (td5_ai_traffic.c). */
+    td5_ai_compute_track_sub_progress(rs, actor);
 
     /* Per-tick branch-vs-main selector update [CONFIRMED @ 0x00436AAD..0x00436C9B].
      *
@@ -1969,9 +2123,37 @@ static void td5_ai_refresh_route_state_slot(int slot) {
     {
         int32_t vx = ACTOR_I32(actor, ACTOR_LIN_VEL_X) >> 8;
         int32_t vz = ACTOR_I32(actor, ACTOR_LIN_VEL_Z) >> 8;
-        int32_t cos_r = ai_cos_fixed12(forward_heading);
-        int32_t sin_r = ai_sin_fixed12(forward_heading);
-        int32_t mag2  = sin_r * sin_r + cos_r * cos_r;
+        int32_t cos_r, sin_r, mag2;
+        /* [round Y YB item 1, D3] Faithful form, every AI model (CLASSIC, SMART,
+         * DRIVER) and traffic: this is the shared route state of UpdateRaceActors,
+         * not a decision of either AI layer.
+         *   sin/cos: SinFixed12bit 0x0040A700 / CosFixed12bit 0x0040A6E0, i.e. the
+         *     int LUT g_sinCosLut_fixed12 [CONFIRMED @ 0x00436B79 / 0x00436B81].
+         *     ai_sin/cos_fixed12 are libm cos()*4096 TRUNCATED, and the LUT is
+         *     ROUNDED (BuildSinCosLookupTables 0x0040A650): they differ by 1 on
+         *     2008 of the 4096 angles.
+         *   divisor: FILD, FSQRT, __ftol 0x0044817C, which sets RC = chop
+         *     (`or ah,0xc`) [CONFIRMED @ 0x00436B98..0x00436B9E, 0x0044818B], so
+         *     the divisor is the TRUNCATED root: 4095 on 2060 angles, 4096 on
+         *     2036. lrintf(sqrtf()) below rounds instead: with the libm trig it
+         *     picked a different divisor on 3140 of 4096 angles.
+         * TD5RE_AI_FWD_COMP_FAITHFUL=0 restores the previous formula for A/B. */
+        if (ai_fwd_comp_faithful()) {
+            cos_r = CosFixed12bit((unsigned int)forward_heading);
+            sin_r = SinFixed12bit(forward_heading);
+            mag2  = sin_r * sin_r + cos_r * cos_r;
+            {
+                int32_t divisor = (int32_t)sqrt((double)mag2);   /* chop, as __ftol */
+                int32_t num = vx * sin_r + vz * cos_r;
+                int32_t fwd_comp = (divisor != 0) ? (num / divisor) : 0;
+                rs[RS_FORWARD_TRACK_COMP] = fwd_comp;
+                g_actor_forward_track_component[slot] = fwd_comp;
+            }
+            goto fwd_comp_done;
+        }
+        cos_r = ai_cos_fixed12(forward_heading);
+        sin_r = ai_sin_fixed12(forward_heading);
+        mag2  = sin_r * sin_r + cos_r * cos_r;
         /* lrintf matches orig's FILD/FSQRT/__ftol (CRT _ftol on the FPU
          * with PC=64 + RC=RDN). For positive sqrt results the difference
          * between lrintf (round-nearest) and floor (RC=RDN) is at most
@@ -1985,6 +2167,7 @@ static void td5_ai_refresh_route_state_slot(int slot) {
         rs[RS_FORWARD_TRACK_COMP] = fwd_comp;
         g_actor_forward_track_component[slot] = fwd_comp;
     }
+fwd_comp_done:;
 
     /* ===================================================================
      * Pre-loop ClassifyTrackOffsetClamp chain (feature-gated)
@@ -2031,43 +2214,11 @@ static void td5_ai_refresh_route_state_slot(int slot) {
         }
 
         /* Step 5: RenderTrackSegmentNearActor @ 0x00433CE0 writes RS[0x37]
-         * and RS[0x38], neither of which is consumed elsewhere in the port.
-         * Skipping it (no state effect on lateral_bias cascade).
-         *
-         * [L5 audit 2026-05-18, TD5_pool0 read-only]
-         *
-         * Despite the name, this is SIM math, NOT render. It is called from
-         * UpdateRaceActors @ 0x00436A70 (callers={UpdateRaceActors}, the
-         * SIM-side per-actor update loop, NOT the render pipeline). It takes
-         * the per-actor RS-table pointer (gActorRouteStateTable + slot*0x47)
-         * and writes ONLY two int32s at +0xdc/+0xe0 of that table — i.e.
-         * RS[0x37] (dword index 0xdc/4 = 55) and RS[0x38] (224/4 = 56).
-         *
-         * The body (decompiled @ 0x00433CE0):
-         *   switch on strip-type (1/2/5 vs 3/4 vs 6/7) computes
-         *     a 2x2 linear system [iVar9*iVar6 - iVar7*iVar8] = det,
-         *     RS[0x37] = (cross_num * 0x100) / det,
-         *     RS[0x38] = (cross_num2 * 0x100) / det.
-         *   The math is span-local barycentric coords ("actor's x/z relative
-         *   to the span's vertex parallelogram", scaled <<8). Per Wave 5
-         *   confidence-map notes: "computes actor's field_0xdc/0xe0 — local-
-         *   space x/z relative to span". The actor->field_0xdc and 0xe0 are
-         *   NOT actor-struct fields — they are RS_TABLE[+0xdc/+0xe0].
-         *
-         * Original-program consumer audit: zero. A program-wide instruction
-         * scan for `MOV ESI,[EBX+0xdc]` style reads returns hits only inside
-         * UpdateTrafficRoutePlan @ 0x00435E80, where EBX holds an ACTOR base
-         * (stride 0x388), NOT the RS-table — reading actor field +0xdc which
-         * is a separate, unrelated location. No instruction in the binary
-         * reads gActorRouteStateTable[+0xdc] or +0xe0.
-         *
-         * Conclusion: byte-faithful skipping is the correct port — these RS
-         * slots are dead writes in the original. Promoting to L5. If a future
-         * Frida sweep ever turns up a hidden reader (e.g. unanalyzed DLL or
-         * fastcall thunk), the math is trivial to bring online; the helper
-         * `td5_track_compute_span_progress()` already gives us the parallel
-         * primitive. Confidence map (re/analysis/ghidra_confidence_map_*.csv)
-         * should be updated to L5 + UNUSED-IN-PORT tag. */
+         * (gActorTrackSubProgress) and RS[0x38]. Ported as
+         * td5_ai_compute_track_sub_progress, called at the top of this
+         * function for every slot (the original runs it for racers AND
+         * traffic, not only inside this racer-gated block). RS[0x37] is read
+         * by the finish tie-break and the traffic TTC [round Y YA item 2]. */
 
         /* Step 6: UpdateActorTrackBounds — caches min/max progress + signed
          * offsets that feed the boundary writebacks below. */
@@ -2209,6 +2360,9 @@ void td5_ai_tick(void) {
      * lives here, NOT in td5_ai_pre_tick — pre_tick has no callers in the
      * port's game loop; td5_ai_tick is the live per-tick AI entry. */
     td5_ai_traffic_dynamic_tick();
+#ifndef TD5RE_RELEASE
+    td5_ai_progress_watch_tick();   /* [round Y YE] DEV stall watch (TD5RE_PROGRESS_WATCH) */
+#endif
     if ((g_ai_frame_counter % 60u) == 0u) {
         int racer_count = g_traffic_slot_base;
         if (g_active_actor_count < racer_count)
@@ -2473,6 +2627,240 @@ void td5_ai_compute_rubber_band(void) {
  * Also applies difficulty scaling to the AI physics template and sets
  * the active actor count (6/12/2).
  * ======================================================================== */
+
+/* [round Y YJ item 2] The AI physics template for THIS race: restore the pristine copy, then the dynamics and the
+ * mode/circuit/traffic/tier layers of InitializeRaceActorRuntime @ 0x00432E60 (moved here unchanged from
+ * td5_ai_init_race_actor_runtime). The exe copies the PRISTINE g_aiVehicleTuningTemplate into each AI slot's row
+ * and scales that row in the same function [CONFIRMED @ 0x00432E60: 0x20-dword copy, then the per-slot
+ * multiplies]; the port binds the slots (td5_physics_init_vehicle_runtime) BEFORE this ran, so an AI car drove on
+ * the template as the PREVIOUS race left it (the first race of a session on the unscaled one): measured
+ * 2026-12-02, police-smoke alone bound slot 1 with dt=100 top=1066, after race-r2-stress-max dt=87 top=929. */
+static void ai_prepare_physics_template(int tier, int is_circuit, int has_traffic, int is_cop_chase, int is_time_trial)
+{
+    /* --- First layer: DYNAMICS (arcade/sim) scaling on AI physics template ---
+     * Mirrors InitializeRaceActorRuntime [@ 0x00432F2F..0x00432FEC]. The original
+     * gates this block on the dynamics globals gDifficultyHard @0x004AAF80 /
+     * gDifficultyEasy @0x004AAF84 — NOT on the user difficulty selector
+     * (gRaceDifficultyTier @0x00463210 is only read AFTER it, @0x00432FFD).
+     * gDifficultyEasy = gDynamicsConfigShadow (the ARCADE/SIMULATION toggle);
+     * gDifficultyHard has NO writers, so its HARD 4-field branch never executes
+     * and is omitted here (matching runtime). Live three-way collapses to:
+     *   ARCADE     (Easy==0): steer *= 0x168/256, grip *= 0x12C/256  [@0x432FBC..0x432FEC]
+     *   SIMULATION (Easy!=0): no scaling                             [@0x432FBA skip]
+     *
+     * Previously keyed on g_td5.difficulty — a documented deviation (see the
+     * note at ConfigureGameTypeFlags, td5_frontend.c). Now keyed on the dynamics
+     * flag via td5_physics_get_dynamics() (0=ARCADE, 1=SIMULATION == gDifficultyEasy),
+     * matching the player path (td5_physics_init_vehicle_runtime, 0x42F140).
+     *
+     * Template field offsets:  +0x2C grip (short), +0x68 steer (short).
+     */
+    /* [DEGRADATION FIX 2026-08-09] The block below scales g_ai_physics_template
+     * IN PLACE (drive-torque +0x68 x1.406, grip +0x2C x1.172, then a tier/mode
+     * factor) every race init. The template is a persistent file-scope static
+     * that is otherwise NEVER reset, so those multipliers COMPOUND across races:
+     * race 1 ~x1.4, race 2 ~x2.0, race 3 ~x2.8 -> AI drive torque balloons and
+     * cars over-accelerate (longitudinal_speed ~2040 vs ~640) -- the "cars fly on
+     * repeated races" degradation (1st race clean, every repeat worse). Restore
+     * the pristine template (snapshot once, before any scaling) at the top of
+     * every race init so the scaling always starts from base. */
+    {
+        static uint8_t s_ai_template_pristine[sizeof(g_ai_physics_template)];
+        static int     s_ai_template_saved = 0;
+        if (!s_ai_template_saved) {
+            memcpy(s_ai_template_pristine, g_ai_physics_template,
+                   sizeof(s_ai_template_pristine));
+            s_ai_template_saved = 1;
+        }
+        memcpy(g_ai_physics_template, s_ai_template_pristine,
+               sizeof(g_ai_physics_template));
+    }
+    {
+        int16_t *steer = (int16_t *)(g_ai_physics_template + 0x68);
+        int16_t *grip  = (int16_t *)(g_ai_physics_template + 0x2C);
+
+        /* [ARCADE/SIM CONSOLIDATION 2026-06-26] Apply the arcade template
+         * scaling (steer*0x168/256, grip*300/256) in BOTH dynamics modes so AI
+         * cars get the same grip/steer values the player cars now get in both
+         * modes (player path: td5_physics_init_vehicle_runtime). Previously this
+         * was gated `get_dynamics()==0` (arcade only); SIMULATION skipped it,
+         * leaving AI on raw template values. The user's consolidation makes
+         * SIMULATION use arcade stats too, so the AI must match. */
+        {
+            /* [@ 0x00432FBC..0x00432FEC]: steer*0x168/256, grip*300/256. */
+            *steer = (int16_t)(((int32_t)*steer * 0x168) >> 8);
+            *grip  = (int16_t)(((int32_t)*grip  * 0x12C) >> 8); /* 0x12C = 300 */
+        }
+    }
+
+    /* --- Second layer: mode/circuit/traffic/tier decision tree ---
+     *
+     * Mirrors [@ 0x00432FF0..0x004334E1] verbatim.
+     *
+     * Every leaf writes: steer (+0x68), grip (+0x2C), brake (+0x6E)=1000,
+     *                    lspd_brake (+0x70)=1000, top_speed (+0x74)=branch_const
+     * plus the rubber-band tuples: rb_behind_scale, rb_behind_range,
+     *                              rb_ahead_scale, rb_ahead_range.
+     */
+    {
+        int16_t *steer = (int16_t *)(g_ai_physics_template + 0x68);
+        int16_t *grp   = (int16_t *)(g_ai_physics_template + 0x2C);
+        int16_t *brake = (int16_t *)(g_ai_physics_template + 0x6E);
+        int16_t *lspdb = (int16_t *)(g_ai_physics_template + 0x70);
+        int16_t *spd   = (int16_t *)(g_ai_physics_template + 0x74);
+
+        if (is_time_trial) {
+            /* [@ 0x00432F01-1F] Time-Trial path — skip all template scaling,
+             * write rb_*=0/0x40/0/0x40 only. No brake/spd writes. */
+            g_rb_behind_scale = 0;
+            g_rb_behind_range = 0x40;
+            g_rb_ahead_scale  = 0;
+            g_rb_ahead_range  = 0x40;
+        } else if (!is_circuit) {
+            /* [@ 0x00432FF7 JZ 0x00433178] !circuit branch */
+            if (is_cop_chase) {
+                /* [@ 0x00433181..0x004331F0] g_raceOverlayPresetMode == 4 (Cop Chase) */
+                *steer = (int16_t)(((int32_t)*steer * 0x91) >> 8);   /* [@ 0x00433185-99] */
+                *brake = 1000;                                       /* [@ 0x004331B3] */
+                *lspdb = 1000;                                       /* [@ 0x004331B7] */
+                *spd   = 0x3A1;                                      /* [@ 0x004331BB] */
+                *grp   = (int16_t)(((int32_t)*grp   * 0xB9) >> 8);   /* [@ 0x004331A1-C4] */
+                g_rb_behind_scale = 0x8C;                            /* [@ 0x004331C8] */
+                g_rb_behind_range = 0x64;                            /* [@ 0x004331D2] */
+                g_rb_ahead_scale  = 0xC0;                            /* [@ 0x004331DC] */
+                g_rb_ahead_range  = 0x40;                            /* [@ 0x004331E6] */
+            } else if (!has_traffic) {
+                /* [@ 0x004331F5-FA reads gTrafficActorsEnabled; 0x004331FC
+                 * loads gRaceDifficultyTier; 0x00433201 JNZ → traffic-on path.
+                 * Fall through: P2P no-traffic tier dispatch. */
+                switch (tier) {
+                case 0:
+                    /* [@ 0x00433300..0x00433370 tier-0] */
+                    *steer = (int16_t)(((int32_t)*steer * 0xAA) >> 8);
+                    *brake = 1000;
+                    *lspdb = 1000;
+                    *spd   = 0x3A1;
+                    *grp   = (int16_t)(((int32_t)*grp * 0x100) >> 8); /* [@ 0x00433324] */
+                    g_rb_behind_scale = 0xA0;                          /* [@ 0x00433345] */
+                    g_rb_behind_range = 0x64;                          /* [@ 0x0043334F] */
+                    g_rb_ahead_scale  = 0x96;                          /* [@ 0x00433359] */
+                    g_rb_ahead_range  = 0x50;                          /* [@ 0x00433363] */
+                    break;
+                case 1:
+                    /* [@ 0x00433299..0x004332FB] */
+                    *steer = (int16_t)(((int32_t)*steer * 0xB4) >> 8);
+                    *brake = 1000;
+                    *lspdb = 1000;
+                    *spd   = 0x3A1;                                   /* [@ 0x004332D2] */
+                    *grp   = (int16_t)(((int32_t)*grp * 0x100) >> 8); /* [@ 0x004332B7] */
+                    g_rb_behind_scale = 0xC8;                          /* [@ 0x004332DD] */
+                    g_rb_behind_range = 0x4B;                          /* [@ 0x004332E7] */
+                    g_rb_ahead_scale  = 0xC0;                          /* [@ 0x004332EC] */
+                    g_rb_ahead_range  = 0x4B;                          /* [@ 0x004332F6] */
+                    break;
+                default: /* tier 2 */
+                    /* [@ 0x0043321E..0x00433294] */
+                    *steer = (int16_t)(((int32_t)*steer * 0xDC) >> 8);
+                    *brake = 1000;
+                    *lspdb = 1000;
+                    *spd   = 0x433;                                   /* [@ 0x0043325F] */
+                    *grp   = (int16_t)(((int32_t)*grp * 0x10E) >> 8);
+                    g_rb_behind_scale = 0x10E;                         /* [@ 0x0043326C] */
+                    g_rb_behind_range = 0x41;                          /* [@ 0x00433276] */
+                    g_rb_ahead_scale  = 0x96;                          /* [@ 0x00433280] */
+                    g_rb_ahead_range  = 0x50;                          /* [@ 0x0043328A] */
+                    break;
+                }
+            } else {
+                /* [@ 0x00433372..0x004334DF] P2P WITH traffic */
+                switch (tier) {
+                case 0:
+                    /* [@ 0x00433478..0x004334DF] */
+                    *steer = (int16_t)(((int32_t)*steer * 0xB4) >> 8);
+                    *brake = 1000;
+                    *lspdb = 1000;
+                    *spd   = 0x3A1;
+                    *grp   = (int16_t)(((int32_t)*grp * 0x100) >> 8);
+                    g_rb_behind_scale = 0xB4;
+                    g_rb_behind_range = 0x4B;
+                    g_rb_ahead_scale  = 0xBE;
+                    g_rb_ahead_range  = 0x64;
+                    break;
+                case 1:
+                    /* [@ 0x00433402..0x00433476] note unique top_spd=0x3B9 */
+                    *steer = (int16_t)(((int32_t)*steer * 0xBE) >> 8);
+                    *brake = 1000;
+                    *lspdb = 1000;
+                    *spd   = 0x3B9;                                   /* [@ 0x00433441] */
+                    *grp   = (int16_t)(((int32_t)*grp * 0x10E) >> 8);
+                    g_rb_behind_scale = 0xC8;
+                    g_rb_behind_range = 0x3C;
+                    g_rb_ahead_scale  = 0xBE;
+                    g_rb_ahead_range  = 0x64;
+                    break;
+                default: /* tier 2 */
+                    /* [@ 0x00433389..0x004333FD] */
+                    *steer = (int16_t)(((int32_t)*steer * 0xDC) >> 8);
+                    *brake = 1000;
+                    *lspdb = 1000;
+                    *spd   = 0x433;
+                    *grp   = (int16_t)(((int32_t)*grp * 0x122) >> 8);
+                    g_rb_behind_scale = 0xDC;
+                    g_rb_behind_range = 0x3C;
+                    g_rb_ahead_scale  = 0x64;
+                    g_rb_ahead_range  = 0x40;
+                    break;
+                }
+            }
+        } else {
+            /* [@ 0x00432FFD..0x00433173] CIRCUIT branch — tier dispatch */
+            switch (tier) {
+            case 0:
+                /* [@ 0x00433104..0x00433173] */
+                *steer = (int16_t)(((int32_t)*steer * 0x91) >> 8);
+                *brake = 1000;
+                *lspdb = 1000;
+                *spd   = 0x3A1;                                       /* [@ 0x0043313E] */
+                *grp   = (int16_t)(((int32_t)*grp * 0xC8) >> 8);
+                g_rb_behind_scale = 0x8C;                              /* [@ 0x0043314B] */
+                g_rb_behind_range = 0x64;                              /* [@ 0x00433155] */
+                g_rb_ahead_scale  = 0xC8;                              /* [@ 0x0043315F] */
+                g_rb_ahead_range  = 0x37;                              /* [@ 0x00433169] */
+                break;
+            case 1:
+                /* [@ 0x0043308C..0x004330FF] */
+                *steer = (int16_t)(((int32_t)*steer * 0xA0) >> 8);
+                *brake = 1000;
+                *lspdb = 1000;
+                *spd   = 0x3A1;                                       /* [@ 0x004330CA] */
+                *grp   = (int16_t)(((int32_t)*grp * 0xEC) >> 8);
+                g_rb_behind_scale = 0x96;                              /* [@ 0x004330D7] */
+                g_rb_behind_range = 0x64;                              /* [@ 0x004330E1] */
+                g_rb_ahead_scale  = 0xC0;                              /* [@ 0x004330EB] */
+                g_rb_ahead_range  = 0x40;                              /* [@ 0x004330F5] */
+                break;
+            default: /* tier 2 */
+                /* [@ 0x00433015..0x00433087] circuit tier-2 leaf */
+                *steer = (int16_t)(((int32_t)*steer * 0xC3) >> 8);
+                *brake = 1000;
+                *lspdb = 1000;
+                *spd   = 0x433;                                       /* [@ 0x00433052] */
+                *grp   = (int16_t)(((int32_t)*grp * 0x104) >> 8);
+                g_rb_behind_scale = 0xC8;                              /* [@ 0x0043305F] */
+                g_rb_behind_range = 0x64;                              /* [@ 0x00433069] */
+                g_rb_ahead_scale  = 0x78;                              /* [@ 0x00433073] */
+                g_rb_ahead_range  = 0x40;                              /* [@ 0x0043307D] */
+                break;
+            }
+        }
+    }
+}
+
+void td5_ai_prepare_physics_template(void)
+{
+    ai_prepare_physics_template(g_td5.difficulty_tier, g_td5.track_type == TD5_TRACK_CIRCUIT, g_td5.traffic_enabled,
+                                g_td5.wanted_mode_enabled, g_td5.time_trial_enabled);
+}
 
 void td5_ai_init_race_actor_runtime(void) {
     /* [S20 smart-traffic] reset per-actor smart-traffic state once per race
@@ -2764,223 +3152,10 @@ void td5_ai_init_race_actor_runtime(void) {
                   total, g_td5.num_human_players, g_td5.num_ai_opponents);
     }
 
-    /* --- First layer: DYNAMICS (arcade/sim) scaling on AI physics template ---
-     * Mirrors InitializeRaceActorRuntime [@ 0x00432F2F..0x00432FEC]. The original
-     * gates this block on the dynamics globals gDifficultyHard @0x004AAF80 /
-     * gDifficultyEasy @0x004AAF84 — NOT on the user difficulty selector
-     * (gRaceDifficultyTier @0x00463210 is only read AFTER it, @0x00432FFD).
-     * gDifficultyEasy = gDynamicsConfigShadow (the ARCADE/SIMULATION toggle);
-     * gDifficultyHard has NO writers, so its HARD 4-field branch never executes
-     * and is omitted here (matching runtime). Live three-way collapses to:
-     *   ARCADE     (Easy==0): steer *= 0x168/256, grip *= 0x12C/256  [@0x432FBC..0x432FEC]
-     *   SIMULATION (Easy!=0): no scaling                             [@0x432FBA skip]
-     *
-     * Previously keyed on g_td5.difficulty — a documented deviation (see the
-     * note at ConfigureGameTypeFlags, td5_frontend.c). Now keyed on the dynamics
-     * flag via td5_physics_get_dynamics() (0=ARCADE, 1=SIMULATION == gDifficultyEasy),
-     * matching the player path (td5_physics_init_vehicle_runtime, 0x42F140).
-     *
-     * Template field offsets:  +0x2C grip (short), +0x68 steer (short).
-     */
-    /* [DEGRADATION FIX 2026-08-09] The block below scales g_ai_physics_template
-     * IN PLACE (drive-torque +0x68 x1.406, grip +0x2C x1.172, then a tier/mode
-     * factor) every race init. The template is a persistent file-scope static
-     * that is otherwise NEVER reset, so those multipliers COMPOUND across races:
-     * race 1 ~x1.4, race 2 ~x2.0, race 3 ~x2.8 -> AI drive torque balloons and
-     * cars over-accelerate (longitudinal_speed ~2040 vs ~640) -- the "cars fly on
-     * repeated races" degradation (1st race clean, every repeat worse). Restore
-     * the pristine template (snapshot once, before any scaling) at the top of
-     * every race init so the scaling always starts from base. */
-    {
-        static uint8_t s_ai_template_pristine[sizeof(g_ai_physics_template)];
-        static int     s_ai_template_saved = 0;
-        if (!s_ai_template_saved) {
-            memcpy(s_ai_template_pristine, g_ai_physics_template,
-                   sizeof(s_ai_template_pristine));
-            s_ai_template_saved = 1;
-        }
-        memcpy(g_ai_physics_template, s_ai_template_pristine,
-               sizeof(g_ai_physics_template));
-    }
-    {
-        int16_t *steer = (int16_t *)(g_ai_physics_template + 0x68);
-        int16_t *grip  = (int16_t *)(g_ai_physics_template + 0x2C);
-
-        /* [ARCADE/SIM CONSOLIDATION 2026-06-26] Apply the arcade template
-         * scaling (steer*0x168/256, grip*300/256) in BOTH dynamics modes so AI
-         * cars get the same grip/steer values the player cars now get in both
-         * modes (player path: td5_physics_init_vehicle_runtime). Previously this
-         * was gated `get_dynamics()==0` (arcade only); SIMULATION skipped it,
-         * leaving AI on raw template values. The user's consolidation makes
-         * SIMULATION use arcade stats too, so the AI must match. */
-        {
-            /* [@ 0x00432FBC..0x00432FEC]: steer*0x168/256, grip*300/256. */
-            *steer = (int16_t)(((int32_t)*steer * 0x168) >> 8);
-            *grip  = (int16_t)(((int32_t)*grip  * 0x12C) >> 8); /* 0x12C = 300 */
-        }
-    }
-
-    /* --- Second layer: mode/circuit/traffic/tier decision tree ---
-     *
-     * Mirrors [@ 0x00432FF0..0x004334E1] verbatim.
-     *
-     * Every leaf writes: steer (+0x68), grip (+0x2C), brake (+0x6E)=1000,
-     *                    lspd_brake (+0x70)=1000, top_speed (+0x74)=branch_const
-     * plus the rubber-band tuples: rb_behind_scale, rb_behind_range,
-     *                              rb_ahead_scale, rb_ahead_range.
-     */
-    {
-        int16_t *steer = (int16_t *)(g_ai_physics_template + 0x68);
-        int16_t *grp   = (int16_t *)(g_ai_physics_template + 0x2C);
-        int16_t *brake = (int16_t *)(g_ai_physics_template + 0x6E);
-        int16_t *lspdb = (int16_t *)(g_ai_physics_template + 0x70);
-        int16_t *spd   = (int16_t *)(g_ai_physics_template + 0x74);
-
-        if (is_time_trial) {
-            /* [@ 0x00432F01-1F] Time-Trial path — skip all template scaling,
-             * write rb_*=0/0x40/0/0x40 only. No brake/spd writes. */
-            g_rb_behind_scale = 0;
-            g_rb_behind_range = 0x40;
-            g_rb_ahead_scale  = 0;
-            g_rb_ahead_range  = 0x40;
-        } else if (!is_circuit) {
-            /* [@ 0x00432FF7 JZ 0x00433178] !circuit branch */
-            if (is_cop_chase) {
-                /* [@ 0x00433181..0x004331F0] g_raceOverlayPresetMode == 4 (Cop Chase) */
-                *steer = (int16_t)(((int32_t)*steer * 0x91) >> 8);   /* [@ 0x00433185-99] */
-                *brake = 1000;                                       /* [@ 0x004331B3] */
-                *lspdb = 1000;                                       /* [@ 0x004331B7] */
-                *spd   = 0x3A1;                                      /* [@ 0x004331BB] */
-                *grp   = (int16_t)(((int32_t)*grp   * 0xB9) >> 8);   /* [@ 0x004331A1-C4] */
-                g_rb_behind_scale = 0x8C;                            /* [@ 0x004331C8] */
-                g_rb_behind_range = 0x64;                            /* [@ 0x004331D2] */
-                g_rb_ahead_scale  = 0xC0;                            /* [@ 0x004331DC] */
-                g_rb_ahead_range  = 0x40;                            /* [@ 0x004331E6] */
-            } else if (!has_traffic) {
-                /* [@ 0x004331F5-FA reads gTrafficActorsEnabled; 0x004331FC
-                 * loads gRaceDifficultyTier; 0x00433201 JNZ → traffic-on path.
-                 * Fall through: P2P no-traffic tier dispatch. */
-                switch (tier) {
-                case 0:
-                    /* [@ 0x00433300..0x00433370 tier-0] */
-                    *steer = (int16_t)(((int32_t)*steer * 0xAA) >> 8);
-                    *brake = 1000;
-                    *lspdb = 1000;
-                    *spd   = 0x3A1;
-                    *grp   = (int16_t)(((int32_t)*grp * 0x100) >> 8); /* [@ 0x00433324] */
-                    g_rb_behind_scale = 0xA0;                          /* [@ 0x00433345] */
-                    g_rb_behind_range = 0x64;                          /* [@ 0x0043334F] */
-                    g_rb_ahead_scale  = 0x96;                          /* [@ 0x00433359] */
-                    g_rb_ahead_range  = 0x50;                          /* [@ 0x00433363] */
-                    break;
-                case 1:
-                    /* [@ 0x00433299..0x004332FB] */
-                    *steer = (int16_t)(((int32_t)*steer * 0xB4) >> 8);
-                    *brake = 1000;
-                    *lspdb = 1000;
-                    *spd   = 0x3A1;                                   /* [@ 0x004332D2] */
-                    *grp   = (int16_t)(((int32_t)*grp * 0x100) >> 8); /* [@ 0x004332B7] */
-                    g_rb_behind_scale = 0xC8;                          /* [@ 0x004332DD] */
-                    g_rb_behind_range = 0x4B;                          /* [@ 0x004332E7] */
-                    g_rb_ahead_scale  = 0xC0;                          /* [@ 0x004332EC] */
-                    g_rb_ahead_range  = 0x4B;                          /* [@ 0x004332F6] */
-                    break;
-                default: /* tier 2 */
-                    /* [@ 0x0043321E..0x00433294] */
-                    *steer = (int16_t)(((int32_t)*steer * 0xDC) >> 8);
-                    *brake = 1000;
-                    *lspdb = 1000;
-                    *spd   = 0x433;                                   /* [@ 0x0043325F] */
-                    *grp   = (int16_t)(((int32_t)*grp * 0x10E) >> 8);
-                    g_rb_behind_scale = 0x10E;                         /* [@ 0x0043326C] */
-                    g_rb_behind_range = 0x41;                          /* [@ 0x00433276] */
-                    g_rb_ahead_scale  = 0x96;                          /* [@ 0x00433280] */
-                    g_rb_ahead_range  = 0x50;                          /* [@ 0x0043328A] */
-                    break;
-                }
-            } else {
-                /* [@ 0x00433372..0x004334DF] P2P WITH traffic */
-                switch (tier) {
-                case 0:
-                    /* [@ 0x00433478..0x004334DF] */
-                    *steer = (int16_t)(((int32_t)*steer * 0xB4) >> 8);
-                    *brake = 1000;
-                    *lspdb = 1000;
-                    *spd   = 0x3A1;
-                    *grp   = (int16_t)(((int32_t)*grp * 0x100) >> 8);
-                    g_rb_behind_scale = 0xB4;
-                    g_rb_behind_range = 0x4B;
-                    g_rb_ahead_scale  = 0xBE;
-                    g_rb_ahead_range  = 0x64;
-                    break;
-                case 1:
-                    /* [@ 0x00433402..0x00433476] note unique top_spd=0x3B9 */
-                    *steer = (int16_t)(((int32_t)*steer * 0xBE) >> 8);
-                    *brake = 1000;
-                    *lspdb = 1000;
-                    *spd   = 0x3B9;                                   /* [@ 0x00433441] */
-                    *grp   = (int16_t)(((int32_t)*grp * 0x10E) >> 8);
-                    g_rb_behind_scale = 0xC8;
-                    g_rb_behind_range = 0x3C;
-                    g_rb_ahead_scale  = 0xBE;
-                    g_rb_ahead_range  = 0x64;
-                    break;
-                default: /* tier 2 */
-                    /* [@ 0x00433389..0x004333FD] */
-                    *steer = (int16_t)(((int32_t)*steer * 0xDC) >> 8);
-                    *brake = 1000;
-                    *lspdb = 1000;
-                    *spd   = 0x433;
-                    *grp   = (int16_t)(((int32_t)*grp * 0x122) >> 8);
-                    g_rb_behind_scale = 0xDC;
-                    g_rb_behind_range = 0x3C;
-                    g_rb_ahead_scale  = 0x64;
-                    g_rb_ahead_range  = 0x40;
-                    break;
-                }
-            }
-        } else {
-            /* [@ 0x00432FFD..0x00433173] CIRCUIT branch — tier dispatch */
-            switch (tier) {
-            case 0:
-                /* [@ 0x00433104..0x00433173] */
-                *steer = (int16_t)(((int32_t)*steer * 0x91) >> 8);
-                *brake = 1000;
-                *lspdb = 1000;
-                *spd   = 0x3A1;                                       /* [@ 0x0043313E] */
-                *grp   = (int16_t)(((int32_t)*grp * 0xC8) >> 8);
-                g_rb_behind_scale = 0x8C;                              /* [@ 0x0043314B] */
-                g_rb_behind_range = 0x64;                              /* [@ 0x00433155] */
-                g_rb_ahead_scale  = 0xC8;                              /* [@ 0x0043315F] */
-                g_rb_ahead_range  = 0x37;                              /* [@ 0x00433169] */
-                break;
-            case 1:
-                /* [@ 0x0043308C..0x004330FF] */
-                *steer = (int16_t)(((int32_t)*steer * 0xA0) >> 8);
-                *brake = 1000;
-                *lspdb = 1000;
-                *spd   = 0x3A1;                                       /* [@ 0x004330CA] */
-                *grp   = (int16_t)(((int32_t)*grp * 0xEC) >> 8);
-                g_rb_behind_scale = 0x96;                              /* [@ 0x004330D7] */
-                g_rb_behind_range = 0x64;                              /* [@ 0x004330E1] */
-                g_rb_ahead_scale  = 0xC0;                              /* [@ 0x004330EB] */
-                g_rb_ahead_range  = 0x40;                              /* [@ 0x004330F5] */
-                break;
-            default: /* tier 2 */
-                /* [@ 0x00433015..0x00433087] circuit tier-2 leaf */
-                *steer = (int16_t)(((int32_t)*steer * 0xC3) >> 8);
-                *brake = 1000;
-                *lspdb = 1000;
-                *spd   = 0x433;                                       /* [@ 0x00433052] */
-                *grp   = (int16_t)(((int32_t)*grp * 0x104) >> 8);
-                g_rb_behind_scale = 0xC8;                              /* [@ 0x0043305F] */
-                g_rb_behind_range = 0x64;                              /* [@ 0x00433069] */
-                g_rb_ahead_scale  = 0x78;                              /* [@ 0x00433073] */
-                g_rb_ahead_range  = 0x40;                              /* [@ 0x0043307D] */
-                break;
-            }
-        }
-    }
+    /* [round Y YJ item 2] the template restore + both scaling layers live in ai_prepare_physics_template, which
+     * td5_game.c also runs BEFORE td5_physics_init_vehicle_runtime binds the AI slots (idempotent: it restarts
+     * from the pristine copy). Re-run here so a caller that skips the early call keeps the old result. */
+    ai_prepare_physics_template(tier, is_circuit, has_traffic, is_cop_chase, is_time_trial);
 
     /* Cop Chase (wanted_mode): initialize gWantedDamageStateTable proxy.
      * Original: InitializeWantedHudOverlays @ 0x43D2FC sets all 6 int16 entries
@@ -2995,18 +3170,6 @@ void td5_ai_init_race_actor_runtime(void) {
         TD5_LOG_I(LOG_TAG,
                   "Cop Chase: g_wanted_damage_state[0..5]=0x1000 "
                   "(mirrors gWantedDamageStateTable init @ 0x0043D2FC)");
-    }
-
-    /* Restore the original CATCHUP -> 2-player steering-bias-swing propagation
-     * (orig `g_steeringBiasMaxSwing = g_twoPlayerCatchupAssist` at the MainMenu->1PRace transition,
-     * 0x004155EA). The revamp dropped the frontend CATCHUP row that fed this;
-     * re-derive it from the resolved catchup level so the assist is restored and
-     * the S05 toggle drives it. 0 = off (swing 0, the BSS default). The swing
-     * only bites once a 2-player split feeds td5_input_set_player_steering_bias_input;
-     * inert otherwise, but kept faithful. [S06 2026-06-04 catchup restore] */
-    {
-        int catchup = td5_ai_get_catchup_level();
-        g_td5_steering_bias_max_swing = (catchup > 0) ? catchup : 0;
     }
 
     /* Initialize encounter globals */
@@ -3252,7 +3415,7 @@ void td5_ai_update_steering_bias(int *route_state, int32_t steer_weight) {
                  * For small deviation the return is ≈ arg, producing a
                  * proportional correction. sin(0) = 0 → aligned car (left=0xFFF
                  * right=0 fires this branch via the right mirror) stays put. */
-                int32_t t   = ai_sin_fixed12(left_dev);
+                int32_t t   = ai_steer_sin(left_dev);   /* [round Y YB] SinFixed12bit @ 0x00434175 */
                 int32_t mul = t * param_2;
                 ACTOR_I32(actor, ACTOR_STEERING_CMD) =
                     ACTOR_I32(actor, ACTOR_STEERING_CMD)
@@ -3289,7 +3452,7 @@ void td5_ai_update_steering_bias(int *route_state, int32_t steer_weight) {
                 /* +sin via FUN_0040a700 mirror — see left fine-band comment.
                  * Aligned car (delta=0) -> LEFT=0xFFF, RIGHT=0: this path
                  * fires with sin(0)=0 → no correction → car stays aligned. */
-                int32_t t   = ai_sin_fixed12(right_dev);
+                int32_t t   = ai_steer_sin(right_dev);  /* [round Y YB] SinFixed12bit @ 0x00434227 */
                 int32_t mul = t * param_2;
                 ACTOR_I32(actor, ACTOR_STEERING_CMD) =
                     ACTOR_I32(actor, ACTOR_STEERING_CMD)
@@ -8640,18 +8803,32 @@ void td5_ai_update_encounter_control(int slot) {
  *     to orig's WORD 0xFF00 (D5 audited MATCH).
  *
  * KNOWN DIVERGENCES (re/analysis/pilot_00436A70_audit.md):
- *   D1     Branch detection table walker collapsed in port's
- *          `td5_ai_refresh_route_state_slot` — partial port via 3-path
- *          selector (2412baf), but underlying DAT_004C3DA0 walker still
- *          simplified. PARTIAL CLOSE via commit 2412baf.
- *   D2     Per-actor track-state work (gActorTrackSpanProgress / Render
- *          TrackSegmentNearActor / UpdateActorTrackBounds /
- *          ClassifyTrackOffsetClamp / GetTrackSegmentSurfaceType /
- *          recovery-stage override / branch-aware deviation block) lives
- *          in `td5_track_recompute_actor_offsets` rather than inline in
- *          this dispatcher. PER-TICK TIMING may lag by one sub-tick.
- *   D3     Forward-track-component formula uses (>>12) instead of orig's
- *          FILD+FSQRT+IDIV by sqrt(sin²+cos²) — sub-LSB magnitude.
+ *   D1     CLOSED (round Y YB, 2026-12-01). The branch-table walker over
+ *          g_trackStripBlobAliasJunction (+0x14 count, 6-byte records from
+ *          +0x18) is ported in td5_track_route_junction_path2a_match: same
+ *          range test (main <= span_norm <= main - 1 + hi - lo), same -1
+ *          sentinel, same break, PATH 1 on span_raw > STRIP dword 1
+ *          [CONFIRMED @ 0x00436AAD..0x00436B41, 0x00444070]. The only extra
+ *          term is the [R1016 K] variable-length corridor bound, which needs
+ *          a CMRP trailer that no shipped track has.
+ *   D2     CLOSED (round Y YB). The per-actor chain (span progress,
+ *          UpdateActorTrackBounds, ClassifyTrackOffsetClamp, surface and
+ *          contact-flag zeroing, deviation writes) runs inline in
+ *          td5_ai_refresh_route_state_slot, called below BEFORE the racer and
+ *          traffic dispatch, from the pose of the previous tick's physics:
+ *          the original's order. No sub-tick lag (the function the old note
+ *          named never existed in code). Remaining CONFIRMED differences, kept:
+ *          (a) the chain runs for racers only; the original also runs it for
+ *          traffic (rewrites its offset bias), gated off 2026-05-16 (F1);
+ *          (b) the original interleaves UpdateActorTrackBehavior(i) and
+ *          UpdateVehicleActor(i) in one per-slot loop [0x00436F0F, 0x00436F23]; the port
+ *          runs all AI, then td5_physics_tick for all slots.
+ *   D3     CLOSED (round Y YB item 1): int LUT trig + chopped FSQRT divisor,
+ *          see td5_ai_refresh_route_state_slot (TD5RE_AI_FWD_COMP_FAITHFUL).
+ *          The port-only polarity flip of the heading (traffic only, racers
+ *          have polarity 0) is NOT in the original [0x00436B43..0x00436B81];
+ *          the port's traffic TTC (td5_ai_traffic.c) was rewritten around a
+ *          positive forward component, so it stays.
  *   D4     CLOSED: the state-2 (finished) 5-byte cluster at +0x371..+0x376
  *          is written below (the "precise-port D4 fix" block).
  *   D6-D8  Loop / slot iteration LOW-impact differences (audited).
@@ -8661,8 +8838,7 @@ void td5_ai_update_encounter_control(int slot) {
  *     remainder cluster).
  *
  * Audit reference: re/analysis/pilot_00436A70_audit.md (pool13, 2026-05-14).
- * Effective level: L4 (multiple shipped fixes; D1/D2 are partial-port
- * residuals tracked as cascade-unwind work).
+ * Effective level: L4 (D1-D4 closed; D2 (a)/(b) are the kept differences).
  */
 void td5_ai_update_race_actors(void) {
     int i;
@@ -8771,8 +8947,39 @@ static void mp_cop_pick_target(int cop_slot); /* defined below */
 /**
  * Dispatch a single racer slot based on its state.
  */
+/* [round Y YH item 7] The original keeps ONE slot-state table (gRaceSlotStateTable
+ * 0x004AADF4): CheckRaceCompletionState @ 0x00409E80 writes 2 into it when a racer
+ * finishes, and UpdateRaceActors @ 0x00436A70 reads the same bytes, so a finished AI
+ * car takes the state-2 brake. The port split it: td5_game.c's s_slot_state gets the
+ * 2, this file's g_slot_state never did, so finished AI kept racing at full throttle
+ * past the line (Edinburgh forward: two AI finished at ~224 km/h, held it for ~40
+ * ticks, read route row 0 past the table end and hit the strip-end wall at ~90 km/h,
+ * tumbling). Mirror the finish into the AI table. TD5RE_AI_FINISH_SYNC=0 = old.
+ * Cop chase is left alone (its suspects/cops have their own port-only lifecycle). */
+static void ai_sync_finished_slot(int slot)
+{
+    static int s_on = -1;
+    static uint8_t s_logged[TD5_MAX_RACER_SLOTS];
+    if (s_on < 0) {
+        s_on = td5_env_flag_on("TD5RE_AI_FINISH_SYNC");
+        TD5_LOG_I(LOG_TAG, "ai_finish_sync knob: TD5RE_AI_FINISH_SYNC=%d", s_on);
+    }
+    if (!s_on || slot < 0 || slot >= TD5_MAX_RACER_SLOTS) return;
+    if (g_slot_state[slot] != 0 || g_td5.wanted_mode_enabled) return;
+    if (td5_game_get_slot_state(slot) != 2) {
+        s_logged[slot] = 0;   /* racing: re-arm the one-shot log for the next finish */
+    } else {
+        g_slot_state[slot] = 2;
+        if (!s_logged[slot]) {
+            s_logged[slot] = 1;
+            TD5_LOG_I(LOG_TAG, "ai_finish_sync: slot=%d finished -> AI state 2 (brake)", slot);
+        }
+    }
+}
+
 static void ai_update_single_racer(int slot) {
     char *actor = actor_ptr(slot);
+    ai_sync_finished_slot(slot);
     int state = g_slot_state[slot];
 
     /* [MP COP CHASE 2026-06-23] An AI-driven cop racer (g_cop_is_cop, COP_CHASING)
@@ -9499,6 +9706,20 @@ void td5_ai_cop_chase_setup(int cop_slot, int is_ai) {
     TD5_LOG_I(LOG_TAG, "cop_chase_setup: slot=%d AI cop armed", cop_slot);
 }
 
+/* [round Y YE item 3] INFECT: keep the current target only while it is still a
+ * SUSPECT. Infection resets the converted car's g_wanted_damage_state to 0x1000,
+ * so the old keep test (damage > 0 only) held a cop on a car that had just become
+ * a fellow cop whenever no other suspect was COP_RETARGET_MARGIN spans closer.
+ * TD5RE_COP_KEEP_SUSPECT_ONLY=0 restores the old test. TD5RE-only. */
+static int cop_keep_suspect_only(void) {
+    static int s = -1;
+    if (s < 0) {
+        s = td5_env_flag_on("TD5RE_COP_KEEP_SUSPECT_ONLY");
+        TD5_LOG_I(LOG_TAG, "cop_retarget knob: TD5RE_COP_KEEP_SUSPECT_ONLY=%d", s);
+    }
+    return s;
+}
+
 /* Pick the nearest still-active suspect (by track span) as the AI cop's chase
  * target — gives cop_drive its catch-up speed reference. */
 static void mp_cop_pick_target(int cop_slot) {
@@ -9530,13 +9751,17 @@ static void mp_cop_pick_target(int cop_slot) {
     }
 
     cur = g_cop_target[cop_slot];
-    if (cur >= 0 && cur < nsusp && cur != cop_slot && g_wanted_damage_state[cur] > 0) {
+    if (cur >= 0 && cur < nsusp && cur != cop_slot && g_wanted_damage_state[cur] > 0 &&
+        (!cop_keep_suspect_only() || !td5_game_cop_chase_is_cop(cur))) {
         int cd = (int)ACTOR_I16(actor_ptr(cur), ACTOR_SPAN_RAW) - cop_span;
         cur_d = (cd < 0) ? -cd : cd;
         /* Keep the current suspect unless another is meaningfully closer. */
         if (best < 0 || best == cur || best_d + COP_RETARGET_MARGIN >= cur_d)
             return;
     }
+    if (cur >= 0 && cur != best && cur < nsusp && td5_game_cop_chase_is_cop(cur))
+        TD5_LOG_I(LOG_TAG, "cop_retarget: cop=%d drops target %d (now a cop) -> %d",
+                  cop_slot, cur, best);
     g_cop_target[cop_slot] = best;
 }
 

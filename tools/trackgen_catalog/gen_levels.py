@@ -11,7 +11,8 @@ Each seed runs verify/geo_tags_identity.ps1 (the same launch the synthetic
 identity gate uses: windowed, RT off, minimum graphics, no socket), which
 writes re/assets/levels/level090. The files are copied out right after. The
 REFERENCE seed 99991 is always built LAST so level090 ends as the reference
-level (MODELS sha256 E2F1F33C...).
+level (MODELS sha256 B3427F8D... since round Y, 2026-12-01; E2F1F33C... with
+TD5RE_YF_WATER_FOLLOW=0 and TD5RE_YF_WATER_AUDIT=0).
 
     python tools/trackgen_catalog/gen_levels.py                 # default seeds
     python tools/trackgen_catalog/gen_levels.py --seeds 1 2 3

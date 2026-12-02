@@ -675,6 +675,18 @@ static int     s_descent_prev_valid[16];
  * On a STEEP grade driven roughly STRAIGHT, the true roll should be ~0, so scale
  * the computed roll toward level. Cornering / banked turns keep their real roll
  * (high yaw rate gates the damp off). Default ON; TD5RE_ROLL_DAMP=0 reverts. */
+#ifndef TD5RE_RELEASE
+/* [round Y YH] per-wheel lane diagnostic state (slot 0 only, DEV only) */
+static int     s_yh_span[4], s_yh_carried[4], s_yh_lane[4];
+static int32_t s_yh_x[4], s_yh_z[4], s_yh_g[4], s_yh_w[4];
+static int wheel_lane_log_enabled(void)
+{
+    static int s_en = -1;
+    if (s_en < 0) s_en = td5_env_flag_off("TD5RE_WHEEL_LANE_LOG");
+    return s_en;
+}
+#endif
+
 static int roll_damp_enabled(void)
 {
     static int s_en = -1;
@@ -693,6 +705,99 @@ static int roll_damp_enabled(void)
  * 0x50 ≈ 0.31 → most of the spurious slope-tilt removed, a little kept so the
  * transition isn't a hard snap. */
 #define ROLL_DAMP_KEEP_Q8   0x50
+
+/* [round Y YH item 1] TD5RE_ROLL_DAMP_AXES (default 1). td5_physics_attitude_from_wheels
+ * returns out_roll = atan(front-rear wheel height) = the car's PHYSICAL PITCH and
+ * out_pitch = atan(left-right) = its PHYSICAL ROLL (wcp[1]+wcp[4]-wcp[7]-wcp[10] vs
+ * wcp[1]-wcp[4]+wcp[7]-wcp[10]). The 2026-06-21 damp read those names literally, so it
+ * gated on the physical ROLL and flattened the physical PITCH: on a straight steep climb it
+ * never fired. 1 = gate on |physical pitch| and scale the physical roll, as intended;
+ * 0 = the old swapped behaviour. */
+static int roll_damp_axes_fixed(void)
+{
+    static int s_en = -1;
+    if (s_en < 0) {
+        s_en = td5_env_flag_on("TD5RE_ROLL_DAMP_AXES");
+        TD5_LOG_I(LOG_TAG, "roll_damp axes: TD5RE_ROLL_DAMP_AXES=%d (%s)", s_en,
+                  s_en ? "steep grade damps the physical roll" : "old swapped axes");
+    }
+    return s_en;
+}
+
+/* The slope-roll damp itself (PORT-ONLY, see roll_damp_enabled), in two halves
+ * because the two axis readings write different outputs. Both halves are shared
+ * by the per-tick attitude (integrate_pose, orig 0x00405E80) and the post-contact
+ * attitude rebuild in update_vehicle_pose_from_physics (orig 0x004063A0), so both
+ * give the same attitude for the same wheels [integ round Y: YA's shared helper
+ * with YH's corrected axes].
+ *
+ * roll_damp_apply: the OLD swapped reading (TD5RE_ROLL_DAMP_AXES=0). Gates on
+ * new_pitch and scales new_roll; returns new_roll (unchanged when the axes fix is
+ * on, the damp is off, or the gate is closed). */
+static int16_t roll_damp_apply(const TD5_Actor *actor, int16_t new_roll, int16_t new_pitch)
+{
+    if (!roll_damp_enabled() || roll_damp_axes_fixed()) return new_roll;
+    int32_t pitch_abs = (int32_t)new_pitch & 0xFFF;       /* 12-bit */
+    if (pitch_abs > 0x800) pitch_abs = 0x1000 - pitch_abs; /* fold to [0,2048] */
+    int32_t yaw_rate = actor->angular_velocity_yaw;
+    if (yaw_rate < 0) yaw_rate = -yaw_rate;
+    if (pitch_abs > ROLL_DAMP_PITCH_MIN && yaw_rate < ROLL_DAMP_YAW_MAX) {
+        int32_t roll_s = (int32_t)new_roll & 0xFFF;        /* 12-bit */
+        if (roll_s > 0x800) roll_s -= 0x1000;              /* -> signed */
+        roll_s = FP_TRUNC((roll_s * ROLL_DAMP_KEEP_Q8));   /* scale toward 0 */
+        new_roll = (int16_t)(roll_s & 0xFFF);
+    }
+    return new_roll;
+}
+
+/* roll_damp_apply_axes: the corrected reading (TD5RE_ROLL_DAMP_AXES=1, round Y YH
+ * item 1). new_roll is the physical pitch (the grade), new_pitch the physical
+ * roll: gates on |grade| and scales new_pitch; returns new_pitch (unchanged when
+ * the fix is off, the damp is off, or the gate is closed). Applied BEFORE the
+ * pitch delta so the angular velocity the renderer extrapolates matches. */
+static int16_t roll_damp_apply_axes(const TD5_Actor *actor, int16_t new_roll, int16_t new_pitch)
+{
+    if (!roll_damp_enabled() || !roll_damp_axes_fixed()) return new_pitch;
+    int32_t grade_abs = (int32_t)new_roll & 0xFFF;
+    if (grade_abs > 0x800) grade_abs = 0x1000 - grade_abs;
+    int32_t yaw_rate = actor->angular_velocity_yaw;
+    if (yaw_rate < 0) yaw_rate = -yaw_rate;
+    if (grade_abs > ROLL_DAMP_PITCH_MIN && yaw_rate < ROLL_DAMP_YAW_MAX) {
+        int32_t roll_s = (int32_t)new_pitch & 0xFFF;
+        if (roll_s > 0x800) roll_s -= 0x1000;
+        roll_s = FP_TRUNC((roll_s * ROLL_DAMP_KEEP_Q8));
+        new_pitch = (int16_t)(roll_s & 0xFFF);
+    }
+    return new_pitch;
+}
+
+/* [round Y YA item 1] Post-contact wheel-attitude rebuild in
+ * update_vehicle_pose_from_physics (orig 0x004063A0, switch @ 0x0040645B).
+ * Default ON = the original. TD5RE_POSE_WHEEL_ATTITUDE=0 restores the old port
+ * behaviour (no switch: the car keeps its impulse-time roll/pitch until the
+ * next per-tick integrate). Logged once at first use. */
+static int pose_wheel_attitude_enabled(void)
+{
+    static int s_en = -1;
+    if (s_en < 0) {
+        s_en = td5_env_flag_on("TD5RE_POSE_WHEEL_ATTITUDE");
+        TD5_LOG_I(LOG_TAG, "pose_wheel_attitude: TD5RE_POSE_WHEEL_ATTITUDE=%d "
+                  "(1=orig 0x004063A0 attitude-from-wheels switch after V2V/V2W contact)", s_en);
+    }
+    return s_en;
+}
+
+#ifndef TD5RE_RELEASE
+/* DEV-ONLY A/B evidence: TD5RE_POSE_ATT_LOG=1 logs, per call that the switch
+ * changes, slot / sim tick / mask and roll+pitch before -> after. Per contact
+ * event, not per frame; off by default. */
+static int pose_att_log_enabled(void)
+{
+    static int s_en = -1;
+    if (s_en < 0) s_en = td5_env_flag_off("TD5RE_POSE_ATT_LOG");
+    return s_en;
+}
+#endif
 
 static void descent_damp_apply(TD5_Actor *actor)
 {
@@ -1874,6 +1979,18 @@ done:
  *   psVar3 = vertex_pool[uVar6]                            ; left base
  *   pen    = ((world - psVar2) . (rotated_edge_normal)) - car_size
  */
+/* [round Y YB item 4] TD5RE_TRAFFIC_ROUTE_ADV_REPOSE (default 1): re-pose + decay
+ * after a route-advance (last-span) push, as 0x00407840 does. Resolved once, logged once. */
+static int trf_route_adv_repose_enabled(void)
+{
+    static int s = -1;
+    if (s < 0) {
+        s = td5_env_flag_on("TD5RE_TRAFFIC_ROUTE_ADV_REPOSE");
+        TD5_LOG_I(LOG_TAG, "traffic_edge knob: TD5RE_TRAFFIC_ROUTE_ADV_REPOSE=%d", s);
+    }
+    return s;
+}
+
 void process_traffic_route_advance(TD5_Actor *actor, int slot)
 {
     int total_spans = td5_track_get_span_count();
@@ -1941,7 +2058,19 @@ void process_traffic_route_advance(TD5_Actor *actor, int slot)
         &edge_angle);
 
     if (pen < 0) {
+        /* [round Y YB item 4] Original order on a push [CONFIRMED @ 0x0040797C, 0x0040799E, 0x004079A4]:
+         * DecayUltimateVariantTimer(actor, 1); ApplySimpleTrackSurfaceForce(...);
+         * UpdateTrafficVehiclePose(actor). Same one-tick-late pose as the forward
+         * edge (see process_traffic_forward_checkpoint_pass). Own knob, default ON:
+         * TD5RE_TRAFFIC_ROUTE_ADV_REPOSE=0 = push only, as before. */
+        int repose = trf_route_adv_repose_enabled();
+        if (repose && g_td5.special_encounter_enabled == 4 && actor->finish_time == 0) {
+            /* DecayUltimateVariantTimer [CONFIRMED @ 0x0040A440] */
+            if (actor->clean_driving_score > 0) actor->clean_driving_score -= 1;
+            if (actor->clean_driving_score < 0) actor->clean_driving_score  = 0;
+        }
         apply_simple_track_surface_force(actor, edge_angle, pen);
+        if (repose) integrate_traffic_pose(actor);
     }
 }
 
@@ -1961,6 +2090,18 @@ void process_traffic_route_advance(TD5_Actor *actor, int slot)
  * [CONFIRMED @ 0x443ED0] called after ProcessActorRouteAdvance, before
  *                         ProcessActorSegmentTransition.
  */
+/* [round Y YB item 2] TD5RE_TRAFFIC_FWD_EDGE_REPOSE (default 1): re-pose a traffic
+ * car right after a forward-edge push, as 0x004076C0 does. Resolved once, logged once. */
+static int trf_fwd_edge_repose_enabled(void)
+{
+    static int s = -1;
+    if (s < 0) {
+        s = td5_env_flag_on("TD5RE_TRAFFIC_FWD_EDGE_REPOSE");
+        TD5_LOG_I(LOG_TAG, "traffic_edge knob: TD5RE_TRAFFIC_FWD_EDGE_REPOSE=%d", s);
+    }
+    return s;
+}
+
 void process_traffic_forward_checkpoint_pass(TD5_Actor *actor, int slot)
 {
     int fwd_sentinel = td5_track_get_fwd_sentinel();
@@ -2036,14 +2177,28 @@ void process_traffic_forward_checkpoint_pass(TD5_Actor *actor, int slot)
         &edge_angle);
 
     if (pen < 0) {
+        /* [round Y YB item 2] Original order on a push [CONFIRMED @ 0x004076C0]:
+         *   DecayUltimateVariantTimer(actor, 1);
+         *   ApplySimpleTrackSurfaceForce(actor, AngleFromVector12(B - A), pen);
+         *   UpdateTrafficVehiclePose(actor);
+         * The port pushed without re-posing: td5_physics.c runs
+         * integrate_traffic_pose BEFORE the three containment passes, so the push
+         * reached track span, contact height and display yaw only on the NEXT
+         * tick, and the segment-edge pass right after this one tested a stale
+         * span. integrate_traffic_pose is pose-only (no velocity integration),
+         * so calling it here is the original's second UpdateTrafficVehiclePose.
+         * Own knob, default ON: the segment-edge re-pose (TD5RE_TRAFFIC_EDGE_REPOSE)
+         * ships OFF because of its interaction with the depth-limited segment
+         * clamp, which this edge does not have. TD5RE_TRAFFIC_FWD_EDGE_REPOSE=0
+         * restores the old one-tick-late push. */
+        if (trf_fwd_edge_repose_enabled() &&
+            g_td5.special_encounter_enabled == 4 && actor->finish_time == 0) {
+            /* DecayUltimateVariantTimer [CONFIRMED @ 0x0040A440], as the segment edge */
+            if (actor->clean_driving_score > 0) actor->clean_driving_score -= 1;
+            if (actor->clean_driving_score < 0) actor->clean_driving_score  = 0;
+        }
         apply_simple_track_surface_force(actor, edge_angle, pen);
-        /* Original calls UpdateTrafficVehiclePose again after this push.
-         * [2026-10-03 CORRECTION] The old note here said the port's
-         * integrate_traffic_pose "runs at end of tick" so the rebuild was
-         * redundant. It does not: td5_physics.c calls integrate_traffic_pose at
-         * :1503, BEFORE the containment at :1512-1514, so a push lands one tick
-         * late in the pose. See trf_edge_repose_enabled for the measured fix on
-         * the segment-edge path; this forward-edge path is left alone for now. */
+        if (trf_fwd_edge_repose_enabled()) integrate_traffic_pose(actor);
     }
 }
 
@@ -2592,10 +2747,9 @@ void td5_physics_integrate_pose(TD5_Actor *actor)
      *
      * Cases {0,1,2,4,6,8,9} call TransformTrackVertexByMatrix @ 0x00446030
      * (full 4-wheel solver — byte-faithful in attitude_from_wheels).
-     * Cases {3,5,10,12} call reduced B/C solvers @ 0x00446140 / 0x004461C0
-     * (not decompiled). Port falls back to the full solver for those;
-     * likely over-corrects a single axle but less catastrophic than the
-     * 3+-airborne garbage path. Decompile + split solver is a followup.
+     * Cases {3,5,10,12} call reduced B/C solvers @ 0x00446140 / 0x004461C0,
+     * which are the roll half / pitch half of 0x00446030 (disassembly checked
+     * in round Y YA), so the port runs the full solver and writes one axis.
      *
      * 1. Compute new_roll, new_pitch from the freshly refreshed
      *    wheel_contact_pos[] heights + wheel_suspension_pos[] deflections.
@@ -2661,18 +2815,10 @@ void td5_physics_integrate_pose(TD5_Actor *actor)
              * STRAIGHT, scale the wheel-derived roll toward level (the spurious
              * over-walk tilt). Cornering keeps its roll (yaw-rate gate). See
              * roll_damp_enabled(). */
-            if (roll_damp_enabled()) {
-                int32_t pitch_abs = (int32_t)new_pitch & 0xFFF;       /* 12-bit */
-                if (pitch_abs > 0x800) pitch_abs = 0x1000 - pitch_abs; /* fold to [0,2048] */
-                int32_t yaw_rate = actor->angular_velocity_yaw;
-                if (yaw_rate < 0) yaw_rate = -yaw_rate;
-                if (pitch_abs > ROLL_DAMP_PITCH_MIN && yaw_rate < ROLL_DAMP_YAW_MAX) {
-                    int32_t roll_s = (int32_t)new_roll & 0xFFF;        /* 12-bit */
-                    if (roll_s > 0x800) roll_s -= 0x1000;              /* -> signed */
-                    roll_s = FP_TRUNC((roll_s * ROLL_DAMP_KEEP_Q8));        /* scale toward 0 */
-                    new_roll = (int16_t)(roll_s & 0xFFF);
-                }
-            }
+            /* [integ round Y] old swapped reading only (no-op under
+             * TD5RE_ROLL_DAMP_AXES=1, whose corrected damp runs in the PITCH
+             * block below); shared with update_vehicle_pose_from_physics. */
+            new_roll = roll_damp_apply(actor, new_roll, new_pitch);
 
             actor->display_angles.roll = new_roll;
             actor->euler_accum.roll    = (int32_t)FP_SCALE(new_roll);
@@ -2680,6 +2826,10 @@ void td5_physics_integrate_pose(TD5_Actor *actor)
 
         /* PITCH axis: written only for full solver OR pitch-only (C variant). */
         if (t2_full || t2_pitch_only) {
+            /* [round Y YH item 1] corrected slope damp: new_roll is the physical pitch (the
+             * grade), new_pitch the physical roll. Applied BEFORE the delta so the angular
+             * velocity the renderer extrapolates matches the damped roll. */
+            new_pitch = roll_damp_apply_axes(actor, new_roll, new_pitch);
             int32_t d_pitch = td5_physics_wrap_angle_delta((int32_t)new_pitch,
                                                            (int32_t)t2_old_disp_pitch) * 0x100;
             if (d_pitch >  6000) d_pitch =  6000;
@@ -3275,65 +3425,68 @@ void update_vehicle_pose_from_physics(TD5_Actor *actor)
      * and the OLD-bitmask snapshot at +0x37D all happen inside this call. */
     td5_physics_refresh_wheel_contacts(actor);
 
-    /* TODO (D3+D4 — wheel-attitude switch + 2nd matrix rebuild):
-     * Original 0x00406459-0x004064E1:
-     *   switch (actor->wheel_contact_bitmask @ +0x37C) {   // NEW mask, NOT +0x37D
-     *     case 0,1,2,4,6,8,9: TransformTrackVertexByMatrix  (0x00446030); writes back roll + pitch
-     *     case 5,10:          TransformTrackVertexByMatrixB (0x00446140); writes back roll only
-     *     case 3,12:          TransformTrackVertexByMatrixC (0x004461C0); writes back pitch only
-     *     case 7,11,default:  no-op
-     *   }
-     *   euler_accum_roll  = display_angle_roll  << 8   (if A or B branch)
-     *   euler_accum_pitch = display_angle_pitch << 8   (if A or C branch)
-     *   BuildRotationMatrixFromAngles(rotation_matrix, display_angles)   // 2nd build
-     *
-     * NOTE 2026-05-25 audit: original switches on +0x37C (wheel_contact_bitmask,
-     * the NEW airborne mask just written by refresh_wheel_contacts), NOT on
-     * +0x37D (damage_lockout/OLD mask). Verified via Ghidra listing at
-     * 0x0040645B: `MOV AL, byte ptr [ESI + 0x37c]`. The "damage_lockout"
-     * name in earlier TODOs was a misread. Case values map to the airborne
-     * bitmask: case 5 = FL+RL airborne (LEFT-side off) → roll-only solver;
-     * case 3 = FL+FR airborne (FRONT axle off) → pitch-only solver; etc.
-     *
-     * The Transform* helpers derive wheel-implied roll/pitch from the post-
-     * impulse wheel_contact_pos + wheel_suspension_pos, allowing the next
-     * physics tick to start integration at the wheel-attitude. Without this,
-     * after a collision the chassis pose remains at the impulse-applied
-     * attitude even when the wheels disagree with it.
-     *
-     * IMPORTANT: orig 0x004063A0 (this function) is ONLY called from
-     * FUN_004079c0 (V2V vehicle-to-vehicle collision response, callers
-     * verified 2026-05-25 via ghidra function_callers). It is NOT per-tick.
-     * The per-tick attitude rebuild lives in IntegrateVehiclePoseAndContacts
-     * (orig 0x00405E80 → port td5_physics_integrate_pose at td5_physics.c
-     * line ~6128) and that path's switch dispatch IS already implemented at
-     * port lines 6402-6469 with the SAME case-set + helpers. So this missing
-     * dispatch only affects POST-V2V-COLLISION attitude rebuild — without it,
-     * after two cars touch, both chassis snap to the impulse-applied yaw
-     * but retain their pre-impulse roll/pitch until the next 0x00405E80 tick
-     * rebuilds them.
-     *
-     * Helper status (2026-05-25): A (full solver, 0x00446030) is shipped as
-     * td5_physics_attitude_from_wheels (td5_physics.c near line 6054). B
-     * (0x00446140) and C (0x004461C0) are ported as pure infrastructure at
-     * the bottom of this file — see td5_physics_transform_track_vertex_by_matrix_b
-     * and td5_physics_transform_track_vertex_by_matrix_c. AngleFromVector12
-     * (0x0040A720) was already ported in the precise-trig worktree; FSQRT-
-     * rounding mirrors orig FILD/FSQRT/__ftol via (int32_t)sqrtf((float)...).
-     *
-     * The switch dispatch + 2nd-rebuild wire-up remains DEFERRED pending
-     * pool13 dynamic-diff validation. RULED OUT 2026-05-25 as candidate
-     * for Jarash bouncing / not-touching-ground / yaw-rotation symptoms on
-     * curved terrain — those occur during normal driving (no V2V impulse),
-     * so this V2V-only dispatch is inert in that scenario. See companion
-     * Frida probe tools/frida_jarash_pose_probe.js for paired-diff capture
-     * to localize the actual culprit (candidate: DA-T2 case 1 always-advance
-     * walker bug at td5_track.c:2619, or wheel-walker single_step on slope
-     * onsets). HIGH-risk per-tick attitude change still applies — to be
-     * applied in a follow-up precise-port worktree (precise-00446030). */
-    /* The helpers themselves are defined at the bottom of this file with
-     * __attribute__((unused)) to suppress the unused-function warning until
-     * the switch dispatch lands. [PORT 2026-05-25 damage-lockout-helpers] */
+    /* Wheel-attitude switch (D3) — orig 0x00406459-0x004064DF.
+     * [CONFIRMED @ 0x0040645B] MOV AL,[ESI+0x37C] (wheel_contact_bitmask, the
+     * NEW airborne mask refresh_wheel_contacts just wrote; 1 = airborne);
+     * jump table @ 0x00406618 (13 entries, > 12 -> no-op):
+     *   0,1,2,4,6,8,9 -> 0x00406470: TransformTrackVertexByMatrix  @ 0x00446030,
+     *                    then euler_accum.roll  (+0x1F0) = disp_roll  << 8
+     *                     and euler_accum.pitch (+0x1F8) = disp_pitch << 8
+     *   3,12          -> 0x0040649F: TransformTrackVertexByMatrixC @ 0x004461C0,
+     *                    writes disp_pitch only, then euler_accum.pitch = disp_pitch << 8
+     *   5,10          -> 0x004064C2: TransformTrackVertexByMatrixB @ 0x00446140,
+     *                    writes disp_roll only, then euler_accum.roll = disp_roll << 8
+     *   7,11,13..15   -> 0x004064DF: nothing
+     * All three helpers take (&display_angles @+0x208, &wheel_contact_pos @+0xF0,
+     * &wheel_suspension_pos @+0x2DC) [CONFIRMED @ 0x00406470/0x0040649F/0x004064C2].
+     * B and C are instruction-for-instruction the roll half / pitch half of A
+     * (same numerator, same X/Z spans, SAR 8, FILD/FSQRT/__ftol, NEG,
+     * AngleFromVector12) [CONFIRMED by disassembly 0x00446030-0x0044623C], so
+     * the port runs A (td5_physics_attitude_from_wheels) and writes only the
+     * axis the original's case writes, the same way integrate_pose ports the
+     * 0x00405E80 switch. Unlike 0x00405E80 this switch does NOT touch the
+     * angular velocities. Callers: ApplyVehicleCollisionImpulse @ 0x004079C0
+     * (both cars, after the TOI re-advance) and the mode-0 wall-contact callback
+     * passed by UpdateVehicleActor @ 0x00406650 [CONFIRMED @ 0x004079C0 / 0x00406650].
+     * Both axes go through the port-only slope-roll damp exactly as the per-tick
+     * integrate applies it (roll_damp_apply on the roll axis for the old swapped
+     * reading, roll_damp_apply_axes on the pitch axis for the corrected one,
+     * TD5RE_ROLL_DAMP_AXES), so the post-contact attitude equals what integrate
+     * gives for the same wheels. */
+    int pose_att_changed = 0;
+    if (pose_wheel_attitude_enabled()) {
+        uint8_t m = actor->wheel_contact_bitmask;
+        int do_roll  = (m == 0 || m == 1 || m == 2 || m == 4 || m == 6 || m == 8 || m == 9 ||
+                        m == 5 || m == 10);
+        int do_pitch = (m == 0 || m == 1 || m == 2 || m == 4 || m == 6 || m == 8 || m == 9 ||
+                        m == 3 || m == 12);
+        if (do_roll || do_pitch) {
+            int16_t old_roll  = actor->display_angles.roll;
+            int16_t old_pitch = actor->display_angles.pitch;
+            int16_t new_roll = 0, new_pitch = 0;
+            td5_physics_attitude_from_wheels(actor, &new_roll, &new_pitch);
+            if (do_roll) {
+                new_roll = roll_damp_apply(actor, new_roll, new_pitch);
+                actor->display_angles.roll = new_roll;
+                actor->euler_accum.roll    = (int32_t)FP_SCALE((int32_t)new_roll);
+            }
+            if (do_pitch) {
+                new_pitch = roll_damp_apply_axes(actor, new_roll, new_pitch);   /* [integ round Y] YH axes */
+                actor->display_angles.pitch = new_pitch;
+                actor->euler_accum.pitch    = (int32_t)FP_SCALE((int32_t)new_pitch);
+            }
+            pose_att_changed = (actor->display_angles.roll != old_roll ||
+                                actor->display_angles.pitch != old_pitch);
+#ifndef TD5RE_RELEASE
+            if (pose_att_changed && pose_att_log_enabled()) {
+                TD5_LOG_I(LOG_TAG, "pose_att: tick=%u slot=%d mask=0x%X roll %d->%d pitch %d->%d",
+                          (unsigned)g_td5.simulation_tick_counter, (int)actor->slot_index,
+                          (unsigned)m, (int)old_roll, (int)actor->display_angles.roll,
+                          (int)old_pitch, (int)actor->display_angles.pitch);
+            }
+#endif
+        }
+    }
 
     /* Second BuildRotationMatrixFromAngles call (0x004064E1).
      * Even without the switch writeback, the original UNCONDITIONALLY rebuilds
@@ -3342,9 +3495,8 @@ void update_vehicle_pose_from_physics(TD5_Actor *actor)
      * is functionally a redundant identical recomputation; for the active
      * cases (0..6, 8..10, 12) it picks up the new wheel-derived roll/pitch.
      *
-     * Since the port currently SKIPS the switch (D3), this 2nd rebuild
-     * regenerates the SAME matrix already built above. It is included anyway
-     * so the byte-faithful sequence is preserved for the day D3 lands.
+     * With the switch above disabled (TD5RE_POSE_WHEEL_ATTITUDE=0) or a no-op
+     * case, this 2nd rebuild regenerates the SAME matrix already built above.
      * [D4 — precise-port pilot 004063A0, 2026-05-14]
      *
      * 2026-05-22: switched from cos_fixed12*(1/4096) to CosFloat12bit + the
@@ -3423,6 +3575,41 @@ void update_vehicle_pose_from_physics(TD5_Actor *actor)
         int target_count = 0;
         for (int i = 0; i < 4; i++) {
             if (lock & (1 << i)) continue;        /* airborne — skip */
+            /* [round Y YA item 1] The original rotates each grounded wheel's body
+             * offset (wheel_display_angles[i].x, cwy - sp/256 - href*0xB5/256,
+             * wheel_display_angles[i].z) with the matrix rebuilt AFTER the switch
+             * (LoadRenderRotationMatrix @ 0x0040650B, ConvertFloatVec3ToShortAngles
+             * into +0x230+i*8 per wheel) and sums the Y for the snap [CONFIRMED @
+             * 0x00406510-0x004065F0]. +0x230 is read next tick by
+             * ApplyMissingWheelVelocityCorrection @ 0x00403EB0 (MOVSX [EDX+2] @
+             * 0x00403F0E) BEFORE integrate rewrites it, so it is written here too,
+             * with the helper integrate_pose uses for the same field. The snap Y keeps
+             * the refresh cache's own formula; only when the switch moved roll/pitch
+             * is it redone with the rebuilt matrix (the matrix Y row has no yaw term,
+             * so unchanged roll/pitch give the cached value bit for bit). +0x212
+             * (wheel_display_angles[i][1]) is left as integrate wrote it: the exe
+             * stores cwy - sp/256 there, the same value, since sp does not move in
+             * a contact callback. */
+            if (pose_wheel_attitude_enabled()) {
+                const float *rot2 = actor->rotation_matrix.m;
+                int32_t sp = actor->wheel_suspension_pos[i];
+                int32_t sp_div = FP_TRUNC((sp + (int32_t)((uint32_t)(sp >> 31) & 0xFFu)));
+                int32_t href_x181 = (int32_t)CDEF_S(actor, CDEF_SUSP_REF_HEIGHT) * 0xB5;
+                int32_t href_pre = FP_TRUNC((href_x181 + (int32_t)((uint32_t)(href_x181 >> 31) & 0xFFu)));
+                int16_t wx = (int16_t)actor->wheel_display_angles[i][0];
+                int16_t wy = (int16_t)((int32_t)CDEF_S(actor, CDEF_WHEEL_Y_BASE + i * 8) - sp_div - href_pre);
+                int16_t wz = (int16_t)actor->wheel_display_angles[i][2];
+                const int16_t src[3] = { wx, wy, wz };
+                int16_t rot_v3[3];
+                rotate_body_to_world_vec3(actor, src, rot_v3);
+                actor->wheel_contact_normals[i][0] = rot_v3[0];
+                actor->wheel_contact_normals[i][1] = rot_v3[1];
+                actor->wheel_contact_normals[i][2] = rot_v3[2];
+                if (pose_att_changed) {
+                    float by_tmp = (float)wy * rot2[4] + (float)wx * rot2[3] + (float)wz * rot2[5];
+                    s_wheel_offset_y_world[slot][i] = (int32_t)(int16_t)lrintf(by_tmp) * 256;
+                }
+            }
             target_sum += (int64_t)actor->wheel_contact_pos[i].y
                         - (int64_t)s_wheel_offset_y_world[slot][i];
             target_count++;
@@ -3845,6 +4032,13 @@ void td5_physics_refresh_wheel_contacts(TD5_Actor *actor)
                     actor->wheel_contact_pos[i].x,
                     actor->wheel_contact_pos[i].z,
                     span_normal);
+#ifndef TD5RE_RELEASE
+                if (actor->slot_index == 0) {   /* [round Y YH] per-wheel lane log */
+                    s_yh_span[i]    = probe_span;
+                    s_yh_carried[i] = (int)actor->wheel_probes[i].sub_lane_index;
+                    s_yh_lane[i]    = td5_track_last_bounded_lane();
+                }
+#endif
                 /* Resolve surface_type from the probe's span+lane attributes
                  * instead of echoing the stale actor->surface_type_chassis
                  * (which is zero on tick 1 from the actor memset). Use the
@@ -3927,6 +4121,28 @@ void td5_physics_refresh_wheel_contacts(TD5_Actor *actor)
          * are all in the same raw scale.
          * [CONFIRMED @ 0x00403720] */
         int32_t force = (wheel_y - ground_y) + g_gravity_constant;
+#ifndef TD5RE_RELEASE
+        /* [round Y YH] TD5RE_WHEEL_LANE_LOG=1: one line per tick for slot 0 with each wheel's
+         * walked span, carried sub-lane, lane the height read used, wheel XZ, ground Y and
+         * transform Y. Built to prove the source of the slope roll limit cycle. DEV only. */
+        if (actor->slot_index == 0 && wheel_lane_log_enabled()) {
+            s_yh_x[i] = actor->wheel_contact_pos[i].x;
+            s_yh_z[i] = actor->wheel_contact_pos[i].z;
+            s_yh_g[i] = ground_y;
+            s_yh_w[i] = wheel_y;
+            if (i == 3) {
+                TD5_LOG_I(LOG_TAG, "WLANE t=%u disp_r=%d disp_p=%d"
+                          " | %d/%d/%d %d,%d g=%d w=%d | %d/%d/%d %d,%d g=%d w=%d"
+                          " | %d/%d/%d %d,%d g=%d w=%d | %d/%d/%d %d,%d g=%d w=%d",
+                          (unsigned)g_td5.simulation_tick_counter,
+                          (int)actor->display_angles.roll, (int)actor->display_angles.pitch,
+                          s_yh_span[0], s_yh_carried[0], s_yh_lane[0], s_yh_x[0], s_yh_z[0], s_yh_g[0], s_yh_w[0],
+                          s_yh_span[1], s_yh_carried[1], s_yh_lane[1], s_yh_x[1], s_yh_z[1], s_yh_g[1], s_yh_w[1],
+                          s_yh_span[2], s_yh_carried[2], s_yh_lane[2], s_yh_x[2], s_yh_z[2], s_yh_g[2], s_yh_w[2],
+                          s_yh_span[3], s_yh_carried[3], s_yh_lane[3], s_yh_x[3], s_yh_z[3], s_yh_g[3], s_yh_w[3]);
+            }
+        }
+#endif
 
         /* gap_270[i] = frame-to-frame wheel contact position delta >> 8.
          * MUST compare pre-snap transform results from two consecutive frames.

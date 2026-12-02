@@ -612,11 +612,53 @@ void td5_physics_snapshot_prev_world_pos(void)
     }
 }
 
+/* [round Y YK] render_pos is SIM state too: integrate_pose writes it, and sim code reads it after (the
+ * saved_orientation tail copies at ClampVehicleAttitudeLimits 0x00405D2B and its port twins copy it into
+ * saved_render_pos; the wheel-contact refresh uses it as the body matrix translation). The per-frame
+ * interpolation below overwrites X/Z with a lerp by the frame's sub-tick fraction, so the next sim tick
+ * read a value that depended on when the frame was drawn: two runs of one `police` row split at sim tick
+ * 1166 on traffic slot 9's saved_render_pos (measured 2026-12-02). The pass now keeps the sim's X/Z and
+ * td5_physics_restore_sim_render_pos() puts them back before the next sim tick, so the render still
+ * draws the lerp and the sim never sees it. TD5RE_RENDER_POS_SIM_RESTORE=0 = the old leak. */
+static float   s_sim_render_xz[TD5_MAX_TOTAL_ACTORS][2];
+static float   s_lerp_render_xz[TD5_MAX_TOTAL_ACTORS][2];   /* what the pass wrote: a later writer wins */
+static uint8_t s_sim_render_saved[TD5_MAX_TOTAL_ACTORS];
+static int     s_sim_render_restore = -1;
+
+static int sim_render_restore_on(void)
+{
+    if (s_sim_render_restore < 0) {
+        s_sim_render_restore = td5_env_int("TD5RE_RENDER_POS_SIM_RESTORE", 1, 0, 1);
+        TD5_LOG_I(LOG_TAG, "render_pos sim restore: TD5RE_RENDER_POS_SIM_RESTORE=%d (1 = the frame lerp never reaches "
+                  "the next sim tick, 0 = the sim reads the lerped X/Z)", s_sim_render_restore);
+    }
+    return s_sim_render_restore;
+}
+
+void td5_physics_restore_sim_render_pos(void)
+{
+    int total, slot;
+    if (!g_actor_table_base) return;
+    total = td5_game_get_total_actor_count();
+    if (total > TD5_MAX_TOTAL_ACTORS) total = TD5_MAX_TOTAL_ACTORS;
+    for (slot = 0; slot < total; ++slot) {
+        TD5_Actor *actor;
+        if (!s_sim_render_saved[slot]) continue;
+        actor = (TD5_Actor *)(g_actor_table_base + (size_t)slot * TD5_ACTOR_STRIDE);
+        s_sim_render_saved[slot] = 0;
+        /* a frame-side writer since the pass (a teleport to the grid, a respawn) placed the car: keep that */
+        if (actor->render_pos.x != s_lerp_render_xz[slot][0] || actor->render_pos.z != s_lerp_render_xz[slot][1]) continue;
+        actor->render_pos.x = s_sim_render_xz[slot][0];
+        actor->render_pos.z = s_sim_render_xz[slot][1];
+    }
+}
+
 void td5_physics_seed_prev_world_pos(void)
 {
     /* Race-init seed: zero the table, then snapshot current world_pos so the
      * first interpolation pass before any tick fires lerps current->current. */
     memset(s_prev_world_pos, 0, sizeof(s_prev_world_pos));
+    memset(s_sim_render_saved, 0, sizeof(s_sim_render_saved));   /* [round Y YK] nothing kept from the last race */
     td5_physics_snapshot_prev_world_pos();
 }
 
@@ -630,10 +672,16 @@ void td5_physics_apply_render_interpolation(float subtick_fraction)
     if (total > TD5_MAX_TOTAL_ACTORS) total = TD5_MAX_TOTAL_ACTORS;
 
     const float kInv256 = 1.0f / 256.0f;
+    const int keep = sim_render_restore_on();
     for (int slot = 0; slot < total; ++slot) {
         TD5_Actor *actor = (TD5_Actor *)(g_actor_table_base + (size_t)slot * TD5_ACTOR_STRIDE);
         const TD5_Vec3_Fixed *prev = &s_prev_world_pos[slot];
         const TD5_Vec3_Fixed *cur  = &actor->world_pos;
+        if (keep && !s_sim_render_saved[slot]) {   /* [round Y YK] the sim's X/Z, once per sim-loop gap */
+            s_sim_render_xz[slot][0] = actor->render_pos.x;
+            s_sim_render_xz[slot][1] = actor->render_pos.z;
+            s_sim_render_saved[slot] = 1;
+        }
         float dx = (float)(cur->x - prev->x);
         float dz = (float)(cur->z - prev->z);
         actor->render_pos.x = ((float)prev->x + dx * subtick_fraction) * kInv256;
@@ -651,6 +699,8 @@ void td5_physics_apply_render_interpolation(float subtick_fraction)
          * mitigation of commits 97c6756 / 7631b59 for slide motion.
          * See memory todo_render_pos_y_residual_2026-05-16.md (Agent J). */
         actor->render_pos.z = ((float)prev->z + dz * subtick_fraction) * kInv256;
+        s_lerp_render_xz[slot][0] = actor->render_pos.x;
+        s_lerp_render_xz[slot][1] = actor->render_pos.z;
     }
 }
 
@@ -5358,6 +5408,25 @@ int td5_physics_get_carparam_top_speed(int slot)
     return (int)*(const int16_t *)(s_loaded_tuning[slot] + 0x74);
 }
 
+void td5_physics_reset_carparam_cache(void)
+{
+    /* The original reloads gVehicleTuningTable / gVehiclePhysicsTable rows 0..racers-1
+     * per race and copies slot 0's cardef into g_trafficActorTuningTable for traffic
+     * [CONFIRMED @ 0x00443280]; it has no per-slot carry-over because its field never
+     * grows past 6 racers. The port's big field (up to 10 racers) writes rows 6..9,
+     * which a following legacy race uses as traffic rows: measured 2026-12-02,
+     * police-smoke after race-r2-stress-max bound traffic slot 6 with k_pos_damp=50
+     * k_spring=30 (race-r2's racer 6) instead of the 0 it gets when run alone. */
+    const int on = td5_env_flag_on("TD5RE_CARPARAM_RACE_RESET");
+    TD5_LOG_I(LOG_TAG, "carparam_race_reset: TD5RE_CARPARAM_RACE_RESET=%d (1=every slot's carparam rows cleared before the race loads its cars)", on);
+    if (!on) return;
+    memset(s_carparam_loaded, 0, sizeof(s_carparam_loaded));
+    memset(s_loaded_cardef, 0, sizeof(s_loaded_cardef));
+    memset(s_loaded_tuning, 0, sizeof(s_loaded_tuning));
+    memset(s_default_cardef, 0, sizeof(s_default_cardef));
+    memset(s_default_tuning, 0, sizeof(s_default_tuning));
+}
+
 void td5_physics_load_carparam(int slot, const uint8_t *data_268)
 {
     if (slot < 0 || slot >= TD5_MAX_TOTAL_ACTORS || !data_268) return;
@@ -6180,153 +6249,12 @@ static void td5_physics_scripted_contact_refresh(TD5_Actor *actor)
     (void)td5_physics_render_vehicle_actor_model(actor);
 }
 
-/* ========================================================================
- * [PORT 2026-05-25 damage-lockout-helpers; orig 0x00446140 / 0x004461C0]
- *
- * Infrastructure for the future damage_lockout switch fix described in
- *   re/analysis/oversight_triage_2026-05-24.md  (row "damage_lockout_switch_skipped")
- * and the long TODO block in update_vehicle_pose_from_physics @ td5_physics.c
- * (search "TODO (D3+D4 — damage_lockout switch").
- *
- * The switch dispatch in orig 0x004063A0 routes per damage_lockout value:
- *   cases 0,1,2,4,6,8,9 -> TransformTrackVertexByMatrix   @ 0x00446030 (A — both axes)
- *   cases 3, 12         -> TransformTrackVertexByMatrixC  @ 0x004461C0 (C — pitch only)
- *   cases 5, 10         -> TransformTrackVertexByMatrixB  @ 0x00446140 (B — roll only)
- *
- * The A variant (full solver) is ALREADY ported as
- * td5_physics_attitude_from_wheels (see td5_physics.c near line 6054). The
- * B and C variants below are byte-faithful per-axis ports — IDENTICAL math
- * to the corresponding half of the A solver. Confirmed by Ghidra
- * disassembly diff at 0x00446140/0x004461C0 (B/C use the SAME numerator,
- * span and AngleFromVector12 sequence as A's roll/pitch passes; the only
- * difference is that they SKIP writing the inactive axis).
- *
- * These helpers are PURE (no actor mutation beyond *out) and UNUSED by the
- * port until a future precise-port worktree (precise-00446030 per the
- * OVERSIGHT triage row's recommended-fix) wires them into the switch at
- * update_vehicle_pose_from_physics. They are exposed with TD5_UNUSED_FN so
- * GCC does not warn on the dead reference. Do not call them from the
- * per-tick attitude code without a runtime A/B test (HIGH risk; the author
- * of the triage explicitly defers to a precise-port worktree).
- *
- * Algorithm shared with A (attitude_from_wheels):
- *   wcp[12] = (int32_t*)&actor->wheel_contact_pos[0]      (4 vec3, stride 3)
- *   sp[4]   = actor->wheel_suspension_pos
- *   dz   = wcp[1] + wcp[4] - wcp[7] - wcp[10]
- *        + sp[0] + sp[1] - sp[2] - sp[3]                  (roll numerator)
- *   dx   = wcp[1] - wcp[4] - wcp[10] + wcp[7]
- *        + sp[0] - sp[1] + sp[2] - sp[3]                  (pitch numerator)
- *   crAr = wcp[0] + wcp[3] - wcp[6] - wcp[9]              (roll X span)
- *   crBr = wcp[2] + wcp[5] - wcp[8] - wcp[11]             (roll Z span)
- *   crAp = wcp[0] - wcp[3] + wcp[6] - wcp[9]              (pitch X span)
- *   crBp = wcp[2] - wcp[5] + wcp[8] - wcp[11]             (pitch Z span)
- *
- * Then each numerator/span pair is SAR>>8, squared and summed, FILD+FSQRT
- * (replicated via (int32_t)sqrtf((float)int_val) — RC=11 __ftol semantics),
- * fed into AngleFromVector12 with the numerator NEGated. No gimbal-lock
- * branch (variants B and C have NONE — straight-line code; the A variant
- * also has none — gimbal handling is a property of the EULER decomp at
- * 0x0042E030, not these per-axis solvers).
- * ======================================================================== */
-
-/* `used` keeps the symbol in the object file even when no caller exists
- * yet (the dispatch wire-up is deferred to a precise-port worktree, see
- * the TODO at update_vehicle_pose_from_physics). `unused` suppresses the
- * accompanying "defined but not used" warning. */
-#if defined(__GNUC__) || defined(__clang__)
-#  define TD5_UNUSED_FN __attribute__((used, unused))
-#else
-#  define TD5_UNUSED_FN
-#endif
-
-/* [CONFIRMED @ 0x00446140] TransformTrackVertexByMatrixB — roll-only solver.
- *
- * Signature mirrors orig: param_1 = out (write *out = roll int16),
- * param_2 = wheel_contact_pos[] (int32_t* aliasing 4 vec3, stride 12B),
- * param_3 = wheel_suspension_pos[0..3] (int32_t*).
- *
- * Disassembly diff vs A's roll pass (0x00446030 first half):
- *   - ECX  = p[3] - p[9] - p[6] + p[0]                   (crAr — X span)
- *   - EDX  = p[5] - p[11] - p[8] + p[2]                  (crBr — Z span)
- *   - ESI  = p[4] - p[10] - p[7] - sp[3] - sp[2]
- *          + p[1] + sp[1] + sp[0]                        (dz   — roll numerator)
- *   - SAR>>8, IMUL, FILD/FSQRT, __ftol, NEG ESI, AngleFromVector12, MOV [param_1], AX
- * Byte-identical to attitude_from_wheels's roll arm. */
-TD5_UNUSED_FN
-static void td5_physics_transform_track_vertex_by_matrix_b(
-    int16_t *out_roll,
-    const int32_t *wheel_contact_pos,   /* aliased int32_t[12] over 4 vec3 */
-    const int32_t *wheel_suspension_pos /* [4] */
-)
-{
-    const int32_t *wcp = wheel_contact_pos;
-    const int32_t *sp  = wheel_suspension_pos;
-
-    int32_t dz   = wcp[1] + wcp[4] - wcp[7] - wcp[10]
-                 + sp[0]  + sp[1]  - sp[2]  - sp[3];     /* roll numerator (ESI) */
-    int32_t crAr = wcp[0] + wcp[3] - wcp[6] - wcp[9];    /* X span      (ECX)   */
-    int32_t crBr = wcp[2] + wcp[5] - wcp[8] - wcp[11];   /* Z span      (EDX)   */
-
-    /* SAR>>8 each before squaring (matches 0x00446182/0x00446187/0x00446198). */
-    dz   >>= 8;
-    crAr >>= 8;
-    crBr >>= 8;
-
-    /* IMUL EAX,EDX + IMUL EDX,ECX + ADD → squared sum (0x0044618A-0x00446194). */
-    int32_t mag_sq = crBr * crBr + crAr * crAr;
-    /* FILD+FSQRT+__ftol at 0x0044619B-0x004461A6. (int32_t)sqrtf matches the
-     * RC=11 truncate-toward-zero semantics of orig __ftol. */
-    int32_t mag = (int32_t)sqrtf((float)mag_sq);
-
-    /* NEG ESI; PUSH ESI/EAX; CALL AngleFromVector12 (0x004461A7-0x004461AA). */
-    int32_t roll12 = AngleFromVector12(-dz, mag);
-    *out_roll = (int16_t)roll12;
-}
-
-/* [CONFIRMED @ 0x004461C0] TransformTrackVertexByMatrixC — pitch-only solver.
- *
- * Signature mirrors orig: param_1 = pointer such that *(short*)(param_1 + 4)
- * is the pitch output. To keep the port helper PURE and unambiguous, the
- * port exposes the pitch out-pointer DIRECTLY (caller does &display_angles.pitch).
- *
- * Disassembly diff vs A's pitch pass (0x00446030 second half):
- *   - ECX  = p[6] - p[9] - p[3] + p[0]                   (crAp — X span)
- *   - EDX  = p[8] - p[11] - p[5] + p[2]                  (crBp — Z span)
- *   - ESI  = p[4] - p[10] - p[7] - sp[3] - sp[1]
- *          + p[1] + sp[2] + sp[0]                        (dx   — pitch numerator,
- *                                                         sign-equivalent to
- *                                                         attitude_from_wheels)
- *   - SAR>>8, IMUL, FILD/FSQRT, __ftol, NEG ESI, AngleFromVector12, MOV [param_1+4], AX
- * Byte-identical to attitude_from_wheels's pitch arm. */
-TD5_UNUSED_FN
-static void td5_physics_transform_track_vertex_by_matrix_c(
-    int16_t *out_pitch,
-    const int32_t *wheel_contact_pos,   /* aliased int32_t[12] over 4 vec3 */
-    const int32_t *wheel_suspension_pos /* [4] */
-)
-{
-    const int32_t *wcp = wheel_contact_pos;
-    const int32_t *sp  = wheel_suspension_pos;
-
-    int32_t dx   = wcp[1] - wcp[4] + wcp[7] - wcp[10]
-                 + sp[0]  - sp[1]  + sp[2]  - sp[3];     /* pitch numerator (ESI) */
-    int32_t crAp = wcp[0] - wcp[3] + wcp[6] - wcp[9];    /* X span      (ECX)    */
-    int32_t crBp = wcp[2] - wcp[5] + wcp[8] - wcp[11];   /* Z span      (EDX)    */
-
-    /* SAR>>8 each before squaring (matches 0x00446202/0x00446207/0x00446218). */
-    dx   >>= 8;
-    crAp >>= 8;
-    crBp >>= 8;
-
-    /* IMUL+ADD → squared sum (0x0044620A-0x00446212). */
-    int32_t mag_sq = crBp * crBp + crAp * crAp;
-    /* FILD+FSQRT+__ftol at 0x0044621B-0x00446226. */
-    int32_t mag = (int32_t)sqrtf((float)mag_sq);
-
-    /* NEG ESI; PUSH ESI/EAX; CALL AngleFromVector12 (0x00446227-0x0044622A). */
-    int32_t pitch12 = AngleFromVector12(-dx, mag);
-    *out_pitch = (int16_t)pitch12;
-}
+/* [round Y YA item 1] The roll-only / pitch-only solvers TransformTrackVertexByMatrixB
+ * @ 0x00446140 and TransformTrackVertexByMatrixC @ 0x004461C0 that sat here unused are
+ * gone: their disassembly is the roll half / pitch half of TransformTrackVertexByMatrix
+ * @ 0x00446030 instruction for instruction, so both switches (integrate_pose for
+ * 0x00405E80, update_vehicle_pose_from_physics for 0x004063A0) run
+ * td5_physics_attitude_from_wheels and write only the axis each case writes. */
 
 /* ============================================================
  * [CITATION-SWEEP 2026-05-21] Phase 1 audit-header refresh

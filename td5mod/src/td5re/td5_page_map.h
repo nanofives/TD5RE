@@ -83,6 +83,13 @@
 #define ROAM_SHOP_PAGE_BASE            932
 #define ROAM_SHOP_PAGE_COUNT           32
 
+/* Runtime TTF glyph atlas (td5_font.c): page A since S13, page B (round Y YD,
+ * 2026-12-01) opened only once A fills. 985 between them is the geo map tile
+ * atlas (TD5_GEO_TILE_ATLAS_PAGE, td5_geo_tiles.h); 970..983 are the frontend's
+ * MSDF / SDF font pages (td5_frontend_internal.h). */
+#define TD5_FONT_ATLAS_PAGE_A          984
+#define TD5_FONT_ATLAS_PAGE_B          986
+
 /* Per-track environment/reflection pages: 990..993. */
 #define ENVMAP_TEXTURE_PAGE_BASE       990
 #define ENVMAP_TEXTURE_PAGE_COUNT      4
@@ -130,6 +137,10 @@ _Static_assert(FE_SURFACE_PAGE_BASE + FE_SURFACE_PAGE_COUNT
 _Static_assert(ROAM_SHOP_PAGE_BASE + ROAM_SHOP_PAGE_COUNT
                <= ENVMAP_TEXTURE_PAGE_BASE,
                "ROAM SHOP pages overlap ENVMAP pages");
+_Static_assert(ROAM_SHOP_PAGE_BASE + ROAM_SHOP_PAGE_COUNT <= TD5_FONT_ATLAS_PAGE_A &&
+               TD5_FONT_ATLAS_PAGE_A < TD5_FONT_ATLAS_PAGE_B &&
+               TD5_FONT_ATLAS_PAGE_B < ENVMAP_TEXTURE_PAGE_BASE,
+               "font atlas pages leave the gap between ROAM SHOP and ENVMAP");
 _Static_assert(ENVMAP_TEXTURE_PAGE_BASE + ENVMAP_TEXTURE_PAGE_COUNT
                <= WHEEL_RIM_TEX_BASE,
                "ENVMAP pages overlap WHEEL RIM pages");

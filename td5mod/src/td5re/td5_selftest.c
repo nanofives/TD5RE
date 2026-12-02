@@ -76,7 +76,9 @@
 #include "td5_police.h"       /* [round H HH] `police` rows: the pursuit layer on a stock track */
 #include "td5_render.h"  /* [CHAOS CO-OP] td5_render_actor_was_drawn (pane check)  */
 #include "td5_hud.h"     /* [round VC] finishing-place digit draw counter */
+#include "td5_asset.h"   /* [round Y YC] yc-montego-pool: the track-pool resolvers */
 #include "td5_track.h"   /* [round X item 12] strip surface override report + live byte +0x01 FNV */
+#include "td5_vfx.h"     /* [round Y YI] yi2-soft-smoke: smoke puffs on the player car */
 #include "td5_race_state.h"                       /* read-only actor roster + progress queries */
 #include "../../../re/include/td5_actor_struct.h" /* full TD5_Actor (world_pos, velocity, airborne) */
 
@@ -111,7 +113,8 @@ typedef struct {
                                * latched; a PASS rewrite would contradict it) */
 } StepRow;
 
-#define ST_MAX_ROWS 96
+#define ST_MAX_ROWS 256   /* [round Y YK] was 96: the full suite has 28 screen + 118 race steps, every row past the 96th ran
+                            * unreported (t3-laps-shipped .. yh7-ai-finish-brake, 50 rows) */
 static StepRow  s_rows[ST_MAX_ROWS];
 static int      s_row_count;
 
@@ -294,6 +297,18 @@ typedef struct {
     int strip_check;
     int strip_list;
     unsigned strip_fnv_on, strip_fnv_raw;
+    /* [round Y YI 2026-12-01] lighting / render rows (0 = none):
+     *   1 yi1-mt-pane-lights : 4 panes, ThreadedPanes ON, scene forced dark. PASS = the threaded path
+     *                          ran, the per-pane deferred-pass hook ran once per pane per threaded
+     *                          frame, and it had dynamic lights (headlights) to apply.
+     *                          TD5RE_MT_PANE_LIGHTS=0 = the control (no hook runs: FAIL).
+     *   2 yi2-soft-smoke     : tyre smoke spawned at the player car's rear wheels every other tick. PASS = smoke drew
+     *                          and every smoke draw got the scene depth (the D3D12 read-only bind).
+     *                          TD5RE_SOFT_PARTICLES=0 = the control (0 binds: FAIL).
+     *   3 yi3-rt-warmup      : RT HIGH. PASS = the loading screen ran the TLAS + trace warmup (2 frames);
+     *                          the note lists the first 10 race frame times (ms).
+     *                          TD5RE_RT_WARMUP_TRACE=0 = the control (FAIL). */
+    int y_check;
 } RaceScenario;
 
 /* Plaza Moreno, La Plata (the lawn between the cathedral and the town hall) */
@@ -607,6 +622,13 @@ static const RaceScenario k_races[] = {
       .traffic=0, .opponents=0, .difficulty=0, .checkpoint_timers=0,
       .car_damage=0, .lane_assist=0, .auto_gearbox=1,
       .roam=24, .depth=ST_DEPTH_ROAM_SPRINT },
+    /* [round Y YK item 2] full suite: free roam, no traffic, the player still at the spawn; a cop placed out of sight 30..75 m
+     * along the player's leg, facing away, starts a solo pursuit and turns round: the unseen clock must stand still while
+     * it turns (TD5RE_ROAM_COP_TURN_SIGHT=0 fails it) */
+    { .name="yk2-cop-turn-sight",    .track=0,  .car=-1, .game_type=0, .player_is_ai=0,
+      .traffic=0, .opponents=0, .difficulty=0, .checkpoint_timers=0,
+      .car_damage=0, .lane_assist=0, .auto_gearbox=1, .mp_mode=-1,
+      .roam=26, .depth=ST_DEPTH_ROAM_SPRINT },
     /* [roam F9b] out of the casco: Plaza Moreno -> Diagonal 74 -> Camino Parque Centenario at Gonnet (~8 km, solo, free
      * roam): the region planner maps the route (tiles built on the stream worker when missing), the drive crosses
      * world-origin rebases; 0 stream misses / holds, >= 1 rebase, no actor past 4.19 M units, 0 pinches / rescues /
@@ -648,6 +670,16 @@ static const RaceScenario k_races[] = {
       .traffic=0, .opponents=1, .difficulty=0, .checkpoint_timers=0,
       .car_damage=0, .lane_assist=0, .auto_gearbox=1,
       .rt=1, .ff=1, .depth=ST_DEPTH_RUN_5S },
+    /* [round Y YI 2026-12-01] see RaceScenario.y_check. yi1 = 1 human + 3 AI panes (MP race). */
+    { .name="yi1-mt-pane-lights",    .track=0,  .car=-1, .game_type=0, .player_is_ai=1, .traffic=0,
+      .difficulty=0, .checkpoint_timers=0, .car_damage=0, .lane_assist=0, .auto_gearbox=1,
+      .mp_mode=0, .mp_ai_players=3, .ff=1, .depth=ST_DEPTH_RUN_5S, .y_check=1 },
+    { .name="yi2-soft-smoke",        .track=0,  .car=-1, .game_type=0, .player_is_ai=1, .traffic=0,
+      .opponents=0, .difficulty=0, .checkpoint_timers=0, .car_damage=0, .lane_assist=0, .auto_gearbox=1,
+      .mp_mode=-1, .ff=1, .depth=ST_DEPTH_RUN_5S, .y_check=2 },
+    { .name="yi3-rt-warmup",         .track=2,  .car=-1, .game_type=0, .player_is_ai=1, .traffic=0,
+      .opponents=1, .difficulty=0, .checkpoint_timers=0, .car_damage=0, .lane_assist=0, .auto_gearbox=1,
+      .mp_mode=-1, .rt=1, .ff=1, .depth=ST_DEPTH_RUN_5S, .y_check=3 },
 
     /* [round TA 2026-11-08] item 3: LAPS edited after the race type was picked (the menus' order) is the lap
      * count the race runs. Maui (circuit), previous pick 1 lap, LAPS -> 3, natural finish. Not Newcastle: there the
@@ -781,6 +813,29 @@ static const RaceScenario k_races[] = {
       .traffic=0, .opponents=2, .difficulty=0, .checkpoint_timers=1,
       .car_damage=0, .lane_assist=0, .auto_gearbox=1, .mp_mode=-1,
       .natural_finish=1, .end_checkpoint=1, .depth=ST_DEPTH_RUN_FINISH, .u_check=106 },
+    /* [round Y YC item 1] Montego Bay (track 17 -> pool row 18): every lookup keyed by the original's
+     * gTrackPoolSpanCountTable 0x00466D50[18] = 39. PASS = forward pool index 39, the replay camera finds the
+     * 13 trackside profiles of 0x004735C0 (= 0x00473780[38]), the checkpoint resolver agrees with the live
+     * record 38 (5 checkpoints, first span 35, 0x0046CBB0 + 38*24), traffic resolves to "none" through the
+     * pool >= 25 gate (LoadRaceVehicleAssets `< 0x19`), and reverse has no pool (0x00466E3C[18] = -1). */
+    { .name="yc-montego-pool",             .track=17, .car=-1, .game_type=0, .player_is_ai=1,
+      .traffic=1, .opponents=1, .difficulty=0, .checkpoint_timers=1,
+      .car_damage=0, .lane_assist=0, .auto_gearbox=1, .mp_mode=-1,
+      .depth=ST_DEPTH_COUNTDOWN, .u_check=120 },
+    /* [round Y YE item 3] cop chase + INFECT: an AI cop pane (slot 1, TD5RE_AUTORACE_COP_MASK=2) chases; once it
+     * has a target the row INFECTS that target (td5_game_infect_request, the arrest path's call). PASS = the
+     * target became a cop and the AI cop stopped chasing it within 3 ticks. TD5RE_COP_KEEP_SUSPECT_ONLY=0 is the
+     * control (the old keep test): it must FAIL when no other suspect is clearly closer. */
+    /* [round Y YE item 1] Moscow, slot 0 AI-driven, no opponents, traffic LOW: at race tick 45 (car still slow) a
+     * broken-down traffic WRECK is planted 5 spans ahead in slot 0's own lane. PASS = slot 0 is 2+ spans past the
+     * wreck within 240 ticks. TD5RE_RACER_PASS_STOPPED=0 is the control (the steer-around releases while still
+     * behind the wreck and the racing line drives back into it). */
+    { .name="ye1-pass-wreck",              .track=0,  .car=-1, .game_type=0, .player_is_ai=1,
+      .traffic=1, .opponents=0, .difficulty=0, .checkpoint_timers=0, .car_damage=0,
+      .lane_assist=0, .auto_gearbox=1, .mp_mode=-1, .depth=ST_DEPTH_RUN_20S, .u_check=202 },
+    { .name="ye3-infect-retarget",         .track=0,  .car=-1, .game_type=8, .player_is_ai=1,
+      .traffic=0, .difficulty=0, .checkpoint_timers=0, .car_damage=0,
+      .lane_assist=0, .auto_gearbox=1, .mp_mode=3, .mp_ai_players=3, .depth=ST_DEPTH_RUN_20S, .u_check=201 },
     /* [round VD 2026-11-09] item 9: the free-roam race barriers leave no shortcut. In a free-roam session (La Plata
      * casco) plans 8 routes (Mariano's geo_map sprint among them), builds their barriers and runs the surface shortcut
      * census on each: PASS when every route plans, no arm is left open and no shortcut site is found. No drive. */
@@ -823,6 +878,15 @@ static const RaceScenario k_races[] = {
       .traffic=0, .opponents=0, .difficulty=0, .checkpoint_timers=0, .mp_mode=-1,
       .car_damage=0, .lane_assist=0, .auto_gearbox=1, .depth=ST_DEPTH_COUNTDOWN,
       .strip_check=1, .strip_list=7, .strip_fnv_on=0x671D3C33u, .strip_fnv_raw=0xAC2C4C9Bu },
+    /* [round Y YD item 3] one row per reverse kind. Check race.log:
+     * p2p     -> "Reverse checkpoint record: track=2 fwd_record=13 -> rev_record=18"
+     * circuit -> "Reverse circuit checkpoints: track=16 fwd_record=24 mirrored 1 of 5" (ring=683, 106 -> 577) */
+    { .name="yd-rev-p2p",                  .track=2,  .car=-1, .reverse=1, .game_type=0, .player_is_ai=1,   /* Sydney reverse: original reverse record */
+      .traffic=0, .opponents=0, .difficulty=0, .checkpoint_timers=1, .mp_mode=-1,
+      .car_damage=0, .lane_assist=0, .auto_gearbox=1, .depth=ST_DEPTH_COUNTDOWN },
+    { .name="yd-rev-circuit",              .track=16, .car=-1, .reverse=1, .game_type=0, .player_is_ai=1,   /* Cheddar reverse: port-mirrored record */
+      .traffic=0, .opponents=0, .difficulty=0, .checkpoint_timers=1, .mp_mode=-1,
+      .car_damage=0, .lane_assist=0, .auto_gearbox=1, .depth=ST_DEPTH_COUNTDOWN },
     { .name="x12-overrides-drag",          .track=19, .car=-1, .game_type=9, .player_is_ai=1,   /* drag strip, list 30 */
       .traffic=0, .opponents=1, .difficulty=0, .checkpoint_timers=0, .mp_mode=-1,
       .car_damage=0, .lane_assist=0, .auto_gearbox=1, .depth=ST_DEPTH_COUNTDOWN,
@@ -833,6 +897,49 @@ static const RaceScenario k_races[] = {
     { .name="x12-overrides-auto",          .track=60, .car=-1, .game_type=0, .player_is_ai=1,   /* AUTO TRACK, level 90 */
       .traffic=0, .opponents=0, .difficulty=0, .checkpoint_timers=0, .mp_mode=-1,
       .car_damage=0, .lane_assist=0, .auto_gearbox=1, .depth=ST_DEPTH_COUNTDOWN, .strip_check=2 },
+    /* [round Y YA item 2] gActorTrackSubProgress at the finish: full AI fields run to the real finish; race.log
+     * carries one "finish_subtick:" line per car (sub-progress, denominator, sub-tick). Circuit (Maui, 1 lap) and
+     * point-to-point (Moscow; not Edinburgh: there slot 0 stays airborne 451+ frames near span 130 with or without
+ * the round Y knobs). Run alone with TD5RE_SELFTEST_ROWS. */
+    { .name="ya2-finish-circuit",          .track=6,  .car=-1, .game_type=0, .player_is_ai=1,
+      .traffic=0, .opponents=-1, .difficulty=0, .checkpoint_timers=0, .mp_mode=-1,
+      .car_damage=0, .lane_assist=0, .auto_gearbox=1, .natural_finish=1, .depth=ST_DEPTH_RUN_FINISH, .laps_menu=1 },
+    { .name="ya2-finish-p2p",              .track=0,  .car=-1, .game_type=0, .player_is_ai=1,
+      .traffic=0, .opponents=-1, .difficulty=0, .checkpoint_timers=1, .mp_mode=-1,
+      .car_damage=0, .lane_assist=0, .auto_gearbox=1, .natural_finish=1, .depth=ST_DEPTH_RUN_FINISH },
+    /* [integ round Y] one targeted row per round Y YH fix (YH shipped none). Every row FAILS with its knob at 0
+     * (run each control alone: TD5RE_SELFTEST_ROWS=<row> plus the knob).
+     * yh1  Edinburgh REVERSE, grid +540 spans, no opponents, FF 1 (the hook runs once per rendered frame, so it must
+     *      see every sim tick): the steep climb on spans 604-618. PASS = slot 0's
+     *      physical roll (display_angles.pitch) reverses direction (both steps >= 4 units) on fewer than
+     *      YH1_MAX_FLIPS_PER_100 of every 100 ticks spent on those spans. Control TD5RE_ROLL_DAMP_AXES=0.
+     * yh2c Rome (TD6), checkpoint timers on, slot 0 AI-driven: the first banner's bonus takes the packed timer past
+     *      127 s. PASS = no time-out (slot state never 2) within 600 ticks and slot 0 well past the banner.
+     *      Control TD5RE_CP_TIMER_UNSIGNED=0.
+     * yh2r Rome, TD6 timer off (TD5RE_TD6_CP_TIMER=0, set by the row), full AI field, grid moved +1750 spans
+     *      (~490 spans before the finish) and run to the natural finish. PASS = every car that finished stays on
+     *      the strip: its span never reaches the last 4 spans of the ring and never wraps back below the finish.
+     *      Control TD5RE_ROME_FINISH_FIX=0 (finish 8 spans before the strip end).
+     * yh7  Edinburgh forward, full AI field, grid moved +2200 spans (~370 spans before the finish), natural
+     *      finish. PASS = every car (AI-driven, slot 0 included) that finished at least YH7_JUDGE_TICKS before the
+     *      race ended is slower YH7_JUDGE_TICKS after the line than at it (ratio < 0.9) and never got within 3
+     *      spans of the strip end. Control TD5RE_AI_FINISH_SYNC=0 (finished AI kept full throttle).
+     * yh2r / yh7 start near the finish because a full race there trips the airborne invariant: the port's
+     * airborne_frame_counter never resets, and Rome / Edinburgh jumps add up past 450 frames before the line
+     * (pre-existing; YA's ya2 rows avoid Edinburgh for the same reason). */
+    { .name="yh1-roll-damp-axes",          .track=1,  .car=-1, .reverse=1, .game_type=0, .player_is_ai=1,
+      .traffic=0, .opponents=0, .difficulty=0, .checkpoint_timers=0, .mp_mode=-1, .span_offset=540,
+      .car_damage=0, .lane_assist=0, .auto_gearbox=1, .ff=1, .depth=ST_DEPTH_RUN_20S, .u_check=301 },
+    { .name="yh2-cp-timer-unsigned",       .track=34, .car=-1, .game_type=0, .player_is_ai=1,
+      .traffic=0, .opponents=0, .difficulty=0, .checkpoint_timers=1, .mp_mode=-1,
+      .car_damage=0, .lane_assist=0, .auto_gearbox=1, .depth=ST_DEPTH_RUN_20S, .u_check=302 },
+    { .name="yh2-rome-finish",             .track=34, .car=-1, .game_type=0, .player_is_ai=1,
+      .traffic=0, .opponents=-1, .difficulty=0, .checkpoint_timers=0, .mp_mode=-1,
+      .span_offset=1750, .car_damage=0, .lane_assist=0, .auto_gearbox=1, .natural_finish=1, .depth=ST_DEPTH_RUN_FINISH,
+      .u_check=303 },
+    { .name="yh7-ai-finish-brake",         .track=1,  .car=-1, .reverse=0, .game_type=0, .player_is_ai=1,
+      .traffic=0, .opponents=-1, .difficulty=0, .checkpoint_timers=1, .mp_mode=-1, .span_offset=2200,
+      .car_damage=0, .lane_assist=0, .auto_gearbox=1, .natural_finish=1, .depth=ST_DEPTH_RUN_FINISH, .u_check=304 },
 };
 #define ST_RACE_COUNT  ((int)(sizeof(k_races) / sizeof(k_races[0])))
 static int s_t3_max_lap;   /* [round TA] t3-laps-shipped: highest lap the player completed */
@@ -917,6 +1024,226 @@ static void st_v6_tick(int rel)
     }
 }
 /* Verdict: 0 = pass. */
+/* [round Y YE item 1] ye1-pass-wreck: plant a wreck in slot 0's lane, time slot 0 getting past it */
+static int s_ye1_wreck, s_ye1_plant_rel, s_ye1_pass_rel, s_ye1_wspan;
+static void st_ye1_tick(int rel)
+{
+    TD5_Actor *a0 = td5_game_get_actor(0), *w;
+    if (!a0) return;
+    if (s_ye1_wreck < 0) {
+        if (rel >= 45 && s_ye1_plant_rel < 0) {
+            s_ye1_plant_rel = rel;
+            s_ye1_wreck = td5_ai_traffic_dev_plant_wreck(5);
+        }
+        return;
+    }
+    if (s_ye1_pass_rel >= 0) return;
+    w = td5_game_get_actor(s_ye1_wreck);
+    if (!w) return;
+    s_ye1_wspan = (int)(int16_t)w->track_span_normalized;
+    if ((int)(int16_t)a0->track_span_normalized >= s_ye1_wspan + 2) {
+        s_ye1_pass_rel = rel;
+        TD5_LOG_I(LOG_TAG, "ye1: slot 0 past the wreck (span %d) at rel=%d, %d ticks after the plant",
+                  s_ye1_wspan, rel, rel - s_ye1_plant_rel);
+    }
+}
+static int st_ye1_verdict(char *un, size_t cap)
+{
+    const int took = s_ye1_pass_rel >= 0 ? s_ye1_pass_rel - s_ye1_plant_rel : -1;
+    snprintf(un, cap, "wreck slot %d planted rel=%d at span %d; slot 0 past it after %d ticks (max 240, -1 = never)",
+             s_ye1_wreck, s_ye1_plant_rel, s_ye1_wspan, took);
+    return s_ye1_wreck < 0 || took < 0 || took > 240;
+}
+
+/* [round Y YE item 3] ye3-infect-retarget: script one infection of the AI cop's target */
+#define YE3_COP 1
+static int s_ye3_victim, s_ye3_infect_rel, s_ye3_conv_rel, s_ye3_kept, s_ye3_after;
+static void st_ye3_tick(int rel)
+{
+    const int t = td5_ai_cop_target(YE3_COP);
+    if (s_ye3_victim < 0) {
+        if (rel >= 150 && t >= 0 && !td5_game_cop_chase_is_cop(t)) {
+            s_ye3_victim = t;
+            s_ye3_infect_rel = rel;
+            td5_game_infect_request(t);
+            TD5_LOG_I(LOG_TAG, "ye3: rel=%d cop %d chases %d -> INFECT %d", rel, YE3_COP, t, t);
+        }
+        return;
+    }
+    if (s_ye3_conv_rel < 0) {
+        if (!td5_game_cop_chase_is_cop(s_ye3_victim)) return;
+        s_ye3_conv_rel = rel;
+    }
+    s_ye3_after++;
+    if (t == s_ye3_victim) s_ye3_kept++;
+}
+static int st_ye3_verdict(char *un, size_t cap)
+{
+    const int fail = s_ye3_victim < 0 || s_ye3_conv_rel < 0 || s_ye3_after < 30 || s_ye3_kept > 3;
+    snprintf(un, cap, "infect at rel=%d victim=%d converted rel=%d; cop %d kept the new cop as target %d of %d "
+             "ticks after (max 3), target now %d, suspect=%d", s_ye3_infect_rel, s_ye3_victim, s_ye3_conv_rel,
+             YE3_COP, s_ye3_kept, s_ye3_after, td5_ai_cop_target(YE3_COP),
+             s_ye3_victim >= 0 ? td5_game_cop_chase_is_suspect(s_ye3_victim) : -1);
+    return fail;
+}
+
+/* [integ round Y] yh rows (u_check 301..304), see the row table. Per sim tick while the race runs. */
+#define YH1_SPAN_LO            604
+#define YH1_SPAN_HI            618
+#define YH1_MAX_FLIPS_PER_100  40   /* measured 2026-12-01 over 100 ticks: 0.0 with the fix, 98.0 with TD5RE_ROLL_DAMP_AXES=0 */
+#define YH7_JUDGE_TICKS        24
+static int s_yh_prev_roll, s_yh_prev_d, s_yh_have;
+static int s_yh1_ticks, s_yh1_flips, s_yh1_maxstep, s_yh1_gaps;
+static int s_yh2_timeout_rel, s_yh2_max_span, s_yh2_timer;
+static int s_yh_fin_rel[TD5_MAX_RACER_SLOTS], s_yh_fin_span[TD5_MAX_RACER_SLOTS];
+static int s_yh_fin_spd[TD5_MAX_RACER_SLOTS], s_yh_judge_spd[TD5_MAX_RACER_SLOTS];
+static int s_yh_after_max[TD5_MAX_RACER_SLOTS], s_yh_after_min[TD5_MAX_RACER_SLOTS];
+static int s_yh_last_rel;
+
+static void st_yh_reset(void)
+{
+    int i;
+    s_yh_prev_roll = 0; s_yh_prev_d = 0; s_yh_have = 0;
+    s_yh1_ticks = 0; s_yh1_flips = 0; s_yh1_maxstep = 0; s_yh1_gaps = 0;
+    s_yh2_timeout_rel = -1; s_yh2_max_span = -1; s_yh2_timer = -1;
+    s_yh_last_rel = -1;
+    for (i = 0; i < TD5_MAX_RACER_SLOTS; i++) {
+        s_yh_fin_rel[i] = -1; s_yh_fin_span[i] = -1; s_yh_fin_spd[i] = 0; s_yh_judge_spd[i] = -1;
+        s_yh_after_max[i] = -1; s_yh_after_min[i] = 0x7FFFFFFF;
+    }
+}
+
+static int st_yh_angle12(int v)   /* 12-bit angle -> signed [-2048, 2047] */
+{
+    v &= 0xFFF;
+    return v >= 0x800 ? v - 0x1000 : v;
+}
+
+static void st_yh_tick(int code, int rel)
+{
+    TD5_Actor *a0 = td5_game_get_actor(0);
+    int s, n;
+    if (code == 301) {
+        int roll, d, span;
+        if (!a0) return;
+        roll = st_yh_angle12(a0->display_angles.pitch);   /* physical roll (round Y YH item 1) */
+        span = (int)(int16_t)a0->track_span_normalized;
+        if (s_yh_have && rel != s_yh_last_rel + 1) {
+            s_yh1_gaps++;            /* a frame advanced more than one tick: restart the step chain */
+            s_yh_have = 0;
+        }
+        s_yh_last_rel = rel;
+        if (s_yh_have) {
+            d = st_yh_angle12(roll - s_yh_prev_roll);
+            if (span >= YH1_SPAN_LO && span <= YH1_SPAN_HI) {
+                int ad = d < 0 ? -d : d, ap = s_yh_prev_d < 0 ? -s_yh_prev_d : s_yh_prev_d;
+                s_yh1_ticks++;
+                if (ad > s_yh1_maxstep) s_yh1_maxstep = ad;
+                if (s_yh_have >= 2 && d * s_yh_prev_d < 0 && ad >= 4 && ap >= 4) s_yh1_flips++;
+            }
+            s_yh_prev_d = d;
+            if (s_yh_have < 2) s_yh_have++;
+        } else {
+            s_yh_have = 1;
+        }
+        s_yh_prev_roll = roll;
+        return;
+    }
+    if (code == 302) {
+        if (!a0) return;
+        if ((int)(int16_t)a0->track_span_normalized > s_yh2_max_span)
+            s_yh2_max_span = (int)(int16_t)a0->track_span_normalized;
+        s_yh2_timer = (int)(uint16_t)a0->pending_finish_timer;
+        if (s_yh2_timeout_rel < 0 && td5_game_get_slot_state(0) == 2) {
+            s_yh2_timeout_rel = rel;
+            TD5_LOG_I(LOG_TAG, "yh2c: slot 0 finished / timed out at rel=%d span %d", rel,
+                      (int)(int16_t)a0->track_span_normalized);
+        }
+        return;
+    }
+    /* 303 / 304: every racer slot, from its finish on */
+    n = td5_game_get_racer_count();
+    if (n > TD5_MAX_RACER_SLOTS) n = TD5_MAX_RACER_SLOTS;
+    for (s = 0; s < n; s++) {
+        TD5_Actor *a = td5_game_get_actor(s);
+        int span, spd;
+        if (!a) continue;
+        span = (int)(int16_t)a->track_span_normalized;
+        spd  = a->longitudinal_speed;
+        if (spd < 0) spd = -spd;
+        if (s_yh_fin_rel[s] < 0) {
+            if (td5_game_get_slot_state(s) == 2) {
+                s_yh_fin_rel[s] = rel; s_yh_fin_span[s] = span; s_yh_fin_spd[s] = spd;
+                TD5_LOG_I(LOG_TAG, "yh%d: slot %d finished at rel=%d span %d speed %d", code == 303 ? 2 : 7,
+                          s, rel, span, spd);
+            }
+            continue;
+        }
+        if (span > s_yh_after_max[s]) s_yh_after_max[s] = span;
+        if (span < s_yh_after_min[s]) s_yh_after_min[s] = span;
+        if (rel - s_yh_fin_rel[s] >= YH7_JUDGE_TICKS && s_yh_judge_spd[s] < 0) s_yh_judge_spd[s] = spd;
+    }
+}
+
+static int st_yh_verdict(int code, char *un, size_t cap)
+{
+    int fail = 0, s, n, judged = 0, bad = 0;
+    size_t l;
+    un[0] = 0;
+    switch (code) {
+    case 301:
+        fail = s_yh1_ticks < 20 || s_yh1_flips * 100 >= YH1_MAX_FLIPS_PER_100 * s_yh1_ticks;
+        snprintf(un, cap, "spans %d-%d: %d ticks, %d roll reversals (%.1f per 100, max %d), largest roll step %d, "
+                 "tick gaps %d", YH1_SPAN_LO, YH1_SPAN_HI, s_yh1_ticks, s_yh1_flips,
+                 s_yh1_ticks ? 100.0 * s_yh1_flips / s_yh1_ticks : 0.0, YH1_MAX_FLIPS_PER_100, s_yh1_maxstep,
+                 s_yh1_gaps);
+        break;
+    case 302:
+        fail = s_yh2_timeout_rel >= 0 || s_yh2_max_span < 150;
+        snprintf(un, cap, "slot 0 timed out at rel %d (-1 = never), furthest span %d (want >= 150), timer now 0x%04X",
+                 s_yh2_timeout_rel, s_yh2_max_span, (unsigned)(s_yh2_timer & 0xFFFF));
+        break;
+    case 303: {
+        const int ring = td5_track_get_ring_length();
+        n = td5_game_get_racer_count();
+        if (n > TD5_MAX_RACER_SLOTS) n = TD5_MAX_RACER_SLOTS;
+        l = (size_t)snprintf(un, cap, "ring %d:", ring);
+        for (s = 0; s < n; s++) {
+            int off;
+            if (s_yh_fin_rel[s] < 0) continue;
+            judged++;
+            off = s_yh_after_max[s] >= ring - 4 || s_yh_after_min[s] < s_yh_fin_span[s] - 50;
+            if (off) bad++;
+            if (l < cap) l += (size_t)snprintf(un + l, cap - l, " s%d fin %d max %d min %d%s", s, s_yh_fin_span[s],
+                                                s_yh_after_max[s], s_yh_after_min[s], off ? " OFF" : "");
+        }
+        fail = judged == 0 || bad > 0;
+        if (judged == 0 && l < cap) snprintf(un + l, cap - l, " no car finished");
+        break;
+    }
+    case 304: {
+        const int cnt = td5_track_get_ring_length();
+        n = td5_game_get_racer_count();
+        if (n > TD5_MAX_RACER_SLOTS) n = TD5_MAX_RACER_SLOTS;
+        l = (size_t)snprintf(un, cap, "ring %d:", cnt);
+        for (s = 0; s < n; s++) {
+            int off;
+            if (s_yh_fin_rel[s] < 0 || s_yh_judge_spd[s] < 0) continue;
+            judged++;
+            off = s_yh_judge_spd[s] * 10 >= s_yh_fin_spd[s] * 9 || s_yh_after_max[s] >= cnt - 3;
+            if (off) bad++;
+            if (l < cap) l += (size_t)snprintf(un + l, cap - l, " s%d spd %d->%d max %d%s", s, s_yh_fin_spd[s],
+                                                s_yh_judge_spd[s], s_yh_after_max[s], off ? " BAD" : "");
+        }
+        fail = judged == 0 || bad > 0;
+        if (judged == 0 && l < cap) snprintf(un + l, cap - l, " no car finished %d ticks before the end", YH7_JUDGE_TICKS);
+        break;
+    }
+    default: break;
+    }
+    return fail;
+}
+
 static int st_v6_verdict(char *un, size_t cap)
 {
     int s, fail = 0, n_sus = 0;
@@ -1161,7 +1488,11 @@ static void st_histo_stats(float *avg, float *p95, unsigned *mx)
 static StepRow *st_new_row(const char *name, char kind)
 {
     StepRow *r;
-    if (s_row_count >= ST_MAX_ROWS) return NULL;
+    if (s_row_count >= ST_MAX_ROWS) {
+        static int s_cap_warned;
+        if (!s_cap_warned++) TD5_LOG_W(LOG_TAG, "report full (%d rows): '%s' and every later row run UNREPORTED", ST_MAX_ROWS, name);
+        return NULL;
+    }
     r = &s_rows[s_row_count++];
     memset(r, 0, sizeof(*r));
     snprintf(r->name, sizeof(r->name), "%s", name);
@@ -1234,8 +1565,90 @@ static void st_drive_disarm(void);   /* [R1026 K] defined with the human-drive h
 static void st_roam_disarm(void);    /* [roam F2-D] defined with the roam helpers below */
 
 /* Restore every scenario-touched INI field to its boot-time base value. */
+/* [round Y YI 2026-12-01] y-rows (RaceScenario.y_check). The INI knobs a row
+ * changes are restored from the values captured when it was armed. */
+static int    s_yi_armed, s_yi_base_tp, s_yi_base_dark;
+static int    s_yi3_runs0, s_yi3_n;
+static float  s_yi3_ft[10];
+static LARGE_INTEGER s_yi3_prev;
+
+static void st_yi_arm(const RaceScenario *sc)
+{
+    s_yi_base_tp   = g_td5.ini.threaded_panes;
+    s_yi_base_dark = g_td5.ini.light_dark_mode;
+    s_yi_armed = 1;
+    if (sc->y_check == 1) {
+        g_td5.ini.threaded_panes  = 1;   /* >2 panes + workers -> threaded path */
+        g_td5.ini.light_dark_mode = 1;   /* dark scene: headlights on for every car */
+        td5_game_mt_pane_stats(NULL, NULL, NULL, 1);
+    }
+    if (sc->y_check == 2) td5_plat_fx_soft_stats(NULL, NULL, 1);
+    s_yi3_runs0 = td5_rt_warmup_trace_runs();
+    s_yi3_n = 0; s_yi3_prev.QuadPart = 0;
+}
+
+static void st_yi_disarm(void)
+{
+    if (!s_yi_armed) return;
+    g_td5.ini.threaded_panes  = s_yi_base_tp;
+    g_td5.ini.light_dark_mode = s_yi_base_dark;
+    s_yi_armed = 0;
+}
+
+/* Per rendered race frame: yi3 keeps the first 10 frame intervals. */
+static void st_yi_frame(const RaceScenario *sc)
+{
+    LARGE_INTEGER now, f;
+    if (sc->y_check != 3 || s_yi3_n >= 10) return;
+    QueryPerformanceCounter(&now);
+    QueryPerformanceFrequency(&f);
+    if (s_yi3_prev.QuadPart)
+        s_yi3_ft[s_yi3_n++] = (float)((double)(now.QuadPart - s_yi3_prev.QuadPart) * 1000.0 / (double)f.QuadPart);
+    s_yi3_prev = now;
+}
+
+/* Verdict: 0 = pass, 1 = fail; `out` gets the evidence either way. */
+static int st_yi_verdict(const RaceScenario *sc, char *out, size_t cap)
+{
+    int fail = 0;
+    out[0] = 0;
+    switch (sc->y_check) {
+    case 1: {
+        int fr = 0, calls = 0, lit = 0, n = g_td5.viewport_count;
+        td5_game_mt_pane_stats(&fr, &calls, &lit, 0);
+        fail = !(fr > 0 && n > 2 && calls == fr * n && lit > 0);
+        snprintf(out, cap, "panes=%d threaded_frames=%d hook_runs=%d (want %d) with_lights=%d",
+                 n, fr, calls, fr * n, lit);
+        break;
+    }
+    case 2: {
+        int calls = 0, ok = 0;
+        td5_plat_fx_soft_stats(&calls, &ok, 0);
+        fail = !(calls > 0 && ok == calls);
+        snprintf(out, cap, "smoke draws=%d got scene depth=%d", calls, ok);
+        break;
+    }
+    case 3: {
+        int runs = td5_rt_warmup_trace_runs() - s_yi3_runs0, i, w;
+        size_t l;
+        fail = !(td5_rt_active() && runs == 2);
+        w = snprintf(out, cap, "rt=%d warmup_trace_runs=%d first%d_ms:", td5_rt_active(), runs, s_yi3_n);
+        (void)w;
+        for (i = 0; i < s_yi3_n; i++) {
+            l = strlen(out);
+            if (l + 8 >= cap) break;
+            snprintf(out + l, cap - l, " %.1f", (double)s_yi3_ft[i]);
+        }
+        break;
+    }
+    default: break;
+    }
+    return fail;
+}
+
 static void st_reset_scenario_fields(void)
 {
+    st_yi_disarm();                                     /* [round Y YI] */
     g_td5.ini.default_car       = s_base.car;
     g_td5.ini.default_game_type = s_base.game_type;
     g_td5.ini.default_reverse   = 0;
@@ -1279,6 +1692,9 @@ static void st_reset_scenario_fields(void)
     _putenv("TD5RE_AUTORACE_LAPS_AFTER_CONFIG=");   /* [round TA] t3-laps-* */
     _putenv("TD5RE_AUTORACE_OPTS_AFTER_CONFIG=");   /* [round UB] u5-* */
     _putenv("TD5RE_AUTORACE_RANDOM=");              /* [round UB] u4-random-pick */
+    _putenv("TD5RE_AUTORACE_COP_MASK=");            /* [round Y YE] ye3-infect-retarget */
+    _putenv("TD5RE_AUTORACE_COP_INFECT=");
+    _putenv("TD5RE_TD6_CP_TIMER=");                 /* [integ round Y] yh2-rome-finish */
     _putenv("TD5RE_ROAM_CIRCUIT_LAPS=");
     td5_chaos_commit_config(NULL);
     /* [MP DRAG LEAK FIX 2026-10-01] This used to reset mp_mode_config.mode for
@@ -1339,7 +1755,7 @@ static char s_roam_note[120];
 /* [roam F8] rows the sprint test drives (the rest are td5_roam_drive scripts) */
 static int st_roam_is_sprint(int row) { return (row >= 3 && row <= 8) || row == 12 || row == 15 || (row >= 18 && row <= 23); }   /* [roam SB] 22/23 Berisso / Ensenada */   /* [roam RA] 18..21 split screen */  /* 7/8 = F9a circuits, 12 = F8 sprint+traffic, 15 = F9b partido (13/14 = F10 cops) */
 static int st_roam_has_traffic(int row) { return row >= 10 && row <= 12; }  /* F8 rows renumbered 7/8/9 -> 10/11/12 at integ (F9a took 7/8) */
-static int st_roam_is_cops(int row) { return row == 13 || row == 14 || row == 17 || row == 24; }   /* [round TB] 24 t6-cops-join-roam */   /* [roam F10] 13 full (traffic on), 14 smoke; [G1b] 17 roadblocks */
+static int st_roam_is_cops(int row) { return row == 13 || row == 14 || row == 17 || row == 24 || row == 26; }   /* [round Y YK] 26 yk2-cop-turn-sight */   /* [round TB] 24 t6-cops-join-roam */   /* [roam F10] 13 full (traffic on), 14 smoke; [G1b] 17 roadblocks */
 static int st_roam_is_ram(int row) { return row == 16; }   /* [roam F8e] */
 static int st_roam_is_census(int row) { return row == 25; }   /* [round VD] v9-barrier-no-shortcut: no drive, a census */
 static int  s_v9_ran, s_v9_status;
@@ -1380,9 +1796,9 @@ static void st_roam_arm(const RaceScenario *sc)
     }
     if (st_roam_is_cops(sc->roam)) {
         /* [roam F10] the cops drive: the smoke row without ambient traffic, the full row with the knob density */
-        if (sc->roam == 14 || sc->roam == 24) td5_roam_traffic_force_density(0);
+        if (sc->roam == 14 || sc->roam == 24 || sc->roam == 26) td5_roam_traffic_force_density(0);
         td5_roam_cops_test_arm(sc->roam == 13 ? TD5_RCOPS_FULL : sc->roam == 17 ? TD5_RCOPS_ROADBLOCK :
-                               sc->roam == 24 ? TD5_RCOPS_JOIN : TD5_RCOPS_SMOKE);
+                               sc->roam == 24 ? TD5_RCOPS_JOIN : sc->roam == 26 ? TD5_RCOPS_TURN : TD5_RCOPS_SMOKE);
         if (!td5_roam_selftest_arm(ST_ROAM_LAT, ST_ROAM_LON)) {
             s_roam_captured = 1;
             s_roam_status = ST_FAIL;
@@ -1479,7 +1895,7 @@ static void st_roam_capture(void)
         td5_roam_rebase_stats(&rb);
         snprintf(base, sizeof base, "%s", s_roam_note);
         snprintf(s_roam_note, sizeof s_roam_note, "%.100s rb %ld", base, rb.count);
-        if (rb.count < 1 && s_roam_status < ST_FAIL && s_roam_row != 17 && s_roam_row != 24) {
+        if (rb.count < 1 && s_roam_status < ST_FAIL && s_roam_row != 17 && s_roam_row != 24 && s_roam_row != 26) {   /* [round Y YK] 26: the player stands still */
             s_roam_status = ST_FAIL;
             snprintf(s_roam_note, sizeof s_roam_note, "%.100s NO REBASE", base);
         }
@@ -2076,9 +2492,18 @@ static void st_apply_scenario(const RaceScenario *sc)
         _putenv("TD5RE_CHAOS_TRIGGER=" ST_CHAOS_TRIGGER_TIME);
         _putenv("TD5RE_CHAOS_PERIOD="  ST_CHAOS_PERIOD_SECS);
     }
+    if (sc->y_check) st_yi_arm(sc);   /* [round Y YI] */
     /* [round UB] u-rows: the RACE OPTIONS edit made after the race type was configured */
     s_u_cap = 0; s_u_max_traffic = 0;
     s_v6_injected = 0; s_v6_bust_ok = 0; s_v6_ram_calls = 0; s_v6_faded = 0; s_v6_place_seen = 0;   /* [round VC] */
+    s_ye3_victim = -1; s_ye3_infect_rel = -1; s_ye3_conv_rel = -1; s_ye3_kept = 0; s_ye3_after = 0;  /* [round Y YE] */
+    s_ye1_wreck = -1; s_ye1_plant_rel = -1; s_ye1_pass_rel = -1; s_ye1_wspan = -1;
+    st_yh_reset();                                   /* [integ round Y] yh rows */
+    if (sc->u_check == 303) _putenv("TD5RE_TD6_CP_TIMER=0");   /* yh2-rome-finish: TD6 timer off */
+    if (sc->u_check == 201) {
+        _putenv("TD5RE_AUTORACE_COP_MASK=2");
+        _putenv("TD5RE_AUTORACE_COP_INFECT=1");
+    }
     s_v6_draws0 = td5_hud_finish_position_draws();
     if (sc->u_check == 106) frontend_vc_reset_drawn_outcomes();
     if (sc->u_check == 4) _putenv("TD5RE_AUTORACE_RANDOM=1");
@@ -2126,6 +2551,21 @@ static void st_apply_scenario(const RaceScenario *sc)
     }
     s_scenario_ff = (sc->ff > 0) ? (float)sc->ff : s_ff;
     g_td5.ini.trace_fast_forward = s_scenario_ff;
+    /* [round Y YK] an AUTO TRACK row (track 60) rolls a new track seed from the clock at every launch, so two runs of one
+     * row raced two different tracks (x12-overrides-auto split at its first countdown tick). Under the pinned race seed
+     * the auto track is pinned too: seed 99991 (the synthetic reference) unless TD5RE_AUTOTRACK_SEED is set. */
+    {
+        static int s_tg_pinned_by_us;
+        if (s_tg_pinned_by_us) { _putenv("TD5RE_AUTOTRACK_SEED="); s_tg_pinned_by_us = 0; }
+        if (sc->track == 60 && g_td5.ini.selftest_deterministic) {
+            const char *e = getenv("TD5RE_AUTOTRACK_SEED");
+            if (!e || !e[0]) {
+                _putenv("TD5RE_AUTOTRACK_SEED=99991");
+                s_tg_pinned_by_us = 1;
+                TD5_LOG_I(LOG_TAG, "%s: auto track seed pinned to 99991 (TD5RE_SELFTEST_DETERMINISTIC)", sc->name);
+            }
+        }
+    }
     /* [RGOLD DETERMINISM 2026-07-22] The screen-walk phase's nav walker can
      * activate the PENDING TEST screen's overlay-toggle row, leaving the
      * pending overlay ON for every subsequent race — which draws the
@@ -3165,6 +3605,104 @@ static int st_ve_tick(uint32_t now)
     return 0;
 }
 
+/* [round Y YK] the race row being run, for the tick-hash header (td5_game.c TICK HASH) */
+const char *td5_selftest_row_name(void)
+{
+    if (!td5_selftest_active() || s_row_count <= 0 || s_rows[s_row_count - 1].kind != 'R') return "-";
+    return s_rows[s_row_count - 1].name;
+}
+
+/* [round Y YK] The race samples of the scripted rows (damage invariants, the human-drive plant, the per-row tick
+ * probes) and the end of a race that stops on a tick budget / a finished scripted drive, PER SIM TICK
+ * (TD5RE_SELFTEST_TICK_SAMPLE, default 1). They ran once per rendered frame on whichever tick the frame ended at, so
+ * a sample, the human-drive encounter plant (a sim write) and the tick the race was ended on followed the frame
+ * rate: two runs of one `police` row ended 1734 and 1735 ticks in. td5_game.c calls td5_selftest_sim_tick at the end
+ * of every race tick. */
+static int s_tick_sample = -1;
+static int st_tick_sample_on(void)
+{
+    if (s_tick_sample < 0) {
+        s_tick_sample = td5_env_int("TD5RE_SELFTEST_TICK_SAMPLE", 1, 0, 1);
+        TD5_LOG_I(LOG_TAG, "race samples: TD5RE_SELFTEST_TICK_SAMPLE=%d (1 = every sim tick, 0 = once per frame)",
+                  s_tick_sample);
+    }
+    return s_tick_sample;
+}
+
+static void st_sim_sample(const RaceScenario *sc, int tick)
+{
+    st_inv_sample();                    /* [NEW SUITE] per-tick damage check */
+    if (sc->u_check) {                      /* [round UB] what the race runs */
+        int s, live = 0;
+        const int total = td5_game_get_total_actor_count();
+        if (!s_u_cap) {
+            s_u_cap = 1;
+            s_u_traffic = g_td5.traffic_enabled; s_u_vol = g_td5.traffic_volume;
+            s_u_police = g_td5.special_encounter_enabled;
+            s_u_coll = td5_physics_get_collisions_flag() == 0 ? 1 : 0;
+            s_u_cp = g_td5.checkpoint_timers_enabled; s_u_tier = g_td5.difficulty_tier;
+            s_u_track = g_td5.track_index; s_u_car = td5_game_get_slot_car_index(0);
+            s_u_wanted = g_td5.wanted_mode_enabled;
+        }
+        /* [round UE] ue-shadow-sun: sample a few ticks in (the sky + zone lights are live by then) */
+        if (sc->u_check == 106) st_v6_tick(tick - s_race_start_tick);   /* [round VC] */
+        if (sc->u_check == 201) st_ye3_tick(tick - s_race_start_tick);  /* [round Y YE] */
+        if (sc->u_check == 202) st_ye1_tick(tick - s_race_start_tick);  /* [round Y YE] */
+        if (sc->u_check >= 301 && sc->u_check <= 304)                   /* [integ round Y] yh rows */
+            st_yh_tick(sc->u_check, tick - s_race_start_tick);
+        if (sc->u_check == 63 && s_ue_shadow_cls == -99 && tick - s_race_start_tick >= 5)
+            s_ue_shadow_cls = td5_render_shadow_sun_query(s_ue_shadow, s_ue_sky, &s_ue_sky_cls);
+        for (s = g_traffic_slot_base; s < total; s++)
+            if (!td5_ai_traffic_dynamic_parked(s)) live++;
+        if (live > s_u_max_traffic) s_u_max_traffic = live;
+    }
+    if (sc->strip_check && !s_x12_cap) st_x12_capture();   /* [round X item 12] */
+    if (sc->laps_menu > 0 && !sc->roam) {   /* [round TA] t3-laps-shipped: laps the player completed */
+        const int l = td5_game_get_player_lap(0);
+        TD5_Actor *a0 = td5_game_get_actor(0);
+        static int s_t3_air_logged;
+        if (l > s_t3_max_lap) s_t3_max_lap = l;
+        if (tick - s_race_start_tick < 30) s_t3_air_logged = 0;
+        if (a0 && (int)a0->airborne_frame_counter >= 300 && !s_t3_air_logged) {
+            s_t3_air_logged = 1;
+            TD5_LOG_W(LOG_TAG, "t3: slot0 airborne %d frames at lap %d (of %d) tick %d span %d speed %d",
+                      (int)a0->airborne_frame_counter, l, g_td5.circuit_lap_count,
+                      tick - s_race_start_tick, td5_game_get_slot_span(0),
+                      (int)(a0->longitudinal_speed >> 8));
+        }
+    }
+    /* [CHAOS CO-OP 2026-10-01] One-shot per-pane binding check. Must run
+     * HERE, while the race is live: the drawn-mask it reads is per-frame
+     * state, so SS_RACE_POST_MENU would see it cleared. No-op on every
+     * non-chaos row and after the first sample. */
+    if (sc->chaos_seats > 0)
+        st_chaos_pane_sample(tick - s_race_start_tick);
+    if (sc->human_drive > 0)
+        st_drive_sample(tick - s_race_start_tick);   /* [R1026 K] */
+    if (sc->sun_check && s_u7_res == -99) {         /* [round UC] once, at race start */
+        s_u7_res = td5_render_sky_sun_check(s_u7_note, (int)sizeof s_u7_note);
+        TD5_LOG_I(LOG_TAG, "u7: sun check %d: %s", s_u7_res, s_u7_note);
+    }
+}
+
+void td5_selftest_sim_tick(void)
+{
+    const RaceScenario *sc;
+    int tick;
+    if (!s_active || s_phase != PH_RACES || s_sub != SS_RACE_RUNNING || !st_tick_sample_on()) return;
+    if (g_td5.game_state != TD5_GAMESTATE_RACE) return;
+    sc = st_race_at(s_step);
+    if (!sc) return;
+    tick = g_td5.simulation_tick_counter;
+    st_sim_sample(sc, tick);
+    if (sc->roam > 0 && !s_roam_captured && (st_roam_done() || tick - s_race_start_tick >= s_race_budget))
+        st_roam_capture();
+    if (!sc->natural_finish &&
+        (tick - s_race_start_tick >= s_race_budget || (sc->roam > 0 && !sc->ve_check && st_roam_done()) ||
+         (sc->police > 0 && td5_police_test_done())))
+        td5_game_selftest_end_race();   /* the frame code sees the same condition and waits for the menu */
+}
+
 static void st_tick_races(uint32_t now)
 {
     const RaceScenario *sc = st_race_at(s_step);
@@ -3358,6 +3896,31 @@ static void st_tick_races(uint32_t now)
                     case 106:  /* [round VC] SP cop chase: no place at the end, BUSTED / ESCAPED per speeder */
                         fail = st_v6_verdict(un, sizeof un);
                         break;
+                    case 120: { /* [round Y YC item 1] Montego track-pool lookups */
+                        const int pool = td5_asset_track_pool_index(17, 0);
+                        const int prof = td5_camera_trackside_profile_count_for_pool(pool);
+                        const int rec  = td5_asset_resolve_checkpoint_record_index(17, 0);
+                        const int traf = td5_asset_resolve_traffic_model_index(17, 0, 0);
+                        const int rpool = td5_asset_track_pool_index(17, 1);
+                        const int ccnt = td5_game_get_minimap_checkpoint_count();
+                        const int cs0  = td5_game_get_minimap_checkpoint_span(0);
+                        fail = !(s_u_track == 17 && pool == 39 && prof == 13 && rec == 38 && traf == -1 &&
+                                 rpool == 0 && ccnt == 5 && cs0 == 35);
+                        snprintf(un, sizeof un, "track %d: pool %d (want 39), replay cam profiles %d (want 13), "
+                                 "checkpoint record %d (want 38), live checkpoints %d first span %d (want 5/35), "
+                                 "traffic model %d (want -1), reverse pool %d (want 0), %d traffic cars live",
+                                 s_u_track, pool, prof, rec, ccnt, cs0, traf, rpool, s_u_max_traffic);
+                        break;
+                    }
+                    case 202:  /* [round Y YE] item 1: an AI racer gets past a wreck in its lane */
+                        fail = st_ye1_verdict(un, sizeof un);
+                        break;
+                    case 201:  /* [round Y YE] item 3: an infected target is dropped by the AI cop */
+                        fail = st_ye3_verdict(un, sizeof un);
+                        break;
+                    case 301: case 302: case 303: case 304:   /* [integ round Y] one row per YH fix */
+                        fail = st_yh_verdict(sc->u_check, un, sizeof un);
+                        break;
                     case 63: { /* [round UE] shadows follow the drawn sun (RT off) */
                         const float d = s_ue_shadow[0] * s_ue_sky[0] + s_ue_shadow[1] * s_ue_sky[1] +
                                         s_ue_shadow[2] * s_ue_sky[2];
@@ -3415,6 +3978,13 @@ static void st_tick_races(uint32_t now)
                         int w = snprintf(note + nl, sizeof(note) - nl, " %.100s", s_ug_note);
                         (void)w;
                     }
+                }
+                /* [round Y YI] y-rows */
+                if (sc->y_check && status < ST_FAIL) {
+                    char yn[150];
+                    if (st_yi_verdict(sc, yn, sizeof yn)) status = ST_FAIL;
+                    int w = snprintf(note, sizeof(note), "%s%.110s", status == ST_FAIL ? "yi FAIL: " : "", yn);
+                    (void)w;   /* return used: a long note is cut, never a warning */
                 }
                 /* [round VB] v4-tunnel-no-shadow: no sun-shadow wedges under the tunnel roof. */
                 if (sc->vb_check && status < ST_FAIL) {
@@ -3512,56 +4082,14 @@ static void st_tick_races(uint32_t now)
         int tick = g_td5.simulation_tick_counter;
         if (sc->ug_check) st_ug_frame();   /* [round UG] per rendered frame, not per sim tick */
         if (sc->vb_check) st_vb_frame();   /* [round VB] */
+        if (sc->y_check) st_yi_frame(sc);  /* [round Y YI] */
         if (tick != s_last_sim_tick) {          /* sim is advancing */
             st_histo_add(now);
-            st_inv_sample();                    /* [NEW SUITE] per-tick damage check */
-            if (sc->u_check) {                      /* [round UB] what the race runs */
-                int s, live = 0;
-                const int total = td5_game_get_total_actor_count();
-                if (!s_u_cap) {
-                    s_u_cap = 1;
-                    s_u_traffic = g_td5.traffic_enabled; s_u_vol = g_td5.traffic_volume;
-                    s_u_police = g_td5.special_encounter_enabled;
-                    s_u_coll = td5_physics_get_collisions_flag() == 0 ? 1 : 0;
-                    s_u_cp = g_td5.checkpoint_timers_enabled; s_u_tier = g_td5.difficulty_tier;
-                    s_u_track = g_td5.track_index; s_u_car = td5_game_get_slot_car_index(0);
-                    s_u_wanted = g_td5.wanted_mode_enabled;
-                }
-                /* [round UE] ue-shadow-sun: sample a few ticks in (the sky + zone lights are live by then) */
-                if (sc->u_check == 106) st_v6_tick(tick - s_race_start_tick);   /* [round VC] */
-                if (sc->u_check == 63 && s_ue_shadow_cls == -99 && tick - s_race_start_tick >= 5)
-                    s_ue_shadow_cls = td5_render_shadow_sun_query(s_ue_shadow, s_ue_sky, &s_ue_sky_cls);
-                for (s = g_traffic_slot_base; s < total; s++)
-                    if (!td5_ai_traffic_dynamic_parked(s)) live++;
-                if (live > s_u_max_traffic) s_u_max_traffic = live;
-            }
-            if (sc->strip_check && !s_x12_cap) st_x12_capture();   /* [round X item 12] */
-            if (sc->laps_menu > 0 && !sc->roam) {   /* [round TA] t3-laps-shipped: laps the player completed */
-                const int l = td5_game_get_player_lap(0);
-                TD5_Actor *a0 = td5_game_get_actor(0);
-                static int s_t3_air_logged;
-                if (l > s_t3_max_lap) s_t3_max_lap = l;
-                if (tick - s_race_start_tick < 30) s_t3_air_logged = 0;
-                if (a0 && (int)a0->airborne_frame_counter >= 300 && !s_t3_air_logged) {
-                    s_t3_air_logged = 1;
-                    TD5_LOG_W(LOG_TAG, "t3: slot0 airborne %d frames at lap %d (of %d) tick %d span %d speed %d",
-                              (int)a0->airborne_frame_counter, l, g_td5.circuit_lap_count,
-                              tick - s_race_start_tick, td5_game_get_slot_span(0),
-                              (int)(a0->longitudinal_speed >> 8));
-                }
-            }
-            /* [CHAOS CO-OP 2026-10-01] One-shot per-pane binding check. Must run
-             * HERE, while the race is live: the drawn-mask it reads is per-frame
-             * state, so SS_RACE_POST_MENU would see it cleared. No-op on every
-             * non-chaos row and after the first sample. */
-            if (sc->chaos_seats > 0)
-                st_chaos_pane_sample(tick - s_race_start_tick);
-            if (sc->human_drive > 0)
-                st_drive_sample(tick - s_race_start_tick);   /* [R1026 K] */
-            if (sc->sun_check && s_u7_res == -99) {         /* [round UC] once, at race start */
-                s_u7_res = td5_render_sky_sun_check(s_u7_note, (int)sizeof s_u7_note);
-                TD5_LOG_I(LOG_TAG, "u7: sun check %d: %s", s_u7_res, s_u7_note);
-            }
+            if (sc->y_check == 2 && (tick & 1) == 0)   /* [round Y YI] yi2: tyre smoke at the rear wheels */
+                td5_vfx_selftest_spawn_tyre_smoke(td5_game_get_actor(0), 0);
+            /* [round Y YK] the race samples run per SIM TICK from td5_selftest_sim_tick (TD5RE_SELFTEST_TICK_SAMPLE=0:
+             * here, once per rendered frame on the frame's last tick, as before) */
+            if (!st_tick_sample_on()) st_sim_sample(sc, tick);
             s_last_sim_tick = tick;
         }
         /* [GPU TDR guard] Warm up each race at FF=1 (see s_race_warmup_ms) so

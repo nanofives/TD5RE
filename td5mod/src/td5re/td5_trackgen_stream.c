@@ -278,11 +278,45 @@ void td5_tgstream_tick(void)
     s_active = 0;
 }
 
+/* [round Y YK] TD5RE_AUTOTRACK_STREAM_HOLD_SYNC (default 1): the countdown is never held by sub-ticks. Holding it
+ * ran the countdown's paused sub-ticks (the AI and traffic tick on each) for as long as the worker took, so the
+ * race started a wall-clock-dependent number of ticks later with a different field. Now the first countdown tick
+ * WAITS for the lead entries (same cap), on the main thread, and every countdown is the same 160 sub-ticks. The
+ * grid shows a frozen frame for that wait instead of a frozen 3-2-1. 0 = the old sub-tick hold. */
+static int tgstream_hold_sync(void)
+{
+    static int s_sync = -1;
+    if (s_sync < 0) {
+        s_sync = td5_env_int("TD5RE_AUTOTRACK_STREAM_HOLD_SYNC", 1, 0, 1);
+        TD5_LOG_I(LOG_TAG, "scenery stream: hold_sync: TD5RE_AUTOTRACK_STREAM_HOLD_SYNC=%d (1 = the first countdown tick "
+                  "waits for the lead entries, 0 = the countdown is held)", s_sync);
+    }
+    return s_sync;
+}
+
 int td5_tgstream_hold(void)
 {
     int ready, need, start_entry;
 
     if (!s_active) return 0;
+    if (tgstream_hold_sync()) {
+        const uint32_t t0 = td5_plat_time_ms();
+        const int cap = tgstream_hold_cap_ms();
+        if (InterlockedCompareExchange(&s_worker_done, 0, 0)) return 0;
+        start_entry = (g_td5.track_start_span_index > 0) ? (int)(g_td5.track_start_span_index >> 2) : 0;
+        need = start_entry + tgstream_lead();
+        if (need > s_nentries) need = s_nentries;
+        ready = td5_track_scenery_ready_entries();
+        if (ready >= need) return 0;
+        while (ready < need && !InterlockedCompareExchange(&s_worker_done, 0, 0) &&
+               (cap <= 0 || (int)(td5_plat_time_ms() - t0) <= cap)) {
+            Sleep(1);
+            ready = td5_track_scenery_ready_entries();
+        }
+        TD5_LOG_I(LOG_TAG, "scenery stream: countdown waited %u ms for %d entries of lead (ready %d)%s",
+                  td5_plat_time_ms() - t0, need, ready, ready < need ? " -- CAP hit, starting on the ribbon" : "");
+        return 0;
+    }
     /* Worker finished but _tick has not run its passes yet: nothing left to
      * wait for. */
     if (InterlockedCompareExchange(&s_worker_done, 0, 0)) return 0;

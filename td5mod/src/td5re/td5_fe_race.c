@@ -1282,6 +1282,9 @@ static uint32_t frontend_random_roll(uint32_t n) {
         LARGE_INTEGER q;
         QueryPerformanceCounter(&q);
         st = (uint32_t)q.QuadPart ^ (uint32_t)(q.QuadPart >> 32) ^ (uint32_t)GetTickCount() ^ td5_plat_time_ms();
+        /* [round Y YK] the self-test pins the race seed for repeatable runs (TD5RE_SELFTEST_DETERMINISTIC); the RANDOM
+         * roll follows it, or u4-random-pick raced a different track and car every run (Tahoe / Hawaii) */
+        if (g_td5.ini.selftest_deterministic) st = 0x1A2B3C4Du;
         st += 0x9E3779B9u;
         st = (st ^ (st >> 16)) * 0x85EBCA6Bu;
         st = (st ^ (st >> 13)) * 0xC2B2AE35u;

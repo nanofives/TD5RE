@@ -39,11 +39,10 @@
 #include "td5_pending.h"       /* PENDING TO TEST checklist (list/state/overlay) */
 #include "deps/cjson/cJSON.h"  /* track-marker JSON (retired trak_markers*.dat) */
 #include "../../ddraw_wrapper/src/wrapper.h"
-#include "../../ddraw_wrapper/src/shaders/ps_msdf_bytes.h"       /* g_ps_msdf bytecode */
-#include "../../ddraw_wrapper/src/shaders/ps_roundrect_bytes.h"  /* g_ps_roundrect bytecode */
-#include "../../ddraw_wrapper/src/shaders/ps_arrow_bytes.h"       /* g_ps_arrow bytecode */
-#include "../../ddraw_wrapper/src/shaders/ps_cursor_bytes.h"      /* g_ps_cursor bytecode */
-#include "../../ddraw_wrapper/src/shaders/ps_gauge_bytes.h"       /* g_ps_gauge bytecode */
+/* The frontend pixel-shader bytecode (ps_*_bytes*.h: generated, NON-static arrays) is
+ * included ONLY by td5_fe_menu.c, the one file that creates those shaders (FE_PS). A second
+ * include here defined g_ps_msdf / _roundrect / _arrow / _cursor / _gauge twice (linked only
+ * through --allow-multiple-definition). [round Y YC] */
 
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -4017,6 +4016,27 @@ void td5_frontend_auto_race_setup(void) {
          * spawned inside the suspect stack and launched cars at high counts. */
         mp_mode_config_apply_defaults(g_td5.ini.mp_mode);
         g_td5.mp_mode_config.mode = g_td5.ini.mp_mode;
+#ifndef TD5RE_RELEASE
+        /* [round Y YE item 3] DEV: a cop chase with the cop role on chosen panes
+         * (an AI pane runs cop_drive) and INFECT on, for the ye3 selftest row.
+         * TD5RE_AUTORACE_COP_MASK=<racer-slot bitmask>, TD5RE_AUTORACE_COP_INFECT=1. */
+        if (g_td5.ini.mp_mode == TD5_MP_MODE_COP_CHASE) {
+            const int cm = td5_env_int("TD5RE_AUTORACE_COP_MASK", 0, 0, 0xFFFF);
+            if (cm) {
+                int s0 = 0;
+                while (s0 < 15 && !((cm >> s0) & 1)) s0++;
+                g_td5.mp_mode_config.cop_slot_mask = cm;
+                g_td5.mp_mode_config.cop_slot      = s0;
+                g_td5.mp_mode_config.cop_random    = 0;
+            }
+            if (td5_env_int("TD5RE_AUTORACE_COP_INFECT", 0, 0, 1))
+                g_td5.mp_mode_config.cop_infect_enabled = 1;
+            if (cm || g_td5.mp_mode_config.cop_infect_enabled)
+                TD5_LOG_I(LOG_TAG, "AutoRace: cop chase override cop_mask=0x%X infect=%d",
+                          g_td5.mp_mode_config.cop_slot_mask,
+                          g_td5.mp_mode_config.cop_infect_enabled);
+        }
+#endif
         if (g_td5.ini.mp_ai_players > 0) {
             int total = 1 + g_td5.ini.mp_ai_players;   /* slot 0 human + N AI panes */
             int p;
@@ -4324,6 +4344,21 @@ int td5_frontend_harness_select(int index) {
     return 1;
 }
 
+/* [round Y YD 2026-12-01] Focus the first live, visible button whose label
+ * matches `label` (case-insensitive). Returns its index, or -1. For scripted
+ * runs that must land on a row whose index depends on the mode and the page
+ * (the RACE OPTIONS rows), where counting geometric nav presses is fragile. */
+int td5_frontend_harness_select_label(const char *label) {
+    if (!label || !label[0]) return -1;
+    for (int i = 0; i < FE_MAX_BUTTONS; i++) {
+        if (!s_buttons[i].active || s_buttons[i].hidden || s_buttons[i].disabled) continue;
+        if (_stricmp(s_buttons[i].label, label) != 0) continue;
+        s_selected_button = i;
+        return i;
+    }
+    return -1;
+}
+
  void frontend_post_quit(void);   /* defined later; used by the credits-skip path */
 static void frontend_commit_text_input(void);  /* defined later; used by the name-entry confirm path (task#25) */
 
@@ -4550,7 +4585,7 @@ static void frontend_apply_nav_event(unsigned code) {
 static void frontend_poll_input(void) {
     POINT pt;
     HWND hwnd;
-    SHORT mouse_state;
+    int mouse_state;                 /* [round Y YG] the helper's pressed-since bit */
     int mouse_btn;
     int mouse_moved;
     int left_now;
@@ -4582,6 +4617,7 @@ static void frontend_poll_input(void) {
         /* Discard any nav presses captured while unfocused so they don't fire on
          * refocus (the old code achieved this by draining the latch every frame). */
         td5_plat_input_flush_nav();
+        (void)td5_plat_input_mouse_left_state(NULL);   /* [round Y YG] drop a click made in another window */
         s_prev_left_state = 1;
         s_prev_right_state = 1;
         s_prev_up_state = 1;
@@ -4683,9 +4719,11 @@ static void frontend_poll_input(void) {
         frontend_set_cursor_visible(1);
 
     /* Mouse click: catch both held-edge presses and short clicks between frames. */
-    mouse_state = GetAsyncKeyState(VK_LBUTTON);
-    mouse_btn = (mouse_state & 0x8000) ? 1 : 0;
-    if ((mouse_state & 0x0001) != 0) {
+    /* [round Y YG item 2] through the platform helper: 0 unless the game window is
+     * in front, also while a harness forces the menu input on for a background
+     * window (a click in another window no longer presses a menu button). */
+    mouse_btn = td5_plat_input_mouse_left_state(&mouse_state);
+    if (mouse_state) {
         s_mouse_click_latched = 1;
     }
     s_mouse_clicked = s_mouse_click_latched || (mouse_btn && !s_prev_mouse_btn);

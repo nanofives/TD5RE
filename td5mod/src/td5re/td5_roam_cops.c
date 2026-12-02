@@ -94,6 +94,10 @@ typedef struct {
     int      sig_hold;                           /* patrol: holding at a red stop line         */
     int      turning;                            /* pursuit: the last leg leaves backwards (turn round) */
     int      kt, kt_t;                           /* [roam QD] three-point turn: 1 = reversing on opposite lock, ticks */
+    int      ta_on, ta_held, ta_unseen;          /* [round Y YK] pursuit turn-around manoeuvre running; its sight-held
+                                                  * ticks; its unseen ticks the hold did not cover */
+    long     ta_t0;                              /* [round Y YK] tick the manoeuvre began                */
+    int      ta_kt;                              /* [round Y YK] three-point reverse phases in it        */
     int      blk;                                /* [G1b] roadblock index + 1 (RC_BLOCK cars)            */
     int      lim_kmh;                            /* [roam LG] posted limit of the street under the car, 0 = none */
     long     lim_t;                              /* [roam LG] tick it was looked up                      */
@@ -128,6 +132,7 @@ static struct {
     int     force_dens, force_vmax;              /* DEV overrides (+1 encoded, 0 = knob) */
     int     kturn;                               /* [roam QD] TD5RE_ROAM_COPS_KTURN: turn round in narrow streets by reversing */
     long    kturns, kturn_ticks;                 /* [roam QD] reverse phases started, ticks spent reversing */
+    int     turn_sight;                          /* [round Y YK] TD5RE_ROAM_COP_TURN_SIGHT: a pursuer turning round keeps sight */
     /* the race corridor */
     int     race_on;                             /* a race with COPS on runs (the corridor applies) */
     uint8_t *mask; int mask_n; uint32_t mask_hash;
@@ -148,6 +153,7 @@ static struct {
     RcBlock blk[RC_BLK_MAX];
     int     block_heat, block_max, block_fail_run;
     int     want_base;                           /* [round TB item 6] TD5RE_ROAM_COPS_WANT_BASE: pursuers wanted = this + heat */
+    int     dev_solo;                            /* [round Y YK] DEV: no joins, no reinforcements (yk2-cop-turn-sight) */
     int     dev_race_pursuit;                    /* DEV: a race with COPS on starts a heat 5 pursuit once (TD5RE_ROAM_COPS_DEV_RACE_PURSUIT) */
     double  block_min_m, block_max_m;
     long    block_cd;
@@ -191,6 +197,11 @@ static void rc_pick_target(void)
 
 static double rc_clamp(double v, double lo, double hi) { return v < lo ? lo : (v > hi ? hi : v); }
 static int rc_ang12(int a) { a &= 0xFFF; if (a > 0x800) a -= 0x1000; return a; }
+
+/* [round Y YK item 2] the turn-around sight hold: the suspect within this distance, at most this many ticks of one
+ * manoeuvre (measured 2026-12-02 over the roam-cops rows: 64 turn-arounds, p50 9, p95 199, max 260 ticks) */
+#define RC_TURN_SIGHT_M    100.0
+#define RC_TURN_SIGHT_CAP  210L   /* 7 s: every measured three-point turn-around but one (80..199 ticks; 260 ended 194 m away) */
 static int rc_angle_of(double dx, double dz)
 {
     if (dx == 0.0 && dz == 0.0) return 0;
@@ -242,6 +253,11 @@ static void rc_read_knobs(void)
      * moving the still-car recovery never fired. With KTURN=1 a cop with the aim behind and its nose at the edge
      * reverses on opposite lock first (a three-point turn). 0 = the old forward turn. */
     C.kturn       = td5_env_int("TD5RE_ROAM_COPS_KTURN", 1, 0, 1);
+    /* [round Y YK item 2] Mariano 2026-12-02: a pursuer within RC_TURN_SIGHT_M of the suspect that is turning round (the
+     * aim behind it, a forward U-turn or a three-point turn) does not add "unseen" time: with the heat-1 limit of 8 s a
+     * three-point turn in a narrow street ended the pursuit while the cop was still turning. Bounded: only while the
+     * manoeuvre runs, at most RC_TURN_SIGHT_CAP ticks per manoeuvre, never with the suspect farther away. 0 = before. */
+    C.turn_sight  = td5_env_int("TD5RE_ROAM_COP_TURN_SIGHT", 1, 0, 1);
     C.a_lat       = td5_env_int("TD5RE_ROAM_COPS_ALAT", 45, 10, 150) / 10.0;
     C.a_brake     = td5_env_int("TD5RE_ROAM_COPS_BRAKE", 55, 10, 150) / 10.0;
     if (C.r_spawn_max < C.r_spawn_min + 20.0) C.r_spawn_max = C.r_spawn_min + 20.0;
@@ -1192,6 +1208,22 @@ static double rc_signal_cap(RcCop *c, const TD5_Actor *a, double x, double z, do
     return 1e9;
 }
 
+/* [round Y YK item 2] a turn-around manoeuvre is over: its length (the distribution behind RC_TURN_SIGHT_CAP) */
+static void rc_turn_end(RcCop *c, long tick, const char *why)
+{
+    const long n = tick - c->ta_t0;
+    if (!c->ta_on) return;
+    c->ta_on = 0;
+    C.st.turn_arounds++;
+    if (n > C.st.turn_max_ticks) C.st.turn_max_ticks = n;
+    C.st.turn_held_ticks += c->ta_held;
+    C.st.turn_unseen_ticks += c->ta_unseen;
+    if (C.st.turn_arounds <= 60)
+        TD5_LOG_I(LOG_TAG, "ROAM_COPS_TURN slot %d: turn-around %ld ticks (%.1f s, %d three-point reverse(s)), sight held %d "
+                  "ticks, unseen %d ticks, %.0f m from the suspect, %s", c->slot, n, n / RC_HZ, c->ta_kt, c->ta_held,
+                  c->ta_unseen, c->d_player, why);
+}
+
 static void rc_drive(RcCop *c, TD5_Actor *a, const TD5_Actor *pl, double plx, double plz)
 {
     const long tick = rc_tick();
@@ -1337,6 +1369,16 @@ static void rc_drive(RcCop *c, TD5_Actor *a, const TD5_Actor *pl, double plx, do
     dx = ax - x; dz = az - z; dl = sqrt(dx * dx + dz * dz) / RC_M;
     herr = rc_ang12(rc_angle_of(dx, dz) - heading);
     if (c->state == RC_PURSUIT && abs(herr) > 0x300 && vt > 4.0) vt = 4.0;   /* the aim is behind: turn round slowly */
+    /* [round Y YK item 2] the turn-around manoeuvre: a pursuer whose aim is behind it (the 67 deg rule above) or that is in a
+     * three-point reverse, until the aim is back within 45 deg of the heading */
+    {
+        const int round_now = c->state == RC_PURSUIT && (c->kt || abs(herr) > (c->ta_on ? 0x200 : 0x300));
+        if (round_now && !c->ta_on) {
+            c->ta_on = 1; c->ta_t0 = tick; c->ta_held = 0; c->ta_unseen = 0; c->ta_kt = 0;
+        } else if (!round_now && c->ta_on) {
+            rc_turn_end(c, tick, "aim ahead again");
+        }
+    }
     alpha = (double)herr * (2.0 * RC_PI / 4096.0);
     delta = atan2(2.0 * C.wb * sin(alpha), dl > 1.0 ? dl : 1.0);
     steer_t = (int32_t)(delta * (4096.0 / (2.0 * RC_PI)) * 256.0);
@@ -1349,6 +1391,7 @@ static void rc_drive(RcCop *c, TD5_Actor *a, const TD5_Actor *pl, double plx, do
             if (tick - c->wall_t < 4 || !front_in) {
                 c->kt = 1; c->kt_t = 0;
                 C.kturns++;
+                c->ta_kt++;   /* [round Y YK] */
                 if (C.kturns <= 40)
                     TD5_LOG_I(LOG_TAG, "ROAM_COPS_KTURN slot %d tick %ld at place (%.0f,%.0f) %s: aim %d deg off the heading, %.1f km/h, "
                               "%s, leg s %.1f/%.1f m turning %d -> reversing on opposite lock", c->slot, tick, x, z,
@@ -2090,7 +2133,7 @@ static void rc_pursuit_tick(TD5_Actor *pl, double plx, double plz)
     const long tick = rc_tick();
     const double vpl = rc_speed_ms(pl);
     double dmin = 1e300, bdmin = 1e300, fx, fz;
-    int i, seen = 0, npur = 0, wanted;
+    int i, seen = 0, held = 0, npur = 0, wanted;
     rc_heading(pl, &fx, &fz);
     C.st.pursuit_ticks++;
     for (i = 0; i < C.pool; i++) {
@@ -2100,6 +2143,23 @@ static void rc_pursuit_tick(TD5_Actor *pl, double plx, double plz)
         npur++;
         if (c->d_player < dmin) dmin = c->d_player;
         if (c->sees && c->d_player < C.see_m) seen = 1;
+    }
+    /* [round Y YK item 2] a pursuer turning round near the suspect keeps the pursuit's sight: the unseen clock stands
+     * still (it is not reset) while it turns, for at most RC_TURN_SIGHT_CAP ticks of one manoeuvre */
+    if (!seen) {
+        for (i = 0; i < C.pool; i++) {
+            RcCop *c = &C.cop[i];
+            if (c->state != RC_PURSUIT || c->fade < 0 || !c->ta_on) continue;
+            if (c->d_player >= RC_TURN_SIGHT_M) continue;
+            if (C.turn_sight && tick - c->ta_t0 < RC_TURN_SIGHT_CAP) {
+                if (c->ta_held++ == 0)
+                    TD5_LOG_I(LOG_TAG, "ROAM_COPS: slot %d is turning round %.0f m from the suspect: sight held (unseen %.1f s "
+                              "stands still, at most %.1f s)", c->slot, c->d_player, C.lost_t / RC_HZ, RC_TURN_SIGHT_CAP / RC_HZ);
+                held = 1;
+            } else {
+                c->ta_unseen++;
+            }
+        }
     }
     /* heat: +1 per further offence, +1 per 25 s */
     {
@@ -2143,17 +2203,17 @@ static void rc_pursuit_tick(TD5_Actor *pl, double plx, double plz)
         return;
     }
     /* escape */
-    if (seen) C.lost_t = 0; else C.lost_t++;
+    if (seen) C.lost_t = 0; else if (!held) C.lost_t++;
     if (npur == 0 || dmin > C.escape_m) { rc_end_pursuit(1, 1); return; }
     if (C.lost_t > (long)((C.lose_s + 2.0 * C.heat) * RC_HZ)) { rc_end_pursuit(1, 0); return; }
     /* [round TB item 6] every patrol within 200 m joins at once, at any heat and past `wanted` (was: from heat 2,
      * while the pursuers were under 1 + heat); reinforcements spawn up to want_base + heat pursuers with no timer
      * between them (was 1 + heat, one per 3 s, the first 2 s after the start). spawn_cd only spaces the RETRY after
      * a failed placement (a search, not a join timer). */
-    wanted = C.want_base + C.heat;
+    wanted = C.dev_solo ? 0 : C.want_base + C.heat;   /* [round Y YK] DEV solo pursuit: no reinforcements */
     for (i = 0; i < C.pool; i++) {
         RcCop *c = &C.cop[i];
-        if (c->state == RC_PATROL && c->fade >= 0 && c->alpha > 0 && c->d_player < 200.0) {
+        if (!C.dev_solo && c->state == RC_PATROL && c->fade >= 0 && c->alpha > 0 && c->d_player < 200.0) {
             rc_join(c); npur++; C.st.joins++;
             TD5_LOG_I(LOG_TAG, "ROAM_COPS: slot %d joins the pursuit (%.0f m away, heat %d, %d pursuer(s) now)", c->slot,
                       c->d_player, C.heat, npur);
@@ -2476,6 +2536,27 @@ void td5_roam_cops_dev_force(int patrol_per_anchor, int vmax_kmh)
 }
 
 int td5_roam_cops_dev_busted(void) { return C.busted_t > 0; }
+
+/* [round Y YK item 2] the cops' own line-of-sight test, and a pursuit started by a placed cop (solo: no joins, no
+ * reinforcements, so that cop is the only one that can see the suspect) */
+int td5_roam_cops_dev_los(double ax, double az, double bx, double bz, double max_m) { return rc_los(ax, az, bx, bz, max_m); }
+
+int td5_roam_cops_dev_pursue(int slot, int solo)
+{
+    int i;
+    if (!C.on || C.pursuit) return 0;
+    for (i = 0; i < C.pool; i++) {
+        RcCop *c = &C.cop[i];
+        if (c->slot != slot || c->state != RC_PATROL) continue;
+        C.dev_solo = solo;
+        c->hold = 0;
+        rc_start_pursuit(c, 3, 0.0);
+        return 1;
+    }
+    return 0;
+}
+
+void td5_roam_cops_dev_solo(int on) { C.dev_solo = on; }
 
 /* [G1b] */
 void td5_roam_cops_dev_set_heat(int h)

@@ -74,6 +74,8 @@ int  frontend_roam_postrace_active(void);
 void td5_frontend_harness_force_input(int on);
 int  td5_frontend_harness_ready(void);
 int  td5_frontend_harness_select(int index);
+/* [round Y YD] Focus a live visible button by label (case-insensitive); returns its index or -1. */
+int  td5_frontend_harness_select_label(const char *label);
 
 /* --- Display loop (called from game tick in MENU state) --- */
 int  td5_frontend_display_loop(void);

@@ -42,6 +42,7 @@
 #include "td5_roam_stream.h" /* GEO FREE ROAM tile streaming (F3): per-frame install + start gate line */
 #include "td5_roam_furniture.h" /* GEO FREE ROAM street furniture (F4c): signal clock + lamp registry per frame */
 #include "td5_roam_route_ui.h" /* GEO FREE ROAM route planner (F5-A): keys, map overlay, guidance */
+#include "td5_roam_route.h"    /* [round Y YK] the planner graph adopted at sim ticks */
 #include "td5_roam_rebase.h"     /* [F9b] world-origin rebase at the top of each sim tick */
 #include "td5_roam_barrier.h"  /* GEO FREE ROAM route barriers (F6-A): panels + chevrons */
 #include "td5_roam_race.h"     /* GEO FREE ROAM sprint race (F6-B): flow, progress, results, barrier layer */
@@ -73,6 +74,7 @@
 #include "td5_backend_capture.h" /* photo-booth framebuffer read-back API */
 #include "td5_inputscript.h" /* scripted-input harness ([Trace] InputScript) */
 #include "td5_control.h"     /* live-control MCP transport (dev builds) */
+#include "td5_msvc_rand.h"   /* [round Y YK] rand state for the tick hash + the DEV draw audit */
 #include "td5_font.h"        /* loading-screen phase status line (TTF glyph cache) */
 
 /* [PER-PLAYER TRAFFIC CAP 2026-07-21] The render/per-slot arrays are sized by
@@ -462,9 +464,30 @@ static uint8_t s_td6_cp_index[TD5_MAX_RACER_SLOTS];
 /* [#R3-7 2026-06-19] TD6 P2P checkpoint-timer knobs. TD6.exe shipped NO checkpoint
  * timer for these tracks (RE-confirmed: the system was removed), so there are no
  * original values — these are tunable invented defaults (packed hi-byte = seconds). */
+/* [integ round Y] read at every race init (its only caller), not cached per process,
+ * so one self-test launch can run a row with it off (yh2-rome-finish) between rows
+ * that keep it on. Same default, same values. */
 static int td6_cp_timer_enabled(void) {
+    return td5_env_flag_on("TD5RE_TD6_CP_TIMER");
+}
+/* [round Y YH] TD5RE_TD6_CP_SAT (default 1): a TD6 checkpoint bonus saturates the
+ * packed 16-bit timer at 255 s 59 sub-ticks instead of wrapping it. */
+static int td6_cp_sat_enabled(void) {
     static int s = -1;
-    if (s < 0) { s = td5_env_flag_on("TD5RE_TD6_CP_TIMER"); }
+    if (s < 0) {
+        s = td5_env_flag_on("TD5RE_TD6_CP_SAT");
+        TD5_LOG_I(LOG_TAG, "td6_cp_sat knob: TD5RE_TD6_CP_SAT=%d", s);
+    }
+    return s;
+}
+/* [round Y YH] TD5RE_CP_TIMER_UNSIGNED (default 1): checkpoint timer expiry and the
+ * actor +0x344 mirror treat timer_ticks as the original's unsigned ushort. */
+static int cp_timer_unsigned(void) {
+    static int s = -1;
+    if (s < 0) {
+        s = td5_env_flag_on("TD5RE_CP_TIMER_UNSIGNED");
+        TD5_LOG_I(LOG_TAG, "cp_timer_unsigned knob: TD5RE_CP_TIMER_UNSIGNED=%d", s);
+    }
     return s;
 }
 static int td6_cp_time_secs(void) {
@@ -624,6 +647,29 @@ static uint32_t s_race_end_timer_start;
  * [user 2026-05-30: "animation too fast" / "number sometimes not present".] */
 #define TD5_VICTORY_HOLD_MS 2500u
 static uint32_t s_victory_hold_start;   /* ms timestamp the star armed (0 = none) */
+/* [round Y YK] The race end in SIM TICKS (TD5RE_RACE_END_PER_TICK, default 1). Before, the finish check ran once per
+ * rendered frame with that frame's delta, the fade-out added the frame's wall time, the victory hold and the replay
+ * timeout read the wall clock, and every sim tick drained in the frames of the fade still ran: how many ticks a race
+ * got after its finish (and so its final state) followed the frame rate and the machine load. Now the check runs at
+ * the head of each race tick with one tick of delta, the fade is TD5_FADE_TICKS ticks (30 = 1 s, what a 60 fps
+ * fade took), the hold TD5_VICTORY_HOLD_TICKS, and no tick runs once the fade is complete. At 60 fps the player sees
+ * the same 1 s fade, drawn with the sub-tick fraction so it still moves every frame. 0 = the old per-frame rules. */
+#define TD5_FADE_TICKS          30
+#define TD5_VICTORY_HOLD_TICKS  ((int)(TD5_VICTORY_HOLD_MS * 30u / 1000u))
+#define TD5_REPLAY_END_TICKS    (45 * 30)
+static int      s_race_end_per_tick = -1;
+static int      s_fade_ticks;                /* fade ticks run since td5_game_begin_fade_out */
+static int      s_victory_hold_ticks = -1;   /* hold ticks run since the star armed (-1 = none) */
+static uint32_t s_race_end_tick;             /* simulation_tick_counter + 1 when the finish latched (0 = none) */
+static int td5_game_race_end_per_tick(void)
+{
+    if (s_race_end_per_tick < 0) {
+        s_race_end_per_tick = td5_env_int("TD5RE_RACE_END_PER_TICK", 1, 0, 1);
+        TD5_LOG_I(LOG_TAG, "race end per tick: TD5RE_RACE_END_PER_TICK=%d (1 = finish check, fade and hold counted in sim "
+                  "ticks; 0 = per rendered frame / wall clock)", s_race_end_per_tick);
+    }
+    return s_race_end_per_tick;
+}
 static int      s_finish_position_display; /* 1-based place captured at finish (0 = none) */
 static int      s_roam_finish_results;     /* [round VE] this fade ends a FINISHED free-roam race: results screen */
 /* [MP per-viewport finish 2026-06-13] 1-based finishing place captured PER SLOT
@@ -863,12 +909,19 @@ static void loadscreen_ensure_pixels(void);
 static void loadscreen_upload(void);
 static void loadscreen_release(void);
 static void reset_race_countdown(void);
+#ifndef TD5RE_RELEASE
+static void td5_game_tickhash_race_begin(void);   /* [round Y YK] TICK HASH section */
+static void td5_game_tickhash_race_end(void);
+#else
+#define td5_game_tickhash_race_begin() ((void)0)
+#define td5_game_tickhash_race_end()   ((void)0)
+#define td5_game_tickhash_tick(p)      ((void)0)
+#endif
 static void tick_race_countdown(void);
 static void tick_resume_countdown(void);   /* [RESUME COUNTDOWN 2026-08-05] */
 static const char *td5_game_state_name(TD5_GameState state);
 static uint32_t td5_game_normalized_dt_to_accum(float dt_normalized);
 static float td5_game_normalized_dt_to_seconds(float dt_normalized);
-void td5_game_update_split_screen_balance(void);
 
 /* Per-racer car archive, cached at InitRace so the engine voice pool can reload
  * a bank mid-race without re-deriving the TD6-player-override logic. */
@@ -1626,6 +1679,19 @@ int td5_game_tick(void) {
             /* Race is over. Determine next state.
              * result=1: normal race completion (fade finished) -> results screen
              * result=2: ESC/pause menu exit -> main menu */
+
+            /* [round Y YH item 9] A RaceTraceMaxSimTicks run whose race FINISHED before the
+             * cap (1-lap AI races on Newcastle / Courmayeur end at sim tick ~2400) sat on
+             * the results screen forever: the cap is only tested inside the race frame, so
+             * the harness killed the process and lost the unflushed logs. Quit cleanly here.
+             * TD5RE_TRACE_CAP_QUIT_ON_FINISH=0 keeps the old behaviour. */
+            if (result == 1 && g_td5.ini.race_trace_max_sim_ticks > 0 &&
+                td5_env_flag_on("TD5RE_TRACE_CAP_QUIT_ON_FINISH")) {
+                TD5_LOG_I(LOG_TAG, "Race finished at sim tick %d before RaceTraceMaxSimTicks=%d -> quit",
+                          (int)g_td5.simulation_tick_counter, g_td5.ini.race_trace_max_sim_ticks);
+                td5_trace_shutdown();
+                g_td5.quit_requested = 1;
+            }
 
             /* [REPLAY RESULTS PRESERVE 2026-06-27] If the race that just ended was
              * a View Replay, restore the real race results captured at replay-init
@@ -3754,6 +3820,7 @@ static void init_race_level_and_assets(void)
 
     /* ---- Step 5: Load vehicle assets and sound banks for all active slots ---- */
     loadscreen_phase(6, "Loading cars and engine sounds");
+    td5_physics_reset_carparam_cache();   /* [round Y YJ item 2] no carparam row survives from the last race */
     for (int i = 0; i < TD5_MAX_RACER_SLOTS; i++) {
         if (s_slot_state[i].state != 3) {
             /* [S31] Net race: slot 0 must come from the replicated schedule
@@ -4217,6 +4284,12 @@ static void init_race_spawn_actors(void)
 
         /* Original order (0x42AFE2-0x42AFE7): vehicle + AI runtime init
          * BEFORE actor placement (step 22). */
+        {   /* [round Y YJ item 2] the AI template for THIS race before the slots bind it (orig 0x00432E60) */
+            const int early = td5_env_flag_on("TD5RE_AI_TEMPLATE_BEFORE_BIND");
+            TD5_LOG_I(LOG_TAG, "ai_template_before_bind: TD5RE_AI_TEMPLATE_BEFORE_BIND=%d (1=AI slots bind the template "
+                      "scaled for this race, 0=the one the last race left)", early);
+            if (early) td5_ai_prepare_physics_template();
+        }
         td5_physics_init_vehicle_runtime();
 
         /* Compute mesh-derived collision envelopes per slot (0x42F6D0).
@@ -5364,6 +5437,58 @@ static void init_race_viewports_and_hud(void)
     }
 }
 
+/* [round Y YD 2026-12-01] PORT DECISION: a native circuit raced in reverse (the
+ * port's addition: the original never reverses a circuit, see the block in
+ * init_race_checkpoints) has no reverse checkpoint record, so it used to take
+ * the FORWARD record as is. A reversed circuit runs on STRIPB, whose span i is
+ * forward span ring - i (the mapping the reverse start span already uses,
+ * init_race_spawn_actors), so forward thresholds pointed at the mirrored
+ * physical place. Map every in-ring threshold to ring - fwd and keep each
+ * bonus with its place, then sort ascending, the order a reverse driver
+ * meets them. Thresholds at or past the ring (the circuit records' template
+ * entries, e.g. Cheddar 1511..3120 on a 683-span ring) never match a span in
+ * either direction and are kept as they are, after the in-ring ones.
+ * Consumers on a circuit: the minimap checkpoint connector quads (td5_hud.c);
+ * the checkpoint TIMER stays off on every circuit (g_special_encounter, see
+ * InitRace), so no time is awarded there in either direction.
+ * TD5RE_REV_CIRCUIT_CP_MIRROR=0 restores the forward record unchanged. */
+static void mirror_checkpoints_for_reverse_circuit(int tidx, int record_idx)
+{
+    const int ring = g_td5.track_span_ring_length;
+    int n = (int)s_active_checkpoint.checkpoint_count;
+    int i, j, mapped = 0;
+    if (n > 5) n = 5;
+    if (ring <= 1) {
+        TD5_LOG_W(LOG_TAG, "Reverse circuit checkpoints: track=%d record=%d ring=%d, not mirrored",
+                  tidx, record_idx, ring);
+        return;
+    }
+    for (i = 0; i < n; i++) {
+        int s = (int)s_active_checkpoint.checkpoints[i].span_threshold;
+        if (s > 0 && s < ring) {
+            s_active_checkpoint.checkpoints[i].span_threshold = (uint16_t)(ring - s);
+            mapped++;
+        }
+    }
+    /* Insertion sort on (in-ring first, then span): stable, n <= 5. */
+    for (i = 1; i < n; i++) {
+        const uint16_t ks = s_active_checkpoint.checkpoints[i].span_threshold;
+        const uint16_t kb = s_active_checkpoint.checkpoints[i].time_bonus;
+        const int kin = (ks > 0 && ks < ring);
+        for (j = i - 1; j >= 0; j--) {
+            const uint16_t ps = s_active_checkpoint.checkpoints[j].span_threshold;
+            const int pin = (ps > 0 && ps < ring);
+            if (pin == kin ? ps <= ks : pin) break;
+            s_active_checkpoint.checkpoints[j + 1] = s_active_checkpoint.checkpoints[j];
+        }
+        s_active_checkpoint.checkpoints[j + 1].span_threshold = ks;
+        s_active_checkpoint.checkpoints[j + 1].time_bonus     = kb;
+    }
+    TD5_LOG_I(LOG_TAG, "Reverse circuit checkpoints: track=%d fwd_record=%d mirrored %d of %d "
+              "thresholds onto STRIPB (ring=%d, span -> ring - span)",
+              tidx, record_idx, mapped, n, ring);
+}
+
 static void init_race_checkpoints(void)
 {
     /* [GEO FREE ROAM F2-A] roam has no checkpoints, laps, timers or finish: zero every
@@ -5390,6 +5515,7 @@ static void init_race_checkpoints(void)
     {
         int tidx = g_td5.track_index;
         int record_idx = -1;
+        int mirror_rev_circuit = 0;   /* [round Y YD] see the reverse block below */
         memset(&s_active_checkpoint, 0, sizeof(s_active_checkpoint));
         if (g_td5.game_type == TD5_GAMETYPE_DRAG_RACE || td5_game_drag_mp_active()) {
             /* Drag race: original LoadTrackRuntimeData(pool=30) reads the
@@ -5426,7 +5552,25 @@ static void init_race_checkpoints(void)
              *  record 18 {665,1081,1679,2250,2635} init=15419, vs forward
              *  record 13 {486,1057,1655,2071,2658} init=10299. 1081 == the
              *  stage-2 banner span.] Falls back to the forward record when the
-             * track ships no reverse data (resolver returns -1). */
+             * track ships no reverse data (resolver returns -1).
+             *
+             * [round Y YD 2026-12-01] WHICH TRACKS HAVE REVERSE DATA. The
+             * original offers reverse only where the per-schedule unlock byte
+             * gNpcRacerCheatFlags (0x004A2C9C) is set, and it sets that byte only
+             * for schedules whose g_npcRacerGroupTable[s*0xA4] byte is 0
+             * [CONFIRMED @ AwardCupCompletionUnlocks 0x00421DA0 and the cheat loop
+             * in RunFrontendDisplayLoop 0x00414B50; toggle gated @ 0x00427630].
+             * Group 0 = the 12 point-to-point schedules (Moscow, Edinburgh,
+             * Sydney, Blue Ridge, Honolulu, Tokyo, Keswick, SF, Bern, Kyoto,
+             * Washington, Munich), whose pool rows 0..11 all have a reverse level
+             * in 0x00466E3C (7..12, 18..22, 24); the reverse level's record is
+             * g_perTrackCheckpointTableSourcePtrs[level] (0x0046CF6C) =
+             * 0x0046CBB0 + (level-1)*24 [CONFIRMED, exe bytes: all 40 pointers].
+             * Group 1 = the 7 circuits (Jarash, Newcastle, Maui, Courmayeur,
+             * Cheddar, Montego, Bez): never reversed in the original; their pool
+             * rows 12..18 read -1 at 0x00466E3C+row*4 [CONFIRMED, exe bytes].
+             * So the fallback below only ever runs for a circuit the PORT lets
+             * you reverse (STRIPB from gen_reverse_track.py). */
             if (g_td5.reverse_direction) {
                 int rev_rec = td5_asset_resolve_checkpoint_record_index(tidx, 1);
                 if (rev_rec >= 0) {
@@ -5434,6 +5578,9 @@ static void init_race_checkpoints(void)
                               "Reverse checkpoint record: track=%d fwd_record=%d -> rev_record=%d",
                               tidx, record_idx, rev_rec);
                     record_idx = rev_rec;
+                } else if (g_track_is_circuit &&
+                           td5_env_flag_on("TD5RE_REV_CIRCUIT_CP_MIRROR")) {
+                    mirror_rev_circuit = 1;   /* applied after the copy below */
                 } else {
                     TD5_LOG_W(LOG_TAG,
                               "Reverse requested but no reverse checkpoint record for track=%d; using forward record=%d",
@@ -5443,6 +5590,8 @@ static void init_race_checkpoints(void)
         }
         if (record_idx >= 0 && record_idx < 40) {
             memcpy(&s_active_checkpoint, k_checkpoint_table[record_idx], 24);
+            if (mirror_rev_circuit)
+                mirror_checkpoints_for_reverse_circuit(tidx, record_idx);
             TD5_LOG_I(LOG_TAG, "Checkpoint record loaded: track=%d record=%d count=%d initial_time=%u",
                       tidx, record_idx, (int)s_active_checkpoint.checkpoint_count,
                       (unsigned)s_active_checkpoint.initial_time);
@@ -5742,7 +5891,7 @@ static void init_race_checkpoints(void)
             TD5_Actor *ai = td5_game_get_actor(i);
             if (ai) {
                 ai->pending_finish_timer =
-                    (s_metrics[i].timer_ticks > 0)
+                    (cp_timer_unsigned() || s_metrics[i].timer_ticks > 0)
                         ? (uint16_t)s_metrics[i].timer_ticks
                         : 0;
             }
@@ -5808,6 +5957,9 @@ int td5_game_init_race_session(void) {
     s_post_finish_cooldown = 0;
     s_race_end_timer_start = 0;
     s_victory_hold_start = 0;
+    s_fade_ticks = 0;            /* [round Y YK] */
+    s_victory_hold_ticks = -1;
+    s_race_end_tick = 0;
     s_finish_position_display = 0;
     s_roam_finish_results = 0;     /* [round VE] */
 
@@ -5824,6 +5976,7 @@ int td5_game_init_race_session(void) {
     td5_sound_set_race_end(0);
 
     reset_race_countdown();
+    td5_game_tickhash_race_begin();   /* [round Y YK] DEV per-tick state hash (TD5RE_TICK_HASH) */
 
     /* Seed camera position from the spawned player actor.
      * sim_time_accumulator starts at 0 so no sim ticks fire for the first
@@ -6108,6 +6261,34 @@ static void td5_game_trace_stage_impl(const char *stage, unsigned int stage_bit,
                 r.metric_top_speed         = s_metrics[i].top_speed;
                 td5_trace_emit_progress(frame, sim_tick, stage, &r);
             }
+        }
+    }
+
+    /* [round Y YB] Route-state rows for EVERY active slot (racers + traffic). */
+    if (td5_trace_active(TD5_TRACE_MOD_AIROUTE, stage_bit)) {
+        int total = td5_game_get_total_actor_count();
+        if (total > TD5_MAX_TOTAL_ACTORS) total = TD5_MAX_TOTAL_ACTORS;
+        for (int i = 0; i < total; i++) {
+            TD5_Actor *actor;
+            TD5_TraceAiRouteRow r;
+            int32_t f[4];
+            if (!td5_trace_selected_slot(i)) continue;
+            if (i < g_traffic_slot_base && s_slot_state[i].state == 3) continue;   /* disabled racer */
+            actor = td5_game_get_actor(i);
+            if (!actor) continue;
+            td5_ai_trace_route_fields(i, f);
+            r.slot           = i;
+            r.span_raw       = actor->track_span_raw;
+            r.span_norm      = *(int16_t *)((uint8_t *)actor + 0x082);
+            r.fwd_comp       = f[0];
+            r.track_progress = f[1];
+            r.offset_bias    = f[2];
+            r.selector       = (int)f[3];
+            r.world_x        = actor->world_pos.x;
+            r.world_y        = actor->world_pos.y;
+            r.world_z        = actor->world_pos.z;
+            r.disp_yaw       = actor->display_angles.yaw;
+            td5_trace_emit_airoute(frame, sim_tick, stage, &r);
         }
     }
 
@@ -6771,6 +6952,58 @@ static int rcmd_pool_ensure(int count)
     return 1;
 }
 
+/* [round Y YI item 1] Threaded panes: the deferred screen-space passes (RT
+ * feed + TLAS on pane 0, sun shadow, sky GI, dynamic lights, reflections, sun
+ * disc) read this pane's depth as the opaque world left it, so they cannot be
+ * recorded as draws. The worker records a callback at the point the serial path
+ * runs them (after the opaque world, before the translucent flush); the main
+ * thread runs it during replay with the pane's g_rs bound, so the passes read
+ * this pane's camera, projection and zone sun. Before this hook the threaded
+ * path ran none of them: panes got no headlights, street or tunnel lamps.
+ * TD5RE_MT_PANE_LIGHTS=0 = the old behaviour (A/B). */
+static int mt_pane_lights_on(void)
+{
+    static int v = -1;
+    if (v < 0) {
+        v = td5_env_int("TD5RE_MT_PANE_LIGHTS", 1, 0, 1);
+        TD5_LOG_I(LOG_TAG, "ThreadedPanes deferred passes per pane: %s (TD5RE_MT_PANE_LIGHTS)",
+                  v ? "ON (replay-time hook)" : "OFF (old: no lights / shadows / reflections)");
+    }
+    return v;
+}
+
+/* [round Y YI] selftest counters (yi1-mt-pane-lights): threaded frames, hook
+ * runs, and hook runs that had dynamic lights to apply. */
+static int s_ymt_frames, s_ymt_calls, s_ymt_lit;
+void td5_game_mt_pane_stats(int *frames, int *calls, int *lit, int reset)
+{
+    if (frames) *frames = s_ymt_frames;
+    if (calls)  *calls  = s_ymt_calls;
+    if (lit)    *lit    = s_ymt_lit;
+    if (reset)  s_ymt_frames = s_ymt_calls = s_ymt_lit = 0;
+}
+
+static void mt_pane_deferred_passes(int vp)
+{
+    if (vp < 0 || vp >= g_td5.viewport_count) return;
+    if (td5_render_photobooth_active()) return;
+    s_ymt_calls++;
+    {
+        int nl = 0;
+        if (td5_light_enabled() && td5_light_list(&nl) && nl > 0) s_ymt_lit++;
+    }
+    td5_render_scratch_bind(vp);
+    td5_rt_frame(vp, s_viewports[vp].x, s_viewports[vp].y,
+                 s_viewports[vp].w, s_viewports[vp].h);
+    td5_render_apply_shadow_pass(vp, s_viewports[vp].x, s_viewports[vp].y);
+    td5_render_apply_gi_pass(s_viewports[vp].x, s_viewports[vp].y);
+    td5_render_apply_light_pass(s_viewports[vp].x, s_viewports[vp].y);
+    td5_render_apply_ssr_pass(s_viewports[vp].x, s_viewports[vp].y);
+    td5_render_draw_sun_disc();
+    /* Replay continues on the default instance (live texture-cache binds). */
+    td5_render_scratch_unbind();
+}
+
 /* Build ONE pane's world into its command list. Camera+projection were baked
  * into g_rs[vp] by the serial Phase-1 pass (camera_apply touches the global
  * g_depthFovFactor). Records draws + state into s_pane_cmd[vp]; issues NO GPU
@@ -6795,6 +7028,8 @@ static void mt_build_pane_rcmd(int vp, void *unused)
 
     td5_render_begin_world_pass();
     td5_render_actors_for_view(vp);
+    if (mt_pane_lights_on())
+        td5_rcmd_callback(mt_pane_deferred_passes, vp);   /* [round Y YI item 1] */
     td5_render_flush_translucent();
     td5_render_flush_projected_buckets();
     td5_render_flush_deferred_additive();
@@ -6877,7 +7112,13 @@ static void roam_check_completion(void)
     td5_game_begin_fade_out(g_td5.split_screen_mode);
 }
 
+static void frame_check_completion_ex(uint32_t frame_accum);
 static void frame_check_completion(void)
+{
+    frame_check_completion_ex(td5_game_normalized_dt_to_accum(g_td5.normalized_frame_dt));
+}
+
+static void frame_check_completion_ex(uint32_t frame_accum)
 {
     /* ---- Race completion check (before sim loop) ----
      *
@@ -6893,7 +7134,6 @@ static void frame_check_completion(void)
     if (td5_roam_active()) { roam_check_completion(); return; }
     if (g_td5.race_end_fade_state == 0) {
         int pf;
-        uint32_t frame_accum = td5_game_normalized_dt_to_accum(g_td5.normalized_frame_dt);
         /* [INFECT 2026-06-25] Convert suspects arrested during last frame's sim
          * loop into cops (random police car). Deferred here so the heavy per-slot
          * car-swap runs OUTSIDE the sim loop, and BEFORE check_race_completion so
@@ -6949,8 +7189,21 @@ static int frame_fade_step(void)
 {
     /* ---- Fade-out accumulation ---- */
     if (g_td5.race_end_fade_state > 0) {
+        /* [round Y YK] per tick: the sim loop counts the fade (and the hold) in ticks; this only draws it and ends it */
+        int per_tick = td5_game_race_end_per_tick();
+        if (per_tick) {
+            if (s_replay_mode && s_race_end_tick > 0 &&
+                g_td5.simulation_tick_counter - (s_race_end_tick - 1u) > (uint32_t)TD5_REPLAY_END_TICKS)
+                s_fade_ticks = TD5_FADE_TICKS;
+            if (s_fade_ticks >= TD5_FADE_TICKS) {
+                s_fade_accumulator = 255.0f;
+            } else {
+                float f = ((float)s_fade_ticks + g_subTickFraction) * (255.0f / (float)TD5_FADE_TICKS);
+                s_fade_accumulator = f < 254.0f ? f : 254.0f;
+            }
+        }
         /* Replay timeout: force fade after 45 seconds */
-        if (s_replay_mode && s_race_end_timer_start > 0) {
+        if (!per_tick && s_replay_mode && s_race_end_timer_start > 0) {
             uint32_t elapsed = td5_plat_time_ms() - s_race_end_timer_start;
             if (elapsed > 45000) {
                 s_fade_accumulator = 255.0f;
@@ -6968,6 +7221,7 @@ static int frame_fade_step(void)
         int victory_holding =
             (s_race_end_radial_pulse_enabled && s_victory_hold_start != 0 &&
              (td5_plat_time_ms() - s_victory_hold_start) < TD5_VICTORY_HOLD_MS);
+        if (per_tick) victory_holding = 0;   /* [round Y YK] held in ticks by the sim loop */
 
         if (!victory_holding) {
             /* Accumulate fade — ~1s wipe at 60fps.
@@ -6982,7 +7236,7 @@ static int frame_fade_step(void)
             float fade_cap = 0.034f;
             if (g_td5.ini.trace_fast_forward > 1.0f) fade_cap *= g_td5.ini.trace_fast_forward;
             if (fade_dt_seconds > fade_cap) fade_dt_seconds = fade_cap;
-            s_fade_accumulator += fade_dt_seconds * 255.0f;
+            if (!per_tick) s_fade_accumulator += fade_dt_seconds * 255.0f;
             if (s_fade_accumulator >= 255.0f) {
                 s_fade_accumulator = 255.0f;
 
@@ -7016,6 +7270,145 @@ static int frame_fade_step(void)
     return 0;   /* not fading out — keep running the frame */
 }
 
+/* ========================================================================
+ * SECTION: TICK HASH (round Y YK, DEV-ONLY)
+ *
+ * TD5RE_TICK_HASH=1 writes one line per SIM tick (countdown sub-ticks 'C' and race ticks 'R') to
+ * TD5RE_TICK_HASH_FILE (default log/tickhash.csv): a 64-bit FNV-1a of every actor's sim bytes (the
+ * whole TD5_Actor except render_pos, which the render pass re-lerps every frame, and the four heap
+ * pointers), the race metrics + slot states, the CRT rand() state and the countdown timer. =2 also
+ * writes one hash per actor slot. TD5RE_TICK_HASH_DUMP=<race>:<seq> writes the raw actor bytes of that
+ * tick to <file>.dump<race>_<seq>.bin for a field-level diff (verify/tick_hash_diff.py dumpdiff).
+ * Two runs of one exe with one config must give the same lines: the first line that differs is where
+ * the run left the sim tick for wall-clock or frame-rate input.
+ * ======================================================================== */
+#ifndef TD5RE_RELEASE
+static int      s_th_mode = -1;
+static FILE    *s_th_fp;
+static int      s_th_race = -1;
+static uint32_t s_th_seq;
+static uint64_t s_th_last;
+static int      s_th_dump_race = -1;
+static uint32_t s_th_dump_seq;
+static char     s_th_path[260];
+static char     s_th_row[64];
+
+static uint64_t th_fnv(uint64_t h, const void *p, size_t n)
+{
+    const uint8_t *b = (const uint8_t *)p;
+    while (n--) { h ^= *b++; h *= 1099511628211ull; }
+    return h;
+}
+
+static uint64_t th_actor(const TD5_Actor *a)
+{
+    const uint8_t *b = (const uint8_t *)a;
+    const size_t rp0 = offsetof(TD5_Actor, render_pos), rp1 = rp0 + sizeof a->render_pos;
+    const size_t pt0 = offsetof(TD5_Actor, car_config_ptr), pt1 = offsetof(TD5_Actor, tuning_data_ptr) + sizeof(void *);
+    const size_t te0 = offsetof(TD5_Actor, tire_track_emitter_FL), te1 = te0 + 4;
+    uint64_t h = 1469598103934665603ull;
+    h = th_fnv(h, b, rp0);
+    h = th_fnv(h, b + rp1, pt0 - rp1);
+    /* the tyre-track emitter ids: the RENDER pass hands them out (UpdateTireTrackEmitterDispatch has one caller,
+     * RenderRaceActorForView @ 0x0040C120), the sim only resets them to 0xFF and never reads them */
+    h = th_fnv(h, b + pt1, te0 - pt1);
+    h = th_fnv(h, b + te1, sizeof(TD5_Actor) - te1);
+    return h;
+}
+
+static void td5_game_tickhash_race_begin(void)
+{
+    const char *e;
+    if (s_th_mode < 0) {
+        s_th_mode = td5_env_int("TD5RE_TICK_HASH", 0, 0, 2);
+        e = getenv("TD5RE_TICK_HASH_FILE");
+        snprintf(s_th_path, sizeof s_th_path, "%s", (e && e[0]) ? e : "log/tickhash.csv");
+        e = getenv("TD5RE_TICK_HASH_DUMP");
+        if (e && e[0]) { int r = -1; unsigned q = 0; if (sscanf(e, "%d:%u", &r, &q) == 2) { s_th_dump_race = r; s_th_dump_seq = q; } }
+        if (s_th_mode > 0) {
+            s_th_fp = fopen(s_th_path, "w");
+            if (s_th_fp) setvbuf(s_th_fp, NULL, _IOFBF, 1 << 20);
+            TD5_LOG_I(LOG_TAG, "TICK HASH: TD5RE_TICK_HASH=%d -> %s%s", s_th_mode, s_th_path, s_th_fp ? "" : " (cannot open)");
+        }
+    }
+    if (!s_th_fp) return;
+    s_th_race++;
+    s_th_seq = 0;
+    s_th_last = 0;
+    snprintf(s_th_row, sizeof s_th_row, "%s", td5_selftest_row_name());
+    fprintf(s_th_fp, "# race %d row=%s track=%d car=%d game_type=%d roam=%d actors=%d seed=%08X rand=%08X\n", s_th_race,
+            s_th_row, g_td5.track_index, g_td5.car_index, (int)g_td5.game_type, td5_roam_active(),
+            td5_game_get_total_actor_count(), (unsigned)s_saved_race_seed, td5_rand_state());
+}
+
+static void td5_game_tickhash_race_end(void)
+{
+    if (!s_th_fp || s_th_race < 0 || s_th_seq == 0) return;
+    fprintf(s_th_fp, "# end race %d row=%s ticks=%u final=%016llX\n", s_th_race, s_th_row, (unsigned)s_th_seq,
+            (unsigned long long)s_th_last);
+    fflush(s_th_fp);
+    TD5_LOG_I(LOG_TAG, "TICK HASH race %d row=%s: %u sim ticks, final %016llX", s_th_race, s_th_row,
+              (unsigned)s_th_seq, (unsigned long long)s_th_last);
+    s_th_seq = 0;
+}
+
+static void td5_game_tickhash_tick(char phase)
+{
+    int n, i;
+    uint64_t h = 1469598103934665603ull;
+    uint64_t hs[TD5_MAX_TOTAL_ACTORS];
+    uint32_t r;
+    if (!s_th_fp || !g_actor_table_base) return;
+    n = td5_game_get_total_actor_count();
+    if (n > TD5_MAX_TOTAL_ACTORS) n = TD5_MAX_TOTAL_ACTORS;
+    for (i = 0; i < n; i++) {
+        hs[i] = th_actor((const TD5_Actor *)(g_actor_table_base + (size_t)i * TD5_ACTOR_STRIDE));
+        h = th_fnv(h, &hs[i], sizeof hs[i]);
+    }
+    h = th_fnv(h, s_metrics, sizeof s_metrics);
+    h = th_fnv(h, s_slot_state, sizeof s_slot_state);
+    r = td5_rand_state();   /* logged, NOT hashed: render-rate draws move it every frame; a sim draw shows in the state */
+    h = th_fnv(h, &g_td5.simulation_tick_counter, sizeof g_td5.simulation_tick_counter);
+    s_th_last = h;
+    fprintf(s_th_fp, "%u,%u,%c,%X,%08X,%016llX", (unsigned)s_th_seq, (unsigned)g_td5.simulation_tick_counter, phase,
+            (unsigned)g_cameraTransitionActive, (unsigned)r, (unsigned long long)h);
+    if (s_th_mode >= 2)
+        for (i = 0; i < n; i++) fprintf(s_th_fp, ",%016llX", (unsigned long long)hs[i]);
+    fputc('\n', s_th_fp);
+    if (s_th_race == s_th_dump_race && s_th_seq == s_th_dump_seq) {
+        char dp[300];
+        FILE *df;
+        snprintf(dp, sizeof dp, "%s.dump%d_%u.bin", s_th_path, s_th_race, (unsigned)s_th_seq);
+        df = fopen(dp, "wb");
+        if (df) {
+            const uint32_t stride = (uint32_t)TD5_ACTOR_STRIDE, cnt = (uint32_t)n;
+            fwrite("TD5HASHDUMP", 1, 11, df);
+            fwrite(&stride, 4, 1, df);
+            fwrite(&cnt, 4, 1, df);
+            fwrite(g_actor_table_base, TD5_ACTOR_STRIDE, (size_t)n, df);
+            fclose(df);
+            TD5_LOG_I(LOG_TAG, "TICK HASH: actor bytes of race %d seq %u -> %s", s_th_race, (unsigned)s_th_seq, dp);
+        }
+    }
+    s_th_seq++;
+}
+#endif
+
+/* [GEO FREE ROAM F6-B] the city-race flow (sprint setup / results keys, self-gated) and the 3-2-1 it asks for: the
+ * resume-countdown freeze, roam flavour. [round Y YK] once per sim tick (TD5RE_ROAM_RACE_PER_TICK) or per frame. */
+static void roam_race_flow_step(void)
+{
+    int cd_digit;
+    td5_roam_race_frame();
+    cd_digit = td5_roam_race_take_countdown();
+    if (cd_digit > 0) {
+        s_resume_countdown_per_digit = cd_digit;
+        s_resume_countdown_ticks = cd_digit * 3;
+        s_resume_countdown_state = 0;
+        s_resume_countdown_roam = 1;
+    }
+}
+
 static int frame_run_sim_loop(int net_lockstep, int net_decoupled)
 {
     int i;
@@ -7028,17 +7421,17 @@ static int frame_run_sim_loop(int net_lockstep, int net_decoupled)
     int ticks_this_frame = 0;
     s_pause_input_done = 0;  /* allow pause input once this frame */
     td5_roam_route_ui_frame();   /* [GEO FREE ROAM F5-A] route keys / map input; self-gated (no-op outside roam) */
-    td5_roam_race_frame();       /* [GEO FREE ROAM F6-B] sprint setup / results keys; self-gated */
-    {
-        /* [GEO FREE ROAM F6-B] a sprint grid asks for the 3-2-1: the resume-countdown freeze, roam flavour */
-        const int cd_digit = td5_roam_race_take_countdown();
-        if (cd_digit > 0) {
-            s_resume_countdown_per_digit = cd_digit;
-            s_resume_countdown_ticks = cd_digit * 3;
-            s_resume_countdown_state = 0;
-            s_resume_countdown_roam = 1;
-        }
+    /* [round Y YK] TD5RE_ROAM_RACE_PER_TICK (default 1): the city-race flow (td5_roam_race_frame: the grid teleport, the
+     * 3-2-1 request, the race state, the scripted sprint/circuit drives and the route handoff it runs) and the 3-2-1 take
+     * run at the top of every SIM tick instead of once per rendered frame. Per frame, the tick the field was put on the
+     * grid followed the frame rate: two runs of roam-circuit-mp4 split at sim tick 12 (every racer teleported one tick
+     * apart) and took different branches (PASS 8695 ticks / FAIL 16030). 0 = once per frame, as before. */
+    static int s_roam_race_tick = -1;
+    if (s_roam_race_tick < 0) {
+        s_roam_race_tick = td5_env_int("TD5RE_ROAM_RACE_PER_TICK", 1, 0, 1);
+        TD5_LOG_I(LOG_TAG, "roam race flow: TD5RE_ROAM_RACE_PER_TICK=%d (1 = every sim tick, 0 = every frame)", s_roam_race_tick);
     }
+    if (!s_roam_race_tick) roam_race_flow_step();
 
     /* [BUG 5a 2026-06-15] Per-frame ESC edge for the cinematic abort.
      * Detected here, OUTSIDE the fixed-step loop, so a brief ESC tap exits a
@@ -7101,11 +7494,27 @@ static int frame_run_sim_loop(int net_lockstep, int net_decoupled)
         }
     }
 
+    td5_rand_set_phase(2);   /* [round Y YK] DEV rand audit: inside the sim loop */
+    /* [round Y YK] the last frame's render lerp of render_pos X/Z must not reach a sim tick (td5_physics.c) */
+    if (g_td5.sim_time_accumulator > 0xFFFF) td5_physics_restore_sim_render_pos();
     while (g_td5.sim_time_accumulator > 0xFFFF &&
            ticks_this_frame < max_ticks_per_frame) {
+        /* [round Y YK] race end per tick: the fade (and the victory hold before it) is counted in drained ticks, and no
+         * tick runs once it is complete; frame_fade_step ends the race at the next frame. */
+        if (g_td5.race_end_fade_state > 0 && td5_game_race_end_per_tick()) {
+            if (s_fade_ticks >= TD5_FADE_TICKS) break;
+            if (s_race_end_radial_pulse_enabled && s_victory_hold_ticks >= 0 &&
+                s_victory_hold_ticks < TD5_VICTORY_HOLD_TICKS)
+                s_victory_hold_ticks++;
+            else
+                s_fade_ticks++;
+        }
         /* [GEO FREE ROAM F9b] World-origin rebase at the TOP of the sim tick: every stored world
          * position moves by a whole number of tiles before anything reads one. Self-gated (roam). */
         td5_roam_rebase_tick();
+        td5_roam_route_graph_sim_tick();   /* [round Y YK] planner graph polled + swapped at sim ticks (self-gated: roam) */
+        td5_roam_stream_sim_tick();        /* [round Y YK] the free-roam ROAD tiles loaded / dropped at sim ticks */
+        if (s_roam_race_tick) roam_race_flow_step();   /* [round Y YK] the city-race flow at sim ticks */
         /* --- Input polling / lockstep exchange ---
          * Local-only play polls the controller every substep. Networked play:
          *  - decoupled (knob on): exchange ONE lockstep round HERE per sim tick,
@@ -8025,9 +8434,15 @@ static int frame_run_sim_loop(int net_lockstep, int net_decoupled)
                     }
                 }
             }
+            td5_game_tickhash_tick('C');   /* [round Y YK] DEV per-tick state hash */
             continue;
         }
         td5_physics_set_paused(0);
+
+        /* [round Y YK] race end per tick: the finish check (CheckRaceCompletionState @ 0x00409E80 runs once per
+         * RunRaceFrame with the frame's accumulator) runs here at the head of every race tick with one tick of
+         * delta, so the tick a finish is seen on no longer depends on how many ticks a frame drained. */
+        if (td5_game_race_end_per_tick()) frame_check_completion_ex(TD5_TICK_ACCUMULATOR_ONE);
 
         /* Continue ticking the countdown timer through the post-paused level==0
          * window so the "1" indicator stays visible for the full ~40 sub-ticks
@@ -8272,8 +8687,8 @@ static int frame_run_sim_loop(int net_lockstep, int net_decoupled)
         }
 
         /* --- Per-non-paused-tick world animation advances ---
-         * [FPS-DECOUPLE 2026-06-07] Sky rotation, billboard strobe, tracked-
-         * marker phase and fog fade run once per non-paused sim tick — matching
+         * [FPS-DECOUPLE 2026-06-07] Sky rotation, tracked-marker (billboard
+         * strobe, 0x43CDC0) phase and fog fade run once per non-paused sim tick — matching
          * the original's "per non-paused tick" cadence (AdvanceGlobalSkyRotation
          * @0x43D7C0). They were previously called from the per-viewport render
          * loop, which advanced them per rendered frame *and* per viewport, so the
@@ -8282,7 +8697,6 @@ static int frame_run_sim_loop(int net_lockstep, int net_decoupled)
          * and viewport-count-independent. */
         if (!g_td5.paused) {
             td5_render_advance_sky_rotation();
-            td5_render_advance_billboard_anims();
             td5_vfx_advance_tracked_marker_phases();
             td5_render_per_tick_fog_fade();
             /* [TRAFFIC BATTLE checkpoints] Advance the deadline chaser once per
@@ -8309,7 +8723,10 @@ static int frame_run_sim_loop(int net_lockstep, int net_decoupled)
          * BEFORE the counter bump at 0x42BAA1. */
         td5_game_trace_stage("post_progress", ticks_this_frame);
         g_td5.simulation_tick_counter++;
+        td5_game_tickhash_tick('R');   /* [round Y YK] DEV per-tick state hash */
+        td5_selftest_sim_tick();       /* [round Y YK] the suite's race samples + tick-budget end, per tick */
     }
+    td5_rand_set_phase(1);   /* [round Y YK] DEV rand audit: back to the race frame outside the sim tick */
     return ticks_this_frame;
 }
 
@@ -8393,9 +8810,6 @@ static void frame_interpolate(int net_lockstep, int ticks_this_frame)
 
 static void frame_render(void)
 {
-    /* ---- Split-screen steering balance ---- */
-    td5_game_update_split_screen_balance();
-
     /* [VOICE POOL] Reassign engine voices toward the nearest cars. Throttled:
      * a steal can reload a car's WAVs from its zip, so evaluating every tick
      * would risk a mid-race hitch for no audible benefit. No-op for fields that
@@ -8611,6 +9025,8 @@ static void frame_render(void)
         /* From here, render uses each pane's baked camera (don't re-read the shared
          * camera-module "current", which now holds only the last pane's view). */
         td5_render_set_camera_prebaked(1);
+        (void)mt_pane_lights_on();   /* [round Y YI] read the knob on the main thread, before the workers */
+        s_ymt_frames++;
 
         /* Phase 2 — BUILD each pane's world into its CPU command list, one
          * pane per job (TD5_MT_PARALLEL_BUILD is defined at the top of this
@@ -9094,6 +9510,7 @@ static void frame_audio_tick(void)
 }
 
 int td5_game_run_race_frame(void) {
+    td5_rand_set_phase(1);   /* [round Y YK] DEV rand audit: a race frame */
     td5_photobooth_tick();   /* sets the booth camera before this frame renders */
     /* ---- Update frame timing ---- */
     td5_game_update_frame_timing();
@@ -9123,7 +9540,7 @@ int td5_game_run_race_frame(void) {
     td5_game_update_device_disconnect();
 
 
-    frame_check_completion();
+    if (!td5_game_race_end_per_tick()) frame_check_completion();   /* [round Y YK] else once per race tick */
 
     {
         int fade_r = frame_fade_step();
@@ -9405,6 +9822,9 @@ static void tick_race_countdown(void)
 
 void td5_game_release_race_resources(void) {
     TD5_LOG_I(LOG_TAG, "Releasing race resources");
+    td5_game_tickhash_race_end();     /* [round Y YK] DEV per-tick state hash: the race's final line */
+    td5_rand_audit_dump("race end");  /* [round Y YK] DEV rand audit (TD5RE_RAND_AUDIT=1) */
+    td5_rand_set_phase(0);
 
     /* [S31] Net race over (finish, quit, or abort): drop the lockstep latch
      * so the next lobby visit doesn't read a stale rendezvous and relaunch.
@@ -9673,6 +10093,7 @@ static int check_race_completion(uint32_t sim_delta) {
     if (mp_cop_chase_resolved()) {
         s_post_finish_cooldown = 1;
         s_race_end_timer_start = td5_plat_time_ms();
+        s_race_end_tick = g_td5.simulation_tick_counter + 1u;   /* [round Y YK] */
         TD5_LOG_I(LOG_TAG, "Cop chase: win condition met -> race end");
         return 0;
     }
@@ -9757,6 +10178,7 @@ static int check_race_completion(uint32_t sim_delta) {
         /* Latch the cooldown accumulator to begin phase 2 */
         s_post_finish_cooldown = 1;
         s_race_end_timer_start = td5_plat_time_ms();
+        s_race_end_tick = g_td5.simulation_tick_counter + 1u;   /* [round Y YK] */
         TD5_LOG_I(LOG_TAG,
                   "Race completion triggered: slot0=%d slot1=%d slot2=%d slot3=%d slot4=%d slot5=%d",
                   s_slot_state[0].companion_1,
@@ -9795,6 +10217,26 @@ static int check_race_completion(uint32_t sim_delta) {
  * fallback to cumulative_timer for sort fallback). This is the missing
  * race-fail-on-timeout path for P2P.
  * ======================================================================== */
+
+/* [round Y YA item 2] The finish denominator + sub-tick the original seeds at every
+ * finish (circuit 0x00409F4C-0x00409F91, P2P 0x0040A0E9-0x0040A137, timeout
+ * 0x0040A355-0x0040A38F):
+ *   actor+0x334 = max(1, longitudinal_speed(+0x314) / 256)   (CDQ/AND 0xFF/SAR 8)
+ *   actor+0x336 = (int16)((gActorTrackSubProgress[slot] * 0x5DC) / actor+0x334)
+ * 32-bit IMUL/IDIV. UpdateRaceOrder @ 0x0042F639 reads +0x336 as the tie-break. */
+static void seed_finish_subtick(TD5_Actor *actor, int slot)
+{
+    int32_t ls = actor->longitudinal_speed;
+    int32_t denom = (ls + (int32_t)((uint32_t)(ls >> 31) & 0xFFu)) >> 8;
+    if (denom < 1) denom = 1;
+    int32_t sub = td5_ai_get_track_sub_progress(slot);
+    actor->finish_time_aux     = (int16_t)denom;
+    int32_t d16 = (int32_t)(int16_t)denom;   /* the exe divides by the int16 it stored (MOVSX) */
+    if (d16 == 0) d16 = 1;                    /* only past 16M speed; the exe would #DE */
+    actor->finish_time_subtick = (int16_t)((int32_t)((uint32_t)sub * 0x5DCu) / d16);
+    TD5_LOG_I(LOG_TAG, "finish_subtick: slot=%d sub_progress=%d denom=%d subtick=%d (orig 0x0040A11C)",
+              slot, (int)sub, (int)d16, (int)actor->finish_time_subtick);
+}
 
 static void tick_pending_finish_timer(int slot) {
     ActorRaceMetric *m = &s_metrics[slot];
@@ -9884,7 +10326,11 @@ static void tick_pending_finish_timer(int slot) {
         }
     }
 
-    if (m->timer_ticks <= 0) {
+    /* [round Y YH] The original reads +0x344 as an UNSIGNED ushort (hi byte = seconds
+     * 0..255) and expires only on the hi-byte underflow [CONFIRMED @ 0x0040A2B0]. The
+     * signed `<= 0` here expired any timer of 128 s or more on the spot. The underflow
+     * path above stores 0, so expiry == unsigned zero. TD5RE_CP_TIMER_UNSIGNED=0 = old. */
+    if (cp_timer_unsigned() ? ((uint16_t)m->timer_ticks == 0) : (m->timer_ticks <= 0)) {
         /* Timer expired - race-fail-on-timeout. Equivalent to the original's
          * state promotion at 0x0040A34F: post-finish metrics seeded and slot
          * flipped into state 2. Fall back to cumulative_timer when
@@ -9894,6 +10340,12 @@ static void tick_pending_finish_timer(int slot) {
             m->post_finish_metric_base = (m->cumulative_timer != 0)
                 ? m->cumulative_timer
                 : 1;  /* nonzero sentinel = "finished" for aggregator */
+            /* [round Y YA item 2] +0x334/+0x336 as AdvancePendingFinishState
+             * seeds them [CONFIRMED @ 0x0040A355-0x0040A38F]. */
+            if (td5_ai_track_sub_progress_enabled()) {
+                TD5_Actor *fa = td5_game_get_actor(slot);
+                if (fa) seed_finish_subtick(fa, slot);
+            }
         }
         s_slot_state[slot].companion_1 = 1;
         s_slot_state[slot].companion_2 = 2;
@@ -9969,7 +10421,20 @@ static void advance_pending_finish_state(int slot, uint32_t sim_delta) {
             idx < (int)s_active_checkpoint.checkpoint_count) {
             int16_t bonus = (int16_t)s_active_checkpoint.checkpoints[idx].time_bonus;
             if (bonus != 0) {
-                m->timer_ticks += bonus;
+                /* [round Y YH] timer_ticks is the original's UNSIGNED packed ushort (secs<<8 | sub,
+                 * 0..255 s). The synthesized 90 s initial scales to 108 s at difficulty tier 0
+                 * (12/10), so a car at the first banner held 108 + 36 s; that read as negative
+                 * under the old signed expiry and ended its race on the spot (Rome: slot 0 at
+                 * sim tick 116; London reverse: five AI at their first banner). Add unsigned and
+                 * saturate at 255 s 59 sub-ticks so the 16-bit value can never wrap.
+                 * TD5RE_TD6_CP_SAT=0 restores the plain wrapping add. */
+                uint32_t sum = (uint32_t)(uint16_t)m->timer_ticks + (uint32_t)(uint16_t)bonus;
+                if (td6_cp_sat_enabled() && sum > 0xFF3Bu) {
+                    TD5_LOG_I(LOG_TAG, "TD6 checkpoint bonus saturated: slot=%d cp=%d %u -> 0xFF3B",
+                              slot, idx, (unsigned)sum);
+                    sum = 0xFF3Bu;
+                }
+                m->timer_ticks = (int16_t)(uint16_t)sum;
                 TD5_LOG_I(LOG_TAG,
                           "TD6 checkpoint bonus: slot=%d cp=%d +%ds (packed=%d) -> timer_ticks=%d",
                           slot, idx, (int)(bonus >> 8), (int)bonus, (int)m->timer_ticks);
@@ -10135,12 +10600,9 @@ static void advance_pending_finish_state(int slot, uint32_t sim_delta) {
                  *   slot.state             = 2
                  *   slot.companion_state_2 = 2
                  *
-                 * [UNCERTAIN] track_sub_progress is not mirrored in the
-                 * port. gActorTrackSubProgress @ 0x004afc3c is a per-slot
-                 * int32 (stride 0x11C) written by route/traffic code and
-                 * consumed here for sub-tick tie-breaking. Writing 0 for
-                 * the numerator matches the port's current behaviour and
-                 * leaves lap-count and timer correct. */
+                 * track_sub_progress = gActorTrackSubProgress @ 0x004afc3c,
+                 * mirrored since round Y YA item 2 as RS[0x37] (writer
+                 * RenderTrackSegmentNearActor @ 0x00433CE0, td5_ai.c). */
                 if (m->post_finish_metric_base == 0) {
                     m->post_finish_metric_base = m->cumulative_timer;
 
@@ -10162,7 +10624,12 @@ static void advance_pending_finish_state(int slot, uint32_t sim_delta) {
                      * at finish-line crossing. [INFERRED from UpdateTrafficRoutePlan read:
                      * span*0x100 + gActorTrackSubProgress = composite track progress.] */
                     int32_t sub_prog = 0;
-                    {
+                    if (td5_ai_track_sub_progress_enabled()) {
+                        /* [round Y YA item 2] The exe reads gActorTrackSubProgress
+                         * itself: MOV EAX,[EBX] with EBX walking 0x004AFC3C by
+                         * 0x11C [CONFIRMED @ 0x00409EB8 / 0x00409F76]. No clamp. */
+                        sub_prog = td5_ai_get_track_sub_progress(slot);
+                    } else {
                         int span_i = (int)actor->track_span_raw;
                         TD5_StripSpan *sp_cur  = td5_track_get_span(span_i);
                         TD5_StripSpan *sp_next = td5_track_get_span(span_i + 1);
@@ -10194,7 +10661,10 @@ static void advance_pending_finish_state(int slot, uint32_t sim_delta) {
                      * consumers see the same values the original wrote. */
                     actor->finish_time         = m->cumulative_timer;
                     actor->finish_time_aux     = (int16_t)denom;
-                    actor->finish_time_subtick = (int16_t)((sub_prog * 0x5DC) / denom);
+                    actor->finish_time_subtick = (int16_t)((int32_t)((uint32_t)sub_prog * 0x5DCu) / denom);
+                    TD5_LOG_I(LOG_TAG, "finish_subtick: slot=%d sub_progress=%d denom=%d subtick=%d (orig 0x00409F76%s)",
+                              slot, (int)sub_prog, (int)denom, (int)actor->finish_time_subtick,
+                              td5_ai_track_sub_progress_enabled() ? "" : ", knob 0: projection");
                 }
                 s_slot_state[slot].companion_1 = 1;
                 /* [CONFIRMED @ 0x00409FCC] Original: param_1[1]='\x01' (companion_2=1),
@@ -10389,6 +10859,13 @@ static void advance_pending_finish_state(int slot, uint32_t sim_delta) {
         /* Check if all checkpoints passed (skip if checkpoint data not loaded) */
         if (s_active_checkpoint.checkpoint_count > 0 &&
             m->checkpoint_index >= s_active_checkpoint.checkpoint_count) {
+            /* [round Y YA item 2] Gated on finish_time (+0x328) == 0 like the exe
+             * [CONFIRMED @ 0x0040A0E2]: seed +0x334/+0x336 from gActorTrackSub-
+             * Progress (0x0040A11C reads [EDI], EDI = 0x004AFC3C + slot*0x11C). */
+            if (m->post_finish_metric_base == 0 && actor &&
+                td5_ai_track_sub_progress_enabled()) {
+                seed_finish_subtick(actor, slot);
+            }
             m->post_finish_metric_base = m->cumulative_timer;
             if (m->average_speed_raw > 0) {
                 int avg = (actor_span * 1500) / m->average_speed_raw;
@@ -10414,7 +10891,7 @@ static void sync_actor_race_metrics(int slot)
     }
 
     actor->finish_time = m->post_finish_metric_base;
-    actor->pending_finish_timer = (m->timer_ticks > 0) ? (uint16_t)m->timer_ticks : 0;
+    actor->pending_finish_timer = (cp_timer_unsigned() || m->timer_ticks > 0) ? (uint16_t)m->timer_ticks : 0;
     actor->timing_frame_counter = (int16_t)m->cumulative_timer;
     for (int i = 0; i < 9; i++)
         actor->checkpoint_split_times[i] = m->lap_split_times[i];
@@ -10590,7 +11067,24 @@ static void build_results_table(void) {
 
         /* If AI didn't actually finish, synthesize a finish time */
         if (m->post_finish_metric_base == 0 && s_slot_state[i].state != 3) {
-            int estimated = (rand() & 0x1F) + m->cumulative_timer + 100;
+            /* [round Y YK] BuildRaceResultsTable @ 0x0040A8C0 draws rand() & 0x1F here. The CRT sequence is also drawn
+             * per rendered frame (engine pitch, particles, the trackside camera), so the draw, and the estimated finish
+             * of a car still racing, changed from run to run. TD5RE_RESULTS_EST_SEEDED (default 1): the same & 0x1F of
+             * an MSVC-rule LCG step seeded from this race's seed and the slot; 0 = the shared rand(). */
+            static int s_est_seeded = -1;
+            int jitter;
+            if (s_est_seeded < 0) {
+                s_est_seeded = td5_env_int("TD5RE_RESULTS_EST_SEEDED", 1, 0, 1);
+                TD5_LOG_I(LOG_TAG, "results estimate: TD5RE_RESULTS_EST_SEEDED=%d (1 = drawn from the race seed, 0 = rand())",
+                          s_est_seeded);
+            }
+            if (s_est_seeded) {
+                uint32_t h = (s_saved_race_seed ^ (0x9E3779B9u * (uint32_t)(i + 1))) * 0x343FDu + 0x269EC3u;
+                jitter = (int)((h >> 16) & 0x7FFFu) & 0x1F;
+            } else {
+                jitter = rand() & 0x1F;
+            }
+            int estimated = jitter + m->cumulative_timer + 100;
             m->post_finish_metric_base = estimated;
         }
 
@@ -11108,7 +11602,23 @@ static void update_race_order(void) {
         s_metrics[1].post_finish_metric_base != 0) {
         int32_t t0 = s_metrics[0].post_finish_metric_base;
         int32_t t1 = s_metrics[1].post_finish_metric_base;
-        if (t0 <= t1) {
+        int slot0_first = (t0 <= t1);
+        if (td5_ai_track_sub_progress_enabled()) {
+            /* [round Y YA item 2] UpdateRaceOrder @ 0x0042F639-0x0042F666:
+             *   key = (finish_time << 8) - (int16)finish_time_subtick, compared
+             *   UNSIGNED, JAE -> slot 1 first: slot 0 wins only on a strictly
+             *   smaller key (a dead heat goes to slot 1). */
+            TD5_Actor *f0 = td5_game_get_actor(0), *f1 = td5_game_get_actor(1);
+            if (f0 && f1) {
+                uint32_t k0 = ((uint32_t)t0 << 8) - (uint32_t)(int32_t)f0->finish_time_subtick;
+                uint32_t k1 = ((uint32_t)t1 << 8) - (uint32_t)(int32_t)f1->finish_time_subtick;
+                slot0_first = (k0 < k1);
+                TD5_LOG_I(LOG_TAG, "finish_tiebreak: t0=%d sub0=%d k0=%u | t1=%d sub1=%d k1=%u -> slot %d first",
+                          (int)t0, (int)f0->finish_time_subtick, (unsigned)k0, (int)t1,
+                          (int)f1->finish_time_subtick, (unsigned)k1, slot0_first ? 0 : 1);
+            }
+        }
+        if (slot0_first) {
             s_metrics[0].display_position = 0;
             s_metrics[1].display_position = 1;
         } else {
@@ -11182,6 +11692,7 @@ static void td5_game_force_finish_race(void)
 
     s_post_finish_cooldown = 1;
     s_race_end_timer_start = td5_plat_time_ms();
+    s_race_end_tick = g_td5.simulation_tick_counter + 1u;   /* [round Y YK] */
     TD5_LOG_I(LOG_TAG,
               "Force-finish (END RACE NOW): ending race; %d active car(s) ranked by current progress",
               active_racer_count());
@@ -11381,6 +11892,7 @@ int td5_game_check_race_completion(void) {
 void td5_game_begin_fade_out(int param) {
     g_td5.race_end_fade_state = 1;
     s_fade_accumulator = 0.0f;
+    s_fade_ticks = 0;            /* [round Y YK] the fade in sim ticks */
 
     /* [#3 2026-06-20] Kill the race-start countdown the instant ANY exit fade
      * begins (quit / back-to-lobby / finish / restart all route through here).
@@ -11472,6 +11984,7 @@ void td5_game_begin_fade_out(int param) {
             /* Arm the victory hold so the star animation + finishing number get
              * TD5_VICTORY_HOLD_MS of screen time before the cut to results. */
             s_victory_hold_start = td5_plat_time_ms();
+            s_victory_hold_ticks = 0;   /* [round Y YK] */
             TD5_LOG_I(LOG_TAG, "Victory hold armed: pos=%d hold=%ums",
                       s_finish_position_display, TD5_VICTORY_HOLD_MS);
         }
@@ -12089,7 +12602,8 @@ static void loadscreen_draw_text(float x, float baseline, float cap_px,
  * also drains window messages so the window answers during a long load.
  *
  * rt_warmup rides the RT BLAS warmup inside this frame (0 = none, 1 = record one
- * bounded chunk, 2 = also create the pipeline objects first). Those calls MUST
+ * bounded chunk, 2 = also create the pipeline objects first, 3 = build the TLAS
+ * and trace one tiny ray grid once the BLAS wave is drained). Those calls MUST
  * sit between begin_scene and end_scene, which is the only reason the warmup
  * pump goes through here instead of owning its own copy of the scaffolding. */
 static void loadscreen_draw_frame_ex(int pct, int pump, int rt_warmup)
@@ -12160,10 +12674,14 @@ static void loadscreen_draw_frame_ex(int pct, int pump, int rt_warmup)
         }
     }
 
-    if (rt_warmup >= 2)
-        td5_plat_rt_warmup_begin();
-    if (rt_warmup >= 1)
-        td5_plat_rt_warmup_step();
+    if (rt_warmup == 3)
+        (void)td5_rt_warmup_trace();   /* [round Y YI item 3] TLAS + first TraceRay */
+    else {
+        if (rt_warmup >= 2)
+            td5_plat_rt_warmup_begin();
+        if (rt_warmup >= 1)
+            td5_plat_rt_warmup_step();
+    }
 
     td5_plat_render_end_scene();
     td5_plat_present(0);   /* per-frame fence throttles queued BLAS work */
@@ -12262,6 +12780,19 @@ static void rt_warmup_loading_pump(void) {
         pending = td5_plat_rt_warmup_pending();
         if (pending <= 0)
             break;
+    }
+
+    /* [round Y YI item 3] The BLAS wave alone left the first race frame paying for
+     * the TLAS (buffer allocation for both double-buffered parities + the build)
+     * and the first TraceRay (traversal, hit / miss shader first execution): the
+     * residency dispatch in warmup_begin runs rgen_smoke, which traces nothing.
+     * Two more loading frames, one TLAS parity each, each with an 8x8 trace. */
+    if (td5_rt_warmup_trace_enabled() && td5_plat_rt_warmup_pending() <= 0) {
+        int t0 = td5_plat_time_ms();
+        loadscreen_draw_frame_ex(-1, 1, 3);
+        loadscreen_draw_frame_ex(-1, 1, 3);
+        TD5_LOG_I(LOG_TAG, "RT warmup: TLAS + first trace warmed on 2 loading frames, %d ms",
+                  td5_plat_time_ms() - t0);
     }
 
     TD5_LOG_I(LOG_TAG, "RT warmup: done in %d frame(s), %d ms (pending=%d)",
@@ -13051,20 +13582,6 @@ void *td5_game_heap_alloc(size_t size) {
     return calloc(1, size);
 }
 
-/* ========================================================================
- * Split-Screen Steering Balance (0x4036B0)
- *
- * Simple rubber-banding for split-screen mode: the player who is behind
- * gets a steering sensitivity boost, while the leader gets nerfed.
- * Scale is centered at 0x100 (1.0 in fixed-point).
- * ======================================================================== */
-
-/** Per-player steering scale factors (0x100 = neutral) */
-int g_steer_scale_p1 = 0x100;
-int g_steer_scale_p2 = 0x100;
-
-#define SPLIT_STEER_MAX_ADJUSTMENT  0x40  /* max boost/nerf (25%) */
-
 /* ============================================================
  * Engine voice pool assignment (PORT-ONLY)
  *
@@ -13151,61 +13668,6 @@ void td5_game_update_engine_voices(void)
         TD5_LOG_I(LOG_TAG, "engine voice: racer %d -> racer %d%s",
                   victim, racer, same_car ? " (same car, no reload)" : "");
         return;                                  /* one steal per evaluation */
-    }
-}
-
-void td5_game_update_split_screen_balance(void)
-{
-    int pos1, pos2;
-    int delta;
-    TD5_Actor *a1, *a2;
-
-    if (!g_split_screen_mode) {
-        g_steer_scale_p1 = 0x100;
-        g_steer_scale_p2 = 0x100;
-        return;
-    }
-
-    a1 = td5_game_get_actor(g_actorSlotForView[0]);
-    a2 = td5_game_get_actor(g_actorSlotForView[1]);
-    if (!a1 || !a2) {
-        g_steer_scale_p1 = 0x100;
-        g_steer_scale_p2 = 0x100;
-        return;
-    }
-
-    /* Track progress per player, as int16 at +0x084.
-     *
-     * [FIX 2026-07-29] This used to read an int32 at +0x1E4, which is
-     * `_pad_1E4[12]` -- RESERVED PADDING. It was wrong on i686 too, not just
-     * on x86_64, so the steering balance was driven by whatever happened to sit
-     * in that gap.
-     *
-     * The original (UpdatePlayerSteeringWeightBalance @ 0x004036b0) reads
-     * `(int)(short)` off two actors 0x388 apart -- i.e. the same field in two
-     * consecutive slots. Resolving Ghidra's mis-typed
-     * `g_raceParticlePoolBase[0x200]/[0x20e]` against the actor pool base
-     * (g_actorRuntimeState @ 0x004ab108) gives 0x004AB18C-0x004AB108 = +0x084
-     * and 0x40C == 0x388+0x84 -- so both reads are `track_span_accumulated`,
-     * 16-bit. Note the field is BELOW 0x1B0, so it never needed the x64 shift;
-     * the offset was simply wrong.
-     *
-     * Kept the port's g_actorSlotForView[] pane mapping rather than the
-     * original's hardcoded slots 0/1, so this follows the actual driven cars. */
-    pos1 = a1->track_span_accumulated;
-    pos2 = a2->track_span_accumulated;
-
-    delta = abs(pos2 - pos1) * 2;
-    if (delta > SPLIT_STEER_MAX_ADJUSTMENT)
-        delta = SPLIT_STEER_MAX_ADJUSTMENT;
-
-    if (pos1 < pos2) {
-        /* Player 1 behind: boost P1, nerf P2 */
-        g_steer_scale_p1 = 0x100 + delta;
-        g_steer_scale_p2 = 0x100 - delta;
-    } else {
-        g_steer_scale_p1 = 0x100 - delta;
-        g_steer_scale_p2 = 0x100 + delta;
     }
 }
 

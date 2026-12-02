@@ -24,14 +24,18 @@ cbuffer FxParams : register(b1)
 {
     float g_time;   /* seconds, monotonic */
     float g_p0;     /* soft-particle flag: >0.5 = sample scene depth + fade */
-    float g_p1;
+    float g_p1;     /* [round Y YI] dev: 1 = draw the soft fade as a colour */
     float g_p2;
 };
 
 /* Scene depth (R32_FLOAT view of the depth buffer), bound at t1 by
- * td5_plat_fx_soft_begin. Same LINEAR [0,1] space as this puff's input.depth
- * (the pretransformed VS stores input.pos.z straight through), so a plain
- * difference gives a uniform-width soft fade. */
+ * td5_plat_fx_soft_begin. Same space as this puff's input.depth: the
+ * pretransformed VS writes input.pos.z to both. [round Y YI 2026-12-01] That
+ * space is the PERSPECTIVE depth since 2026-08-03 (td5_depth_persp, see
+ * ps_common.hlsli), not linear, so both values go through
+ * td5_persp_depth_to_linear before the difference: a raw perspective difference
+ * would fade far puffs over thousands of units (invisible near any surface)
+ * and near puffs over a few. */
 Texture2D<float> sceneDepth : register(t1);
 
 /* Soft-fade width in normalised linear depth. [0,1] maps to view-z ~[64,195064],
@@ -123,10 +127,12 @@ float4 main(PS_INPUT input) : SV_TARGET
      * positive when the puff is in front, shrinking to 0 at the intersection. --- */
     if (g_p0 > 0.5)
     {
-        float sd   = sceneDepth.Load(int3((int)input.pos.x, (int)input.pos.y, 0));
-        float pd   = saturate(input.depth);
+        float sd   = td5_persp_depth_to_linear(sceneDepth.Load(int3((int)input.pos.x, (int)input.pos.y, 0)));
+        float pd   = td5_persp_depth_to_linear(saturate(input.depth));
         float fade = saturate((sd - pd) / SOFT_FADE_RANGE);
         a *= fade;
+        /* [round Y YI] dev view (TD5RE_SOFT_DEBUG=1 -> g_p1): red = fade, green = behind the scene */
+        if (g_p1 > 0.5 && mask > 0.05) return float4(fade, saturate((pd - sd) * 200.0), 0.0, 1.0);
     }
 
     if (a < 0.03) discard;

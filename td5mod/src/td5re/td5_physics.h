@@ -82,6 +82,8 @@ void td5_physics_run_paused_traffic_step(void);
 void td5_physics_snapshot_prev_world_pos(void);
 void td5_physics_seed_prev_world_pos(void);
 void td5_physics_apply_render_interpolation(float subtick_fraction);
+/* [round Y YK] put back the sim's render_pos X/Z the interpolation pass replaced (top of the sim loop). */
+void td5_physics_restore_sim_render_pos(void);
 
 /* --- Per-actor update (master dispatcher) --- */
 void td5_physics_update_vehicle_actor(TD5_Actor *actor);
@@ -245,6 +247,14 @@ void td5_physics_set_slot_series_position(int slot, int position);
 /* Load per-car physics tuning from carparam.dat (268 bytes).
  * Must be called before td5_physics_init_vehicle_runtime(). */
 void td5_physics_load_carparam(int slot, const uint8_t *data_268);
+
+/* [round Y YJ item 2] Forget every slot's carparam rows (loaded flag, raw
+ * cardef + tuning, bound copies) before a race loads its cars. The rows are
+ * file statics; without this a slot the new race leaves unloaded kept the
+ * previous race's car (a 10-car field's slots 6..9 became the next legacy
+ * race's traffic tuning). Call once per race, before Step 5's vehicle loads.
+ * TD5RE_CARPARAM_RACE_RESET=0 keeps the old carry-over (A/B only). */
+void td5_physics_reset_carparam_cache(void);
 
 /* Per-slot carparam top speed (tuning +0x74), or -1 if none loaded. Used to
  * derive a per-car traffic cruise throttle. [S06 2026-06-04] */

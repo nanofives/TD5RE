@@ -1199,6 +1199,8 @@ static void tg_r22_water_diag(const TG_NodeList *nl)
 {
     const double sea = tg_world_sea_y();
     int si;
+    int yf_planes = 0, yf_fac_planes = 0, yf_road_planes = 0;
+    long yf_fac_pts = 0, yf_road_pts = 0;
     if (!td5_env_flag_off("TD5RE_R22_WATER_DIAG")) {
         TD5_LOG_I(LOG_TAG, "trackgen: [R22 WDIAG] skipped (opt-in: TD5RE_R22_WATER_DIAG=1)");
         return;
@@ -1219,6 +1221,9 @@ static void tg_r22_water_diag(const TG_NodeList *nl)
             int j, worst_j = -1, covered = 0, target;
             double worst_delta = 0;
             if (!tg_water_span_clear(si)) continue;
+            /* [round Y YF] the emitter's own gate (td5_trackgen.c): no side
+             * plane on a bridge run, none unless the span has water beside it. */
+            if (tg_span_in_bridge_run(si) || !tg_road_wet_any(si)) continue;
             if (d0 > 1e8 && d1 > 1e8) continue;
             if (d0 > 1e8) d0 = d1;
             if (d1 > 1e8) d1 = d0;
@@ -1264,6 +1269,11 @@ static void tg_r22_water_diag(const TG_NodeList *nl)
             {
             int fac_hits = 0, fac_j = -1;      /* quad over a CITY FACADE frontage */
             double fac_depth = 0.0;            /* deepest flood at a covered facade */
+            /* [round Y YF item 1] The plane AS EMITTED (flat, or world-following
+             * strips): every test below reads its height at the tested point
+             * instead of assuming one flat surface. */
+            TG_WaterPlane wp;
+            tg_water_plane_build(nl, si, side, &wp);
             /* Scan road EDGE points (both sides of every span's centreline)
              * covered by this plane and below its surface: this is the road the
              * water is laid over, not the centreline node the plane starts
@@ -1279,11 +1289,12 @@ static void tg_r22_water_diag(const TG_NodeList *nl)
                     const double es = e ? -1.0 : 1.0;
                     const double ex = nj->x + nj->tz * es * nj->width * 0.5;
                     const double ez = nj->z - nj->tx * es * nj->width * 0.5;
-                    double dist;
+                    double dist, wyp = pyj;
                     if (!tg_r22_pt_in_quad(ex, ez, px, pz)) continue;
-                    if (nj->y >= pyj - 200.0) continue;
+                    if (!tg_water_plane_y_at(&wp, ex, ez, &wyp)) wyp = pyj;
+                    if (nj->y >= wyp - 200.0) continue;
                     covered++;
-                    dist = pyj - nj->y;
+                    dist = wyp - nj->y;
                     if (dist > worst_delta) { worst_delta = dist; worst_j = j; }
                     break;
                 }
@@ -1297,10 +1308,25 @@ static void tg_r22_water_diag(const TG_NodeList *nl)
                         for (off = nj->width * 0.5; off <= nj->width * 0.5 + 8000.0; off += 1500.0) {
                             const double fx = nj->x + nj->tz * es * off;
                             const double fz = nj->z - nj->tx * es * off;
+                            double wyp = pyj;
                             if (!tg_r22_pt_in_quad(fx, fz, px, pz)) continue;
-                            if (nj->y >= pyj - 200.0) continue;   /* facade base ~ road y */
+                            if (!tg_water_plane_y_at(&wp, fx, fz, &wyp)) wyp = pyj;
+                            if (nj->y >= wyp - 200.0) continue;   /* facade base ~ road y */
+                            /* [round Y YF] What the WORLD says at the flooded
+                             * facade point: natural ground, conformed ground,
+                             * the local water surface, and whether it is water. */
+                            if (fac_hits == 0)
+                                TD5_LOG_I(LOG_TAG, "trackgen: [YF WDIAG] plane span %d %s "
+                                          "y %.0f over fac span %d off %.0f: base %.0f "
+                                          "conf %.0f wy %.0f water %d road.y %.0f "
+                                          "node wy %.0f",
+                                          si, is_left ? "L" : "R", wyp, j, off,
+                                          tg_world_h_base(fx, fz), tg_world_h(fx, fz),
+                                          tg_world_water_y(fx, fz),
+                                          tg_world_is_water(fx, fz), nj->y,
+                                          tg_world_water_y(nj->x, nj->z));
                             fac_hits++; if (fac_j < 0) fac_j = j;
-                            if (pyj - nj->y > fac_depth) fac_depth = pyj - nj->y;
+                            if (wyp - nj->y > fac_depth) fac_depth = wyp - nj->y;
                             break;
                         }
                     }
@@ -1313,6 +1339,9 @@ static void tg_r22_water_diag(const TG_NodeList *nl)
                 const double own = (n0->y < n1->y ? n0->y : n1->y);
                 const double over_own = cy - own;
                 const int is_sea = !(py0 > sea + 1.0 || py1 > sea + 1.0);
+                yf_planes++;
+                if (fac_hits > 0) { yf_fac_planes++; yf_fac_pts += fac_hits; }
+                if (covered > 0)  { yf_road_planes++; yf_road_pts += covered; }
                 if (over_own > 200.0 || covered > 0 || fac_hits > 0 || target)
                     TD5_LOG_I(LOG_TAG, "trackgen: [R22 WDIAG] span %d %s: surf %.0f "
                               "(%s) d=%.0f far=%.0f, road.y %.0f (over own %.0f), "
@@ -1326,6 +1355,10 @@ static void tg_r22_water_diag(const TG_NodeList *nl)
             }
         }
     }
+    /* [round Y YF] One summary line per build: the sweep's audit count. */
+    TD5_LOG_I(LOG_TAG, "trackgen: [YF WDIAG] summary: %d side planes, %d over a "
+              "facade (%ld pts), %d over a road edge (%ld pts)",
+              yf_planes, yf_fac_planes, yf_fac_pts, yf_road_planes, yf_road_pts);
 }
 
 /* ----------------------------------------------------------- elevation -- */

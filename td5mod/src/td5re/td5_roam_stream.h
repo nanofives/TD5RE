@@ -77,6 +77,9 @@ int  td5_roam_stream_active(void);
 
 /* Top of td5_game_tick: install, request, unload, stats. Inert outside a session. */
 void td5_roam_stream_tick(void);
+/* [round Y YK] Top of every free-roam sim tick (td5_game.c): the ROAD layer loaded / dropped at sim ticks
+ * (TD5RE_ROAM_STREAM_SYNC, default 1). Inert outside a streamed session or with the knob at 0. */
+void td5_roam_stream_sim_tick(void);
 
 /* START GATE: block until every streamable tile within `ring` of the PLACE point
  * (px, pz) is ROAD-resident (or failed). Draws the loading screen line meanwhile.

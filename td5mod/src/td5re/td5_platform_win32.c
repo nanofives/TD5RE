@@ -1156,16 +1156,39 @@ int td5_plat_input_get_mouse_pos(int *client_x, int *client_y,
 /* Current physical left-mouse-button state (for the picker's own click-edge
  * detection). Independent of td5_plat_input_poll's read-and-clear latch, so the
  * free camera's own input poll and the picker don't fight over the click. */
+/* [round X item 5 2026-12-01] GetAsyncKeyState is the GLOBAL button: a click in
+ * another window moved geo-map pins and roam route points. The mouse-button
+ * helpers below only report a button while the game window is the foreground
+ * window (same rule and window pick as td5_plat_input_poll). [round Y YG item 2]
+ * One rule for every button: the state is read even when the window is not in
+ * front, so the "pressed since the last call" bit a click elsewhere left behind
+ * is consumed there and never fires on refocus. A focused window reads exactly
+ * as before. */
+static int plat_mouse_button(int vk, int *pressed_since)
+{
+    const SHORT st = GetAsyncKeyState(vk);
+    HWND target_hwnd = s_hwnd ? s_hwnd : (HWND)(DWORD_PTR)Backend_GetDisplayWindow();
+    if (target_hwnd && GetForegroundWindow() != target_hwnd) {
+        if (pressed_since) *pressed_since = 0;
+        return 0;
+    }
+    if (pressed_since) *pressed_since = (st & 0x0001) ? 1 : 0;
+    return (st & 0x8000) ? 1 : 0;
+}
+
 int td5_plat_input_mouse_left_down(void)
 {
-    /* [round X item 5 2026-12-01] GetAsyncKeyState is the GLOBAL button: a
-     * click in another window moved geo-map pins and roam route points. Only
-     * report the button while the game window is the foreground window (same
-     * rule and window pick as td5_plat_input_poll). A focused window reads
-     * exactly as before. */
-    HWND target_hwnd = s_hwnd ? s_hwnd : (HWND)(DWORD_PTR)Backend_GetDisplayWindow();
-    if (target_hwnd && GetForegroundWindow() != target_hwnd) return 0;
-    return (GetAsyncKeyState(VK_LBUTTON) & 0x8000) ? 1 : 0;
+    return plat_mouse_button(VK_LBUTTON, NULL);
+}
+
+int td5_plat_input_mouse_right_down(void)
+{
+    return plat_mouse_button(VK_RBUTTON, NULL);
+}
+
+int td5_plat_input_mouse_left_state(int *pressed_since)
+{
+    return plat_mouse_button(VK_LBUTTON, pressed_since);
 }
 
 /* Copy UTF-8 text onto the Windows clipboard as CF_UNICODETEXT. Returns 1 on
@@ -1240,6 +1263,16 @@ void td5_plat_input_inject_key(int scancode, int down)
         s_inject_keys[scancode] = 0;
         s_keyboard[scancode]   &= (uint8_t)~0x80;
     }
+}
+
+void td5_plat_input_inject_char(int ch)
+{
+    int next;
+    if (ch <= 0 || ch > 255) return;
+    next = (s_char_q_head + 1) % TD5_CHAR_QUEUE_SIZE;
+    if (next == s_char_q_tail) return;              /* full: drop, like WM_CHAR */
+    s_char_queue[s_char_q_head] = (unsigned char)ch;
+    s_char_q_head = next;
 }
 
 void td5_plat_input_inject_clear(void)
@@ -3659,6 +3692,15 @@ int td5_plat_fx_begin(TD5_FxShader which, float time_seconds, float p0)
     cb.p0   = p0;
     cb.p1   = 0.0f;
     cb.p2   = 0.0f;
+#ifndef TD5RE_RELEASE
+    /* [round Y YI] TD5RE_SOFT_DEBUG=1: smoke draws its soft-particle fade as a
+     * colour (red = fade, green = puff behind the scene) instead of smoke. */
+    if (which == TD5_FX_SMOKE) {
+        static int s_sdbg = -1;
+        if (s_sdbg < 0) s_sdbg = td5_env_int("TD5RE_SOFT_DEBUG", 0, 0, 1);
+        cb.p1 = (float)s_sdbg;
+    }
+#endif
     Backend_UpdateConstBuffer(s_fx_cb, &cb, sizeof(cb));
     /* b1 is never touched by td5_plat_render_draw_tris (it binds b0/fog only),
      * so this binding survives every draw inside the begin/end bracket. */
@@ -3680,9 +3722,20 @@ void td5_plat_fx_end(void)
  * resources exist (the caller passes that as the smoke shader's soft flag and
  * MUST call td5_plat_fx_soft_end() after the draw to restore the writable depth
  * target). Returns 0 (soft disabled) if the backend couldn't create them. */
+static int s_soft_calls, s_soft_ok;   /* [round Y YI] selftest yi2 counters */
 int td5_plat_fx_soft_begin(void)
 {
-    return Backend_BindSceneDepthReadonly();
+    int ok = Backend_BindSceneDepthReadonly();
+    s_soft_calls++;
+    if (ok) s_soft_ok++;
+    return ok;
+}
+
+void td5_plat_fx_soft_stats(int *calls, int *ok, int reset)
+{
+    if (calls) *calls = s_soft_calls;
+    if (ok)    *ok    = s_soft_ok;
+    if (reset) s_soft_calls = s_soft_ok = 0;
 }
 
 void td5_plat_fx_soft_end(void)
@@ -4336,6 +4389,7 @@ void td5_plat_rt_register_page(unsigned page_id) { Backend_RTRegisterBoundPage(p
 void td5_plat_rt_warmup_begin(void) { Backend_RTWarmupBegin(); }
 void td5_plat_rt_warmup_step(void)  { Backend_RTWarmupStep(); }
 int  td5_plat_rt_warmup_pending(void) { return Backend_RTWarmupPending(); }
+void td5_plat_rt_warmup_trace(void)  { Backend_RTWarmupTrace(); }
 void td5_plat_gpu_stats_dump(const char *path) { Backend_GpuStatsDump(path); }
 
 void td5_plat_render_apply_shadow(const float cam_pos[3], const float basis9[9],
@@ -4791,6 +4845,43 @@ int td5_plat_render_upload_texture(int page_index, const void *pixels,
     TD5_LOG_I(LOG_TAG, "Texture upload: page=%d size=%dx%d format=%d",
               page_index, width, height, format);
 
+    return 1;
+}
+
+/* [round Y YD 2026-12-01] Partial refresh of a live 32bpp page (see
+ * td5_platform.h). Mirrors the in-place fast path above: same surface, same
+ * texture, no recreation; but only the rectangle's rows are copied into
+ * sys_buffer and only the rectangle goes to the GPU. The per-page material
+ * classifier is skipped on purpose: it ran at the page's first full upload and
+ * a glyph atlas page is white + alpha everywhere. */
+int td5_plat_render_update_texture_rect(int page_index, const void *pixels, int width, int height,
+                                        int x, int y, int w, int h)
+{
+    WrapperSurface *surf;
+    int r;
+    if (g_backend.device_removed) return 0;
+    if (page_index < 0 || page_index >= MAX_TEXTURE_PAGES) return 0;
+    if (!pixels || width <= 0 || height <= 0) return 0;
+    if (x < 0 || y < 0 || w <= 0 || h <= 0 || x + w > width || y + h > height) return 0;
+    if (!Backend_HasDevice()) return 0;
+
+    surf = s_tex_surfaces[page_index];
+    if (!surf || !surf->sys_buffer || !s_tex_wrappers[page_index] || !surf->bt ||
+        surf->width != (DWORD)width || surf->height != (DWORD)height || surf->bpp != 32)
+        return td5_plat_render_upload_texture(page_index, pixels, width, height, 2);
+
+    WrapperSurface_EnsureDeviceCurrent(surf);   /* TDR-recovery safe; may set dirty */
+    for (r = 0; r < h; r++)
+        memcpy((unsigned char *)surf->sys_buffer + (size_t)(y + r) * (size_t)surf->pitch + (size_t)x * 4u,
+               (const unsigned char *)pixels + ((size_t)(y + r) * (size_t)width + (size_t)x) * 4u,
+               (size_t)w * 4u);
+    if (surf->dirty ||
+        !Backend_TextureUploadRect(surf->bt, surf->sys_buffer, surf->pitch,
+                                   (DWORD)x, (DWORD)y, (DWORD)w, (DWORD)h)) {
+        surf->dirty = 1;
+        WrapperSurface_FlushDirty(surf);         /* whole page: recreated device or refused rect */
+    }
+    s_tex_srvs[page_index] = Backend_SurfaceGetSRV(surf);
     return 1;
 }
 

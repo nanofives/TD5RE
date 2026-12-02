@@ -116,6 +116,10 @@ includers, no new compiler warnings per -W class.
 - `[Trace] RaceTrace=1` — per-sim-tick CSV trace to `log/race_trace_*.csv`
   (modular via `Modules`/`Stages`; fixes the RNG seed for deterministic A/B runs).
 - `TD5RE_WINDOW_TITLE` env var — overrides the window caption (test harnesses).
+- `--InputScript=<file>` (dev builds; `[Trace] InputScript`) — scripted input; verb list in
+  `td5_inputscript.h`. Round Y YD added `focus <label>` (menu focus to the button with that
+  label, then `key enter press`) and `type <text>` (typed characters for text fields;
+  `\n` Enter, `\b` Backspace, `\s` space). Example: `inputscripts/yd2_span_entry.txt`.
 - **Self-test suite** (dev builds): `td5re.exe --SelfTest=1` (smoke, ~30 s) or
   `--SelfTest=1 --SelfTestSuite=1` (full, ~1 min; races at 8x) runs an in-session
   automated suite — frontend screen walk with nav-reachability checks + a
@@ -148,7 +152,10 @@ includers, no new compiler warnings per -W class.
   **A fresh worktree is NOT a variable**: the same exe and seed give the same
   bytes in the main tree and in fresh worktrees; only a knob that changes
   generation moves them. Synthetic level090 reference (seed 99991): MODELS
-  sha256 `E2F1F33C…`, md5 `43FA3161…` (round S, 2026-10-30).
+  sha256 `B3427F8D…`, md5 `FA502CCE…` (round Y, 2026-12-01: YF's water plane
+  follows the river + over-water audit). With `TD5RE_YF_WATER_FOLLOW=0` and
+  `TD5RE_YF_WATER_AUDIT=0` it is still the round S bytes: sha256 `E2F1F33C…`,
+  md5 `43FA3161…`. STRIP / TEXTURES unchanged (`0641EDB7…` / `5B4E005A…`).
 - **Live-control socket** (dev builds): `td5re.exe --Control=1` (or `[Control]
   Enabled=1`) opens a localhost UDP command socket (`127.0.0.1:37060`,
   `TD5RE_CONTROL_PORT` override; default OFF) so an external process can drive

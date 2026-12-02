@@ -43,6 +43,14 @@ void td5_rcmd_set_clip(int l, int t, int r, int b);
 void td5_rcmd_draw_tris(const TD5_D3DVertex *v, int vc, const uint16_t *idx, int ic);
 void td5_rcmd_draw_lines(const TD5_D3DVertex *v, int vc);
 
+/* [round Y YI] Record a call to fn(arg) that runs on the MAIN thread when the
+ * list is replayed, at exactly this position in the command stream. For GPU
+ * work that cannot be recorded as draws (the deferred light / shadow / GI /
+ * reflection passes read the pane's depth as it stands at that point). fn runs
+ * with no list active, so the platform calls it makes go live. */
+typedef void (*TD5_RCmdFn)(int arg);
+void td5_rcmd_callback(TD5_RCmdFn fn, int arg);
+
 /* Replay a recorded list on the MAIN thread (issues live GPU calls). Must be
  * called with no list active on this thread (so the replayed calls run live). */
 void td5_rcmd_replay(RCmdList *l);

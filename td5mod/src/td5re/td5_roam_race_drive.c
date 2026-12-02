@@ -326,6 +326,13 @@ void td5_roam_sprint_test_arm(int mode)
     D.shots = td5_env_int("TD5RE_ROAM_SPRINT_SHOTS", 0, 0, 1);
     D.laps = SD_IS_CIRC(mode) ? td5_env_int("TD5RE_ROAM_CIRCUIT_LAPS", mode == TD5_RCIRCUIT_SMOKE ? 2 : 3, 1, TD5_RRACE_MAX_LAPS) : 1;
     td5_roam_ai_force_player_spot(SD_IS_CIRC(mode) ? 1 : (SD_IS_AI(mode) ? 3 : -1));   /* [F7] mid-pack, repeatable (play: random) */
+    {   /* [round Y YG] DEV TD5RE_SELFTEST_ROAM_SPOT=0..5 puts the player on that grid spot instead (-1 = the row's) */
+        const int spot = td5_env_int("TD5RE_SELFTEST_ROAM_SPOT", -1, -1, 5);
+        if (spot >= 0 && (SD_IS_CIRC(mode) || SD_IS_AI(mode))) {
+            td5_roam_ai_force_player_spot(spot);
+            TD5_LOG_I(LOG_TAG, "[ROAMSPRINT] player grid spot forced to %d by TD5RE_SELFTEST_ROAM_SPOT", spot);
+        }
+    }
     td5_roam_race_dev_hold_end(1);   /* [round VE] the results are judged first; frame 75 of the finish lets the end run */
     snprintf(D.route_name, sizeof D.route_name, "%s",
              mode == TD5_RCIRCUIT_FULL ? "selftest_circuit" : mode == TD5_RCIRCUIT_SMOKE ? "selftest_circuit_smoke"
@@ -1285,7 +1292,11 @@ static uint32_t sd_bits(TD5_Actor *a)
         return (uint32_t)TD5_INPUT_BRAKE | ((bits & TD5_INPUT_STEER_LEFT) ? (uint32_t)TD5_INPUT_STEER_RIGHT
                                            : (bits & TD5_INPUT_STEER_RIGHT) ? (uint32_t)TD5_INPUT_STEER_LEFT : 0u);
     }
-    if ((bits & TD5_INPUT_THROTTLE) && sd_kmh(a) < 4.0) {
+    /* [round Y YK] not once its own car is through the finish: in a split-screen race the state stays RACING until every
+     * human is through, the finished car is braked in its run-out while this drive still asks for throttle, and that
+     * read as a wedge + "stuck 1" (roam-circuit-mp4: slot 0 through at 8100 ticks, a wedge at 3713 m of 3648, the last
+     * human through at 8506) */
+    if ((bits & TD5_INPUT_THROTTLE) && sd_kmh(a) < 4.0 && !td5_roam_race_human_finished(0)) {
         D.slow_t++;
         if (D.slow_t == 45) {
             D.rev_t = 40; D.retries++;

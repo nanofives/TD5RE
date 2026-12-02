@@ -334,6 +334,10 @@ int td5_plat_input_key_pressed(int scancode);
  *  nothing is injected. */
 void td5_plat_input_inject_key(int scancode, int down);
 void td5_plat_input_inject_clear(void);
+/** [round Y YD 2026-12-01] Queue one typed character exactly as WM_CHAR would
+ *  (td5_inputscript.c `type` verb), so text fields read it with
+ *  td5_plat_input_get_char(). Dropped when the queue is full. */
+void td5_plat_input_inject_char(int ch);
 
 /** Accumulated mouse-wheel delta since the last call (cleared on read). One notch
  *  is ±120 (WHEEL_DELTA); positive = wheel-up/away from the user. */
@@ -344,8 +348,15 @@ int td5_plat_input_get_mouse_wheel(void);
  *  the way to get a screen-space cursor for hover/pick. */
 int td5_plat_input_get_mouse_pos(int *client_x, int *client_y,
                                  int *client_w, int *client_h);
-/** Physical left-mouse-button state (1 = down). Independent of the poll latch. */
+/** Physical left-mouse-button state (1 = down). Independent of the poll latch.
+ *  0 while the game window is not the foreground window (a click elsewhere). */
 int td5_plat_input_mouse_left_down(void);
+/** [round Y YG] The same for the right button (geo map pan / point delete). */
+int td5_plat_input_mouse_right_down(void);
+/** [round Y YG] Left button state plus GetAsyncKeyState's "pressed since the last
+ *  call" bit in *pressed_since (may be NULL), for the frontend's short-click catch.
+ *  Both 0 while the window is not in front; the bit is consumed either way. */
+int td5_plat_input_mouse_left_state(int *pressed_since);
 /** [roam G6] How many WM_LBUTTONDOWN this window has received (a running count, never reset) and the
  *  client position of the newest one. Unlike the physical state, a press AND release inside one long
  *  frame still counts. Independent of the poll latch and the picker's click latch. */
@@ -853,6 +864,9 @@ void td5_plat_fx_end(void);
  *  (draw normally, no soft fade). */
 int  td5_plat_fx_soft_begin(void);
 void td5_plat_fx_soft_end(void);
+/* [round Y YI] soft-particle bind counters (selftest yi2 row): smoke draws that
+ * asked for the depth, and how many got it. */
+void td5_plat_fx_soft_stats(int *calls, int *ok, int reset);
 
 /** Draw pre-transformed lines (LINELIST, no texture, vertex color only).
  *  vert_count must be even — each consecutive pair forms one line segment.
@@ -1011,12 +1025,25 @@ void td5_plat_rt_register_page(unsigned page_id);
 void td5_plat_rt_warmup_begin(void);
 void td5_plat_rt_warmup_step(void);
 int  td5_plat_rt_warmup_pending(void);
+/* [round Y YI item 3] One tiny TraceRay against the current TLAS + view (output
+ * discarded). Inside an open frame; no-op without RT. */
+void td5_plat_rt_warmup_trace(void);
 /* [round UA] Append the backend's GPU per-pass timing summary (TD5RE_RT_TIMESTAMPS=2)
  * and the VRAM budget/peak to `path`. No-op when nothing was collected. */
 void td5_plat_gpu_stats_dump(const char *path);
 
 /** Upload a texture page to the GPU. Returns 0 on failure. */
 int td5_plat_render_upload_texture(int page_index, const void *pixels, int width, int height, int format);
+
+/** [round Y YD 2026-12-01] Refresh ONE rectangle (x,y,w,h) of an already
+ *  uploaded 32bpp (format 2) page. `pixels` is the WHOLE width x height image;
+ *  only the rectangle is read, copied into the page's CPU copy (kept for
+ *  device-lost recovery) and sent to the GPU. Falls back to the full
+ *  td5_plat_render_upload_texture when the page has no live surface of that
+ *  size yet, is mipped, or the backend refuses a partial update. Returns 0 on
+ *  failure. Used by the glyph atlas so a new glyph costs its own bytes. */
+int td5_plat_render_update_texture_rect(int page_index, const void *pixels, int width, int height,
+                                        int x, int y, int w, int h);
 
 /** Flush pending texture uploads and BLOCK until they are GPU-resident. Call
  *  after a one-shot / on-entry upload (loading screen, frontend background) that

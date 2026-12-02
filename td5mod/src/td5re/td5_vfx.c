@@ -567,9 +567,9 @@ void td5_vfx_shutdown(void) {
 void td5_vfx_tick(void) {
     s_vfx_debug_frame++;
     td5_vfx_update_tire_tracks();
-    /* Billboard (cop-marker) phase advance is driven once per rendered
-     * viewport by td5_vfx_advance_tracked_marker_phases() — the single live
-     * port of AdvanceWorldBillboardAnimations 0x43CDC0. */
+    /* Billboard (cop-marker) phase advance is driven once per non-paused sim
+     * tick (td5_game.c) by td5_vfx_advance_tracked_marker_phases() — the single
+     * live port of AdvanceWorldBillboardAnimations 0x43CDC0. */
 
     /* UpdateRaceParticleEffects @ 0x429790 runs once per view per sim tick;
      * decrements slot lifetimes and drives update callbacks. Without this
@@ -3072,6 +3072,26 @@ void td5_vfx_spawn_rear_wheel_smoke(TD5_Actor *actor, int view_index) {
         vfx_spawn_smoke_at_position(actor, fwx, fwy, fwz, 1, view_index);
     }
 }
+
+#ifndef TD5RE_RELEASE
+/* [round Y YI] DEV-ONLY selftest hook (yi2-soft-smoke): the rear-wheel tyre smoke
+ * of td5_vfx_spawn_rear_wheel_smoke without its wheelspin / speed gates, so the
+ * row always has puffs at road level, where the soft-particle depth fade acts. */
+void td5_vfx_selftest_spawn_tyre_smoke(TD5_Actor *actor, int view_index)
+{
+    uint8_t *ap = (uint8_t *)actor;
+    if (!actor) return;
+    for (int hp = 2; hp <= 3; hp++) {
+        int offset = 0x90 + hp * 12;
+        int32_t wx, wy, wz;
+        memcpy(&wx, ap + offset,     4);
+        memcpy(&wy, ap + offset + 4, 4);
+        memcpy(&wz, ap + offset + 8, 4);
+        vfx_spawn_smoke_at_position(actor, (float)wx * FP_TO_FLOAT, (float)wy * FP_TO_FLOAT,
+                                    (float)wz * FP_TO_FLOAT, 1, view_index);
+    }
+}
+#endif
 
 /**
  * SpawnVehicleSmokeSprite (0x429CF0)

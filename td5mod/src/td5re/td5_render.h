@@ -50,7 +50,8 @@
  *   0x40B1D0  BuildTrackTextureCacheImpl
  *   0x430D30  ParseAndDecodeCompressedTrackData
  *   0x43D7C0  AdvanceGlobalSkyRotation
- *   0x43CDC0  AdvanceWorldBillboardAnimations
+ *   0x43CDC0  AdvanceWorldBillboardAnimations -> ported in td5_vfx.c
+ *             (td5_vfx_advance_tracked_marker_phases)
  *   0x446F00  RenderVehicleWheelBillboards
  *   0x43F210  RenderTireTrackPool
  */
@@ -314,6 +315,12 @@ void td5_render_scratch_unbind(void);
  * that baked camera instead of re-reading the shared current snapshot. */
 void td5_render_bake_camera(void);
 void td5_render_set_camera_prebaked(int on);
+/* [round Y YI] 1 while the threaded-pane path renders from per-pane baked
+ * cameras; the bound g_rs's camera position (render-float world). Consumers that
+ * normally read the camera module's single "current" view (td5_rt_frame) use
+ * these then, since "current" holds only the last pane's view. */
+int  td5_render_camera_prebaked(void);
+void td5_render_get_camera_pos(float pos[3]);
 void td5_render_log_pane_proj(int vp);   /* [diag] log per-pane projection inputs */
 
 /* --- Texture cache --- */
@@ -403,9 +410,6 @@ int td5_render_shadow_enclosure_query(int vp, float *frac, float *fade, float *s
 /* Draw the sun disc (SUNNY + HIGH only); called from the sky phase after the
  * dome, before the world. No-op otherwise. */
 void td5_render_draw_sun_disc(void);
-
-/* --- Billboard animation --- */
-void td5_render_advance_billboard_anims(void);
 
 /* --- HUD / sprite pipeline --- */
 /* 0x432BD0: Build sprite quad template from layout params */

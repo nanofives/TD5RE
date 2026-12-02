@@ -125,6 +125,8 @@ typedef struct {
     long   player_respawns;                   /* free roam busts: put back on a street                 */
     int    respawn_on_road;                   /* the last respawn landed on the drivable surface       */
     long   limit_ticks;                       /* [roam LG] cop ticks whose speed cap came from a posted limit */
+    long   turn_arounds, turn_max_ticks;      /* [round Y YK] pursuit turn-around manoeuvres ended / the longest (ticks) */
+    long   turn_held_ticks, turn_unseen_ticks; /* [round Y YK] their ticks with sight held / unseen past the hold (< 100 m) */
 } TD5_RoamCopsStats;
 void td5_roam_cops_stats(TD5_RoamCopsStats *out);
 
@@ -139,6 +141,11 @@ int  td5_roam_cops_dev_busted(void);         /* 1 while the BUSTED hold runs */
 int  td5_roam_cops_dev_pursuer_behind(double min_m, double max_m);   /* a lit pursuer that far behind the player */
 /* [G1b] Make the heat at least h (offences raised, so it holds) in a running pursuit. */
 void td5_roam_cops_dev_set_heat(int h);
+/* [round Y YK item 2] the cops' line-of-sight test (PLACE frame); start a pursuit by the placed PATROL cop in `slot`
+ * (solo = 1: no joins and no reinforcements until td5_roam_cops_dev_solo(0)); 1 when started */
+int  td5_roam_cops_dev_los(double ax, double az, double bx, double bz, double max_m);
+int  td5_roam_cops_dev_pursue(int slot, int solo);
+void td5_roam_cops_dev_solo(int on);
 /* [G1b] Active roadblock i (0..1): centre + travel tangent (PLACE frame), gap centre (gap_w 0 = none), cars, id; 0 when none. */
 int  td5_roam_cops_dev_block(int i, double *cx, double *cz, double *tx, double *tz, double *gx, double *gz, double *gap_w, int *ncar);
 
@@ -146,6 +153,7 @@ int  td5_roam_cops_dev_block(int i, double *cx, double *cz, double *tx, double *
 #define TD5_RCOPS_SMOKE  2
 #define TD5_RCOPS_ROADBLOCK 3   /* [G1b] gap crossing, bust at a block, detour */
 #define TD5_RCOPS_JOIN   4      /* [round TB item 6] scenario A's pursuit, then 3 s: 3+ pursuers at once (t6-cops-join-roam) */
+#define TD5_RCOPS_TURN   5      /* [round Y YK item 2] a pursuer facing away, out of sight < 100 m: sight held while it turns round */
 void     td5_roam_cops_test_arm(int mode);
 void     td5_roam_cops_test_disarm(void);
 int      td5_roam_cops_test_mode(void);

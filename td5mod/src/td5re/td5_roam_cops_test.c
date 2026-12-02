@@ -83,6 +83,10 @@ static struct {
     /* [round TB item 6] TD5_RCOPS_JOIN: pursuers in the first 3 s of the pursuit */
     int    join_max, join_heat;
     long   join_t3;                     /* ticks from the pursuit start to the 3rd pursuer, -1 = never */
+    /* [round Y YK item 2] TD5_RCOPS_TURN: the cop's spot, the stats at the end */
+    double tu_d, tu_s;
+    long   tu_turn_end;
+    TD5_RoamCopsStats tu_st1;
 } T;
 
 void td5_roam_cops_test_arm(int mode)
@@ -93,12 +97,12 @@ void td5_roam_cops_test_arm(int mode)
     T.lane_off = 1.6;
     T.join_t3 = -1;
     TD5_LOG_I(LOG_TAG, "[ROAMCOPS] armed: %s", mode == TD5_RCOPS_FULL ? "full" : mode == TD5_RCOPS_ROADBLOCK ? "roadblock" :
-              mode == TD5_RCOPS_JOIN ? "join" : "smoke");
+              mode == TD5_RCOPS_JOIN ? "join" : mode == TD5_RCOPS_TURN ? "turn-sight" : "smoke");
 }
 
 void td5_roam_cops_test_disarm(void)
 {
-    if (T.mode) td5_roam_cops_dev_force(-1, -1);
+    if (T.mode) { td5_roam_cops_dev_force(-1, -1); td5_roam_cops_dev_solo(0); }
     T.mode = 0;
 }
 
@@ -112,6 +116,7 @@ static void ct_finish(const char *why, int fail)
     T.failed = fail;
     snprintf(T.why, sizeof T.why, "%s", why);
     td5_roam_cops_dev_force(-1, -1);
+    td5_roam_cops_dev_solo(0);
     TD5_LOG_I(LOG_TAG, "[ROAMCOPS] %s: %s", fail ? "ABORT" : "done", why);
 }
 
@@ -312,6 +317,123 @@ static void ct_shot(const char *name)
 static uint32_t ct_bits(TD5_Actor *a, long tick, int full);
 static uint32_t rb_bits(TD5_Actor *a, long tick);
 
+/* ============================================================================
+ * [round Y YK item 2] TD5_RCOPS_TURN (yk2-cop-turn-sight): a pursuer that has to turn round near the suspect keeps sight.
+ * The player drives its planned leg and stops as soon as a spot 30..75 m from it (straight line) further along the leg is one
+ * where
+ * the cops' own line-of-sight test does NOT see the player (a block in between: the leg turned a corner), facing ALONG
+ * the leg, i.e. away from the player, and starts a solo pursuit (no joins, no reinforcements: it is the only cop that
+ * could see the player). Its leg back to the player leaves behind it, so it turns round (a U-turn on full lock, or a
+ * three-point turn in a narrow street) while out of sight and within 100 m. PASS: at least one turn-around ended, the
+ * pursuit's unseen clock was held during it (held ticks > 0) and never ran during it (unseen ticks 0), and no escape by
+ * line of sight. With TD5RE_ROAM_COP_TURN_SIGHT=0 the unseen clock runs during the turn: FAIL.
+ * ========================================================================== */
+/* [round Y YK item 2] the first spot 20..200 m further along the leg, 30..75 m from (x0,z0) in a straight line, whose
+ * footprint is on the road and that the cops' line-of-sight test does not see from there: kept in T.bgx/bgz (+ tangent) */
+static int tu_find_spot(double x0, double z0)
+{
+    static const double k_off[] = { 1.6, -1.6, 0.0 };
+    double sx;
+    int k;
+    for (sx = T.s + 20.0; sx <= T.s + 200.0 && sx < T.np * CT_DS - 4.0; sx += 2.0) {
+        for (k = 0; k < 3; k++) {
+            double x, z, tx, tz, d;
+            int ok = 1, q;
+            ct_point(sx, k_off[k], &x, &z, &tx, &tz);
+            d = hypot(x - x0, z - z0) / CT_M;
+            if (d < 30.0 || d > 75.0) continue;   /* margin under the 100 m rule: a three-point turn backs off */
+            for (q = 0; q < 5 && ok; q++) {
+                const double l = q == 4 ? 0.0 : ((q & 1) ? 2.3 : -2.3), w = q == 4 ? 0.0 : ((q & 2) ? 1.0 : -1.0);
+                if (!ct_inside(x + (tx * l + tz * w) * CT_M, z + (tz * l - tx * w) * CT_M)) ok = 0;
+            }
+            if (!ok || td5_roam_cops_dev_los(x, z, x0, z0, 600.0)) continue;   /* in sight: not this spot */
+            T.bgx = x; T.bgz = z; T.btx = tx; T.btz = tz; T.tu_s = sx;
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static uint32_t tu_bits(TD5_Actor *a, long tick)
+{
+    TD5_RoamCopsStats st;
+    td5_roam_cops_stats(&st);
+    if (T.phase != CT_WAIT && tick - T.t_start > 1800L) { T.tu_st1 = st; ct_finish("timeout (60 s)", 1); return 0; }
+    switch (T.phase) {
+    case CT_WAIT:
+        if (tick < 90 || !td5_roam_route_graph_ready() || st.pool <= 0) return (uint32_t)TD5_INPUT_BRAKE;
+        T.t_start = tick;
+        td5_roam_cops_dev_force(0, -1);          /* no random patrols: the placed cop is the only one */
+        T.kmh_cap = 50.0;
+        T.phase = CT_A_PLAN;
+        return (uint32_t)TD5_INPUT_BRAKE;
+    case CT_A_PLAN:
+        /* the player's leg from the spawn (the car's heading first, rotated tries when the street runs out) */
+        if (!ct_plan(a, 400.0, 150.0)) { T.tu_st1 = st; ct_finish("no 150 m leg ahead of the spawn", 1); return 0; }
+        T.phase = CT_B_PLAN; T.phase_t0 = tick;
+        return (uint32_t)TD5_INPUT_BRAKE;
+    case CT_B_PLAN: {
+        /* the selection rule: drive the leg at up to 40 km/h; every 10 ticks look 20..200 m further along it for the first
+         * point 30..75 m from the car (straight line) that the cops' line-of-sight test does not see (the leg turned a
+         * corner); then stop there and put the cop on that point */
+        double x0, z0;
+        ct_place_of(a, &x0, &z0);
+        if ((tick - T.phase_t0) % 10 == 0 && tu_find_spot(x0, z0)) {
+            T.phase = CT_B_DRIVE; T.phase_t0 = tick;
+            return (uint32_t)TD5_INPUT_BRAKE;
+        }
+        if (T.s > T.np * CT_DS - 30.0 || tick - T.phase_t0 > 900) {
+            T.tu_st1 = st; ct_finish("no out-of-sight spot 30..75 m from the car along 400 m of leg", 1); return 0;
+        }
+        return ct_drive(a, 40.0);
+    }
+    case CT_B_DRIVE:
+        /* stop, then the cop (facing along the leg: away from the car) and its solo pursuit */
+        if (ct_kmh(a) > 1.0 && tick - T.phase_t0 < 150) return (uint32_t)TD5_INPUT_BRAKE;
+        T.st0 = st;
+        T.cop_slot = td5_roam_cops_dev_place(T.bgx, T.bgz, (int)floor(atan2(T.btx, T.btz) * (4096.0 / (2.0 * CT_PI)) + 0.5) & 0xFFF, 1);
+        if (T.cop_slot < 0) { T.tu_st1 = st; ct_finish("the cop could not be placed", 1); return 0; }
+        if (!td5_roam_cops_dev_pursue(T.cop_slot, 1)) { T.tu_st1 = st; ct_finish("the placed cop did not start a pursuit", 1); return 0; }
+        {
+            double x0, z0;
+            ct_place_of(a, &x0, &z0);
+            T.tu_d = hypot(T.bgx - x0, T.bgz - z0) / CT_M;
+        }
+        TD5_LOG_I(LOG_TAG, "[ROAMCOPS] turn-sight: car stopped %.0f m along the leg; cop slot %d %.0f m further along, %.0f m from "
+                  "the car, out of sight, facing away; solo pursuit started", T.s, T.cop_slot, T.tu_s - T.s, T.tu_d);
+        T.phase = CT_A_DRIVE; T.phase_t0 = tick;
+        return (uint32_t)TD5_INPUT_BRAKE;
+    case CT_A_DRIVE:
+        /* the player holds still; done 3 s after the first turn-around ended, or when the pursuit ends */
+        if (!T.tu_turn_end && st.turn_arounds > T.st0.turn_arounds) {
+            T.tu_turn_end = tick;
+            TD5_LOG_I(LOG_TAG, "[ROAMCOPS] turn-sight: the first turn-around ended at +%.1f s", (tick - T.phase_t0) / CT_HZ);
+        }
+        if ((T.tu_turn_end && tick - T.tu_turn_end >= 90) || st.escapes > T.st0.escapes || st.busts > T.st0.busts ||
+            !td5_roam_cops_heat()) {
+            T.tu_st1 = st;
+            ct_finish(st.escapes > T.st0.escapes ? "the pursuit ended (escape)" : "scenario over", 0);
+            return 0;
+        }
+        return (uint32_t)TD5_INPUT_BRAKE;
+    default:
+        return 0;
+    }
+}
+
+static int tu_verdict(char *note, size_t n)
+{
+    const TD5_RoamCopsStats *a = &T.st0, *b = &T.tu_st1;
+    const long turns = b->turn_arounds - a->turn_arounds, held = b->turn_held_ticks - a->turn_held_ticks;
+    const long unseen = b->turn_unseen_ticks - a->turn_unseen_ticks, esc_los = b->escapes_los - a->escapes_los;
+    const int ok = T.done && !T.failed && turns >= 1 && held > 0 && unseen == 0 && esc_los == 0;
+    snprintf(note, n, "%sturn-arounds %ld (longest %ld ticks), sight held %ld ticks, unseen while turning %ld ticks, LOS escapes %ld, "
+             "cop %.0f m out of sight%s%.40s", ok ? "" : "FAIL ", turns, b->turn_max_ticks, held, unseen, esc_los, T.tu_d,
+             T.failed ? ": " : "", T.failed ? T.why : "");
+    TD5_LOG_I(LOG_TAG, "[ROAMCOPS] VERDICT %s: %s", ok ? "PASS" : "FAIL", note);
+    return ok ? 0 : 2;
+}
+
 uint32_t td5_roam_cops_test_bits(TD5_Actor *a)
 {
     const long tick = (long)g_td5.simulation_tick_counter;
@@ -330,6 +452,7 @@ static uint32_t ct_bits(TD5_Actor *a, long tick, int full)
     TD5_RoamCopsStats st;
     uint32_t bits = 0;
     if (T.mode == TD5_RCOPS_ROADBLOCK) return rb_bits(a, tick);
+    if (T.mode == TD5_RCOPS_TURN) return tu_bits(a, tick);   /* [round Y YK item 2] */
     td5_roam_cops_stats(&st);
     if (T.phase != CT_WAIT && tick - T.t_start > (full ? 10800L : 9000L)) { ct_finish("timeout", 1); return 0; }
     switch (T.phase) {
@@ -825,6 +948,7 @@ static int rb_verdict(char *note, size_t n)
 int td5_roam_cops_test_verdict(char *note, size_t n)
 {
     if (T.mode == TD5_RCOPS_ROADBLOCK) return rb_verdict(note, n);
+    if (T.mode == TD5_RCOPS_TURN) return tu_verdict(note, n);   /* [round Y YK item 2] */
     if (T.mode == TD5_RCOPS_JOIN) {
         /* [round TB item 6] PASS = 3+ pursuers within 3 s of the pursuit start (was 2 at heat 1, one per 3 s) */
         const int ok = T.done && !T.failed && T.t_pursuit_a && T.join_t3 >= 0 && T.join_t3 <= 90;

@@ -59,6 +59,12 @@ extern char *g_actor_base;
  * around these Wf=400/Wr=400/I=180000 values and flipping to per-car tuning
  * flipped the sign of D in the bicycle-solve matrix. */
 uint8_t *td5_ai_get_physics_template(void);
+/* [round Y YJ item 2] Restore the AI physics template and scale it for THIS race (as
+ * td5_ai_init_race_actor_runtime does, idempotent). InitRace calls it before
+ * td5_physics_init_vehicle_runtime so the AI slots bind this race's template, not the
+ * last race's (orig 0x00432E60 copies the pristine template per slot, then scales).
+ * TD5RE_AI_TEMPLATE_BEFORE_BIND=0: the old order (A/B). */
+void td5_ai_prepare_physics_template(void);
 
 /* --- Per-actor AI update --- */
 void td5_ai_update_track_behavior(int slot);
@@ -102,7 +108,21 @@ void     td5_ai_invalidate_actor_track_state(void);
  * table named by `handle`. For modules outside td5_ai.c that index a route table
  * directly and need the same bound td5_ai.c's internal accessor applies. */
 int      td5_ai_route_span_valid(int32_t handle, int span);
+/* [round Y YB] Trace read-out of the UpdateRaceActors per-actor route state:
+ * out[0] = forward track component (RS[0x18]), out[1] = span progress (RS[0x19]),
+ * out[2] = lateral offset bias (RS[0x09]), out[3] = route selector (RS[0x03]).
+ * Returns 0 (out zeroed) when the slot has no route state. */
+int      td5_ai_trace_route_fields(int slot, int32_t out[4]);
 int32_t *td5_ai_get_route_state(int slot);
+/* [round Y YA item 2] gActorTrackSubProgress @ 0x004AFC3C (route state +0xDC):
+ * the forward fraction of the actor across its current sub-lane quad, x0x100
+ * (0 at the span start, ~256 at its end), refreshed every AI tick for every
+ * actor (writer RenderTrackSegmentNearActor @ 0x00433CE0). 0 for a bad slot. */
+int32_t td5_ai_get_track_sub_progress(int slot);
+/* TD5RE_TRACK_SUB_PROGRESS (default 1): the finish tie-break and the traffic
+ * time-to-collision read gActorTrackSubProgress as the original does. 0 = old
+ * port (finish: span-axis projection; traffic: sub-progress 0, own sign). */
+int td5_ai_track_sub_progress_enabled(void);
 
 /* [x64 Stage 2] RS_ROUTE_TABLE_PTR (slot 0x00) holds a small HANDLE, not a
  * pointer -- the route-state array is int32_t (it mirrors the original's DAT
@@ -178,6 +198,9 @@ int  td5_ai_traffic_lane_is_authored(int span, int lane_count, int pol, int lane
 void td5_ai_traffic_note_offroad(int slot, int depth);
 /* Once-per-sim-tick driver (called from td5_ai_pre_tick). */
 void td5_ai_traffic_dynamic_tick(void);
+#ifndef TD5RE_RELEASE
+void td5_ai_progress_watch_tick(void);   /* [round Y YE] DEV: TD5RE_PROGRESS_WATCH=1 stall lines */
+#endif
 /* [TRAFFIC BATTLE HWM] Racer's cumulative furthest-progress mark, or -1. */
 int  td5_ai_traffic_battle_hwm(int slot);
 /* Race-start seeding (called from td5_ai_init_traffic_actors). */
@@ -250,6 +273,7 @@ void td5_ai_traffic_police_make_room(int n);
 int  td5_ai_traffic_police_recruit(int target, int min_spans);   /* [round H HH] a far car ahead becomes a cop */
 #ifndef TD5RE_RELEASE
 int  td5_ai_traffic_police_dev_plant_cop(int spans_ahead);   /* [round H HH] DEV: the `police` self-test */
+int  td5_ai_traffic_dev_plant_wreck(int spans_ahead);        /* [round Y YE] DEV: the `ye1-pass-wreck` self-test */
 #endif
 /* [COP OVERHAUL 2026-06-29] Q8 (0x100 = 1.0) propulsion multiplier for a chasing
  * traffic-slot cop, applied to the throttle force in td5_physics_update_traffic

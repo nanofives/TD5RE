@@ -32,12 +32,20 @@ int td5_selftest_active(void);
 /* Process exit code: 0 = suite passed or never ran, 1 = any step failed. */
 int td5_selftest_exit_code(void);
 
+/* [round Y YK] Name of the race row being run ("-" outside one). For the tick-hash header. */
+const char *td5_selftest_row_name(void);
+
+/* [round Y YK] End of every race sim tick (td5_game.c): the race samples + a tick-budget race end. */
+void td5_selftest_sim_tick(void);
+
 #else /* TD5RE_RELEASE: whole module compiled out */
 
 #define td5_selftest_boot()      ((void)0)
 #define td5_selftest_tick()      ((void)0)
 #define td5_selftest_active()    0
 #define td5_selftest_exit_code() 0
+#define td5_selftest_row_name()  "-"
+#define td5_selftest_sim_tick()  ((void)0)
 
 #endif /* TD5RE_RELEASE */
 

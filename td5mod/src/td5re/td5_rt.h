@@ -51,6 +51,12 @@ void td5_rt_level_unload(void);
  * should pump the loading-screen BLAS-drain warmup (td5_plat_rt_warmup_*), 0 when
  * RT is LOW/unavailable (nothing to warm). */
 int td5_rt_warmup_prepare(void);
+/* [round Y YI item 3] Loading-screen warmup tail: build the real TLAS and trace a
+ * tiny primary-ray grid (output discarded), inside an open frame. Call on two
+ * consecutive loading frames (one TLAS parity each). 1 = ran. */
+int td5_rt_warmup_trace(void);
+int td5_rt_warmup_trace_enabled(void);   /* TD5RE_RT_WARMUP_TRACE, default 1 */
+int td5_rt_warmup_trace_runs(void);      /* [round Y YI] times it ran this process */
 
 /* [Phase 1] Per-pane RT frame driver. Called once per viewport `vp` from the
  * render loop BEFORE the deferred passes, with the pane rect. On vp==0 it

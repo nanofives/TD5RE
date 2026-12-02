@@ -897,8 +897,13 @@ void FinalizeCameraProjectionMatrices(void)
     float inv_proj   = g_projConst1 / g_projectionScale;
     int i;
 
-    /* Copy primary basis + position to working area (12 floats) */
-    memcpy(g_cameraBasisWork, g_cameraBasis, 12 * sizeof(float));
+    /* Copy primary basis + position to working area (12 floats).
+     * [round Y YJ item 3a] The exe copies 12 dwords from 0x004AAFA0: the 3x3 view rotation and, right after it,
+     * g_currentViewWorldOrigin @ 0x004AAFC4 [CONFIRMED @ 0x0042D410]. The port's pair is g_cameraBasis[9] +
+     * g_cameraPos[3], two separate globals: one 12-float memcpy from g_cameraBasis read 12 bytes past its end
+     * (gcc -Warray-bounds) and got the position only while the linker happened to place g_cameraPos next to it. */
+    memcpy(g_cameraBasisWork, g_cameraBasis, 9 * sizeof(float));
+    memcpy(g_cameraBasisWork + 9, g_cameraPos, 3 * sizeof(float));
 
     /* Source-port snapshot: yaw-stripped basis BEFORE projection scaling.
      * The td5_render.c billboard branch uses this so its rotation lives
@@ -4391,6 +4396,18 @@ void td5_camera_bind_trackside_profiles(int pool_index_1based)
         g_tracksideCameraProfiles = NULL;
     }
     g_tracksideCameraProfileCount = 0;  /* (re)counted by InitializeTracksideCameraProfiles */
+}
+
+int td5_camera_trackside_profile_count_for_pool(int pool_index_1based)
+{
+    const short *p;
+    int count = 0;
+    if (pool_index_1based < 1 || pool_index_1based > TD5_PER_TRACK_CAMERA_PROFILE_COUNT)
+        return 0;
+    p = s_per_track_camera_profiles[pool_index_1based - 1];
+    while (p[count * 8] != -1)   /* same scan as InitializeTracksideCameraProfiles */
+        count++;
+    return count;
 }
 
 /* True when the cinematic trackside replay camera has usable per-track profile

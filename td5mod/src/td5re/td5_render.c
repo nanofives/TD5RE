@@ -177,6 +177,12 @@ static int rs_vtx_workspace_ensure(int count)
  * identical view. Read-only on worker threads during the render phase. */
 int s_camera_prebaked = 0;
 void td5_render_set_camera_prebaked(int on) { s_camera_prebaked = on ? 1 : 0; }
+int  td5_render_camera_prebaked(void) { return s_camera_prebaked; }
+void td5_render_get_camera_pos(float pos[3])
+{
+    if (!pos) return;
+    pos[0] = s_camera_pos[0]; pos[1] = s_camera_pos[1]; pos[2] = s_camera_pos[2];
+}
 
 /* ========================================================================
  * Sky Rotation (12-bit fixed angle, +0x400 per tick)
@@ -185,12 +191,6 @@ void td5_render_set_camera_prebaked(int on) { s_camera_prebaked = on ? 1 : 0; }
  * ======================================================================== */
 
 int32_t s_sky_rotation_angle;          /* extern: effects TU draws/rotates the sky (seam header) */
-
-/* ========================================================================
- * Billboard Animation State
- * ======================================================================== */
-
-int32_t s_billboard_anim_phase;        /* extern: effects TU advances billboard anims (seam header) */
 
 /* ========================================================================
  * Race render initialized flags
@@ -1879,9 +1879,6 @@ int td5_render_init(void)
 
     /* Initialize sky rotation */
     s_sky_rotation_angle = 0;
-
-    /* Billboard animation phase */
-    s_billboard_anim_phase = 0;
 
     /* Defaults */
     s_near_clip = DEFAULT_NEAR_CLIP;

@@ -108,6 +108,8 @@ typedef struct {
     int      hold_why;                           /* [roam QD] 1 a red signal, 2 a give-way, 3 a queue behind a car */
     long     still_t, hold_t, off_t_ticks, born, last_contact, lost_t, wreck_t;
     int      lane_chk;
+    double   lane_ramp;                          /* [YJ 3b] units / tick the line follows a cut lane (0 = the normal 20) */
+    double   dead_s;                             /* [YJ 3b] dead end: travel s where the surface ends on the lane (0 = not found yet) */
     int      bar_k, bar_side;                    /* the barrier the car is beside, and its side */
     int      fstep, defer_t;                     /* [HG] alpha step of the fade-out, ticks a visible despawn was held */
 } RtCar;
@@ -133,6 +135,8 @@ static struct {
     int     hide_on; double hide_m, hide_min_m, eye_back_m;   /* [roam QD] a spawn in view hidden by a built-up block */
     int     rb_oneway;                           /* [roam QD] an untagged roundabout is one-way (counter-clockwise) */
     int     lane_fit;                            /* [roam QD] fit the lane offset to the real carriageway on entry */
+    int     lane_ahead;                          /* [YJ 3b] lane check a speed-scaled distance ahead + one-step fit */
+    int     dead_surface;                        /* [YJ 3b] a dead end ends where the surface ends, not at the node */
     long    hold_q_ticks, yield_relax_ticks;     /* [roam QD] hold limit at a red / in a queue; give-way relax after */
     long    hold_by[4];                          /* [roam QD] hold despawns by hold_why */
     double  lead_pct, lead_deg;                  /* [roam QD] share of spawn tries aimed ahead of the player, half angle */
@@ -157,7 +161,7 @@ static struct {
     float   rep_s[1024], strm_s[1024];          /* [F8b] the same seconds: replay record buffer, stream resident MB */
     double  tick_us_sum, tick_us_max; long tick_n;
     /* [roam QD] census: spawn tries refused by reason, cars the player can see, direction vs the road */
-    long    rej[16], tries, budget_ticks, short_ticks, hid_spawns, hid_despawns, lane_fits, lane_fit_none;
+    long    rej[16], tries, budget_ticks, short_ticks, hid_spawns, hid_despawns, lane_fits, lane_fit_none, lane_ahead_cuts, dead_short;
     long    vis_n, vis_hist[5]; double vis_sum, near_sum, ahead_sum;
     long    dir_n, dir_against, dir_wrong, dir_rb_n, dir_rb_against, dir_skip_turn, dir_skip_end, dir_skip_par;
     FILE   *dcsv;
@@ -217,6 +221,10 @@ static void rt_read_knobs(void)
     T.eye_back_m  = 6.0;
     T.rb_oneway   = td5_env_int("TD5RE_ROAM_TRAFFIC_RB_ONEWAY", 1, 0, 1);
     T.lane_fit    = td5_env_int("TD5RE_ROAM_TRAFFIC_LANE_FIT", 1, 0, 1);
+    T.lane_ahead  = td5_env_int("TD5RE_ROAM_TRAFFIC_LANE_AHEAD", 1, 0, 1);
+    T.dead_surface = td5_env_int("TD5RE_ROAM_TRAFFIC_DEAD_SURFACE", 1, 0, 1);
+    TD5_LOG_I(LOG_TAG, "ROAM_TRAFFIC: dead_surface: TD5RE_ROAM_TRAFFIC_DEAD_SURFACE=%d (1=a car stops and is removed where the surface ends on its lane before a dead end, 0=at the end node)", T.dead_surface);
+    TD5_LOG_I(LOG_TAG, "ROAM_TRAFFIC: lane_ahead: TD5RE_ROAM_TRAFFIC_LANE_AHEAD=%d (1=a lane that leaves the road 8 m or 2 s ahead is fitted in one step and followed at 40 units/tick, 0=x 0.6 per check at 8 m)", T.lane_ahead);
     /* [roam QD] A car still for 40 s with a reason was taken away (RT_HOLD_TICKS), and 7 of 8 cars that vanished in
      * view in a 10-min casco soak were cars queued at a red light that did not clear in one green. At a red or in a
      * queue the limit is now TD5RE_ROAM_TRAFFIC_HOLD_Q_S (0 = the old 40 s); a give-way keeps 40 s, and after
@@ -785,7 +793,9 @@ void td5_roam_traffic_session_init(void)
     }
     T.on = T.pool > 0;
     td5_roam_rebase_listen(rt_world_shift);
-    T.rng = 0x5EED0F08u;
+    /* [round Y YG] TD5RE_ROAM_TRAFFIC_SEED (0 = the fixed seed): XORed in, so a test census can vary the
+     * traffic between otherwise identical runs. 0 keeps every run as before. */
+    T.rng = 0x5EED0F08u ^ (uint32_t)td5_env_int("TD5RE_ROAM_TRAFFIC_SEED", 0, 0, 0x7FFFFFFF);
     for (i = 0; i < T.pool; i++) {
         T.car[i].slot = T.base + i;
         rt_park(&T.car[i]);
@@ -879,7 +889,18 @@ static struct {
     TD5_FpEnv fp;
     void *th; int busy;                                       /* busy: 1 while the worker runs, 2 when it is done */
     uint32_t ms; long reads;                                  /* the last read's wall time, reads done */
+    long req_tick; int sync;                                  /* [YJ] sim tick of the request; 1 = swap at req + RT_COVER_SWAP_TICKS */
+    long waits; uint32_t wait_ms_max;                         /* [YJ] swaps that had to wait for the worker, the longest wait */
 } s_cov;
+
+/* [round Y YJ item 1] The window is swapped in RT_COVER_SWAP_TICKS sim ticks after it was requested, waiting for the worker
+ * at that tick when it is late, never "whenever the thread is done": that made the hidden test (and so every traffic and
+ * cop spawn behind it) depend on wall-clock thread timing, and two runs of one roam-cops row with one exe and one config
+ * diverged at sim tick 4 and ended PASS / FAIL (measured 2026-12-02). The first window is read on the sim thread at the
+ * first traffic tick (once per session, 0..1300 ms cold); each later read runs on the worker and takes 50..1300 ms, the window
+ * covers 300 m round the player either way, and 45 ticks is 1.5 s of game time. TD5RE_ROAM_TRAFFIC_COVER_SYNC=0 = the old
+ * swap-when-done. */
+#define RT_COVER_SWAP_TICKS 45L
 
 static void rt_cover_read(GrRaster *out, int *ok, double cx, double cz)
 {
@@ -903,6 +924,9 @@ static void rt_cover_thread(void *arg)
 static void rt_cover_free(void)
 {
     if (s_cov.th) { td5_plat_thread_join(s_cov.th); s_cov.th = NULL; }
+    if (s_cov.reads > 0)
+        TD5_LOG_I(LOG_TAG, "ROAM_TRAFFIC: COVER windows read %ld, swaps that waited for the worker %ld (longest %u ms)", s_cov.reads,
+                  s_cov.waits, (unsigned)s_cov.wait_ms_max);
     if (s_cov.r.data) free(s_cov.r.data);
     if (s_cov.nx.data) free(s_cov.nx.data);
     memset(&s_cov, 0, sizeof s_cov);
@@ -922,9 +946,22 @@ static int rt_cover_at(double px, double pz)
 static void rt_cover_follow(double cx, double cz)
 {
     const char *place = td5_roam_route_place();
+    const long now = (long)g_td5.simulation_tick_counter;
+    int swap;
     if (!T.hide_on || s_cov.failed || !place || !place[0]) return;
-    if (s_cov.th && __atomic_load_n(&s_cov.busy, __ATOMIC_ACQUIRE) == 2) {
-        td5_plat_thread_join(s_cov.th);
+    if (!s_cov.th) swap = 0;
+    else if (!s_cov.sync) swap = __atomic_load_n(&s_cov.busy, __ATOMIC_ACQUIRE) == 2;
+    else swap = now - s_cov.req_tick >= RT_COVER_SWAP_TICKS;
+    if (swap) {
+        if (s_cov.sync && __atomic_load_n(&s_cov.busy, __ATOMIC_ACQUIRE) != 2) {
+            const uint32_t w0 = td5_plat_time_ms();
+            uint32_t w;
+            td5_plat_thread_join(s_cov.th);
+            w = td5_plat_time_ms() - w0;
+            s_cov.waits++;
+            if (w > s_cov.wait_ms_max) s_cov.wait_ms_max = w;
+            if (s_cov.waits <= 3) TD5_LOG_I(LOG_TAG, "ROAM_TRAFFIC: COVER window late at its swap tick %ld: waited %u ms for the worker", now, (unsigned)w);
+        } else td5_plat_thread_join(s_cov.th);
         s_cov.th = NULL; s_cov.busy = 0; s_cov.reads++;
         if (s_cov.nx_ok) {
             if (s_cov.r.data) free(s_cov.r.data);
@@ -942,6 +979,26 @@ static void rt_cover_follow(double cx, double cz)
     if (!s_cov.path[0]) td5_geo_source_path(s_cov.path, sizeof s_cov.path, place, "COVER.R8");
     s_cov.nx_cx = cx; s_cov.nx_cz = cz; s_cov.nx_ok = 0;
     td5_plat_fpenv_capture(&s_cov.fp);
+    if (s_cov.reads == 0 && !s_cov.ok) {
+        s_cov.sync = td5_env_int("TD5RE_ROAM_TRAFFIC_COVER_SYNC", 1, 0, 1);
+        TD5_LOG_I(LOG_TAG, "ROAM_TRAFFIC: cover_sync: TD5RE_ROAM_TRAFFIC_COVER_SYNC=%d (1=the first COVER window read here, every "
+                  "later one swapped in %ld sim ticks after its request; 0=when the worker is done)", s_cov.sync, RT_COVER_SWAP_TICKS);
+        if (s_cov.sync) {
+            /* the first window, on this (the session's first) traffic tick: no tick ever runs without it */
+            rt_cover_read(&s_cov.r, &s_cov.ok, cx, cz);
+            s_cov.reads++;
+            if (!s_cov.ok) {
+                s_cov.failed = 1;
+                TD5_LOG_W(LOG_TAG, "ROAM_TRAFFIC: no COVER.R8 window for '%s': spawns in view stay refused", place);
+                return;
+            }
+            s_cov.cx = cx; s_cov.cz = cz;
+            TD5_LOG_I(LOG_TAG, "ROAM_TRAFFIC: COVER window %d x %d read in %u ms (first, on the sim thread, tick %ld)", s_cov.r.w,
+                      s_cov.r.h, (unsigned)s_cov.ms, now);
+            return;
+        }
+    }
+    s_cov.req_tick = now;
     s_cov.busy = 1;
     s_cov.th = td5_plat_thread_create(rt_cover_thread, NULL);
     if (!s_cov.th) { s_cov.busy = 0; s_cov.failed = 1; TD5_LOG_W(LOG_TAG, "ROAM_TRAFFIC: no COVER worker thread: spawns in view stay refused"); }
@@ -1277,6 +1334,7 @@ static void rt_track(RtCar *c, const TD5_Actor *a, double x, double z)
             /* onto the next edge */
             c->seg = RT_SEG_EDGE;
             c->e = c->ne; c->d = c->nd; c->k = c->nk;
+            c->dead_s = 0.0;   /* [YJ 3b] a new edge: its dead end (if any) is found again */
             if (!rt_edge(c->e, &E)) return;
             c->off_t = c->off_n;     /* [roam QD] the connector's end: the lane, fitted (rt_lane_off with LANE_FIT=0) */
             c->off = c->off_t;
@@ -1410,10 +1468,39 @@ static void rt_drive(RtCar *c, TD5_Actor *a)
     vt = c->v_class;
     if (c->seg == RT_SEG_EDGE) {
         TD5_RouteGEdge C;
-        const double d_end = rt_edge(c->e, &C) ? (C.plen - c->s) / RT_M : 0.0;
+        const int have_c = rt_edge(c->e, &C);
+        double d_end = have_c ? (C.plen - c->s) / RT_M : 0.0;
         d_end_now = d_end;
         if (c->ne < 0) {
             /* a dead end: slow down, then the car is removed at the end */
+            if (T.dead_surface && have_c) {
+                /* [round Y YJ item 3b] The street's surface can stop short of its end node (measured 2026-12-02,
+                 * roam-traffic: 3-lane one-ways whose ribbon ends 6 .. 9.6 m before the node of a dead end, every
+                 * way on leaving the patch), and a car aiming for the node rolled off the paved end and stood there
+                 * past RT_OFF_TICKS (ROAM_TRAFFIC_OFF at s = 115.1 m, the FAIL of the row). The end is the last
+                 * point on the car's lane line, scanned back from the node in 0.5 m steps (40 m at most), that is
+                 * on the surface; found once its tile is resident, then kept. */
+                if (c->dead_s <= 0.0 && d_end < 60.0) {
+                    double ss;
+                    int any = 0;
+                    for (ss = C.plen; ss > C.plen - 40.0 * RT_M && ss > c->s; ss -= 0.5 * RT_M) {
+                        double px, pz;
+                        int in = 0;
+                        rt_edge_pt(&C, c->d, ss, c->off_t, &px, &pz, NULL, NULL);
+                        if (!rt_locate(px, pz, c->probe_y, 1, &in, NULL)) continue;
+                        any = 1;
+                        if (in) { c->dead_s = ss; break; }
+                    }
+                    if (c->dead_s > 0.0 && C.plen - c->dead_s > 1.0 * RT_M) {
+                        T.dead_short++;
+                        if (T.dead_short <= 10)
+                            TD5_LOG_I(LOG_TAG, "ROAM_TRAFFIC_DEAD_END slot %d edge %d: the surface ends %.1f m before the end node on lane %d",
+                                      c->slot, c->e, (C.plen - c->dead_s) / RT_M, c->k);
+                    }
+                    if (c->dead_s <= 0.0 && any) c->dead_s = c->s;   /* resident, never on the surface: stop here */
+                }
+                if (c->dead_s > 0.0) d_end = (c->dead_s - c->s) / RT_M;
+            }
             vt = rt_clamp(sqrt(2.0 * T.a_brake * (d_end > 0.0 ? d_end : 0.0)), 0.0, vt);
             if (v > 0.2) { const double ar = -v * v / (2.0 * (d_end > 2.3 ? d_end - 2.0 : 0.3)); if (ar < a_req) a_req = ar; }
             if (d_end < 4.0) rt_despawn(c, RT_WHY_DEAD);
@@ -1500,16 +1587,44 @@ static void rt_drive(RtCar *c, TD5_Actor *a)
             c->lane_chk = 8;
             if (fabs(c->off_t) > 50.0) {
                 const double side = c->off_t > 0.0 ? 1.0 : -1.0;
-                rt_edge_pt(&E, c->d, c->s + 8.0 * RT_M, c->off_t, &lx, &lz, &ltx, &ltz);
-                if (rt_locate(lx, lz, a->world_pos.y, 1, &in1, NULL) &&
-                    rt_locate(lx + ltz * side * 1.1 * RT_M, lz - ltx * side * 1.1 * RT_M, a->world_pos.y, 1, &in2, NULL) &&
-                    !(in1 && in2))
-                    c->off_t *= 0.6;
+                /* [round Y YJ item 3b] T.lane_ahead: the lane is also checked a speed-scaled distance ahead (8 m + 2 s of
+                 * travel, at most 30 m), and a lane that leaves the road is moved in one step to the offset rt_fit_off
+                 * finds for the body (x 0.6 only when none fits), and the car's line then follows it twice as fast.
+                 * Measured 2026-12-02 (roam-traffic, edge 508): a car in the left lane of a 3-lane one-way at 13 km/h met
+                 * the narrowing only 8 m ahead, the x 0.6 steps every 8 ticks and the 20-unit ramp left it 2.0 m left of
+                 * its line, and its centre ran off the ribbon (ROAM_TRAFFIC_OFF, the FAIL of the row). */
+                const int nchk = T.lane_ahead ? 2 : 1;
+                double dist[2];
+                int q, bad = 0;
+                dist[0] = 8.0 * RT_M;
+                dist[1] = rt_clamp(8.0 + v * 2.0, 8.0, 30.0) * RT_M;
+                for (q = 0; q < nchk && !bad; q++) {
+                    in1 = in2 = 0;
+                    rt_edge_pt(&E, c->d, c->s + dist[q], c->off_t, &lx, &lz, &ltx, &ltz);
+                    if (rt_locate(lx, lz, a->world_pos.y, 1, &in1, NULL) &&
+                        rt_locate(lx + ltz * side * 1.1 * RT_M, lz - ltx * side * 1.1 * RT_M, a->world_pos.y, 1, &in2, NULL) &&
+                        !(in1 && in2))
+                        bad = 1;
+                }
+                if (bad && T.lane_ahead) {
+                    double o = c->off_t;
+                    for (q = 0; q < nchk; q++) {
+                        const double s0 = c->s + dist[q] - 8.0 * RT_M;
+                        const double f = rt_fit_off(&E, c->d, s0 > c->s ? s0 : c->s, o, a->world_pos.y);
+                        if (fabs(f) < fabs(o)) o = f;
+                    }
+                    c->off_t = (o != c->off_t) ? o : c->off_t * 0.6;
+                    c->lane_ramp = 40.0;
+                    T.lane_ahead_cuts++;
+                } else if (bad) c->off_t *= 0.6;
             }
         }
-        if (c->off < c->off_t - 20.0) c->off += 20.0;
-        else if (c->off > c->off_t + 20.0) c->off -= 20.0;
-        else c->off = c->off_t;
+        {
+            const double st = c->lane_ramp > 0.0 ? c->lane_ramp : 20.0;
+            if (c->off < c->off_t - st) c->off += st;
+            else if (c->off > c->off_t + st) c->off -= st;
+            else { c->off = c->off_t; c->lane_ramp = 0.0; }
+        }
         if (fabs(c->lat_m) > T.st.max_lat_m) T.st.max_lat_m = fabs(c->lat_m);
     }
 
@@ -2219,10 +2334,10 @@ int td5_roam_traffic_verdict(char *note, size_t n, int race_row)
         TD5_LOG_I(LOG_TAG, "[ROAMTRAFFIC] QD DIRECTION judged %.1f car-s: against a one-way %.1f car-s, wrong side of a two-way %.1f car-s, "
                   "untagged roundabout pieces %.1f car-s of which against %.1f car-s | not judged: turning %.1f car-s, within 12 m of a node "
                   "%.1f car-s, nearest street not the car's own (parallel carriageways, connectors) %.1f car-s | hold despawns: red %ld "
-                  "give-way %ld queue %ld | lane offsets fitted to a narrower carriageway %ld (nothing fit %ld) | roundabout one-way %d",
+                  "give-way %ld queue %ld | lane offsets fitted to a narrower carriageway %ld (nothing fit %ld), lanes cut ahead %ld, dead ends short of the node %ld | roundabout one-way %d",
                   T.dir_n / RT_HZ, T.dir_against / RT_HZ, T.dir_wrong / RT_HZ, T.dir_rb_n / RT_HZ, T.dir_rb_against / RT_HZ,
                   T.dir_skip_turn / RT_HZ, T.dir_skip_end / RT_HZ, T.dir_skip_par / RT_HZ, T.hold_by[1], T.hold_by[2], T.hold_by[3],
-                  T.lane_fits, T.lane_fit_none, T.rb_oneway);
+                  T.lane_fits, T.lane_fit_none, T.lane_ahead_cuts, T.dead_short, T.rb_oneway);
     }
     {   /* [roam LG] road rules seen by the traffic */
         TD5_RouteRestrCensus rc;
@@ -2275,7 +2390,7 @@ void td5_roam_traffic_stats_reset(void)
     T.live_sum = 0.0;
     T.pop_spawn = T.pop_despawn = T.pop_spawn_rej = T.pop_despawn_held = T.pop_slow_fade = 0;
     memset(T.rej, 0, sizeof T.rej);       /* [roam QD] census */
-    T.tries = T.budget_ticks = T.short_ticks = T.vis_n = T.hid_spawns = T.hid_despawns = T.lane_fits = T.lane_fit_none = 0;
+    T.tries = T.budget_ticks = T.short_ticks = T.vis_n = T.hid_spawns = T.hid_despawns = T.lane_fits = T.lane_fit_none = T.lane_ahead_cuts = T.dead_short = 0;
     memset(T.vis_hist, 0, sizeof T.vis_hist);
     T.vis_sum = T.near_sum = T.ahead_sum = 0.0;
     T.dir_n = T.dir_against = T.dir_wrong = T.dir_rb_n = T.dir_rb_against = T.dir_skip_turn = T.dir_skip_end = T.dir_skip_par = 0;

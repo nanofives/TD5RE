@@ -21,6 +21,7 @@
 
 #include "td5_platform.h"
 #include "td5_config.h"
+#include "td5re.h"              /* [round Y YK] g_td5.simulation_tick_counter: the graph adopted at sim ticks */
 #include "td5_geo.h"
 #include "td5_track.h"          /* td5_track_quad_vertices */
 #include "td5_roam_tile.h"
@@ -1793,6 +1794,9 @@ int td5_roam_route_latlon_to_place(double lat, double lon, int32_t *px, int32_t 
 #define RR_REG_CORRIDOR_M   1500.0       /* either side of a leg                        */
 #define RR_REG_POLL_MS      400u
 #define RR_REG_REBUILD_MS   4000u        /* rebuild with what is there while builds still run */
+#define RR_POLL_TICKS       12L          /* [round Y YK] the same 400 ms in sim ticks       */
+#define RR_REBUILD_TICKS    120L         /* [round Y YK] the same 4 s in sim ticks          */
+#define RR_SWAP_TICKS       30L          /* [round Y YK] a rebuild is adopted 1 s of game time after it starts */
 
 typedef struct { int tx, tz; uint8_t st; } RrRegTile;    /* st: 0 unknown, 1 queued, 2 file present, 3 absent */
 
@@ -1813,6 +1817,10 @@ static struct {
     char       bplace[64];
     uint32_t   next_poll_ms, last_build_ms;
     long       gen;
+    /* [round Y YK] tick-exact adoption (TD5RE_ROAM_GRAPH_SYNC): the region is polled and a rebuild started at sim ticks,
+     * and the result swapped in RR_SWAP_TICKS after its start, waiting for the thread when it is late */
+    long       next_poll_tick, last_build_tick, req_tick;
+    long       waits; uint32_t wait_ms_max;
     int        hash_check, have_hash;     /* a loaded route whose stored hash is judged once it plans */
     uint32_t   want_hash;
     /* [F9b x F8] the previous generation's edge / node keys by index: an index a consumer (traffic) kept from
@@ -2095,9 +2103,14 @@ static void rr_region_swap(void)
     }
 }
 
+static int rr_graph_sync(void);
+
 static int rr_region_ensure(const char *place)
 {
     if (!place || !place[0]) return 0;
+    /* [round Y YK] tick-exact: a graph for this place is there; a rebuild in flight is swapped in at its tick by
+     * td5_roam_route_graph_sim_tick, not by whichever frame asked first */
+    if (rr_graph_sync() && g.ready && strcmp(g.place, place) == 0) return 1;
     rr_region_wait();
     rr_region_swap();
     if (g.ready && strcmp(g.place, place) == 0) return 1;
@@ -2167,11 +2180,75 @@ void td5_roam_route_graph_free(void)
     rg.hash_check = 0;
 }
 
+/* [round Y YK] TD5RE_ROAM_GRAPH_SYNC (default 1): the planner graph the sim reads (traffic edges, cop legs, the AI's
+ * route, the sprint route) is adopted at sim ticks: the first one before the session's first tick runs, every rebuild
+ * RR_SWAP_TICKS after the tick it started at, waiting for its thread then when it is late. Before, the poll ran per
+ * rendered frame by the wall clock and a rebuild was swapped in on the first frame after its thread finished, so the
+ * tick traffic and cops first spawned on, and every later graph generation, followed thread timing: two runs of one
+ * `roam` row split at sim tick 5 (traffic slot 6), two of `roam-cops` at tick 4 (cop slot 30). 0 = the old rules. */
+static int s_rr_sync = -1;
+static int rr_graph_sync(void)
+{
+    if (s_rr_sync < 0) {
+        s_rr_sync = td5_env_int("TD5RE_ROAM_GRAPH_SYNC", 1, 0, 1);
+        TD5_LOG_I(LOG_TAG, "ROUTE_GRAPH: graph_sync: TD5RE_ROAM_GRAPH_SYNC=%d (1 = adopted at sim ticks, %ld after the "
+                  "rebuild starts; 0 = when its thread is done)", s_rr_sync, RR_SWAP_TICKS);
+    }
+    return s_rr_sync;
+}
+
+static void rr_sync_wait(const char *why, long tick)
+{
+    if (rg.building) {
+        const uint32_t w0 = td5_plat_time_ms();
+        uint32_t w;
+        rr_region_wait();
+        w = td5_plat_time_ms() - w0;
+        rg.waits++;
+        if (w > rg.wait_ms_max) rg.wait_ms_max = w;
+        if (rg.waits <= 5 || w > 50u)
+            TD5_LOG_I(LOG_TAG, "ROUTE_GRAPH: %s at sim tick %ld waited %u ms for the graph thread (waits %ld, longest %u ms)",
+                      why, tick, (unsigned)w, rg.waits, (unsigned)rg.wait_ms_max);
+    }
+}
+
+void td5_roam_route_graph_sim_tick(void)
+{
+    const char *place;
+    const long tick = (long)g_td5.simulation_tick_counter;
+    if (!td5_roam_active() || !rr_graph_sync()) return;
+    place = td5_roam_route_place();
+    if (!place || !place[0]) return;
+    if (!g.ready || strcmp(g.place, place) != 0) {
+        /* the first graph of the session: there before the first tick runs */
+        rr_sync_wait("first graph", tick);
+        if (rg.next_ready) rr_region_swap();
+        if (!g.ready || strcmp(g.place, place) != 0) rr_region_ensure(place);
+        rg.next_poll_tick = tick + RR_POLL_TICKS;
+        rg.last_build_tick = tick;
+        return;
+    }
+    if ((rg.building || rg.next_ready) && tick - rg.req_tick >= RR_SWAP_TICKS) {
+        rr_sync_wait("rebuild", tick);
+        if (rg.next_ready) rr_region_swap();
+    }
+    if (tick < rg.next_poll_tick || rg.building || rg.next_ready) return;
+    rg.next_poll_tick = tick + RR_POLL_TICKS;
+    rr_region_update(place);
+    rr_region_refresh(place);
+    if (rr_region_matches_graph() || rg.present <= 0) return;
+    if (rg.queued > 0 && tick - rg.last_build_tick < RR_REBUILD_TICKS) return;
+    rr_region_start_build(place);
+    rg.req_tick = tick;
+    rg.last_build_tick = tick;
+}
+
 void td5_roam_route_graph_poll(void)
 {
     const char *place;
     uint32_t now;
     if (!td5_roam_active()) return;
+    if (rr_graph_sync()) return;   /* [round Y YK] td5_roam_route_graph_sim_tick does it at sim ticks */
     if (rg.next_ready && !rg.building) rr_region_swap();
     now = td5_plat_time_ms();
     if ((int)(now - rg.next_poll_ms) < 0) return;
