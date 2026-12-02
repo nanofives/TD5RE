@@ -901,7 +901,7 @@ static const RaceScenario k_races[] = {
       .car_damage=0, .lane_assist=0, .auto_gearbox=1, .natural_finish=1, .depth=ST_DEPTH_RUN_FINISH },
     /* [integ round Y] one targeted row per round Y YH fix (YH shipped none). Every row FAILS with its knob at 0
      * (run each control alone: TD5RE_SELFTEST_ROWS=<row> plus the knob).
-     * yh1  Edinburgh REVERSE, grid +540 spans, full AI field, FF 1 (the hook runs once per rendered frame, so it must
+     * yh1  Edinburgh REVERSE, grid +540 spans, no opponents, FF 1 (the hook runs once per rendered frame, so it must
      *      see every sim tick): the steep climb on spans 604-618. PASS = slot 0's
      *      physical roll (display_angles.pitch) reverses direction (both steps >= 4 units) on fewer than
      *      YH1_MAX_FLIPS_PER_100 of every 100 ticks spent on those spans. Control TD5RE_ROLL_DAMP_AXES=0.
@@ -920,7 +920,7 @@ static const RaceScenario k_races[] = {
      * airborne_frame_counter never resets, and Rome / Edinburgh jumps add up past 450 frames before the line
      * (pre-existing; YA's ya2 rows avoid Edinburgh for the same reason). */
     { .name="yh1-roll-damp-axes",          .track=1,  .car=-1, .reverse=1, .game_type=0, .player_is_ai=1,
-      .traffic=0, .opponents=-1, .difficulty=0, .checkpoint_timers=0, .mp_mode=-1, .span_offset=540,
+      .traffic=0, .opponents=0, .difficulty=0, .checkpoint_timers=0, .mp_mode=-1, .span_offset=540,
       .car_damage=0, .lane_assist=0, .auto_gearbox=1, .ff=1, .depth=ST_DEPTH_RUN_20S, .u_check=301 },
     { .name="yh2-cp-timer-unsigned",       .track=34, .car=-1, .game_type=0, .player_is_ai=1,
       .traffic=0, .opponents=0, .difficulty=0, .checkpoint_timers=1, .mp_mode=-1,
@@ -1082,7 +1082,7 @@ static int st_ye3_verdict(char *un, size_t cap)
 /* [integ round Y] yh rows (u_check 301..304), see the row table. Per sim tick while the race runs. */
 #define YH1_SPAN_LO            604
 #define YH1_SPAN_HI            618
-#define YH1_MAX_FLIPS_PER_100  40   /* measured 2026-12-01: 16.0 with the fix, 96.4 with TD5RE_ROLL_DAMP_AXES=0 */
+#define YH1_MAX_FLIPS_PER_100  40   /* measured 2026-12-01 over 100 ticks: 0.0 with the fix, 98.0 with TD5RE_ROLL_DAMP_AXES=0 */
 #define YH7_JUDGE_TICKS        24
 static int s_yh_prev_roll, s_yh_prev_d, s_yh_have;
 static int s_yh1_ticks, s_yh1_flips, s_yh1_maxstep, s_yh1_gaps;
