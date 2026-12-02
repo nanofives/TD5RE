@@ -3915,6 +3915,30 @@ int td5_ai_update_route_threshold(int slot) {
  * route), which could produce the wrong iVar5 if the helper is not
  * idempotent on already-remapped spans. The original applies it ONCE.
  */
+/* [integ round Z item c] The span count the AI's +2/+4 look-ahead wraps by. The original wraps by
+ * g_trackTotalSpanCount [CONFIRMED @ 0x004368A0, all four sites of ClassifyTrackOffsetClamp], which
+ * BindTrackStripRuntimePointers sets from STRIP.DAT header word 1 [CONFIRMED @ 0x00444070]: the main
+ * RING (g_td5.track_span_ring_length = hdr[1], td5_track.c). The port wrapped by g_strip_span_count,
+ * the PHYSICAL count (ring + appended branch spans), so on every branched track the last 4 ring spans
+ * before the line sampled branch span ring+k with route byte 0. TD5RE_AI_RING_WRAP=0 = the old wrap. */
+static int ai_ring_wrap_on(void)
+{
+    static int s = -1;
+    if (s < 0) {
+        s = td5_env_flag_on("TD5RE_AI_RING_WRAP");
+        TD5_LOG_I(LOG_TAG, "ai ring wrap: TD5RE_AI_RING_WRAP=%d (%s)", s,
+                  s ? "look-ahead wraps by the ring, as 0x004368A0" : "wraps by the physical span count (old)");
+    }
+    return s;
+}
+
+static int ai_wrap_count(void)
+{
+    const int ring = td5_track_get_ring_length();
+    if (ai_ring_wrap_on() && ring > 0 && ring <= g_strip_span_count) return ring;
+    return g_strip_span_count;
+}
+
 static int td5_ai_classify_track_offset_clamp_v2(int param_1, int param_2) {
     int32_t *rs = route_state(param_1);
     char *self = actor_ptr(param_1);
@@ -3926,13 +3950,14 @@ static int td5_ai_classify_track_offset_clamp_v2(int param_1, int param_2) {
     const uint8_t *route_bytes = td5_ai_route_table(rs[RS_ROUTE_TABLE_PTR]);
     int16_t *self_cd;
     int walker_matched = 0;
+    const int wrap_n = ai_wrap_count();   /* [integ round Z item c] the ring, as 0x004368A0 */
 
     /* Secondary-route walker remap: ONLY on secondary, ONLY once.
      * On primary (rs[0] == g_route_tables[0]) skip the walker entirely. */
     if (rs[RS_ROUTE_TABLE_PTR] != ROUTE_TABLE_LEFT) {
         int iVar5_pre = iVar3 + 4;
-        if (g_strip_span_count > 0 && g_strip_span_count <= iVar5_pre) {
-            iVar5_pre = (iVar3 - g_strip_span_count) + 4;
+        if (wrap_n > 0 && wrap_n <= iVar5_pre) {
+            iVar5_pre = (iVar3 - wrap_n) + 4;
         }
         {
             int remapped = td5_track_apply_target_span_remap(iVar5_pre, /*is_canonical=*/0);
@@ -3951,14 +3976,14 @@ static int td5_ai_classify_track_offset_clamp_v2(int param_1, int param_2) {
      * route), iVar5 = (iVar3 + 4) wrapped. */
     if (!walker_matched) {
         iVar5 = iVar3 + 4;
-        if (g_strip_span_count > 0 && g_strip_span_count <= iVar5) {
-            iVar5 = (iVar3 - g_strip_span_count) + 4;
+        if (wrap_n > 0 && wrap_n <= iVar5) {
+            iVar5 = (iVar3 - wrap_n) + 4;
         }
     }
 
     iVar4 = iVar3 + 4;
-    if (g_strip_span_count > 0 && g_strip_span_count <= iVar4) {
-        iVar4 = (iVar3 - g_strip_span_count) + 4;
+    if (wrap_n > 0 && wrap_n <= iVar4) {
+        iVar4 = (iVar3 - wrap_n) + 4;
     }
 
     self_cd = (int16_t *)ACTOR_PTR(self, ACTOR_CAR_DEF_PTR);
@@ -4000,8 +4025,8 @@ static int td5_ai_classify_track_offset_clamp_v2(int param_1, int param_2) {
         int iVar3c = span_norm + 4;
         int route_byte_b;
         int bias_arg2;
-        if (g_strip_span_count > 0 && g_strip_span_count <= iVar3c) {
-            iVar3c = (span_norm - g_strip_span_count) + 4;
+        if (wrap_n > 0 && wrap_n <= iVar3c) {
+            iVar3c = (span_norm - wrap_n) + 4;
         }
         /* [STALE SPAN GUARD 2026-10-09] Same single-subtraction wrap as the
          * first sample above -> same exposure. See the WARN there. */
@@ -6536,7 +6561,9 @@ static void td5_ai_smart_lane_bias(int slot) {
      * end of the table (0) for the last 2 ring spans: u_base drops 0.5 -> 0 there
      * (Newcastle 632-633). Fixed only while the racing line aims, so SMART with
      * the line off stays byte-identical. */
-    if (td5_ai_line_aim_on() && ring_len > 0 && span < ring_len && look_span >= ring_len)
+    /* [integ round Z item c] now also with the line off (TD5RE_AI_RING_WRAP, same class as
+     * ClassifyTrackOffsetClamp's wrap; SMART is TD5RE-only). */
+    if ((td5_ai_line_aim_on() || ai_ring_wrap_on()) && ring_len > 0 && span < ring_len && look_span >= ring_len)
         look_span -= ring_len;
     if (corr_here) {
         int pth[3];
