@@ -1,8 +1,8 @@
 {
   "extern_in_c_total": 3.0,
   "extern_in_c": {
-    "td5_game.c": 2,
-    "td5_ai_traffic.c": 1
+    "td5_ai_traffic.c": 1,
+    "td5_game.c": 2
   },
   "game_h_includers": [
     "td5_ai.c",
@@ -29,19 +29,18 @@
     "td5_vfx.c",
     "td5re.c"
   ],
-  "warnings_total": 84,
+  "warnings_total": 83,
   "warnings_per_flag": {
-    "format-truncation=": 14,
-    "cast-function-type": 2,
-    "overflow": 1,
-    "strict-aliasing": 2,
-    "array-bounds=": 1,
-    "unused-parameter": 3,
+    "stringop-truncation": 16,
     "type-limits": 28,
+    "unused-parameter": 3,
     "sign-compare": 10,
-    "maybe-uninitialized": 2,
-    "unknown-pragmas": 4,
+    "cast-function-type": 2,
     "cpp": 1,
-    "stringop-truncation": 16
+    "format-truncation=": 14,
+    "unknown-pragmas": 4,
+    "maybe-uninitialized": 2,
+    "overflow": 1,
+    "strict-aliasing": 2
   }
 }
