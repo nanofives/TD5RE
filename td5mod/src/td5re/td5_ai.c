@@ -815,7 +815,7 @@ static int s_corr_on = 0;
  * u_self/u_tgt are fractions of the branch road, so a main-span width scaled the bias
  * 2-3x past the branch's own wall (Pelton pit lane: bias -9094..-9661 on a 5800 wide
  * branch, main 15000). TD5RE_AI_BRANCH_FRAME=0 restores the main-span frame. */
-static int s_branch_frame_on = 1;
+static int s_branch_frame_on = -1;   /* -1 = not read yet (za_knobs) */
 /* [round Z ZA] TD6 branch route line (PORT-ONLY, TD6 tracks). The original reads the
  * lane byte for a branch aim point from RIGHT.TRK at the MAIN row (norm + 4) and samples
  * it on the remapped BRANCH span [CONFIRMED @ 0x00434FE0: SampleTrackTargetPoint(iVar4
@@ -832,7 +832,7 @@ static int s_branch_frame_on = 1;
  *     exit gets the byte of the branch mouth, SMART's u_base is 0.5. Measured worse than 2
  *     (19 vs 15 branch stalls on 9 runs: the centre aims at the inside of the exit bends).
  *   0 the table's bytes and heading (master). */
-static int s_td6_branch_route_on = 2;
+static int s_td6_branch_route_on = -1;
 /* [round Z ZA] TD6 branch SIGHT LINE (also on the approach: a car whose aim is already in the
  * branch must enter it through the mouth, not across the gore: London 252 -> 2163 hit the
  * branch's left rail at 29 deg and 219 units/tick). London's branches are long spans (~2200 units) on tight
@@ -841,10 +841,20 @@ static int s_td6_branch_route_on = 2;
  * at 2248, 9 ticks after the fork). On a TD6 branch, when the line from the car to the aim point
  * crosses a span edge outside 5..95% of the road, aim at the centre of that edge instead.
  * TD5RE_TD6_BRANCH_SIGHT=0 keeps the +4 aim. */
-static int s_td6_branch_sight_on = 1;
+static int s_td6_branch_sight_on = -1;
+/* the three knobs, read once per process at first use (env knobs are fixed for a run), so no
+ * caller sees a compiled default before the race init that logs them */
+static void za_knobs(void)
+{
+    if (s_td6_branch_route_on >= 0) return;
+    s_branch_frame_on     = td5_env_int("TD5RE_AI_BRANCH_FRAME", 1, 0, 1);
+    s_td6_branch_route_on = td5_env_int("TD5RE_TD6_BRANCH_ROUTE", 2, 0, 2);
+    s_td6_branch_sight_on = td5_env_int("TD5RE_TD6_BRANCH_SIGHT", 1, 0, 1);
+}
 static int ai_td6_branch_rb(const char *actor, int sample_span, int row, int rb)
 {
     int ring, raw;
+    za_knobs();
     if (s_td6_branch_route_on != 1 || g_active_td6_level <= 0) return rb;   /* 2 = heading only */
     ring = td5_track_get_ring_length();
     if (ring <= 0) return rb;
@@ -864,6 +874,7 @@ static int ai_td6_branch_rb(const char *actor, int sample_span, int row, int rb)
 static int ai_td6_branch_heading(const char *actor)
 {
     int ring, raw;
+    za_knobs();
     if (!s_td6_branch_route_on || g_active_td6_level <= 0) return -1;
     ring = td5_track_get_ring_length();
     raw = (int)ACTOR_I16(actor, ACTOR_SPAN_RAW);
@@ -2944,8 +2955,7 @@ void td5_ai_init_race_actor_runtime(void) {
      * SMART and DRIVER modes (the driver model reuses skill for its gains), so
      * seed it whenever the mode isn't CLASSIC — no longer gated on the legacy
      * smart_ai flag. td5_ai_driver_race_init self-gates to DRIVER mode. */
-    s_td6_branch_route_on = td5_env_int("TD5RE_TD6_BRANCH_ROUTE", 2, 0, 2);
-    s_td6_branch_sight_on = td5_env_int("TD5RE_TD6_BRANCH_SIGHT", 1, 0, 1);
+    za_knobs();
     if (g_active_td6_level > 0)
         TD5_LOG_I(LOG_TAG, "td6_branch_route: %s (TD5RE_TD6_BRANCH_ROUTE), sight line %s (TD5RE_TD6_BRANCH_SIGHT)",
                   s_td6_branch_route_on == 2 ? "branch heading" :
@@ -5248,7 +5258,7 @@ static void ai_steer_cap_apply(int slot, int route_state_slot_valid)
  * TD5RE_AI_CORRIDOR=0 restores all of it (one knob, read once per race). */
 static void ai_corr_race_init(void)
 {
-    s_branch_frame_on = td5_env_int("TD5RE_AI_BRANCH_FRAME", 1, 0, 1);
+    za_knobs();
     TD5_LOG_I(LOG_TAG, "smart_branch_frame: %s (TD5RE_AI_BRANCH_FRAME)",
               s_branch_frame_on ? "branch span" : "main span");
     s_corr_on = td5_env_flag_on("TD5RE_AI_CORRIDOR")
@@ -6355,7 +6365,7 @@ static void td5_ai_smart_lane_bias(int slot) {
      * parallel MAIN span (norm), whose half-width road is a different road. */
     const int corr_here = ai_corr_slot_on(slot) && on_branch && span_raw < span_count;
     /* [round Z ZA] the same on any branch span: frame + lane count from the branch */
-    const int frame_raw = corr_here || (s_branch_frame_on && on_branch && span_raw < span_count);
+    const int frame_raw = corr_here || (s_branch_frame_on > 0 && on_branch && span_raw < span_count);
 
     double clx, clz, cex, cez, cwidth;
     if (!smart_span_frame(frame_raw ? span_raw : span, &clx, &clz, &cex, &cez, &cwidth))
@@ -8169,6 +8179,7 @@ void td5_ai_update_track_behavior(int slot) {
                 route_byte = ai_corr_aim_rb(slot, (int)ACTOR_I16(actor, ACTOR_SPAN_RAW), target_span, route_byte);
                 (void)ai_fork_aim_frame(slot, (int)ACTOR_I16(actor, ACTOR_SPAN_RAW), target_span,
                                         &route_byte, &lateral_bias);          /* [R1029 W] */
+                za_knobs();
                 if (s_td6_branch_sight_on && g_active_td6_level > 0) {   /* [round Z ZA] */
                     const int ring_s = td5_track_get_ring_length();
                     const int raw_s  = (int)ACTOR_I16(actor, ACTOR_SPAN_RAW);
