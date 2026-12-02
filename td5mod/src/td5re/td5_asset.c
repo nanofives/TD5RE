@@ -1701,6 +1701,45 @@ int td5_asset_td6_checkpoint_spans(int level_num, int out_spans[5])
     return n;
 }
 
+/* gScheduleToPoolIndex @ 0x00466894 — 20 signed-byte entries.
+ * Original decomp casts to (char), so these are int8_t. Observed values are
+ * all positive, but signedness could matter for hypothetical higher entries. */
+static const int8_t s_schedule_to_pool_index[20] = {
+    /*  0 MOSCOW     */ 11, /*  1 EDINBURGH  */  9, /*  2 SYDNEY     */  7,
+    /*  3 BLUE RIDGE */ 10, /*  4 JARASH     */ 13, /*  5 NEWCASTLE  */ 16,
+    /*  6 MAUI       */ 15, /*  7 COURMAYEUR */ 14, /*  8 HONOLULU   */  6,
+    /*  9 TOKYO      */  8, /* 10 KESWICK    */  0, /* 11 SF         */  1,
+    /* 12 BERN       */  2, /* 13 KYOTO      */  3, /* 14 WASHINGTON */  4,
+    /* 15 MUNICH     */  5, /* 16 CHEDDAR    */ 12, /* 17 MONTEGO    */ 18,
+    /* 18 BEZ        */ 17, /* 19 (invalid)  */ 19,
+};
+
+/* gTrackPoolSpanCountTable @ 0x00466D50 — 19 int32 entries, one per pool row the
+ * schedule table above reaches (rows 0..18).
+ * [round Y YC item 1] Was 18 entries, so Montego Bay (schedule 17 -> row 18) fell off
+ * the end: no replay trackside cameras, checkpoint resolver -1, traffic resolver
+ * "OOB". Entry [18] = 39 [CONFIRMED @ 0x00466D98 = 0x00466D50 + 18*4, exe bytes
+ * 27 00 00 00]; InitializeRaceSession reads it through the same index
+ * [CONFIRMED @ 0x0042AA10: *(int *)(&gTrackPoolSpanCountTable + pool * 4)]. Ghidra puts
+ * a label (gTrackModelVariantCountTable, indexed by pool number 1..40) on that dword,
+ * but the variant table's [0] is never read for a real track, so the dword is this
+ * table's row 18. 39 is also what td5_asset_level_number's own table holds for Montego. */
+static const int32_t s_track_pool_span_count_table[19] = {
+     1,  2,  3,  4,  5,  6, 13, 14, 15,
+    16, 17, 23, 25, 26, 27, 28, 29, 37,
+    39,
+};
+
+/* gTrackPoolReverseSpanCountTable @ 0x00466E3C — 19 int32 entries,
+ * with -1 sentinels at rows 12..18 (reverse is unavailable for those).
+ * [round Y YC item 1] Was 15 entries; rows 15..18 read -1 in the exe too
+ * [CONFIRMED @ 0x00466E3C..0x00466E87, 19 dwords, [12..18] = FF FF FF FF]. */
+static const int32_t s_track_pool_reverse_span_count_table[19] = {
+     7,  8,  9, 10, 11, 12,
+    18, 19, 20, 21, 22, 24,
+    -1, -1, -1, -1, -1, -1, -1,
+};
+
 int td5_asset_level_number(int track_index)
 {
     /* TD6 track migration (Phase 1, NON-faithful dev knob): when
@@ -1793,18 +1832,19 @@ int td5_asset_level_number(int track_index)
 
     /* Two-step lookup from the original binary:
      * Step 1: schedule slot index -> pool index via gScheduleToPoolIndex (VA 0x466894).
-     * Step 2: pool index -> level ZIP number via pool-to-ZIP table (VA 0x466D50). */
-    static const uint8_t k_schedule_to_pool[19] = {
-        11,  9,  7, 10, 13, 16, 15, 14,  6,  8,
-         0,  1,  2,  3,  4,  5, 12, 18, 17
-    };
-    static const int k_pool_to_zip[19] = {
-         1,  2,  3,  4,  5,  6, 13, 14, 15, 16,
-        17, 23, 25, 26, 27, 28, 29, 37, 39
-    };
+     * Step 2: pool index -> level ZIP number via gTrackPoolSpanCountTable (VA 0x466D50).
+     * [round Z ZD item 3b] Reads the file-scope tables above; this function used to keep its
+     * own copies of both (same 19 values, a second place to forget when round Y YC fixed pool
+     * 18). Schedule rows 0..18 only: row 19 of the schedule table is the invalid slot (19,
+     * past the pool table), so it keeps the old "level 1" fallback. */
     if (track_index < 0 || track_index >= 19)
         return 1;
-    return k_pool_to_zip[k_schedule_to_pool[track_index]];
+    {
+        const int pool = (int)s_schedule_to_pool_index[track_index];
+        if (pool < 0 || pool >= (int)(sizeof(s_track_pool_span_count_table) / sizeof(int32_t)))
+            return 1;
+        return (int)s_track_pool_span_count_table[pool];
+    }
 }
 
 /* Fast narrow PNG decoder for the car-preview-style assets: 8-bit, color type 6
@@ -2425,7 +2465,7 @@ int td5_asset_track_is_circuit(int track_index)
 }
 
 static int strip_override_list_for_load(int track_index, int is_reverse, int roam_host,
-                                        const char **why);
+                                        const char **why, int *mirror);
 
 int td5_asset_load_level(int track_index)
 {
@@ -2478,6 +2518,8 @@ int td5_asset_load_level(int track_index)
     void *levelinf_data = NULL;
     const char *checkpoint_name = "CHECKPT.NUM";
     const char *levelinf_name = "LEVELINF.DAT";
+    void *ov_mirror_fwd = NULL;   /* [round Z ZD item 1] forward STRIP.DAT for a reverse mirror */
+    int ov_mirror_fwd_sz = 0;
 
     /* g_track_environment_config is now defined at file scope above */
 
@@ -2549,8 +2591,18 @@ int td5_asset_load_level(int track_index)
         /* [round X item 12] which per-track surface override list the strip load applies
          * (ApplyTrackStripAttributeOverrides 0x0042FB40, see strip_override_list_for_load). */
         const char *ov_why = NULL;
-        const int ov_list = strip_override_list_for_load(track_index, is_reverse, roam_host, &ov_why);
+        int ov_mirror = 0;
+        const int ov_list = strip_override_list_for_load(track_index, is_reverse, roam_host, &ov_why,
+                                                         &ov_mirror);
         td5_track_select_attribute_overrides(ov_list, ov_why);
+        if (ov_mirror) {
+            /* [round Z ZD item 1] the forward strip of the same level, read only by the strip
+             * load below (freed right after it) */
+            ov_mirror_fwd = load_first_available_level_entry(track_index, s_strip_fwd, 1,
+                                                             &ov_mirror_fwd_sz, NULL, 0);
+            td5_track_select_attribute_overrides_mirrored(ov_list, ov_mirror_fwd,
+                                                          ov_mirror_fwd ? (size_t)ov_mirror_fwd_sz : 0);
+        }
     }
     strip_data = roam_host ? NULL
                : load_first_available_level_entry(track_index, strip_names, 1,
@@ -2565,6 +2617,8 @@ int td5_asset_load_level(int track_index)
         TD5_LOG_I(LOG_TAG, "loaded strip data from %s", strip_source);
         ok = td5_track_load_strip(strip_data, (size_t)strip_sz) ? ok : 0;
     }
+    free(ov_mirror_fwd);   /* [round Z ZD item 1] consumed by the load above (or never set) */
+    ov_mirror_fwd = NULL;
 
     left_data = roam_host ? NULL : load_first_available_level_entry(track_index, left_names, 1, &left_sz, NULL, 0);
     right_data = roam_host ? NULL : load_first_available_level_entry(track_index, right_names, 1, &right_sz, NULL, 0);
@@ -4670,44 +4724,9 @@ TD5_MeshHeader *td5_asset_load_cop_mesh(int model_index)
  * All tables are byte-for-byte transcribed from memory_read of TD5_d3d.exe.
  * ======================================================================== */
 
-/* gScheduleToPoolIndex @ 0x00466894 — 20 signed-byte entries.
- * Original decomp casts to (char), so these are int8_t. Observed values are
- * all positive, but signedness could matter for hypothetical higher entries. */
-static const int8_t s_schedule_to_pool_index[20] = {
-    /*  0 MOSCOW     */ 11, /*  1 EDINBURGH  */  9, /*  2 SYDNEY     */  7,
-    /*  3 BLUE RIDGE */ 10, /*  4 JARASH     */ 13, /*  5 NEWCASTLE  */ 16,
-    /*  6 MAUI       */ 15, /*  7 COURMAYEUR */ 14, /*  8 HONOLULU   */  6,
-    /*  9 TOKYO      */  8, /* 10 KESWICK    */  0, /* 11 SF         */  1,
-    /* 12 BERN       */  2, /* 13 KYOTO      */  3, /* 14 WASHINGTON */  4,
-    /* 15 MUNICH     */  5, /* 16 CHEDDAR    */ 12, /* 17 MONTEGO    */ 18,
-    /* 18 BEZ        */ 17, /* 19 (invalid)  */ 19,
-};
-
-/* gTrackPoolSpanCountTable @ 0x00466D50 — 19 int32 entries, one per pool row the
- * schedule table above reaches (rows 0..18).
- * [round Y YC item 1] Was 18 entries, so Montego Bay (schedule 17 -> row 18) fell off
- * the end: no replay trackside cameras, checkpoint resolver -1, traffic resolver
- * "OOB". Entry [18] = 39 [CONFIRMED @ 0x00466D98 = 0x00466D50 + 18*4, exe bytes
- * 27 00 00 00]; InitializeRaceSession reads it through the same index
- * [CONFIRMED @ 0x0042AA10: *(int *)(&gTrackPoolSpanCountTable + pool * 4)]. Ghidra puts
- * a label (gTrackModelVariantCountTable, indexed by pool number 1..40) on that dword,
- * but the variant table's [0] is never read for a real track, so the dword is this
- * table's row 18. 39 is also what td5_asset_level_number's own table holds for Montego. */
-static const int32_t s_track_pool_span_count_table[19] = {
-     1,  2,  3,  4,  5,  6, 13, 14, 15,
-    16, 17, 23, 25, 26, 27, 28, 29, 37,
-    39,
-};
-
-/* gTrackPoolReverseSpanCountTable @ 0x00466E3C — 19 int32 entries,
- * with -1 sentinels at rows 12..18 (reverse is unavailable for those).
- * [round Y YC item 1] Was 15 entries; rows 15..18 read -1 in the exe too
- * [CONFIRMED @ 0x00466E3C..0x00466E87, 19 dwords, [12..18] = FF FF FF FF]. */
-static const int32_t s_track_pool_reverse_span_count_table[19] = {
-     7,  8,  9, 10, 11, 12,
-    18, 19, 20, 21, 22, 24,
-    -1, -1, -1, -1, -1, -1, -1,
-};
+/* gScheduleToPoolIndex (0x00466894), gTrackPoolSpanCountTable (0x00466D50) and
+ * gTrackPoolReverseSpanCountTable (0x00466E3C) live above td5_asset_level_number, the
+ * first reader [round Z ZD item 3b]. */
 
 /* g_trafficVehicleSkinTable @ 0x00474D74 — 25 int32 entries mapping pool_idx to
  * a row in s_traffic_model_table[][]. Entry [0] = 30 is the benchmark
@@ -4863,13 +4882,14 @@ int td5_asset_track_pool_index(int track_index, int reverse)
  * 18..22 are the original's REVERSE list numbers), custom / generated tracks (auto track 90, geo
  * 91+, registry levels), anything outside 1..40. */
 static int strip_override_list_for_load(int track_index, int is_reverse, int roam_host,
-                                        const char **why)
+                                        const char **why, int *mirror)
 {
     int level, p;
     const int npool = (int)(sizeof(s_track_pool_span_count_table) / sizeof(int32_t));
     const int nrev  = (int)(sizeof(s_track_pool_reverse_span_count_table) / sizeof(int32_t));
 
     *why = NULL;
+    *mirror = 0;
     if (roam_host) { *why = "free roam"; return 0; }
     if (g_td5.ini.override_track_zip > 0) { *why = "OverrideTrackZip"; return 0; }
     level = td5_asset_level_number(track_index);   /* also (re)sets g_active_td6_level */
@@ -4890,7 +4910,22 @@ static int strip_override_list_for_load(int track_index, int is_reverse, int roa
         if (s_track_pool_span_count_table[p] == level) break;
     if (p < npool && p < nrev && s_track_pool_reverse_span_count_table[p] > 0)
         return s_track_pool_reverse_span_count_table[p];
-    *why = "reverse strip of a level with no reverse list";
+    /* [round Z ZD item 1] PORT decision on original data (Mariano 2026-12-02, "use the forward
+     * list"): the seven port-only reverse circuits (pools 12..18: Cheddar, Jarash, Courmayeur,
+     * Maui, Newcastle, Bez, Montego; 0x00466E3C[12..18] = -1, the original never loads them in
+     * reverse) take their FORWARD list, mapped span by span onto the port's STRIPB by
+     * td5_track.c (attr_ov_mirror_reverse). TD5RE_STRIP_OVERRIDES_REV_MIRROR=0 = the old
+     * behaviour (no list, raw bytes). */
+    if (p < npool && td5_env_flag_on("TD5RE_STRIP_OVERRIDES_REV_MIRROR")) {
+        TD5_LOG_I(LOG_TAG, "strip surface overrides: reverse level %d has no reverse list; "
+                  "mirroring forward list %d onto STRIPB (TD5RE_STRIP_OVERRIDES_REV_MIRROR=1)",
+                  level, level);
+        *mirror = 1;
+        return level;
+    }
+    *why = (p < npool) ? "reverse strip of a level with no reverse list "
+                         "(TD5RE_STRIP_OVERRIDES_REV_MIRROR=0)"
+                       : "reverse strip of a level with no reverse list";
     return 0;
 }
 

@@ -9366,7 +9366,9 @@ void frontend_render_autotrack_options_overlay(float sx, float sy)
                  * Draw the live buffer plus a caret while editing -- the same
                  * idiom td5_raceopts_span_edit uses for its own digit field, so
                  * the two editable fields in the frontend behave identically. */
-                if (s_at_seed_editing)
+                if (s_at_seed_editing && frontend_text_input_is_selected(s_at_seed_buf))
+                    snprintf(buf, sizeof(buf), "%s", s_at_seed_buf);   /* selected, drawn highlighted */
+                else if (s_at_seed_editing)
                     snprintf(buf, sizeof(buf), "%s_", s_at_seed_buf);
                 else
                     snprintf(buf, sizeof(buf), "%u", td5_env_u32("TD5RE_AUTOTRACK_SEED", 0u));
@@ -9378,6 +9380,9 @@ void frontend_render_autotrack_options_overlay(float sx, float sy)
                 snprintf(buf, sizeof(buf), "%s",
                          k_at_rows[row].names[idx - off]);
             }
+            if (k_at_rows[row].kind == AT_KIND_SEED && s_at_seed_editing &&
+                frontend_text_input_is_selected(s_at_seed_buf))   /* [round Z ZD item 2] */
+                fe_draw_text_selection(AT_VAL_LX * sx, y * sy, buf, sx, sy);
             fe_draw_text(AT_VAL_LX * sx, y * sy, buf,
                          rolled ? 0xFF8FD8FF : 0xFFFFFFFF, sx, sy);
         }
@@ -9408,6 +9413,7 @@ static void at_seed_edit_begin(void)
     s_at_seed_editing = 1;
     frontend_reset_text_input();
     frontend_begin_text_input(s_at_seed_buf, (int)sizeof(s_at_seed_buf));
+    frontend_text_input_select_all();   /* [round Z ZD item 2] a typed seed replaces the old */
 }
 
 /* Returns 1 while the field owns the input. */

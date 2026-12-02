@@ -112,6 +112,17 @@ void td5_track_apply_load_transform(TD5_StripSpan *arr, int ring,
  * raw strip bytes (A/B). */
 void td5_track_select_attribute_overrides(int list, const char *why_none);
 
+/* [round Z ZD item 1] PORT decision on original data: the reverse strip (STRIPB) of a
+ * port-only reverse circuit (Cheddar, Jarash, Courmayeur, Maui, Newcastle, Bez, Montego; the
+ * original has no reverse list for them) gets forward list `fwd_list` MIRRORED: each STRIPB span
+ * takes the value the list gives the STRIP span it was built from, and its lane mask (byte
+ * +0x02) the forward mask bit-mirrored within the lane count. `fwd_strip` = the raw forward
+ * STRIP.DAT of the same level; it is only read during the NEXT td5_track_load_strip (one-shot,
+ * the caller frees it after that call). The span correspondence is checked span by span
+ * before anything is written; on any mismatch nothing is written (raw bytes, logged). */
+void td5_track_select_attribute_overrides_mirrored(int fwd_list, const void *fwd_strip,
+                                                   size_t fwd_size);
+
 /* What the last strip load did with byte +0x01. */
 typedef struct {
     int         list;       /* list applied, 1..40; 0 = none */
@@ -120,6 +131,10 @@ typedef struct {
     int         changed;    /* spans whose byte +0x01 changed */
     uint32_t    fnv_raw;    /* FNV-1a 32 of byte +0x01 over `spans`, before */
     uint32_t    fnv_after;  /* same, after (== fnv_raw when nothing applied) */
+    /* [round Z ZD item 1] reverse mirror of a forward list (list = that forward list) */
+    int         mirrored;       /* 1 = the forward list was mapped onto STRIPB */
+    int         lane_changed;   /* spans whose byte +0x02 (lane mask) changed */
+    uint32_t    fnv_lane_after; /* FNV-1a 32 of byte +0x02 over `spans`, after */
 } TD5_StripAttrOverrideReport;
 const TD5_StripAttrOverrideReport *td5_track_attribute_override_report(void);
 
