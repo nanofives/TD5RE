@@ -73,6 +73,7 @@
 #include "td5_backend_capture.h" /* photo-booth framebuffer read-back API */
 #include "td5_inputscript.h" /* scripted-input harness ([Trace] InputScript) */
 #include "td5_control.h"     /* live-control MCP transport (dev builds) */
+#include "td5_msvc_rand.h"   /* [round Y YK] rand state for the tick hash + the DEV draw audit */
 #include "td5_font.h"        /* loading-screen phase status line (TTF glyph cache) */
 
 /* [PER-PLAYER TRAFFIC CAP 2026-07-21] The render/per-slot arrays are sized by
@@ -884,6 +885,10 @@ static void loadscreen_ensure_pixels(void);
 static void loadscreen_upload(void);
 static void loadscreen_release(void);
 static void reset_race_countdown(void);
+#ifndef TD5RE_RELEASE
+static void td5_game_tickhash_race_begin(void);   /* [round Y YK] TICK HASH section */
+static void td5_game_tickhash_race_end(void);
+#endif
 static void tick_race_countdown(void);
 static void tick_resume_countdown(void);   /* [RESUME COUNTDOWN 2026-08-05] */
 static const char *td5_game_state_name(TD5_GameState state);
@@ -5940,6 +5945,7 @@ int td5_game_init_race_session(void) {
     td5_sound_set_race_end(0);
 
     reset_race_countdown();
+    td5_game_tickhash_race_begin();   /* [round Y YK] DEV per-tick state hash (TD5RE_TICK_HASH) */
 
     /* Seed camera position from the spawned player actor.
      * sim_time_accumulator starts at 0 so no sim ticks fire for the first
@@ -7214,6 +7220,134 @@ static int frame_fade_step(void)
     return 0;   /* not fading out — keep running the frame */
 }
 
+/* ========================================================================
+ * SECTION: TICK HASH (round Y YK, DEV-ONLY)
+ *
+ * TD5RE_TICK_HASH=1 writes one line per SIM tick (countdown sub-ticks 'C' and race ticks 'R') to
+ * TD5RE_TICK_HASH_FILE (default log/tickhash.csv): a 64-bit FNV-1a of every actor's sim bytes (the
+ * whole TD5_Actor except render_pos, which the render pass re-lerps every frame, and the four heap
+ * pointers), the race metrics + slot states, the CRT rand() state and the countdown timer. =2 also
+ * writes one hash per actor slot. TD5RE_TICK_HASH_DUMP=<race>:<seq> writes the raw actor bytes of that
+ * tick to <file>.dump<race>_<seq>.bin for a field-level diff (verify/tick_hash_diff.py dumpdiff).
+ * Two runs of one exe with one config must give the same lines: the first line that differs is where
+ * the run left the sim tick for wall-clock or frame-rate input.
+ * ======================================================================== */
+#ifndef TD5RE_RELEASE
+static int      s_th_mode = -1;
+static FILE    *s_th_fp;
+static int      s_th_race = -1;
+static uint32_t s_th_seq;
+static uint64_t s_th_last;
+static int      s_th_dump_race = -1;
+static uint32_t s_th_dump_seq;
+static char     s_th_path[260];
+static char     s_th_row[64];
+
+static uint64_t th_fnv(uint64_t h, const void *p, size_t n)
+{
+    const uint8_t *b = (const uint8_t *)p;
+    while (n--) { h ^= *b++; h *= 1099511628211ull; }
+    return h;
+}
+
+static uint64_t th_actor(const TD5_Actor *a)
+{
+    const uint8_t *b = (const uint8_t *)a;
+    const size_t rp0 = offsetof(TD5_Actor, render_pos), rp1 = rp0 + sizeof a->render_pos;
+    const size_t pt0 = offsetof(TD5_Actor, car_config_ptr), pt1 = offsetof(TD5_Actor, tuning_data_ptr) + sizeof(void *);
+    const size_t te0 = offsetof(TD5_Actor, tire_track_emitter_FL), te1 = te0 + 4;
+    uint64_t h = 1469598103934665603ull;
+    h = th_fnv(h, b, rp0);
+    h = th_fnv(h, b + rp1, pt0 - rp1);
+    /* the tyre-track emitter ids: the RENDER pass hands them out (UpdateTireTrackEmitterDispatch has one caller,
+     * RenderRaceActorForView @ 0x0040C120), the sim only resets them to 0xFF and never reads them */
+    h = th_fnv(h, b + pt1, te0 - pt1);
+    h = th_fnv(h, b + te1, sizeof(TD5_Actor) - te1);
+    return h;
+}
+
+static void td5_game_tickhash_race_begin(void)
+{
+    const char *e;
+    if (s_th_mode < 0) {
+        s_th_mode = td5_env_int("TD5RE_TICK_HASH", 0, 0, 2);
+        e = getenv("TD5RE_TICK_HASH_FILE");
+        snprintf(s_th_path, sizeof s_th_path, "%s", (e && e[0]) ? e : "log/tickhash.csv");
+        e = getenv("TD5RE_TICK_HASH_DUMP");
+        if (e && e[0]) { int r = -1; unsigned q = 0; if (sscanf(e, "%d:%u", &r, &q) == 2) { s_th_dump_race = r; s_th_dump_seq = q; } }
+        if (s_th_mode > 0) {
+            s_th_fp = fopen(s_th_path, "w");
+            if (s_th_fp) setvbuf(s_th_fp, NULL, _IOFBF, 1 << 20);
+            TD5_LOG_I(LOG_TAG, "TICK HASH: TD5RE_TICK_HASH=%d -> %s%s", s_th_mode, s_th_path, s_th_fp ? "" : " (cannot open)");
+        }
+    }
+    if (!s_th_fp) return;
+    s_th_race++;
+    s_th_seq = 0;
+    s_th_last = 0;
+    snprintf(s_th_row, sizeof s_th_row, "%s", td5_selftest_row_name());
+    fprintf(s_th_fp, "# race %d row=%s track=%d car=%d game_type=%d roam=%d actors=%d seed=%08X rand=%08X\n", s_th_race,
+            s_th_row, g_td5.track_index, g_td5.car_index, (int)g_td5.game_type, td5_roam_active(),
+            td5_game_get_total_actor_count(), (unsigned)s_saved_race_seed, td5_rand_state());
+}
+
+static void td5_game_tickhash_race_end(void)
+{
+    if (!s_th_fp || s_th_race < 0 || s_th_seq == 0) return;
+    fprintf(s_th_fp, "# end race %d row=%s ticks=%u final=%016llX\n", s_th_race, s_th_row, (unsigned)s_th_seq,
+            (unsigned long long)s_th_last);
+    fflush(s_th_fp);
+    TD5_LOG_I(LOG_TAG, "TICK HASH race %d row=%s: %u sim ticks, final %016llX", s_th_race, s_th_row,
+              (unsigned)s_th_seq, (unsigned long long)s_th_last);
+    s_th_seq = 0;
+}
+
+static void td5_game_tickhash_tick(char phase)
+{
+    int n, i;
+    uint64_t h = 1469598103934665603ull;
+    uint64_t hs[TD5_MAX_TOTAL_ACTORS];
+    uint32_t r;
+    if (!s_th_fp || !g_actor_table_base) return;
+    n = td5_game_get_total_actor_count();
+    if (n > TD5_MAX_TOTAL_ACTORS) n = TD5_MAX_TOTAL_ACTORS;
+    for (i = 0; i < n; i++) {
+        hs[i] = th_actor((const TD5_Actor *)(g_actor_table_base + (size_t)i * TD5_ACTOR_STRIDE));
+        h = th_fnv(h, &hs[i], sizeof hs[i]);
+    }
+    h = th_fnv(h, s_metrics, sizeof s_metrics);
+    h = th_fnv(h, s_slot_state, sizeof s_slot_state);
+    r = td5_rand_state();   /* logged, NOT hashed: render-rate draws move it every frame; a sim draw shows in the state */
+    h = th_fnv(h, &g_td5.simulation_tick_counter, sizeof g_td5.simulation_tick_counter);
+    s_th_last = h;
+    fprintf(s_th_fp, "%u,%u,%c,%X,%08X,%016llX", (unsigned)s_th_seq, (unsigned)g_td5.simulation_tick_counter, phase,
+            (unsigned)g_cameraTransitionActive, (unsigned)r, (unsigned long long)h);
+    if (s_th_mode >= 2)
+        for (i = 0; i < n; i++) fprintf(s_th_fp, ",%016llX", (unsigned long long)hs[i]);
+    fputc('\n', s_th_fp);
+    if (s_th_race == s_th_dump_race && s_th_seq == s_th_dump_seq) {
+        char dp[300];
+        FILE *df;
+        snprintf(dp, sizeof dp, "%s.dump%d_%u.bin", s_th_path, s_th_race, (unsigned)s_th_seq);
+        df = fopen(dp, "wb");
+        if (df) {
+            const uint32_t stride = (uint32_t)TD5_ACTOR_STRIDE, cnt = (uint32_t)n;
+            fwrite("TD5HASHDUMP", 1, 11, df);
+            fwrite(&stride, 4, 1, df);
+            fwrite(&cnt, 4, 1, df);
+            fwrite(g_actor_table_base, TD5_ACTOR_STRIDE, (size_t)n, df);
+            fclose(df);
+            TD5_LOG_I(LOG_TAG, "TICK HASH: actor bytes of race %d seq %u -> %s", s_th_race, (unsigned)s_th_seq, dp);
+        }
+    }
+    s_th_seq++;
+}
+#else
+#define td5_game_tickhash_race_begin() ((void)0)
+#define td5_game_tickhash_race_end()   ((void)0)
+#define td5_game_tickhash_tick(p)      ((void)0)
+#endif
+
 static int frame_run_sim_loop(int net_lockstep, int net_decoupled)
 {
     int i;
@@ -7299,6 +7433,7 @@ static int frame_run_sim_loop(int net_lockstep, int net_decoupled)
         }
     }
 
+    td5_rand_set_phase(2);   /* [round Y YK] DEV rand audit: inside the sim loop */
     while (g_td5.sim_time_accumulator > 0xFFFF &&
            ticks_this_frame < max_ticks_per_frame) {
         /* [GEO FREE ROAM F9b] World-origin rebase at the TOP of the sim tick: every stored world
@@ -8223,6 +8358,7 @@ static int frame_run_sim_loop(int net_lockstep, int net_decoupled)
                     }
                 }
             }
+            td5_game_tickhash_tick('C');   /* [round Y YK] DEV per-tick state hash */
             continue;
         }
         td5_physics_set_paused(0);
@@ -8506,7 +8642,9 @@ static int frame_run_sim_loop(int net_lockstep, int net_decoupled)
          * BEFORE the counter bump at 0x42BAA1. */
         td5_game_trace_stage("post_progress", ticks_this_frame);
         g_td5.simulation_tick_counter++;
+        td5_game_tickhash_tick('R');   /* [round Y YK] DEV per-tick state hash */
     }
+    td5_rand_set_phase(1);   /* [round Y YK] DEV rand audit: back to the race frame outside the sim tick */
     return ticks_this_frame;
 }
 
@@ -9290,6 +9428,7 @@ static void frame_audio_tick(void)
 }
 
 int td5_game_run_race_frame(void) {
+    td5_rand_set_phase(1);   /* [round Y YK] DEV rand audit: a race frame */
     td5_photobooth_tick();   /* sets the booth camera before this frame renders */
     /* ---- Update frame timing ---- */
     td5_game_update_frame_timing();
@@ -9601,6 +9740,9 @@ static void tick_race_countdown(void)
 
 void td5_game_release_race_resources(void) {
     TD5_LOG_I(LOG_TAG, "Releasing race resources");
+    td5_game_tickhash_race_end();     /* [round Y YK] DEV per-tick state hash: the race's final line */
+    td5_rand_audit_dump("race end");  /* [round Y YK] DEV rand audit (TD5RE_RAND_AUDIT=1) */
+    td5_rand_set_phase(0);
 
     /* [S31] Net race over (finish, quit, or abort): drop the lockstep latch
      * so the next lobby visit doesn't read a stale rendezvous and relaunch.

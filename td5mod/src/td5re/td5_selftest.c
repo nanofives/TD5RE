@@ -3578,6 +3578,13 @@ static int st_ve_tick(uint32_t now)
     return 0;
 }
 
+/* [round Y YK] the race row being run, for the tick-hash header (td5_game.c TICK HASH) */
+const char *td5_selftest_row_name(void)
+{
+    if (!td5_selftest_active() || s_row_count <= 0 || s_rows[s_row_count - 1].kind != 'R') return "-";
+    return s_rows[s_row_count - 1].name;
+}
+
 static void st_tick_races(uint32_t now)
 {
     const RaceScenario *sc = st_race_at(s_step);
