@@ -881,7 +881,18 @@ static struct {
     TD5_FpEnv fp;
     void *th; int busy;                                       /* busy: 1 while the worker runs, 2 when it is done */
     uint32_t ms; long reads;                                  /* the last read's wall time, reads done */
+    long req_tick; int sync;                                  /* [YJ] sim tick of the request; 1 = swap at req + RT_COVER_SWAP_TICKS */
+    long waits; uint32_t wait_ms_max;                         /* [YJ] swaps that had to wait for the worker, the longest wait */
 } s_cov;
+
+/* [round Y YJ item 1] The window is swapped in RT_COVER_SWAP_TICKS sim ticks after it was requested, waiting for the worker
+ * at that tick when it is late, never "whenever the thread is done": that made the hidden test (and so every traffic and
+ * cop spawn behind it) depend on wall-clock thread timing, and two runs of one roam-cops row with one exe and one config
+ * diverged at sim tick 4 and ended PASS / FAIL (measured 2026-12-02). The first window is read on the sim thread at the
+ * first traffic tick (once per session, 0..1300 ms cold); each later read runs on the worker and takes 50..1300 ms, the window
+ * covers 300 m round the player either way, and 45 ticks is 1.5 s of game time. TD5RE_ROAM_TRAFFIC_COVER_SYNC=0 = the old
+ * swap-when-done. */
+#define RT_COVER_SWAP_TICKS 45L
 
 static void rt_cover_read(GrRaster *out, int *ok, double cx, double cz)
 {
@@ -905,6 +916,9 @@ static void rt_cover_thread(void *arg)
 static void rt_cover_free(void)
 {
     if (s_cov.th) { td5_plat_thread_join(s_cov.th); s_cov.th = NULL; }
+    if (s_cov.reads > 0)
+        TD5_LOG_I(LOG_TAG, "ROAM_TRAFFIC: COVER windows read %ld, swaps that waited for the worker %ld (longest %u ms)", s_cov.reads,
+                  s_cov.waits, (unsigned)s_cov.wait_ms_max);
     if (s_cov.r.data) free(s_cov.r.data);
     if (s_cov.nx.data) free(s_cov.nx.data);
     memset(&s_cov, 0, sizeof s_cov);
@@ -924,9 +938,22 @@ static int rt_cover_at(double px, double pz)
 static void rt_cover_follow(double cx, double cz)
 {
     const char *place = td5_roam_route_place();
+    const long now = (long)g_td5.simulation_tick_counter;
+    int swap;
     if (!T.hide_on || s_cov.failed || !place || !place[0]) return;
-    if (s_cov.th && __atomic_load_n(&s_cov.busy, __ATOMIC_ACQUIRE) == 2) {
-        td5_plat_thread_join(s_cov.th);
+    if (!s_cov.th) swap = 0;
+    else if (!s_cov.sync) swap = __atomic_load_n(&s_cov.busy, __ATOMIC_ACQUIRE) == 2;
+    else swap = now - s_cov.req_tick >= RT_COVER_SWAP_TICKS;
+    if (swap) {
+        if (s_cov.sync && __atomic_load_n(&s_cov.busy, __ATOMIC_ACQUIRE) != 2) {
+            const uint32_t w0 = td5_plat_time_ms();
+            uint32_t w;
+            td5_plat_thread_join(s_cov.th);
+            w = td5_plat_time_ms() - w0;
+            s_cov.waits++;
+            if (w > s_cov.wait_ms_max) s_cov.wait_ms_max = w;
+            if (s_cov.waits <= 3) TD5_LOG_I(LOG_TAG, "ROAM_TRAFFIC: COVER window late at its swap tick %ld: waited %u ms for the worker", now, (unsigned)w);
+        } else td5_plat_thread_join(s_cov.th);
         s_cov.th = NULL; s_cov.busy = 0; s_cov.reads++;
         if (s_cov.nx_ok) {
             if (s_cov.r.data) free(s_cov.r.data);
@@ -944,6 +971,26 @@ static void rt_cover_follow(double cx, double cz)
     if (!s_cov.path[0]) td5_geo_source_path(s_cov.path, sizeof s_cov.path, place, "COVER.R8");
     s_cov.nx_cx = cx; s_cov.nx_cz = cz; s_cov.nx_ok = 0;
     td5_plat_fpenv_capture(&s_cov.fp);
+    if (s_cov.reads == 0 && !s_cov.ok) {
+        s_cov.sync = td5_env_int("TD5RE_ROAM_TRAFFIC_COVER_SYNC", 1, 0, 1);
+        TD5_LOG_I(LOG_TAG, "ROAM_TRAFFIC: cover_sync: TD5RE_ROAM_TRAFFIC_COVER_SYNC=%d (1=the first COVER window read here, every "
+                  "later one swapped in %ld sim ticks after its request; 0=when the worker is done)", s_cov.sync, RT_COVER_SWAP_TICKS);
+        if (s_cov.sync) {
+            /* the first window, on this (the session's first) traffic tick: no tick ever runs without it */
+            rt_cover_read(&s_cov.r, &s_cov.ok, cx, cz);
+            s_cov.reads++;
+            if (!s_cov.ok) {
+                s_cov.failed = 1;
+                TD5_LOG_W(LOG_TAG, "ROAM_TRAFFIC: no COVER.R8 window for '%s': spawns in view stay refused", place);
+                return;
+            }
+            s_cov.cx = cx; s_cov.cz = cz;
+            TD5_LOG_I(LOG_TAG, "ROAM_TRAFFIC: COVER window %d x %d read in %u ms (first, on the sim thread, tick %ld)", s_cov.r.w,
+                      s_cov.r.h, (unsigned)s_cov.ms, now);
+            return;
+        }
+    }
+    s_cov.req_tick = now;
     s_cov.busy = 1;
     s_cov.th = td5_plat_thread_create(rt_cover_thread, NULL);
     if (!s_cov.th) { s_cov.busy = 0; s_cov.failed = 1; TD5_LOG_W(LOG_TAG, "ROAM_TRAFFIC: no COVER worker thread: spawns in view stay refused"); }
