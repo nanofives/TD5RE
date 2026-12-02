@@ -612,11 +612,53 @@ void td5_physics_snapshot_prev_world_pos(void)
     }
 }
 
+/* [round Y YK] render_pos is SIM state too: integrate_pose writes it, and sim code reads it after (the
+ * saved_orientation tail copies at ClampVehicleAttitudeLimits 0x00405D2B and its port twins copy it into
+ * saved_render_pos; the wheel-contact refresh uses it as the body matrix translation). The per-frame
+ * interpolation below overwrites X/Z with a lerp by the frame's sub-tick fraction, so the next sim tick
+ * read a value that depended on when the frame was drawn: two runs of one `police` row split at sim tick
+ * 1166 on traffic slot 9's saved_render_pos (measured 2026-12-02). The pass now keeps the sim's X/Z and
+ * td5_physics_restore_sim_render_pos() puts them back before the next sim tick, so the render still
+ * draws the lerp and the sim never sees it. TD5RE_RENDER_POS_SIM_RESTORE=0 = the old leak. */
+static float   s_sim_render_xz[TD5_MAX_TOTAL_ACTORS][2];
+static float   s_lerp_render_xz[TD5_MAX_TOTAL_ACTORS][2];   /* what the pass wrote: a later writer wins */
+static uint8_t s_sim_render_saved[TD5_MAX_TOTAL_ACTORS];
+static int     s_sim_render_restore = -1;
+
+static int sim_render_restore_on(void)
+{
+    if (s_sim_render_restore < 0) {
+        s_sim_render_restore = td5_env_int("TD5RE_RENDER_POS_SIM_RESTORE", 1, 0, 1);
+        TD5_LOG_I(LOG_TAG, "render_pos sim restore: TD5RE_RENDER_POS_SIM_RESTORE=%d (1 = the frame lerp never reaches "
+                  "the next sim tick, 0 = the sim reads the lerped X/Z)", s_sim_render_restore);
+    }
+    return s_sim_render_restore;
+}
+
+void td5_physics_restore_sim_render_pos(void)
+{
+    int total, slot;
+    if (!g_actor_table_base) return;
+    total = td5_game_get_total_actor_count();
+    if (total > TD5_MAX_TOTAL_ACTORS) total = TD5_MAX_TOTAL_ACTORS;
+    for (slot = 0; slot < total; ++slot) {
+        TD5_Actor *actor;
+        if (!s_sim_render_saved[slot]) continue;
+        actor = (TD5_Actor *)(g_actor_table_base + (size_t)slot * TD5_ACTOR_STRIDE);
+        s_sim_render_saved[slot] = 0;
+        /* a frame-side writer since the pass (a teleport to the grid, a respawn) placed the car: keep that */
+        if (actor->render_pos.x != s_lerp_render_xz[slot][0] || actor->render_pos.z != s_lerp_render_xz[slot][1]) continue;
+        actor->render_pos.x = s_sim_render_xz[slot][0];
+        actor->render_pos.z = s_sim_render_xz[slot][1];
+    }
+}
+
 void td5_physics_seed_prev_world_pos(void)
 {
     /* Race-init seed: zero the table, then snapshot current world_pos so the
      * first interpolation pass before any tick fires lerps current->current. */
     memset(s_prev_world_pos, 0, sizeof(s_prev_world_pos));
+    memset(s_sim_render_saved, 0, sizeof(s_sim_render_saved));   /* [round Y YK] nothing kept from the last race */
     td5_physics_snapshot_prev_world_pos();
 }
 
@@ -630,10 +672,16 @@ void td5_physics_apply_render_interpolation(float subtick_fraction)
     if (total > TD5_MAX_TOTAL_ACTORS) total = TD5_MAX_TOTAL_ACTORS;
 
     const float kInv256 = 1.0f / 256.0f;
+    const int keep = sim_render_restore_on();
     for (int slot = 0; slot < total; ++slot) {
         TD5_Actor *actor = (TD5_Actor *)(g_actor_table_base + (size_t)slot * TD5_ACTOR_STRIDE);
         const TD5_Vec3_Fixed *prev = &s_prev_world_pos[slot];
         const TD5_Vec3_Fixed *cur  = &actor->world_pos;
+        if (keep && !s_sim_render_saved[slot]) {   /* [round Y YK] the sim's X/Z, once per sim-loop gap */
+            s_sim_render_xz[slot][0] = actor->render_pos.x;
+            s_sim_render_xz[slot][1] = actor->render_pos.z;
+            s_sim_render_saved[slot] = 1;
+        }
         float dx = (float)(cur->x - prev->x);
         float dz = (float)(cur->z - prev->z);
         actor->render_pos.x = ((float)prev->x + dx * subtick_fraction) * kInv256;
@@ -651,6 +699,8 @@ void td5_physics_apply_render_interpolation(float subtick_fraction)
          * mitigation of commits 97c6756 / 7631b59 for slide motion.
          * See memory todo_render_pos_y_residual_2026-05-16.md (Agent J). */
         actor->render_pos.z = ((float)prev->z + dz * subtick_fraction) * kInv256;
+        s_lerp_render_xz[slot][0] = actor->render_pos.x;
+        s_lerp_render_xz[slot][1] = actor->render_pos.z;
     }
 }
 

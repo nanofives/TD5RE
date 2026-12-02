@@ -82,6 +82,8 @@ void td5_physics_run_paused_traffic_step(void);
 void td5_physics_snapshot_prev_world_pos(void);
 void td5_physics_seed_prev_world_pos(void);
 void td5_physics_apply_render_interpolation(float subtick_fraction);
+/* [round Y YK] put back the sim's render_pos X/Z the interpolation pass replaced (top of the sim loop). */
+void td5_physics_restore_sim_render_pos(void);
 
 /* --- Per-actor update (master dispatcher) --- */
 void td5_physics_update_vehicle_actor(TD5_Actor *actor);

@@ -7434,6 +7434,8 @@ static int frame_run_sim_loop(int net_lockstep, int net_decoupled)
     }
 
     td5_rand_set_phase(2);   /* [round Y YK] DEV rand audit: inside the sim loop */
+    /* [round Y YK] the last frame's render lerp of render_pos X/Z must not reach a sim tick (td5_physics.c) */
+    if (g_td5.sim_time_accumulator > 0xFFFF) td5_physics_restore_sim_render_pos();
     while (g_td5.sim_time_accumulator > 0xFFFF &&
            ticks_this_frame < max_ticks_per_frame) {
         /* [GEO FREE ROAM F9b] World-origin rebase at the TOP of the sim tick: every stored world
