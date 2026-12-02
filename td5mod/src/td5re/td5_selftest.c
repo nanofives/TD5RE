@@ -3714,6 +3714,11 @@ static void st_sim_sample(const RaceScenario *sc, int tick)
 {
     st_inv_sample();                    /* [NEW SUITE] per-tick damage check */
     if (sc->z_check == 601 || sc->z_check == 602) st_zf_tick();   /* [round Z ZF] */
+    /* [round Y YI] yi2: tyre smoke at the rear wheels every other tick. [round Z ZF] Moved here from the
+     * per-frame block: the spawn calls rand() (smoke lifetime, 0x0042a290), so once per rendered frame made
+     * the row's sim state depend on the frame rate; per sim tick it is deterministic. */
+    if (sc->y_check == 2 && (tick & 1) == 0)
+        td5_vfx_selftest_spawn_tyre_smoke(td5_game_get_actor(0), 0);
     if (sc->u_check) {                      /* [round UB] what the race runs */
         int s, live = 0;
         const int total = td5_game_get_total_actor_count();
@@ -4175,8 +4180,6 @@ static void st_tick_races(uint32_t now)
         if (sc->y_check) st_yi_frame(sc);  /* [round Y YI] */
         if (tick != s_last_sim_tick) {          /* sim is advancing */
             st_histo_add(now);
-            if (sc->y_check == 2 && (tick & 1) == 0)   /* [round Y YI] yi2: tyre smoke at the rear wheels */
-                td5_vfx_selftest_spawn_tyre_smoke(td5_game_get_actor(0), 0);
             /* [round Y YK] the race samples run per SIM TICK from td5_selftest_sim_tick (TD5RE_SELFTEST_TICK_SAMPLE=0:
              * here, once per rendered frame on the frame's last tick, as before) */
             if (!st_tick_sample_on()) st_sim_sample(sc, tick);

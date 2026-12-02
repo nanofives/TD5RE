@@ -1107,6 +1107,14 @@ void td5_vfx_draw_particles(int view_index) {
      * is irrelevant. Modern alpha-blended grey smoke (SRCALPHA, z-tested,
      * z_write off) — a deliberate, modern departure from the original's
      * additive white haze. */
+#ifndef TD5RE_RELEASE
+    {   /* [round Z ZF item 3] DEV: TD5RE_SMOKE_DRAW=0 skips the smoke batch (render only; the puffs still
+         * live and age), the no-smoke baseline of the soft-particle frame measurement. */
+        static int s_smoke_draw = -1;
+        if (s_smoke_draw < 0) s_smoke_draw = td5_env_flag_on("TD5RE_SMOKE_DRAW") ? 1 : 0;
+        if (!s_smoke_draw) pv = 0;
+    }
+#endif
     if (proc && pv > 0) {
         int quads = pv / 4;
         for (int q = 0; q < quads; q++) {

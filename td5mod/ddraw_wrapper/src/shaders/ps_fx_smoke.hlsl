@@ -24,8 +24,10 @@ cbuffer FxParams : register(b1)
 {
     float g_time;   /* seconds, monotonic */
     float g_p0;     /* soft-particle flag: >0.5 = sample scene depth + fade */
-    float g_p1;     /* [round Y YI] dev: 1 = draw the soft fade as a colour */
-    float g_p2;
+    float g_p1;     /* [round Y YI] dev: 1 = draw the soft fade as a colour; [round Z ZF] 2 = linear fade,
+                     * 3 / 4 = MEASURE (smoothstep / linear): every puff pixel opaque, R = soft alpha / 2,
+                     * G = hard-edged alpha / 2, B = 1 (a marker no scene pixel with G <= 0.5 carries) */
+    float g_p2;     /* [round Z ZF] soft-fade width in view-z units (0 = SOFT_FADE_UNITS) */
 };
 
 /* Scene depth (R32_FLOAT view of the depth buffer), bound at t1 by
@@ -38,9 +40,16 @@ cbuffer FxParams : register(b1)
  * and near puffs over a few. */
 Texture2D<float> sceneDepth : register(t1);
 
-/* Soft-fade width in normalised linear depth. [0,1] maps to view-z ~[64,195064],
- * so ~0.0016 ~= 310 view-z units of fade as the puff approaches a surface. */
-#define SOFT_FADE_RANGE  0.0016
+/* [round Z ZF] Soft-fade width in LINEAR VIEW-Z units (world units along the view axis), shaped by a
+ * smoothstep. Round Y faded linearly over 0.0016 of the normalised linear depth (~312 units): a
+ * road-level tyre puff is only a few hundred units tall and the chase camera looks along the road,
+ * so the whole puff sat inside that band. Measured on yi2-soft-smoke (Moscow, chase camera) with the
+ * TD5RE_SOFT_DEBUG=3/4 measure view, mean puff opacity vs the hard-edged draw at sim ticks 40/60/90:
+ * round Y linear 312 = 0.30/0.22/0.20; smoothstep 20 = 0.95/0.92/0.90 (8-17% of the puff pixels
+ * touched, the rows where the puff meets the road); 40 = 0.88 at tick 60; 80 = 0.69. So 20 keeps the
+ * puff within ~10% of its density and only softens the line where it meets a surface.
+ * g_p2 > 0 overrides it (dev knob TD5RE_SOFT_FADE_RANGE). */
+#define SOFT_FADE_UNITS  20.0
 
 /* Cheap hash -> value noise -> fbm. No texture, no gradient table. */
 float hash21(float2 p)
@@ -129,10 +138,14 @@ float4 main(PS_INPUT input) : SV_TARGET
     {
         float sd   = td5_persp_depth_to_linear(sceneDepth.Load(int3((int)input.pos.x, (int)input.pos.y, 0)));
         float pd   = td5_persp_depth_to_linear(saturate(input.depth));
-        float fade = saturate((sd - pd) / SOFT_FADE_RANGE);
+        float range = (g_p2 > 0.0) ? g_p2 : SOFT_FADE_UNITS;
+        float x    = saturate((sd - pd) * TD5_DEPTH_RANGE / range);
+        bool  lin  = (g_p1 > 1.5 && g_p1 < 2.5) || g_p1 > 3.5;      /* dev 2 / 4: round Y linear curve */
+        float fade = lin ? x : smoothstep(0.0, 1.0, x);
+        if (g_p1 > 2.5) { if (a < 0.03) discard; return float4(0.5 * a * fade, 0.5 * a, 1.0, 1.0); }
         a *= fade;
         /* [round Y YI] dev view (TD5RE_SOFT_DEBUG=1 -> g_p1): red = fade, green = behind the scene */
-        if (g_p1 > 0.5 && mask > 0.05) return float4(fade, saturate((pd - sd) * 200.0), 0.0, 1.0);
+        if (g_p1 > 0.5 && g_p1 < 1.5 && mask > 0.05) return float4(fade, saturate((pd - sd) * 200.0), 0.0, 1.0);
     }
 
     if (a < 0.03) discard;

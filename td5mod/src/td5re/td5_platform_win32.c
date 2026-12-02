@@ -3697,8 +3697,13 @@ int td5_plat_fx_begin(TD5_FxShader which, float time_seconds, float p0)
      * colour (red = fade, green = puff behind the scene) instead of smoke. */
     if (which == TD5_FX_SMOKE) {
         static int s_sdbg = -1;
-        if (s_sdbg < 0) s_sdbg = td5_env_int("TD5RE_SOFT_DEBUG", 0, 0, 1);
+        if (s_sdbg < 0) s_sdbg = td5_env_int("TD5RE_SOFT_DEBUG", 0, 0, 4);   /* [round Z ZF] 2 linear, 3/4 measure */
         cb.p1 = (float)s_sdbg;
+        {   /* [round Z ZF item 3] TD5RE_SOFT_FADE_RANGE=<view-z units>: the soft-fade width (0 = shader default) */
+            static float s_sfr = -1.0f;
+            if (s_sfr < 0.0f) s_sfr = td5_env_float("TD5RE_SOFT_FADE_RANGE", 0.0f, 0.0f, 100000.0f);
+            cb.p2 = s_sfr;
+        }
     }
 #endif
     Backend_UpdateConstBuffer(s_fx_cb, &cb, sizeof(cb));
