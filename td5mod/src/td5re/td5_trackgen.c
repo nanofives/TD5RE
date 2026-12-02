@@ -3466,6 +3466,8 @@ static int tg_scenery_begin(const TG_NodeList *nl, int nspans, int lanes)
     s_r9_infra_reported = 0;
     /* [R12 PROPS] this round's two share counters, same lifetime. */
     s_r12_bench_form = 0;
+    tg_furn_drop_reset();          /* [round Y YF item 2] same lifetime */
+    s_yf_water_follow = 0;         /* [round Y YF item 1] same lifetime */
     s_r12_sign_kept = 0;
     s_r12_sign_ctx = 0;
     s_r12_sign_rate = 0;
@@ -4254,6 +4256,9 @@ static int tg_scenery_entry(int e)
                       "the MODELS readers accept -- shipping the first %d, "
                       "dropping %d scenery mesh(es)", e, nmesh, TG_ENTRY_MESH_CAP,
                       TG_ENTRY_MESH_CAP, nmesh - TG_ENTRY_MESH_CAP);
+            /* [round Y YF item 2] say WHICH pieces the cut took. */
+            for (i = TG_ENTRY_MESH_CAP; i < nmesh; i++)
+                tg_furn_drop_note(meshes.b, moff[i], meshes.len, TG_FDROP_CAP);
             nmesh = TG_ENTRY_MESH_CAP;
         }
         if (ok) {

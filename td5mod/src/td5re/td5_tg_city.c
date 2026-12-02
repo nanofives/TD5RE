@@ -4782,6 +4782,10 @@ int tg_prop_one(const TG_NodeList *nl, int si, int pp, double side,
     if (m->len > b0) {
         (*pn)++;
         if (pp != PP_LAMP) tg_acct(TG_ACCT_PROP, si);
+        /* [round Y YF item 2] the R13 animal "kept" counter counts PICKS, before
+         * the side / cross-street / forest-crossing refusals above; this counts
+         * the billboards actually written, for the [YF FURN] line. */
+        if (pp == PP_SHEEP || pp == PP_DEER) s_yf_animal_emit++;
     }
     return 1;
 }
