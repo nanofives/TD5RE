@@ -7394,6 +7394,21 @@ static void td5_game_tickhash_tick(char phase)
 #define td5_game_tickhash_tick(p)      ((void)0)
 #endif
 
+/* [GEO FREE ROAM F6-B] the city-race flow (sprint setup / results keys, self-gated) and the 3-2-1 it asks for: the
+ * resume-countdown freeze, roam flavour. [round Y YK] once per sim tick (TD5RE_ROAM_RACE_PER_TICK) or per frame. */
+static void roam_race_flow_step(void)
+{
+    int cd_digit;
+    td5_roam_race_frame();
+    cd_digit = td5_roam_race_take_countdown();
+    if (cd_digit > 0) {
+        s_resume_countdown_per_digit = cd_digit;
+        s_resume_countdown_ticks = cd_digit * 3;
+        s_resume_countdown_state = 0;
+        s_resume_countdown_roam = 1;
+    }
+}
+
 static int frame_run_sim_loop(int net_lockstep, int net_decoupled)
 {
     int i;
@@ -7406,17 +7421,17 @@ static int frame_run_sim_loop(int net_lockstep, int net_decoupled)
     int ticks_this_frame = 0;
     s_pause_input_done = 0;  /* allow pause input once this frame */
     td5_roam_route_ui_frame();   /* [GEO FREE ROAM F5-A] route keys / map input; self-gated (no-op outside roam) */
-    td5_roam_race_frame();       /* [GEO FREE ROAM F6-B] sprint setup / results keys; self-gated */
-    {
-        /* [GEO FREE ROAM F6-B] a sprint grid asks for the 3-2-1: the resume-countdown freeze, roam flavour */
-        const int cd_digit = td5_roam_race_take_countdown();
-        if (cd_digit > 0) {
-            s_resume_countdown_per_digit = cd_digit;
-            s_resume_countdown_ticks = cd_digit * 3;
-            s_resume_countdown_state = 0;
-            s_resume_countdown_roam = 1;
-        }
+    /* [round Y YK] TD5RE_ROAM_RACE_PER_TICK (default 1): the city-race flow (td5_roam_race_frame: the grid teleport, the
+     * 3-2-1 request, the race state, the scripted sprint/circuit drives and the route handoff it runs) and the 3-2-1 take
+     * run at the top of every SIM tick instead of once per rendered frame. Per frame, the tick the field was put on the
+     * grid followed the frame rate: two runs of roam-circuit-mp4 split at sim tick 12 (every racer teleported one tick
+     * apart) and took different branches (PASS 8695 ticks / FAIL 16030). 0 = once per frame, as before. */
+    static int s_roam_race_tick = -1;
+    if (s_roam_race_tick < 0) {
+        s_roam_race_tick = td5_env_int("TD5RE_ROAM_RACE_PER_TICK", 1, 0, 1);
+        TD5_LOG_I(LOG_TAG, "roam race flow: TD5RE_ROAM_RACE_PER_TICK=%d (1 = every sim tick, 0 = every frame)", s_roam_race_tick);
     }
+    if (!s_roam_race_tick) roam_race_flow_step();
 
     /* [BUG 5a 2026-06-15] Per-frame ESC edge for the cinematic abort.
      * Detected here, OUTSIDE the fixed-step loop, so a brief ESC tap exits a
@@ -7498,6 +7513,7 @@ static int frame_run_sim_loop(int net_lockstep, int net_decoupled)
          * position moves by a whole number of tiles before anything reads one. Self-gated (roam). */
         td5_roam_rebase_tick();
         td5_roam_route_graph_sim_tick();   /* [round Y YK] planner graph polled + swapped at sim ticks (self-gated: roam) */
+        if (s_roam_race_tick) roam_race_flow_step();   /* [round Y YK] the city-race flow at sim ticks */
         /* --- Input polling / lockstep exchange ---
          * Local-only play polls the controller every substep. Networked play:
          *  - decoupled (knob on): exchange ONE lockstep round HERE per sim tick,
