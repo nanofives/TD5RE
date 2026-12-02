@@ -389,6 +389,8 @@ typedef struct ActorRaceMetric {
     int16_t  lap_split_times[9];        /* per-lap split deltas, 9 entries mirroring actor+0x34E
                                          * [CONFIRMED: checkpoint_split_times[9] in td5_actor_struct.h]
                                          * Circuit: delta loop @ 0x00409E98; P2P: raw at crossing. */
+    int32_t  finish_time_1000;          /* [round Z ZE] the original's DRAG finish value
+                                         * ticks*1000 - subtick*1000/256 [0x0040A13B]; 0 = n/a */
 } ActorRaceMetric;
 
 static ActorRaceMetric s_metrics[TD5_MAX_RACER_SLOTS];
@@ -891,6 +893,8 @@ static void sort_results_by_time_asc(void);
 static void sort_results_by_score_desc(void);
 static void update_race_order(void);
 static int  actor_order_faithful(void);
+static int  finish_time_1000_on(void);
+static int  two_car_flag(void);
 static void actor_tick_interleaved(int paused_split, int race_end_brake);
 static void race_end_brake_slot(int fb);
 static void td5_game_force_finish_race(void); /* [END RACE NOW 2026-06-30] pause-menu force-finish */
@@ -10099,7 +10103,12 @@ static int check_race_completion(uint32_t sim_delta) {
     /* Phase 1: Check if all required actors have finished */
     int all_finished = 1;
 
-    if (g_td5.time_trial_enabled) {
+    /* [round Z ZE item 2] with 0x004AAF6C set the exe ends the race when slots 0 AND 1 have
+     * finished [CONFIRMED @ 0x0040A1AB..0x0040A1C9], so a 2-car drag waits for the opponent and
+     * the results show its real time instead of a pace estimate. */
+    if (g_td5.time_trial_enabled ||
+        (finish_time_1000_on() && two_car_flag() && active_racer_count() == 2 &&
+         !g_td5.network_active)) {
         /* Time trial: only require slots 0 and 1 (human players) */
         for (i = 0; i < 2; i++) {
             if (s_slot_state[i].state != 3 &&
@@ -10476,7 +10485,9 @@ static void advance_pending_finish_state(int slot, uint32_t sim_delta) {
      *   g_trackTotalSpanCount (g_td5.track_span_ring_length)  — ring length
      *   gCircuitLapCount      (g_td5.circuit_lap_count)       — laps to finish
      */
-    if (g_td5.track_type == TD5_TRACK_CIRCUIT) {
+    /* [round Z ZE item 2] the exe takes this branch only with 0x004AAF6C clear
+     * [CONFIRMED @ 0x00409E9E]: with the drag flag set a circuit uses the checkpoint path. */
+    if (g_td5.track_type == TD5_TRACK_CIRCUIT && !(finish_time_1000_on() && two_car_flag())) {
         int32_t track_start = g_td5.track_start_span_index;
         int32_t total_spans = g_td5.track_span_ring_length;
 
@@ -10860,14 +10871,29 @@ static void advance_pending_finish_state(int slot, uint32_t sim_delta) {
             /* [round Y YA item 2] Gated on finish_time (+0x328) == 0 like the exe
              * [CONFIRMED @ 0x0040A0E2]: seed +0x334/+0x336 from gActorTrackSub-
              * Progress (0x0040A11C reads [EDI], EDI = 0x004AFC3C + slot*0x11C). */
-            if (m->post_finish_metric_base == 0 && actor &&
+            int first_finish = (m->post_finish_metric_base == 0);
+            if (first_finish && actor &&
                 td5_ai_track_sub_progress_enabled()) {
                 seed_finish_subtick(actor, slot);
             }
             m->post_finish_metric_base = m->cumulative_timer;
-            if (m->average_speed_raw > 0) {
-                int avg = (actor_span * 1500) / m->average_speed_raw;
-                m->speed_bonus += (avg * 1000 - m->average_speed_raw * 1000 / 256);
+            /* [round Z ZE item 2] The exe rescales the finish time when 0x004AAF6C is set
+             * [CONFIRMED @ 0x0040A13B: MOV EAX,[0x004AAF6C]; TEST; JZ]:
+             *   +0x328 = +0x328 * 1000 - (int)(+0x336 * 1000) / 256   (CDQ/AND 0xFF/SAR 8)
+             * 0x004AAF6C is the DRAG flag (ConfigureGameTypeFlags 0x00410E6C, frontend type 7 =
+             * Drag Race; InitializeRaceSession 0x0042AD79, the drag strip as the track), so only a
+             * drag finish is in these units: 1/30000 s, which the drag results show as mm:ss.mmm
+             * [0x00422248]. The port keeps post_finish_metric_base in ticks (order, results sort,
+             * cup totals and the HUD all read ticks) and stores the exe's value beside it for the
+             * results screen. The old line here added (span*1500/avg)*1000 - avg*1000/256 into
+             * speed_bonus: a garbled copy of this rescale, read by nothing a player sees. */
+            if (first_finish && actor && finish_time_1000_on() && two_car_flag()) {
+                int32_t x = (int32_t)actor->finish_time_subtick * 1000;
+                m->finish_time_1000 = m->cumulative_timer * 1000
+                                    - ((x + (int32_t)((uint32_t)(x >> 31) & 0xFFu)) >> 8);
+                TD5_LOG_I(LOG_TAG, "finish_time_1000: slot=%d ticks=%d subtick=%d value=%d (orig 0x0040A13B)",
+                          slot, (int)m->cumulative_timer, (int)actor->finish_time_subtick,
+                          (int)m->finish_time_1000);
             }
             s_slot_state[slot].companion_1 = 1;
             s_slot_state[slot].companion_2 = 1;
@@ -11556,6 +11582,35 @@ static void sort_results_by_score_desc(void) {
  * paused_split = 1: the middle countdown ticks (engine step + traffic step only, no
  * snapshot, no V2V, exactly as the split path runs them).
  * ======================================================================== */
+/* [round Z ZE item 2] Port mirror of 0x004AAF6C. Ghidra names it g_selectedGameType, but it is
+ * written 1 only by ConfigureGameTypeFlags case 7 [0x00410E6C] (frontend type 7 = DRAG RACE in the
+ * original: RaceTypeCategoryMenuStateMachine 0x004168B0, button 4 -> 7, button 3 (Time Trials) -> 9)
+ * and by InitializeRaceSession when the schedule index is < 0 [0x0042AD79], the drag strip
+ * (level030); it is cleared for every other type [0x00410CC0] and by the menus [0x004154DC,
+ * 0x004168F9, 0x0041AE88], and restored from a cup save [0x004113A6]. The port's drag sets
+ * drag_race_enabled; time_trial_enabled is td5_save.c's copy of the saved byte. */
+static int two_car_flag(void)
+{
+    return g_td5.drag_race_enabled || g_td5.time_trial_enabled;
+}
+
+static int finish_time_1000_on(void)
+{
+    static int s = -1;
+    if (s < 0) {
+        s = td5_env_flag_on("TD5RE_FINISH_TIME_1000");
+        TD5_LOG_I(LOG_TAG, "finish time: TD5RE_FINISH_TIME_1000=%d (drag: exe's 1/30000 s value + "
+                  "2-car end and tie-break [0x0040A13B 0x0040A1AB 0x0042F62D])", s);
+    }
+    return s;
+}
+
+int32_t td5_game_get_finish_time_1000(int slot)
+{
+    if (slot < 0 || slot >= TD5_MAX_RACER_SLOTS) return 0;
+    return s_metrics[slot].finish_time_1000;
+}
+
 static int actor_order_faithful(void)
 {
     static int s = -1;
@@ -11724,7 +11779,11 @@ static void update_race_order(void) {
 
     /* Time trial tiebreaker: if both slots 0 and 1 finished, compare by
      * finish_time * 256 - post_finish_metric for ms-level precision */
-    if (g_td5.time_trial_enabled &&
+    /* [round Z ZE item 2] the exe gates this on 0x004AAF6C [CONFIRMED @ 0x0042F62D], the drag
+     * flag; the port's drag sets drag_race_enabled, and its field may be wider than the
+     * original's 2 cars, so the 2-car tie-break runs for a 2-car drag field only. */
+    if ((g_td5.time_trial_enabled ||
+         (finish_time_1000_on() && two_car_flag() && active_racer_count() == 2)) &&
         s_metrics[0].post_finish_metric_base != 0 &&
         s_metrics[1].post_finish_metric_base != 0) {
         int32_t t0 = s_metrics[0].post_finish_metric_base;

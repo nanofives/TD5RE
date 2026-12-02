@@ -947,6 +947,14 @@ static const RaceScenario k_races[] = {
     { .name="ze1-order-moscow",            .track=0,  .car=-1, .game_type=0, .player_is_ai=1,
       .traffic=1, .opponents=-1, .difficulty=0, .checkpoint_timers=0, .mp_mode=-1,
       .car_damage=0, .lane_assist=0, .auto_gearbox=1, .natural_finish=1, .depth=ST_DEPTH_RUN_FINISH },
+    /* [round Z ZE item 2] a 2-car SP drag run to the results screen: both cars finish (the exe waits for slots
+     * 0 and 1, 0x0040A1AB), race.log carries "finish_time_1000:" (ticks, sub-tick, value) per car and
+     * frontend.log "results_time_1000:" (the TIME text drawn). verify/round_z_ze.py check recomputes
+     * ticks*1000 - trunc(sub*1000/256) and the mm:ss.mmm text from the logged ticks + sub-tick. */
+    { .name="ze2-drag-finish",             .track=19, .car=-1, .game_type=9, .player_is_ai=1,
+      .traffic=0, .opponents=1, .difficulty=0, .checkpoint_timers=0,
+      .car_damage=0, .lane_assist=0, .auto_gearbox=1, .mp_mode=-1,
+      .natural_finish=1, .depth=ST_DEPTH_RUN_FINISH },
     { .name="ze1-order-newcastle",         .track=5,  .car=-1, .game_type=0, .player_is_ai=1,
       .traffic=1, .opponents=-1, .difficulty=0, .checkpoint_timers=0, .mp_mode=-1,
       .car_damage=0, .lane_assist=0, .auto_gearbox=1, .natural_finish=1, .depth=ST_DEPTH_RUN_FINISH },

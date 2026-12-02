@@ -200,6 +200,9 @@ void td5_game_debug_toggle_sim_device_loss(int player);  /* F9 dev test hook */
  * [CONFIRMED @ 0x0040AAD0/0x0040AB80] sort populates s_results
  * [CONFIRMED @ 0x00413BC0] ScreenPostRaceNameEntry reads these fields */
 int32_t td5_game_get_result_primary(int slot);   /* finish time ticks */
+/* [round Z ZE] the exe's drag finish value (ticks*1000 - subtick*1000/256, 1/30000 s
+ * [0x0040A13B]) or 0 when this race has none (not drag, not finished, knob off). */
+int32_t td5_game_get_finish_time_1000(int slot);
 int32_t td5_game_get_result_secondary(int slot); /* accumulated points */
 int32_t td5_game_get_result_top_speed(int slot); /* top speed raw units */
 int32_t td5_game_get_result_avg_speed(int slot); /* average speed raw units */
