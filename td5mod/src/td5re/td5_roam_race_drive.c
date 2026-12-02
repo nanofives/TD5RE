@@ -1292,7 +1292,11 @@ static uint32_t sd_bits(TD5_Actor *a)
         return (uint32_t)TD5_INPUT_BRAKE | ((bits & TD5_INPUT_STEER_LEFT) ? (uint32_t)TD5_INPUT_STEER_RIGHT
                                            : (bits & TD5_INPUT_STEER_RIGHT) ? (uint32_t)TD5_INPUT_STEER_LEFT : 0u);
     }
-    if ((bits & TD5_INPUT_THROTTLE) && sd_kmh(a) < 4.0) {
+    /* [round Y YK] not once its own car is through the finish: in a split-screen race the state stays RACING until every
+     * human is through, the finished car is braked in its run-out while this drive still asks for throttle, and that
+     * read as a wedge + "stuck 1" (roam-circuit-mp4: slot 0 through at 8100 ticks, a wedge at 3713 m of 3648, the last
+     * human through at 8506) */
+    if ((bits & TD5_INPUT_THROTTLE) && sd_kmh(a) < 4.0 && !td5_roam_race_human_finished(0)) {
         D.slow_t++;
         if (D.slow_t == 45) {
             D.rev_t = 40; D.retries++;
