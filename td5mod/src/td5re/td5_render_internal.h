@@ -490,10 +490,9 @@ extern __thread RenderScratch *g_rs;   /* defined in td5_render.c (default -> g_
  * (core); read by render_vehicle_brake_lights (effects TU). */
 extern int16_t g_vehicle_taillight[TD5_ACTOR_MAX_TOTAL_SLOTS][2][3];
 extern int     g_vehicle_taillight_valid[TD5_ACTOR_MAX_TOTAL_SLOTS];
-/* Sky/billboard animation state + the per-slot vehicle mesh table: written by
+/* Sky animation state + the per-slot vehicle mesh table: written by
  * the core (init/reset, mesh registration), read/advanced by the effects TU. */
 extern int32_t s_sky_rotation_angle;
-extern int32_t s_billboard_anim_phase;
 extern TD5_MeshHeader *s_vehicle_meshes[TD5_ACTOR_MAX_TOTAL_SLOTS];
 
 /* ------------------------------------------------------------------------

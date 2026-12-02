@@ -33,7 +33,6 @@
 #include "td5_hud.h"    /* g_wanted_msg_timer/index -- chase-event HUD banner */
 #include "td5_net.h"    /* td5_net_is_slot_active -- net-race slot gate */
 #include "td5_save.h"   /* td5_save_get_catchup_assist — CATCHUP level (S06) */
-#include "td5_input.h"  /* g_td5_steering_bias_max_swing — CATCHUP steering swing (S06) */
 #include "td5re.h"
 #include "td5_config.h"  /* td5_env_int/float/flag_* — TD5RE_* knob helpers */
 #include "td5_trackgen.h"  /* [GEO CORNERS] td5_trackgen_is_auto_slot */
@@ -2995,18 +2994,6 @@ void td5_ai_init_race_actor_runtime(void) {
         TD5_LOG_I(LOG_TAG,
                   "Cop Chase: g_wanted_damage_state[0..5]=0x1000 "
                   "(mirrors gWantedDamageStateTable init @ 0x0043D2FC)");
-    }
-
-    /* Restore the original CATCHUP -> 2-player steering-bias-swing propagation
-     * (orig `g_steeringBiasMaxSwing = g_twoPlayerCatchupAssist` at the MainMenu->1PRace transition,
-     * 0x004155EA). The revamp dropped the frontend CATCHUP row that fed this;
-     * re-derive it from the resolved catchup level so the assist is restored and
-     * the S05 toggle drives it. 0 = off (swing 0, the BSS default). The swing
-     * only bites once a 2-player split feeds td5_input_set_player_steering_bias_input;
-     * inert otherwise, but kept faithful. [S06 2026-06-04 catchup restore] */
-    {
-        int catchup = td5_ai_get_catchup_level();
-        g_td5_steering_bias_max_swing = (catchup > 0) ? catchup : 0;
     }
 
     /* Initialize encounter globals */

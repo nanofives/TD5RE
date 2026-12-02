@@ -193,12 +193,6 @@ void td5_render_get_camera_pos(float pos[3])
 int32_t s_sky_rotation_angle;          /* extern: effects TU draws/rotates the sky (seam header) */
 
 /* ========================================================================
- * Billboard Animation State
- * ======================================================================== */
-
-int32_t s_billboard_anim_phase;        /* extern: effects TU advances billboard anims (seam header) */
-
-/* ========================================================================
  * Race render initialized flags
  * ======================================================================== */
 
@@ -1885,9 +1879,6 @@ int td5_render_init(void)
 
     /* Initialize sky rotation */
     s_sky_rotation_angle = 0;
-
-    /* Billboard animation phase */
-    s_billboard_anim_phase = 0;
 
     /* Defaults */
     s_near_clip = DEFAULT_NEAR_CLIP;

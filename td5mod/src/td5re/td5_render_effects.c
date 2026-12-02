@@ -3984,19 +3984,3 @@ void td5_render_advance_sky_rotation(void)
      */
     s_sky_rotation_angle = (s_sky_rotation_angle + TD5_ANGLE_QUARTER) & 0xFFFFF;
 }
-
-/* --- Billboard Animation --- */
-
-/* [ARCH-DIVERGENCE: per-billboard pool collapsed to global counter; L5 sweep 2026-05-21]
- *   Orig 0x0043CDC0 walks a tracked-billboard pool from
- *   `g_trackedActorMarkerBillboardPool_PROVISIONAL` to address 0x4bf218,
- *   stepping 0x22c bytes (0x8b * sizeof(int)) per entry and incrementing the
- *   first int of each entry by 0x10. The port collapses this to a single
- *   global counter because the tracked-billboard pool struct itself is not
- *   yet ported (animated-billboard texture-frame selection is a deferred
- *   feature). Step matches orig at +0x10 per tick; consumer reads remain a
- *   TODO when the billboard pool gets ported. */
-void td5_render_advance_billboard_anims(void)
-{
-    s_billboard_anim_phase += 0x10;
-}
