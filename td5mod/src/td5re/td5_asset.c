@@ -2447,6 +2447,18 @@ int td5_asset_load_level(int track_index)
      * race's still-publishing scenery stream) now live with the build itself,
      * in autotrack_generate_under_splash. */
 
+    /* [integ round Y] ...but only an AUTO TRACK load passes through that build.
+     * A race on the auto track that ends before its scenery stream finishes
+     * (quit early, or a short self-test row) leaves the worker publishing and
+     * the stream still pending; the next race on a SHIPPED track then freed the
+     * scenery table under the worker (td5_track_parse_models_dat below) and
+     * td5_tgstream_begin restarted the stale stream on the new track. Seen as a
+     * worker crash in tg_emit_far_band loading Maui right after
+     * x12-overrides-auto. Join and discard it here, before anything is freed.
+     * No-op after an auto-track build: that build already joined and its fresh
+     * stream has no thread yet (td5_tgstream_cancel_join returns early). */
+    td5_tgstream_cancel_join();
+
     td5_asset_build_level_zip_path(track_index, zip_path, sizeof(zip_path));
 
     TD5_LOG_I(LOG_TAG, "td5_asset_load_level: track_index=%d -> zip=%s exists=%d",
