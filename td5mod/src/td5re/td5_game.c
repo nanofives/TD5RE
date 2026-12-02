@@ -7513,6 +7513,7 @@ static int frame_run_sim_loop(int net_lockstep, int net_decoupled)
          * position moves by a whole number of tiles before anything reads one. Self-gated (roam). */
         td5_roam_rebase_tick();
         td5_roam_route_graph_sim_tick();   /* [round Y YK] planner graph polled + swapped at sim ticks (self-gated: roam) */
+        td5_roam_stream_sim_tick();        /* [round Y YK] the free-roam ROAD tiles loaded / dropped at sim ticks */
         if (s_roam_race_tick) roam_race_flow_step();   /* [round Y YK] the city-race flow at sim ticks */
         /* --- Input polling / lockstep exchange ---
          * Local-only play polls the controller every substep. Networked play:

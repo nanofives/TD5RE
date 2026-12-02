@@ -74,6 +74,11 @@ typedef struct {
     uint32_t   out_ms[2];         /* when the layer left the keep ring (0 = inside)  */
     uint32_t   used_ms[2];        /* last time the layer was kept (LRU)              */
     int        prio;
+    /* [round Y YK] the ROAD layer at sim ticks (s->exact): wanted / kept at this tick, waiting for a build, the built
+     * tile the worker handed back (adopted by the tick), the tick it left the keep ring (0 = inside), last kept tick */
+    uint8_t    want_t, keep_t, road_await;
+    RoamTile  *held_road;
+    long       out_t, used_t;
 } RsTile;
 
 typedef struct { int idx, kind, prio; int tx, tz; uint8_t layers; } RsJob;   /* [F9b] tx,tz: the worker never reads the tile table */
@@ -136,6 +141,12 @@ typedef struct {
     long               guard_tick[RS_SLOTS];
     uint8_t            guard_valid[RS_SLOTS], guard_hold[RS_SLOTS];
     long               slot_miss[RS_RACERS], slot_hold[RS_RACERS];   /* [roam RA] the guard's misses / holds per racer slot */
+    /* [round Y YK] TD5RE_ROAM_STREAM_SYNC: the ROAD layer (what the locator, the contact provider, traffic and cops read)
+     * is loaded, kept and dropped at sim ticks only; scenery stays per frame */
+    int                exact;
+    long               linger_t, tick_reads, tick_awaits, tick_evicts, last_sim_tick;
+    uint32_t           await_ms_max;
+    double             tick_ms_max;
 } RsSession;
 
 typedef struct {
@@ -507,11 +518,17 @@ static void rs_submit(RsSession *s, int idx, int kind, uint8_t layers, int prio)
 }
 
 /* The layers a tile still needs from a LOAD job. */
+static int s_exact_on;   /* [round Y YK] the session's TD5RE_ROAM_STREAM_SYNC */
+static int rs_exact(void) { return s_exact_on; }
 static uint8_t rs_needed(const RsTile *t)
 {
     uint8_t w = t->want;
     if (t->pinned || t->gate) w |= RS_ROAD;
     if (t->gate) w |= RS_SCEN;
+    if (rs_exact()) {   /* [round Y YK] the ROAD layer is the sim tick's: only a build it waits for is requested */
+        w &= (uint8_t)~RS_ROAD;
+        if (t->road_await && !t->held_road) w |= RS_ROAD;
+    }
     return (uint8_t)(w & ~rs_resident(t) & ~((t->failed) ? (RS_ROAD | RS_SCEN) : 0u));
 }
 
@@ -625,6 +642,17 @@ static void rs_apply(RsSession *s, RsResult *r, int force, int *n_road, int *n_s
     if (r->ms_bake > s->bake_ms_max) s->bake_ms_max = r->ms_bake;
     if (r->built) { s->st.built++; tl->built = 1; }
     if (r->stale) s->st.stale++;
+    if (r->road && s->exact) {
+        /* [round Y YK] never installed here: an awaited build is handed to the sim tick that waits for it; a stale tile's
+         * rebuild is not swapped in mid-session (the rebuilt file serves the next session); anything else is dropped */
+        if (r->kind == RS_JOB_LOAD && tl->road_await && !tl->road && !tl->held_road) tl->held_road = r->road;
+        else {
+            if (r->kind == RS_JOB_VERIFY && tl->road)
+                TD5_LOG_I(LOG_TAG, "ROAM_STREAM tile %d,%d rebuilt (stale): kept the loaded one for this session (sync)", tl->tx, tl->tz);
+            rs_free_tile(r->road);
+        }
+        r->road = NULL;
+    }
     if (r->road) {
         if (r->kind == RS_JOB_VERIFY ? tl->road != NULL : (!tl->road && (force || (keepm & RS_ROAD)))) {
             rs_install_road(s, r->idx, r->road);
@@ -768,8 +796,10 @@ static void rs_compute_wanted(RsSession *s)
         double px, pz, lx, lz, sp;
         if (!rs_racer(s, i, &px, &pz, &lx, &lz, &sp)) continue;
         if (i == 0) { have0 = 1; p0x = px; p0z = pz; l0x = lx; l0z = lz; sp0 = sp; }
-        rs_mark(s, px, pz, s->road_r, RS_ROAD, 0);
-        rs_mark(s, lx, lz, s->road_r, RS_ROAD, 2);
+        if (!s->exact) {   /* [round Y YK] exact: td5_roam_stream_sim_tick marks the ROAD ring at sim ticks */
+            rs_mark(s, px, pz, s->road_r, RS_ROAD, 0);
+            rs_mark(s, lx, lz, s->road_r, RS_ROAD, 2);
+        }
     }
     {
         /* SCENERY round the camera; before the camera is placed (> 1 km from the
@@ -799,7 +829,7 @@ static void rs_compute_wanted(RsSession *s)
 static void rs_evict(RsSession *s, uint32_t now)
 {
     int L;
-    for (L = 0; L < 2; L++) {
+    for (L = s->exact ? 1 : 0; L < 2; L++) {   /* [round Y YK] exact: the ROAD layer is evicted at sim ticks */
         const uint8_t bit = L ? RS_SCEN : RS_ROAD;
         const double budget = L ? s->scen_budget : s->road_budget;
         double total = 0.0;
@@ -946,6 +976,10 @@ int td5_roam_stream_begin(const char *place, const RoamGrid *g, TD5_RoamResident
     s->road_budget = (double)rs_knob("TD5RE_ROAM_STREAM_ROAD_MB", 4, 1, 1024) * 1048576.0;
     s->scen_budget = (double)rs_knob("TD5RE_ROAM_STREAM_SCEN_MB", 16, 1, 4096) * 1048576.0;
     s->st.road_min = s->st.scen_min = -1;
+    s->exact       = rs_knob("TD5RE_ROAM_STREAM_SYNC", 1, 0, 1);   /* [round Y YK] */
+    s->linger_t    = (long)((double)s->linger_ms * RS_TICKS_PER_S / 1000.0 + 0.5);
+    s->last_sim_tick = -1;
+    s_exact_on     = s->exact;
 
     InitializeCriticalSection(&s->cs);
     s->cs_live = 1;
@@ -1018,6 +1052,10 @@ static void rs_write_summary(RsSession *s)
 
 void td5_roam_stream_end(void)
 {
+    if (s_stream.s && s_stream.s->exact)
+        TD5_LOG_I(LOG_TAG, "ROAM_STREAM sync (ROAD at sim ticks): %ld tile reads, %ld build waits (longest %u ms), %ld evictions, "
+                  "longest tick step %.2f ms", s_stream.s->tick_reads, s_stream.s->tick_awaits, (unsigned)s_stream.s->await_ms_max,
+                  s_stream.s->tick_evicts, s_stream.s->tick_ms_max);
     RsSession *s = s_stream.s;
     int i;
     if (!s) return;
@@ -1203,6 +1241,120 @@ void td5_roam_stream_tick(void)
             TD5_LOG_W(LOG_TAG, "ROAM_STREAM_SLOW_TICK %.1f ms (wanted+requests %.1f, install %.1f, evict %.1f, stats %.1f)",
                       ms, (double)(t_req - now_us) / 1000.0, (double)(t0_drain_end - t_req) / 1000.0,
                       (double)(t_ev - t0_drain_end) / 1000.0, (double)(t_end - t_ev) / 1000.0);
+    }
+}
+
+/* ============================================================================
+ * SECTION: the ROAD layer at sim ticks (round Y YK)
+ *
+ * TD5RE_ROAM_STREAM_SYNC (default 1). The road tiles are what the sim reads (the locator under every wheel, the contact
+ * provider, traffic and cops on the road, the guard), and the stream installed and dropped them once per rendered frame,
+ * by the wall clock, up to 4 a frame: whether a tile under a traffic car was resident at tick N followed the frame rate
+ * (roam-corners at 100 ms frames split from the paced run at sim tick 60 on traffic slot 8). Now td5_roam_stream_sim_tick
+ * runs at the top of every free-roam sim tick: it marks the same ring (road_r round each racer and its velocity lead
+ * point, keep ring one wider), reads every wanted tile that is not resident on this thread (a ROAMTILE read is 0..1 ms
+ * measured), waits for the worker only when the file has to be built, and drops tiles out of the keep ring after
+ * linger ticks (LRU by tick, the same byte budget). Scenery stays per frame. 0 = the old per-frame road layer.
+ * ========================================================================== */
+
+static int rs_sync_road(RsSession *s, int idx);
+
+static void rs_mark_t(RsSession *s, double px, double pz, int R)
+{
+    int ctx, ctz, dx, dz;
+    roam_grid_tile_of(&s->grid, px, pz, &ctx, &ctz);
+    for (dz = -R - 1; dz <= R + 1; dz++)
+        for (dx = -R - 1; dx <= R + 1; dx++) {
+            const int i = rs_get(s, ctx + dx, ctz + dz);
+            if (i < 0) continue;
+            s->tile[i].keep_t = 1;
+            if ((abs(dx) > abs(dz) ? abs(dx) : abs(dz)) <= R) s->tile[i].want_t = 1;
+        }
+}
+
+void td5_roam_stream_sim_tick(void)
+{
+    RsSession *s = s_stream.s;
+    const long tick = (long)g_td5.simulation_tick_counter;
+    uint64_t t0;
+    double total = 0.0, ms;
+    int i, nr;
+    if (!s || !s->exact || !s->gate_done) return;
+    if (tick == s->last_sim_tick) return;
+    s->last_sim_tick = tick;
+    t0 = td5_plat_time_us();
+    for (i = 0; i < s->ntile; i++) { s->tile[i].want_t = 0; s->tile[i].keep_t = 0; }
+    nr = rs_racer_count();
+    for (i = 0; i < nr; i++) {
+        double px, pz, lx, lz, sp;
+        if (!rs_racer(s, i, &px, &pz, &lx, &lz, &sp)) continue;
+        rs_mark_t(s, px, pz, s->road_r);
+        rs_mark_t(s, lx, lz, s->road_r);
+    }
+    for (i = 0; i < s->ntile; i++) {
+        RsTile *t = &s->tile[i];
+        if (!(t->want_t || t->pinned || t->gate) || t->road || t->failed || t->outside) continue;
+        if (t->held_road) {                 /* a build the worker handed back */
+            RoamTile *h = t->held_road;
+            t->held_road = NULL; t->road_await = 0;
+            rs_install_road(s, i, h);
+            s->st.loaded++;
+            continue;
+        }
+        if (rs_sync_road(s, i)) { s->tick_reads++; continue; }
+        if (t->failed) continue;
+        /* no file: the worker builds it, this tick waits (the guard would hold the car otherwise) */
+        {
+            const uint32_t w0 = td5_plat_time_ms();
+            uint32_t w;
+            t->road_await = 1;
+            if (!(t->pend & RS_ROAD)) rs_submit(s, i, RS_JOB_LOAD, RS_ROAD, RS_PRIO_URGENT);
+            while (!t->held_road && !t->failed && (int)(td5_plat_time_ms() - w0) <= s->gate_ms) {
+                if (!s->thread) rs_inline_one(s);
+                rs_drain(s, -1, -1, 1);
+                if (!t->held_road && !t->failed && s->thread) WaitForSingleObject(s->done, 5);
+            }
+            w = td5_plat_time_ms() - w0;
+            s->tick_awaits++;
+            if (w > s->await_ms_max) s->await_ms_max = w;
+            TD5_LOG_I(LOG_TAG, "ROAM_STREAM sync: tick %ld waited %u ms for tile %d,%d to be built (%s)", tick, (unsigned)w,
+                      t->tx, t->tz, t->held_road ? "installed" : t->failed ? "failed" : "gave up");
+            if (t->held_road) {
+                RoamTile *h = t->held_road;
+                t->held_road = NULL;
+                rs_install_road(s, i, h);
+                s->st.loaded++;
+            }
+            t->road_await = 0;
+        }
+    }
+    /* drop: out of the keep ring for linger ticks; LRU by the last kept tick while over the byte budget */
+    for (i = 0; i < s->ntile; i++) {
+        RsTile *t = &s->tile[i];
+        if (!t->road) continue;
+        total += (double)t->road_bytes;
+        if (t->keep_t || t->gate || t->pinned) { t->out_t = 0; t->used_t = tick; continue; }
+        if (!t->out_t) t->out_t = tick ? tick : 1;
+    }
+    for (;;) {
+        int best = -1;
+        for (i = 0; i < s->ntile; i++) {
+            const RsTile *t = &s->tile[i];
+            if (!t->road || !t->out_t || tick - t->out_t < s->linger_t) continue;
+            if (!s->lru) { best = i; break; }
+            if (best < 0 || t->used_t < s->tile[best].used_t) best = i;
+        }
+        if (best < 0) break;
+        if (s->lru && total <= s->road_budget) break;
+        total -= (double)s->tile[best].road_bytes;
+        rs_evict_road(s, best);
+        s->tile[best].out_t = 0;
+        s->tick_evicts++;
+    }
+    ms = (double)(td5_plat_time_us() - t0) / 1000.0;
+    if (ms > s->tick_ms_max) {
+        s->tick_ms_max = ms;
+        if (ms > 5.0) TD5_LOG_I(LOG_TAG, "ROAM_STREAM sync: tick %ld road step took %.1f ms (longest so far)", tick, ms);
     }
 }
 
