@@ -2546,6 +2546,21 @@ static void st_apply_scenario(const RaceScenario *sc)
     }
     s_scenario_ff = (sc->ff > 0) ? (float)sc->ff : s_ff;
     g_td5.ini.trace_fast_forward = s_scenario_ff;
+    /* [round Y YK] an AUTO TRACK row (track 60) rolls a new track seed from the clock at every launch, so two runs of one
+     * row raced two different tracks (x12-overrides-auto split at its first countdown tick). Under the pinned race seed
+     * the auto track is pinned too: seed 99991 (the synthetic reference) unless TD5RE_AUTOTRACK_SEED is set. */
+    {
+        static int s_tg_pinned_by_us;
+        if (s_tg_pinned_by_us) { _putenv("TD5RE_AUTOTRACK_SEED="); s_tg_pinned_by_us = 0; }
+        if (sc->track == 60 && g_td5.ini.selftest_deterministic) {
+            const char *e = getenv("TD5RE_AUTOTRACK_SEED");
+            if (!e || !e[0]) {
+                _putenv("TD5RE_AUTOTRACK_SEED=99991");
+                s_tg_pinned_by_us = 1;
+                TD5_LOG_I(LOG_TAG, "%s: auto track seed pinned to 99991 (TD5RE_SELFTEST_DETERMINISTIC)", sc->name);
+            }
+        }
+    }
     /* [RGOLD DETERMINISM 2026-07-22] The screen-walk phase's nav walker can
      * activate the PENDING TEST screen's overlay-toggle row, leaving the
      * pending overlay ON for every subsequent race — which draws the
