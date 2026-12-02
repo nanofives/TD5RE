@@ -810,6 +810,50 @@ static int32_t ai_sin_fixed12(int32_t angle) {
  * in-range span, only the crashing out-of-range read is replaced with 0. */
 /* [R1016 K] corridor-aware AI on for this race (see ai_corr_race_init). */
 static int s_corr_on = 0;
+/* [round Z ZA] SMART lane brain on a branch span (span_raw past the ring): size the
+ * road frame by the BRANCH span the car is on, not the parallel MAIN span (norm).
+ * u_self/u_tgt are fractions of the branch road, so a main-span width scaled the bias
+ * 2-3x past the branch's own wall (Pelton pit lane: bias -9094..-9661 on a 5800 wide
+ * branch, main 15000). TD5RE_AI_BRANCH_FRAME=0 restores the main-span frame. */
+static int s_branch_frame_on = 1;
+/* [round Z ZA] TD6 branch route line (PORT-ONLY, TD6 tracks). The original reads the
+ * lane byte for a branch aim point from RIGHT.TRK at the MAIN row (norm + 4) and samples
+ * it on the remapped BRANCH span [CONFIRMED @ 0x00434FE0: SampleTrackTargetPoint(iVar4
+ * = jump-remapped span, RIGHT[(norm+4)*3])], and switches to RIGHT.TRK while span_raw is
+ * past the ring [CONFIRMED @ 0x00436A70]. Stock TD5 RIGHT.TRK carries the branch's own
+ * line in those rows; a converted TD6 RIGHT.TRK carries the main road's laneB (TD6's
+ * spline covers the ring only), which on a 2-lane branch is the far rail (London rev
+ * 2442-2454: rb 210-226 = u 0.82-0.88 of a 3400 wide road). The port also uses TD6's
+ * LEFT/RIGHT as the main road's drivable band, so the rows cannot be rewritten for the
+ * branch without moving that band. Instead: a byte sampled on a TD6 branch span is the
+ * branch centre (128); a car on a branch aiming past its exit onto the main road gets the
+ * byte of the branch mouth. TD5RE_TD6_BRANCH_ROUTE=0 restores the table bytes. */
+static int s_td6_branch_route_on = 1;
+static int ai_td6_branch_rb(const char *actor, int sample_span, int rb)
+{
+    int ring, raw;
+    if (!s_td6_branch_route_on || g_active_td6_level <= 0) return rb;
+    ring = td5_track_get_ring_length();
+    if (ring <= 0) return rb;
+    if (sample_span > ring) return 128;
+    raw = (int)ACTOR_I16(actor, ACTOR_SPAN_RAW);
+    if (raw > ring) return td5_track_td6_branch_mouth_rb(raw, sample_span, rb);
+    return rb;
+}
+/* [round Z ZA] the route heading of a car on a TD6 branch: the branch's own direction
+ * (stock RIGHT.TRK carries it in the main rows beside a branch; TD6's carry the main
+ * road, up to 61 deg off on London's turning branches). -1 = keep the table heading. */
+static int ai_td6_branch_heading(const char *actor)
+{
+    int ring, raw;
+    if (!s_td6_branch_route_on || g_active_td6_level <= 0) return -1;
+    ring = td5_track_get_ring_length();
+    raw = (int)ACTOR_I16(actor, ACTOR_SPAN_RAW);
+    if (ring <= 0 || raw <= ring) return -1;
+    if (!g_actor_base || (int)((actor - g_actor_base) / 0x388) >= g_traffic_slot_base)
+        return -1;                                   /* racers only; traffic keeps the table */
+    return td5_track_td6_branch_heading(raw);
+}
 
 static int ai_route_byte(const uint8_t *table, int span, int k) {
     if (!table || span < 0) return 0;
@@ -879,6 +923,8 @@ static int32_t ai_route_heading_for_actor(const int32_t *rs, const char *actor) 
     const uint8_t *rb = td5_ai_route_table(rs[RS_ROUTE_TABLE_PTR]);
     int16_t sp = ai_route_row_for_actor(actor);
     if (rb && sp >= 0) {
+        const int bh = ai_td6_branch_heading(actor);   /* [round Z ZA] */
+        if (bh >= 0) return bh;
         return (((int)ai_route_byte(rb, sp, 1) * 0x102C) >> 8) & 0xFFF;
     }
     return 0;
@@ -1761,6 +1807,7 @@ static int td5_ai_classify_track_offset_clamp(int slot, int track_offset_bias) {
         const uint8_t *table = td5_ai_route_table(rs[RS_ROUTE_TABLE_PTR]);
         if (!table) return 0;
         route_byte = ai_route_byte(table, route_byte_idx, 0);
+        route_byte = ai_td6_branch_rb(actor, sample_span, route_byte);   /* [round Z ZA] */
         if (!td5_track_sample_target_point(sample_span, route_byte,
                                            &target_x, &target_z,
                                            cardef8 + track_offset_bias)) {
@@ -1788,6 +1835,7 @@ static int td5_ai_classify_track_offset_clamp(int slot, int track_offset_bias) {
     {
         const uint8_t *table = td5_ai_route_table(rs[RS_ROUTE_TABLE_PTR]);
         route_byte = ai_route_byte(table, route_byte_idx, 0);
+        route_byte = ai_td6_branch_rb(actor, sample_span, route_byte);   /* [round Z ZA] */
         if (!td5_track_sample_target_point(sample_span, route_byte,
                                            &target_x, &target_z,
                                            cardef0 + track_offset_bias)) {
@@ -2096,6 +2144,10 @@ static void td5_ai_refresh_route_state_slot(int slot) {
 
     /* Route-byte → 12-bit angle: (byte * 0x102C) >> 8 [CONFIRMED @ 0x434FFB] */
     route_heading = (((int32_t)route_table[(size_t)span * 3u + 1u] * 0x102C) >> 8) & 0xFFF;
+    {
+        const int bh = ai_td6_branch_heading(actor);   /* [round Z ZA] */
+        if (bh >= 0) route_heading = bh;
+    }
 
     forward_heading = route_heading;
     /* Polarity at dword 0x3F = gActorRouteDirectionPolarity (0x004afc5c) per
@@ -2874,6 +2926,10 @@ void td5_ai_init_race_actor_runtime(void) {
      * SMART and DRIVER modes (the driver model reuses skill for its gains), so
      * seed it whenever the mode isn't CLASSIC — no longer gated on the legacy
      * smart_ai flag. td5_ai_driver_race_init self-gates to DRIVER mode. */
+    s_td6_branch_route_on = td5_env_int("TD5RE_TD6_BRANCH_ROUTE", 1, 0, 1);
+    if (g_active_td6_level > 0)
+        TD5_LOG_I(LOG_TAG, "td6_branch_route: %s (TD5RE_TD6_BRANCH_ROUTE)",
+                  s_td6_branch_route_on ? "branch centre + mouth" : "route table bytes");
     if (td5_ai_driver_mode() != TD5_AI_MODE_CLASSIC) td5_ai_smart_race_init();
     td5_ai_driver_race_init();
     /* [CONFIRMED @ InitializeRaceActorRuntime 0x00432E60 reads gRaceDifficultyTier
@@ -3789,7 +3845,7 @@ static int td5_ai_classify_track_offset_clamp_v2(int param_1, int param_2) {
                     param_1, iVar3, iVar4, g_strip_span_count);
             }
         }
-        int route_byte_a = ai_route_byte(route_bytes, iVar4, 0);
+        int route_byte_a = ai_td6_branch_rb(self, iVar5, ai_route_byte(route_bytes, iVar4, 0));   /* [round Z ZA] */
         int bias_arg = (int)self_cd[4] + param_2; /* cardef+0x08 = hi bound */
         if (!td5_track_sample_target_point(iVar5, route_byte_a,
                                             &local_c[0], &local_c[2], bias_arg)) {
@@ -3808,7 +3864,7 @@ static int td5_ai_classify_track_offset_clamp_v2(int param_1, int param_2) {
         }
         /* [STALE SPAN GUARD 2026-10-09] Same single-subtraction wrap as the
          * first sample above -> same exposure. See the WARN there. */
-        route_byte_b = ai_route_byte(route_bytes, iVar3c, 0);
+        route_byte_b = ai_td6_branch_rb(self, iVar5, ai_route_byte(route_bytes, iVar3c, 0));   /* [round Z ZA] */
         bias_arg2 = (int)self_cd[0] + param_2;
         if (!td5_track_sample_target_point(iVar5, route_byte_b,
                                             &local_c[0], &local_c[2], bias_arg2)) {
@@ -5171,6 +5227,9 @@ static void ai_steer_cap_apply(int slot, int route_state_slot_valid)
  * TD5RE_AI_CORRIDOR=0 restores all of it (one knob, read once per race). */
 static void ai_corr_race_init(void)
 {
+    s_branch_frame_on = td5_env_int("TD5RE_AI_BRANCH_FRAME", 1, 0, 1);
+    TD5_LOG_I(LOG_TAG, "smart_branch_frame: %s (TD5RE_AI_BRANCH_FRAME)",
+              s_branch_frame_on ? "branch span" : "main span");
     s_corr_on = td5_env_flag_on("TD5RE_AI_CORRIDOR")
              && td5_trackgen_is_generated_slot(g_td5.track_index)
              && td5_track_corridor_count() > 0;
@@ -6274,9 +6333,11 @@ static void td5_ai_smart_lane_bias(int slot) {
      * belong to the corridor span the car is on / drives into next, not to the
      * parallel MAIN span (norm), whose half-width road is a different road. */
     const int corr_here = ai_corr_slot_on(slot) && on_branch && span_raw < span_count;
+    /* [round Z ZA] the same on any branch span: frame + lane count from the branch */
+    const int frame_raw = corr_here || (s_branch_frame_on && on_branch && span_raw < span_count);
 
     double clx, clz, cex, cez, cwidth;
-    if (!smart_span_frame(corr_here ? span_raw : span, &clx, &clz, &cex, &cez, &cwidth))
+    if (!smart_span_frame(frame_raw ? span_raw : span, &clx, &clz, &cex, &cez, &cwidth))
         cwidth = SMART_LANE_FALLBACK_WIDTH;
 
     int look_span = span + 2;
@@ -6286,7 +6347,7 @@ static void td5_ai_smart_lane_bias(int slot) {
         smart_build_path(slot, span_raw, span_count, 3, pth);
         look_span = pth[2];
     }
-    int L = td5_track_get_span_lane_count(look_span);
+    int L = td5_track_get_span_lane_count((frame_raw && !corr_here) ? span_raw : look_span);
     if (L < 1) L = 1;
     if (L > SMART_MAX_LANES) L = SMART_MAX_LANES;
 
@@ -6305,6 +6366,11 @@ static void td5_ai_smart_lane_bias(int slot) {
         }
     }
 
+    /* [round Z ZA] on a TD6 branch the aim line is the branch centre (ai_td6_branch_rb),
+     * and in the branch frame of fix A that is u = 0.5 to the mouth: u_base must name the
+     * same line, or the bias (cu - u_base) * cwidth walks the aim off it. */
+    if (on_branch && frame_raw && s_td6_branch_route_on && g_active_td6_level > 0)
+        u_base = 0.5;
     int proj_span = (span_raw >= 0 && span_raw < span_count) ? span_raw : span;
     double u_self = smart_actor_u(actor, proj_span);
 
@@ -8078,6 +8144,7 @@ void td5_ai_update_track_behavior(int slot) {
                     /* [STALE SPAN GUARD 2026-10-09] see the rt_probe reads above. */
                     route_byte = ai_route_byte(route_bytes, lin_span, 0);
                 }
+                route_byte = ai_td6_branch_rb(actor, target_span, route_byte);   /* [round Z ZA] */
                 route_byte = ai_corr_aim_rb(slot, (int)ACTOR_I16(actor, ACTOR_SPAN_RAW), target_span, route_byte);
                 (void)ai_fork_aim_frame(slot, (int)ACTOR_I16(actor, ACTOR_SPAN_RAW), target_span,
                                         &route_byte, &lateral_bias);          /* [R1029 W] */

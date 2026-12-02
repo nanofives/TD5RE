@@ -940,6 +940,17 @@ static const RaceScenario k_races[] = {
     { .name="yh7-ai-finish-brake",         .track=1,  .car=-1, .reverse=0, .game_type=0, .player_is_ai=1,
       .traffic=0, .opponents=-1, .difficulty=0, .checkpoint_timers=1, .mp_mode=-1, .span_offset=2200,
       .car_damage=0, .lane_assist=0, .auto_gearbox=1, .natural_finish=1, .depth=ST_DEPTH_RUN_FINISH, .u_check=304 },
+    /* [round Z ZA] AI racers on TD6 branches. Slot 0 AI-driven + 5 AI, no traffic, run to the natural finish.
+     * Per racer slot a STALL is 90+ sim ticks with no new track_span_accumulated while track_span_raw is past the
+     * ring (on a branch). PASS = 0 branch stalls and at least one car entered a branch and came back to the main
+     * road. Main-road stalls are counted in the note only. Controls: TD5RE_AI_BRANCH_FRAME=0 (SMART bias in the
+     * main span's width) and TD5RE_TD6_BRANCH_ROUTE=0 (the main road's route bytes on the branch). */
+    { .name="za-td6-branch-london-rev",    .track=36, .car=-1, .reverse=1, .game_type=0, .player_is_ai=1,
+      .traffic=0, .opponents=5, .difficulty=0, .checkpoint_timers=0, .mp_mode=-1,
+      .car_damage=0, .lane_assist=0, .auto_gearbox=1, .natural_finish=1, .depth=ST_DEPTH_RUN_FINISH, .u_check=401 },
+    { .name="za-td6-branch-pelton",        .track=26, .car=-1, .reverse=0, .game_type=0, .player_is_ai=1,
+      .traffic=0, .opponents=5, .difficulty=0, .checkpoint_timers=0, .mp_mode=-1,
+      .car_damage=0, .lane_assist=0, .auto_gearbox=1, .natural_finish=1, .depth=ST_DEPTH_RUN_FINISH, .u_check=402 },
 };
 #define ST_RACE_COUNT  ((int)(sizeof(k_races) / sizeof(k_races[0])))
 static int s_t3_max_lap;   /* [round TA] t3-laps-shipped: highest lap the player completed */
@@ -1111,6 +1122,59 @@ static void st_yh_reset(void)
         s_yh_fin_rel[i] = -1; s_yh_fin_span[i] = -1; s_yh_fin_spd[i] = 0; s_yh_judge_spd[i] = -1;
         s_yh_after_max[i] = -1; s_yh_after_min[i] = 0x7FFFFFFF;
     }
+}
+
+/* [round Z ZA] za-td6-branch-*: branch stalls per racer slot */
+#define ZA_STALL_TICKS 90
+static int s_za_best[TD5_MAX_RACER_SLOTS], s_za_best_rel[TD5_MAX_RACER_SLOTS], s_za_in_stall[TD5_MAX_RACER_SLOTS];
+static int s_za_was_branch[TD5_MAX_RACER_SLOTS], s_za_done[TD5_MAX_RACER_SLOTS];
+static int s_za_branch_stalls, s_za_main_stalls, s_za_traversals, s_za_entries, s_za_first_raw, s_za_first_slot;
+static void st_za_reset(void)
+{
+    int i;
+    for (i = 0; i < TD5_MAX_RACER_SLOTS; i++) {
+        s_za_best[i] = -0x8000; s_za_best_rel[i] = 0; s_za_in_stall[i] = 0;
+        s_za_was_branch[i] = 0; s_za_done[i] = 0;
+    }
+    s_za_branch_stalls = 0; s_za_main_stalls = 0; s_za_traversals = 0; s_za_entries = 0;
+    s_za_first_raw = -1; s_za_first_slot = -1;
+}
+static void st_za_tick(int rel)
+{
+    const int ring = td5_track_get_ring_length();
+    int s, n = td5_game_get_racer_count();
+    if (n > TD5_MAX_RACER_SLOTS) n = TD5_MAX_RACER_SLOTS;
+    if (rel < 60 || ring <= 0) return;   /* the start: cars leave the grid */
+    for (s = 0; s < n; s++) {
+        TD5_Actor *a = td5_game_get_actor(s);
+        int raw, acc, onb;
+        if (!a || s_za_done[s]) continue;
+        if (td5_game_get_slot_state(s) == 2) { s_za_done[s] = 1; continue; }   /* finished: stops counting */
+        raw = (int)a->track_span_raw;
+        acc = (int)a->track_span_accumulated;
+        onb = raw > ring;
+        if (onb && !s_za_was_branch[s]) s_za_entries++;
+        if (!onb && s_za_was_branch[s]) s_za_traversals++;
+        s_za_was_branch[s] = onb;
+        if (acc > s_za_best[s]) { s_za_best[s] = acc; s_za_best_rel[s] = rel; s_za_in_stall[s] = 0; continue; }
+        if (!s_za_in_stall[s] && rel - s_za_best_rel[s] >= ZA_STALL_TICKS) {
+            s_za_in_stall[s] = 1;
+            if (onb) {
+                s_za_branch_stalls++;
+                if (s_za_first_raw < 0) { s_za_first_raw = raw; s_za_first_slot = s; }
+            } else {
+                s_za_main_stalls++;
+            }
+            TD5_LOG_I(LOG_TAG, "za: slot %d stalled %d ticks at raw span %d (%s) rel=%d", s, ZA_STALL_TICKS, raw,
+                      onb ? "BRANCH" : "main road", rel);
+        }
+    }
+}
+static int st_za_verdict(char *un, size_t cap)
+{
+    snprintf(un, cap, "branch stalls %d (first slot %d raw %d), branch entries %d, exits %d, main-road stalls %d",
+             s_za_branch_stalls, s_za_first_slot, s_za_first_raw, s_za_entries, s_za_traversals, s_za_main_stalls);
+    return s_za_branch_stalls > 0 || s_za_traversals < 1;
 }
 
 static int st_yh_angle12(int v)   /* 12-bit angle -> signed [-2048, 2047] */
@@ -2499,6 +2563,7 @@ static void st_apply_scenario(const RaceScenario *sc)
     s_ye3_victim = -1; s_ye3_infect_rel = -1; s_ye3_conv_rel = -1; s_ye3_kept = 0; s_ye3_after = 0;  /* [round Y YE] */
     s_ye1_wreck = -1; s_ye1_plant_rel = -1; s_ye1_pass_rel = -1; s_ye1_wspan = -1;
     st_yh_reset();                                   /* [integ round Y] yh rows */
+    st_za_reset();                                   /* [round Z ZA] */
     if (sc->u_check == 303) _putenv("TD5RE_TD6_CP_TIMER=0");   /* yh2-rome-finish: TD6 timer off */
     if (sc->u_check == 201) {
         _putenv("TD5RE_AUTORACE_COP_MASK=2");
@@ -3650,6 +3715,8 @@ static void st_sim_sample(const RaceScenario *sc, int tick)
         if (sc->u_check == 202) st_ye1_tick(tick - s_race_start_tick);  /* [round Y YE] */
         if (sc->u_check >= 301 && sc->u_check <= 304)                   /* [integ round Y] yh rows */
             st_yh_tick(sc->u_check, tick - s_race_start_tick);
+        if (sc->u_check == 401 || sc->u_check == 402)                   /* [round Z ZA] */
+            st_za_tick(tick - s_race_start_tick);
         if (sc->u_check == 63 && s_ue_shadow_cls == -99 && tick - s_race_start_tick >= 5)
             s_ue_shadow_cls = td5_render_shadow_sun_query(s_ue_shadow, s_ue_sky, &s_ue_sky_cls);
         for (s = g_traffic_slot_base; s < total; s++)
@@ -3920,6 +3987,9 @@ static void st_tick_races(uint32_t now)
                         break;
                     case 301: case 302: case 303: case 304:   /* [integ round Y] one row per YH fix */
                         fail = st_yh_verdict(sc->u_check, un, sizeof un);
+                        break;
+                    case 401: case 402:   /* [round Z ZA] AI racers through TD6 branches */
+                        fail = st_za_verdict(un, sizeof un);
                         break;
                     case 63: { /* [round UE] shadows follow the drawn sun (RT off) */
                         const float d = s_ue_shadow[0] * s_ue_sky[0] + s_ue_shadow[1] * s_ue_sky[1] +

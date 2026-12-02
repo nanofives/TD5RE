@@ -645,6 +645,13 @@ extern uint16_t *g_checkpoint_array;
  * Pass `is_canonical_route=1` when the actor's route_ptr equals LEFT.TRK (the
  * walker is skipped in that case). */
 int  td5_track_apply_target_span_remap(int lin_span, int is_canonical_route);
+/* [round Z ZA] TD6 branch exit: route byte (0..255 across main_span, the AI target
+ * sampler's rails) where the mouth of the branch holding branch_span meets main_span.
+ * Returns fallback when branch_span is not on a jump-table branch. */
+int  td5_track_td6_branch_mouth_rb(int branch_span, int main_span, int fallback);
+/* [round Z ZA] 12-bit heading of the branch road at branch_span (centre line over +-3 spans,
+ * kept inside that branch). Returns -1 when branch_span is not on a jump-table branch. */
+int  td5_track_td6_branch_heading(int branch_span);
 
 /* --- Per-probe contact helpers (0x4440F0 region, defined in td5_track.c) --- */
 void UpdateActorTrackPosition(short *probe, int *pos);

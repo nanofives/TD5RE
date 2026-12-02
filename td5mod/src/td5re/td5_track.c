@@ -8802,6 +8802,97 @@ int td5_track_apply_target_span_remap(int lin_span, int is_canonical_route)
     return target_span;
 }
 
+/* [round Z ZA] TD6 branch exit route byte (PORT-ONLY, TD6 tracks).
+ * The AI reads its lane byte from the route table at the MAIN row it is level with
+ * (UpdateActorTrackBehavior 0x00434FE0). Stock TD5 RIGHT.TRK carries the branch's own
+ * line in those rows; the TD6 tables carry only the main road (spline laneB), so a
+ * car in the last four spans of a branch, aiming past the exit onto the main road,
+ * got a main-road byte. This gives the byte at the branch MOUTH instead: the centre
+ * of the far edge of the branch's type-10 exit span, projected onto main_span's
+ * sampler rails (left = vtx[lv], right = vtx[lv + type_off + lanes], as in
+ * td5_track_sample_target_point). Jump record layout as the walker above:
+ * u16 dst, u16 end, u16 range_lo. */
+int td5_track_td6_branch_mouth_rb(int branch_span, int main_span, int fallback)
+{
+    int i, e = -1;
+    if (!s_span_array || !s_jump_entries || s_jump_entry_count <= 0) return fallback;
+    if (branch_span < 0 || branch_span >= s_span_count || main_span < 0 || main_span >= s_span_count)
+        return fallback;
+    for (i = 0; i < s_jump_entry_count; ++i) {
+        const uint8_t *entry = s_jump_entries + i * 6;
+        int dst = (int)*(const uint16_t *)(entry + 0);
+        int end = (int)*(const uint16_t *)(entry + 2);
+        int k;
+        if (branch_span < dst || branch_span > end) continue;
+        for (k = end; k >= dst; --k)
+            if (k < s_span_count && s_span_array[k].span_type == 10) { e = k; break; }
+        break;
+    }
+    if (e < 0) return fallback;
+    {
+        const TD5_StripSpan *se = &s_span_array[e];
+        const TD5_StripSpan *sm = &s_span_array[main_span];
+        int ne = span_lane_count(se), nm = span_lane_count(sm);
+        int toff = (sm->span_type < 12) ? k_target_vertex_offsets[sm->span_type][0] : 0;
+        TD5_StripVertex *fl = vertex_at((int)se->right_vertex_index);
+        TD5_StripVertex *fr = vertex_at((int)se->right_vertex_index + ne);
+        TD5_StripVertex *ml = vertex_at((int)sm->left_vertex_index);
+        TD5_StripVertex *mr = vertex_at((int)sm->left_vertex_index + toff + nm);
+        double px, pz, lx, lz, ex, ez, ww, u;
+        int rb;
+        if (!fl || !fr || !ml || !mr) return fallback;
+        px = 0.5 * ((double)fl->x + (double)fr->x) + (double)se->origin_x;
+        pz = 0.5 * ((double)fl->z + (double)fr->z) + (double)se->origin_z;
+        lx = (double)ml->x + (double)sm->origin_x;  lz = (double)ml->z + (double)sm->origin_z;
+        ex = (double)mr->x + (double)sm->origin_x - lx;
+        ez = (double)mr->z + (double)sm->origin_z - lz;
+        ww = ex * ex + ez * ez;
+        if (ww < 1.0) return fallback;
+        u = ((px - lx) * ex + (pz - lz) * ez) / ww;
+        rb = (int)(u * 256.0 + 0.5);
+        if (rb < 16)  rb = 16;     /* keep the aim off the rails */
+        if (rb > 240) rb = 240;
+        return rb;
+    }
+}
+
+/* [round Z ZA] heading of a TD6 branch at branch_span, as the converter's heading byte
+ * (convert_td6_tracks.py heading_byte: centre of the left/right rail vertices, tangent
+ * over +-3 spans) but kept inside the branch [dst, end] so it never reads the main road. */
+static int za_span_centre(int i, double *x, double *z)
+{
+    const TD5_StripSpan *sp = &s_span_array[i];
+    TD5_StripVertex *l = vertex_at((int)sp->left_vertex_index);
+    TD5_StripVertex *r = vertex_at((int)sp->right_vertex_index);
+    if (!l || !r) return 0;
+    *x = 0.5 * ((double)l->x + (double)r->x) + (double)sp->origin_x;
+    *z = 0.5 * ((double)l->z + (double)r->z) + (double)sp->origin_z;
+    return 1;
+}
+int td5_track_td6_branch_heading(int branch_span)
+{
+    int i;
+    if (!s_span_array || !s_jump_entries || s_jump_entry_count <= 0) return -1;
+    if (branch_span < 0 || branch_span >= s_span_count) return -1;
+    for (i = 0; i < s_jump_entry_count; ++i) {
+        const uint8_t *entry = s_jump_entries + i * 6;
+        int dst = (int)*(const uint16_t *)(entry + 0);
+        int end = (int)*(const uint16_t *)(entry + 2);
+        int a, b;
+        double ax, az, bx, bz, h;
+        if (branch_span < dst || branch_span > end) continue;
+        if (end >= s_span_count) end = s_span_count - 1;
+        a = branch_span - 3; if (a < dst) a = dst;
+        b = branch_span + 3; if (b > end) b = end;
+        if (b <= a) return -1;
+        if (!za_span_centre(a, &ax, &az) || !za_span_centre(b, &bx, &bz)) return -1;
+        if (bx == ax && bz == az) return -1;
+        h = atan2(bx - ax, bz - az) * (4096.0 / (2.0 * 3.14159265358979323846));
+        return ((int)floor(h + 0.5)) & 0xFFF;
+    }
+    return -1;
+}
+
 /* ========================================================================
  * Signed spline distance — forwarder to td5_track_compute_signed_offset
  *
