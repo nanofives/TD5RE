@@ -621,6 +621,13 @@ static const RaceScenario k_races[] = {
       .traffic=0, .opponents=0, .difficulty=0, .checkpoint_timers=0,
       .car_damage=0, .lane_assist=0, .auto_gearbox=1,
       .roam=24, .depth=ST_DEPTH_ROAM_SPRINT },
+    /* [round Y YK item 2] full suite: free roam, no traffic, the player still at the spawn; a cop placed out of sight 30..75 m
+     * along the player's leg, facing away, starts a solo pursuit and turns round: the unseen clock must stand still while
+     * it turns (TD5RE_ROAM_COP_TURN_SIGHT=0 fails it) */
+    { .name="yk2-cop-turn-sight",    .track=0,  .car=-1, .game_type=0, .player_is_ai=0,
+      .traffic=0, .opponents=0, .difficulty=0, .checkpoint_timers=0,
+      .car_damage=0, .lane_assist=0, .auto_gearbox=1, .mp_mode=-1,
+      .roam=26, .depth=ST_DEPTH_ROAM_SPRINT },
     /* [roam F9b] out of the casco: Plaza Moreno -> Diagonal 74 -> Camino Parque Centenario at Gonnet (~8 km, solo, free
      * roam): the region planner maps the route (tiles built on the stream worker when missing), the drive crosses
      * world-origin rebases; 0 stream misses / holds, >= 1 rebase, no actor past 4.19 M units, 0 pinches / rescues /
@@ -1743,7 +1750,7 @@ static char s_roam_note[120];
 /* [roam F8] rows the sprint test drives (the rest are td5_roam_drive scripts) */
 static int st_roam_is_sprint(int row) { return (row >= 3 && row <= 8) || row == 12 || row == 15 || (row >= 18 && row <= 23); }   /* [roam SB] 22/23 Berisso / Ensenada */   /* [roam RA] 18..21 split screen */  /* 7/8 = F9a circuits, 12 = F8 sprint+traffic, 15 = F9b partido (13/14 = F10 cops) */
 static int st_roam_has_traffic(int row) { return row >= 10 && row <= 12; }  /* F8 rows renumbered 7/8/9 -> 10/11/12 at integ (F9a took 7/8) */
-static int st_roam_is_cops(int row) { return row == 13 || row == 14 || row == 17 || row == 24; }   /* [round TB] 24 t6-cops-join-roam */   /* [roam F10] 13 full (traffic on), 14 smoke; [G1b] 17 roadblocks */
+static int st_roam_is_cops(int row) { return row == 13 || row == 14 || row == 17 || row == 24 || row == 26; }   /* [round Y YK] 26 yk2-cop-turn-sight */   /* [round TB] 24 t6-cops-join-roam */   /* [roam F10] 13 full (traffic on), 14 smoke; [G1b] 17 roadblocks */
 static int st_roam_is_ram(int row) { return row == 16; }   /* [roam F8e] */
 static int st_roam_is_census(int row) { return row == 25; }   /* [round VD] v9-barrier-no-shortcut: no drive, a census */
 static int  s_v9_ran, s_v9_status;
@@ -1784,9 +1791,9 @@ static void st_roam_arm(const RaceScenario *sc)
     }
     if (st_roam_is_cops(sc->roam)) {
         /* [roam F10] the cops drive: the smoke row without ambient traffic, the full row with the knob density */
-        if (sc->roam == 14 || sc->roam == 24) td5_roam_traffic_force_density(0);
+        if (sc->roam == 14 || sc->roam == 24 || sc->roam == 26) td5_roam_traffic_force_density(0);
         td5_roam_cops_test_arm(sc->roam == 13 ? TD5_RCOPS_FULL : sc->roam == 17 ? TD5_RCOPS_ROADBLOCK :
-                               sc->roam == 24 ? TD5_RCOPS_JOIN : TD5_RCOPS_SMOKE);
+                               sc->roam == 24 ? TD5_RCOPS_JOIN : sc->roam == 26 ? TD5_RCOPS_TURN : TD5_RCOPS_SMOKE);
         if (!td5_roam_selftest_arm(ST_ROAM_LAT, ST_ROAM_LON)) {
             s_roam_captured = 1;
             s_roam_status = ST_FAIL;
@@ -1883,7 +1890,7 @@ static void st_roam_capture(void)
         td5_roam_rebase_stats(&rb);
         snprintf(base, sizeof base, "%s", s_roam_note);
         snprintf(s_roam_note, sizeof s_roam_note, "%.100s rb %ld", base, rb.count);
-        if (rb.count < 1 && s_roam_status < ST_FAIL && s_roam_row != 17 && s_roam_row != 24) {
+        if (rb.count < 1 && s_roam_status < ST_FAIL && s_roam_row != 17 && s_roam_row != 24 && s_roam_row != 26) {   /* [round Y YK] 26: the player stands still */
             s_roam_status = ST_FAIL;
             snprintf(s_roam_note, sizeof s_roam_note, "%.100s NO REBASE", base);
         }
