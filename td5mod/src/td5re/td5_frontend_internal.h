@@ -486,6 +486,11 @@ void Screen_NetworkLobby(void);
 void Screen_SessionLocked(void);
 void Screen_SessionPicker(void);
 void frontend_begin_text_input(char *buffer, int capacity);
+/* [round Z ZD item 2] select the whole value of the field just opened (the first typed
+ * character replaces it, Backspace edits it); for value fields only, see td5_frontend.c. */
+void frontend_text_input_select_all(void);
+int  frontend_text_input_is_selected(const char *buffer);
+void fe_draw_text_selection(float x, float y, const char *text, float tsx, float tsy);
 void frontend_begin_timed_animation(void);
 void frontend_handle_text_input_key(void);
 void frontend_init_display_mode_state(void);
