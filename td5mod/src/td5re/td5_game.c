@@ -394,6 +394,7 @@ typedef struct ActorRaceMetric {
 } ActorRaceMetric;
 
 static ActorRaceMetric s_metrics[TD5_MAX_RACER_SLOTS];
+static int s_countdown_physics_ticks;   /* [integ round Z] full-physics countdown ticks run this race (reset at init) */
 
 /* Race order array (indices into slot table, sorted by position) */
 static uint8_t s_race_order[TD5_MAX_RACER_SLOTS];
@@ -3218,6 +3219,17 @@ static void init_race_modes_and_seed(void)
                   "InitRace step 0/19: CRT reseeded (seed=0x%08X) + 12 seed-table rands drained",
                   session_seed);
 
+        /* [integ round Z] The first traffic fill runs inside td5_ai_init_race_actor_runtime
+         * (step 11), BEFORE the grid placement publishes this race's start span (step 22); the
+         * dynamic spawner's first pass centred its start-clear window on the LAST race's start
+         * span (0 in a fresh launch), so the same selftest row placed its first traffic cars
+         * elsewhere when it ran after another race. Every race now starts from 0 here.
+         * TD5RE_START_SPAN_RACE_RESET=0 keeps the old carry-over (A/B). TD5RE-only (the
+         * dynamic spawner is a port addition). */
+        if (td5_env_flag_on("TD5RE_START_SPAN_RACE_RESET")) g_td5.track_start_span_index = 0;
+        TD5_LOG_I(LOG_TAG, "InitRace step 0/19: start span reset to 0 until the grid is placed "
+                  "(TD5RE_START_SPAN_RACE_RESET=%d)", td5_env_flag_on("TD5RE_START_SPAN_RACE_RESET"));
+
         /* [WHEEL OVERHAUL] Per-race random wheel style per slot, from a private
          * stream off the same seed (does NOT touch the CRT rand() drained
          * above, so faithful AI/traffic RNG is unchanged). */
@@ -4295,6 +4307,9 @@ static void init_race_track_resources(void)
      * (that's the original's g_raceOrderTable, which IS initialized to
      * 0..5 before first UpdateRaceOrder). */
     memset(s_metrics, 0, sizeof(s_metrics));
+    s_countdown_physics_ticks = 0;   /* [integ round Z] the first countdown tick integrates, every race */
+    TD5_LOG_I(LOG_TAG, "countdown: first tick integrates every race (TD5RE_COUNTDOWN_RESET_FIX=%d)",
+              td5_env_flag_on("TD5RE_COUNTDOWN_RESET_FIX"));
     memset(s_arrest_time, 0, sizeof(s_arrest_time));   /* [MP COP CHASE results] clear arrest times */
     memset(s_wanted_rams, 0, sizeof(s_wanted_rams));   /* [round VC] rams per suspect */
     memset(s_chase_outcome, 0, sizeof(s_chase_outcome));
@@ -8397,10 +8412,14 @@ static int frame_run_sim_loop(int net_lockstep, int net_decoupled)
              * td5_physics.c, which is out of scope for this single-file
              * gate fix. */
             {
-                static int s_countdown_physics_ticks = 0;
+                /* [integ round Z] s_countdown_physics_ticks is reset at race init (step 10). The old
+                 * in-place reset fired only when simulation_tick_counter CHANGED to 0, but it is still 0
+                 * from the previous race's own countdown, so from the second race of a launch on the
+                 * first countdown tick never integrated: a selftest row ran differently alone and after
+                 * another race. TD5RE_COUNTDOWN_RESET_FIX=0 keeps the old reset (A/B). */
                 static uint32_t s_countdown_last_sim_tick = (uint32_t)-1;
-                /* Reset the counter at the start of every new race. */
-                if (s_countdown_last_sim_tick != g_td5.simulation_tick_counter &&
+                if (!td5_env_flag_on("TD5RE_COUNTDOWN_RESET_FIX") &&
+                    s_countdown_last_sim_tick != g_td5.simulation_tick_counter &&
                     g_td5.simulation_tick_counter == 0u)
                 {
                     s_countdown_physics_ticks = 0;

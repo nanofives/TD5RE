@@ -951,9 +951,26 @@ int td5_physics_tick_begin(void)
     return total;
 }
 
+/* [integ round Z] UpdateRaceActors calls UpdateVehicleActor only for a racer slot whose state is not 3
+ * [CONFIRMED @ 0x00436A70: `if (state != 3) UpdateVehicleActor(i)`, both racer branches]. The port
+ * integrated EMPTY grid slots too: a zeroed actor on a fallback car, with per-slot tables (car
+ * definition, tuning, suspension caches) the race before left behind, so a row's run depended on the
+ * rows before it. TD5RE_EMPTY_SLOT_PHYSICS=1 restores the old integration (A/B). */
+static int empty_slot_physics(void)
+{
+    static int s = -1;
+    if (s < 0) {
+        s = td5_env_int("TD5RE_EMPTY_SLOT_PHYSICS", 0, 0, 1);
+        TD5_LOG_I(LOG_TAG, "empty grid slots: TD5RE_EMPTY_SLOT_PHYSICS=%d (%s)", s,
+                  s ? "integrated (old port)" : "not integrated, as the original [0x00436A70]");
+    }
+    return s;
+}
+
 void td5_physics_tick_slot(int slot)
 {
     if (!g_actor_table_base || slot < 0 || slot >= TD5_MAX_TOTAL_ACTORS) return;
+    if (td5_game_slot_is_empty_racer(slot) && !empty_slot_physics()) return;
     /* [round Z ZB, integ] an AI car reversing out of a wedge: its controls replace what this slot's AI wrote
      * this tick (per slot, so the per-car order cannot overwrite them; see td5_physics_assists.c) */
     td5_physics_apply_ai_wedge_controls_slot(slot);

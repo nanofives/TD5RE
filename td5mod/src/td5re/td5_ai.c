@@ -3040,11 +3040,25 @@ void td5_ai_prepare_physics_template(void)
                                 g_td5.wanted_mode_enabled, g_td5.time_trial_enabled);
 }
 
+/* [integ round Z] the traffic lane-commit table's one-time init, re-armed every race: it was
+ * initialised once per PROCESS, so a race inherited the last race's committed lanes and cooldowns. */
+static int s_ai_commit_init = 0;
+
 void td5_ai_init_race_actor_runtime(void) {
     /* [S20 smart-traffic] reset per-actor smart-traffic state once per race
      * (route assignments, PRNG seeds, lane biases). Cheap; harmless when the
      * feature is disabled. */
     td5_traffic_smart_reset();
+    /* [integ round Z] Per-race AI state that lived for the whole PROCESS: the AI tick counter
+     * (every % 30 / % 60 / % 300 gate and the traffic re-strand windows key on it; td5_ai_init sets
+     * it once at boot) and the traffic lane-commit table. A selftest row ran differently alone and
+     * after other rows. TD5RE_AI_RACE_COUNTER_RESET=0 keeps the old carry-over (A/B). */
+    if (td5_env_flag_on("TD5RE_AI_RACE_COUNTER_RESET")) {
+        g_ai_frame_counter = 0;
+        s_ai_commit_init = 0;
+    }
+    TD5_LOG_I(LOG_TAG, "ai race init: frame counter + lane-commit table reset (TD5RE_AI_RACE_COUNTER_RESET=%d)",
+              td5_env_flag_on("TD5RE_AI_RACE_COUNTER_RESET"));
     /* [SmartAI overhaul] derive per-car skill + per-car branch tie-breaks once
      * per race (cheap; only consumed when SmartAI is on). Must run after
      * g_td5.difficulty_tier is set for this race. */
@@ -7802,10 +7816,9 @@ static int traffic_lane_hyst_cooldown(void) { /* ticks between committed changes
     if (traffic_lane_hyst_enabled() && slot >= 0 && slot < TD5_MAX_TOTAL_ACTORS) {
         static int      s_commit_lane[TD5_MAX_TOTAL_ACTORS];
         static uint16_t s_commit_cd[TD5_MAX_TOTAL_ACTORS];
-        static int      s_commit_init = 0;
-        if (!s_commit_init) {
-            for (int z = 0; z < TD5_MAX_TOTAL_ACTORS; z++) s_commit_lane[z] = -1;
-            s_commit_init = 1;
+        if (!s_ai_commit_init) {   /* [integ round Z] re-armed every race (td5_ai_init_race_actor_runtime) */
+            for (int z = 0; z < TD5_MAX_TOTAL_ACTORS; z++) { s_commit_lane[z] = -1; s_commit_cd[z] = 0; }
+            s_ai_commit_init = 1;
         }
         int cl = s_commit_lane[slot];
         if (cl < 0 || cl >= lane_count) cl = best;   /* first time / stale -> adopt */

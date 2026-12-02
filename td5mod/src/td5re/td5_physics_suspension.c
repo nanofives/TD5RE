@@ -4757,6 +4757,15 @@ void td5_physics_clamp_attitude(TD5_Actor *actor)
 void td5_physics_suspension_race_reset(void)
 {
     memset(s_prev_wheel_valid, 0, sizeof(s_prev_wheel_valid));
+    /* [integ round Z] nothing per slot survives into the next race: these four tables were
+     * kept from the race before (boot value 0), so a selftest row's first sim tick, and with it
+     * the whole run, depended on the rows run before it (prev-tick airborne mask, the descent
+     * reference, the cached body->world wheel Y offset, the TD6 recovery debounce). */
+    memset(s_prev_grounded_mask, 0, sizeof(s_prev_grounded_mask));
+    memset(s_descent_prev_ground, 0, sizeof(s_descent_prev_ground));
+    memset(s_descent_prev_valid, 0, sizeof(s_descent_prev_valid));
+    memset(s_wheel_offset_y_world, 0, sizeof(s_wheel_offset_y_world));
+    memset(s_td6_recovery_debounce, 0, sizeof(s_td6_recovery_debounce));
 }
 
 /* [GEO FREE ROAM F9b] World-origin rebase: the roam world frame moved by (-sx, -sz) world units,

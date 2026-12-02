@@ -1440,6 +1440,13 @@ static int8_t   s_racer_contact_peer[TD5_MAX_TOTAL_ACTORS];    /* slot most rece
 static int16_t  s_racer_contact_load[TD5_MAX_TOTAL_ACTORS];    /* leaky accumulator of recent contacts */
 static int8_t   s_racer_block_peer[TD5_MAX_TOTAL_ACTORS];      /* [round Y YE] car the steer-around armed on, -1 none */
 static uint32_t s_trf_racer_touch_tick[TD5_MAX_TOTAL_ACTORS];  /* [round Z ZB] last sim tick + 1 a racer touched this traffic car, 0 never */
+/* [integ round Z] g_ai_frame_counter stamp of a slot's last off-road relocation. It was a function
+ * static that outlived the race (and the counter it compares with now restarts every race), so a
+ * stale stamp could escalate a reset to a despawn in the next race. Cleared in td5_traffic_smart_reset,
+ * which also re-arms the stuck detector's one-time init (s_trf_sd_init: its spans, tick counts and
+ * reset stamps were initialised once per PROCESS). */
+static uint32_t s_last_offroad_frame[TD5_MAX_TOTAL_ACTORS];
+static int      s_trf_sd_init = 0;
 static int      s_trf_wreck_retired_n, s_trf_wreck_last_slot = -1, s_trf_wreck_last_age, s_trf_wreck_last_near;   /* [round Z ZB] per race */
 static uint8_t  s_racer_pass_logged[TD5_MAX_TOTAL_ACTORS];     /* [round Y YE] pass-hold logged this manoeuvre */
 
@@ -1487,6 +1494,8 @@ void td5_traffic_smart_reset(void) {
         s_racer_contact_load[i]    = 0;
         s_trf_racer_touch_tick[i]  = 0;     /* [round Z ZB item 2] */
     }
+    memset(s_last_offroad_frame, 0, sizeof(s_last_offroad_frame));   /* [integ round Z] */
+    s_trf_sd_init = 0;
     s_trf_wreck_retired_n = 0; s_trf_wreck_last_slot = -1; s_trf_wreck_last_age = 0; s_trf_wreck_last_near = 0;
     memset(&s_smart_stat, 0, sizeof(s_smart_stat));
 }
@@ -5873,7 +5882,6 @@ void td5_ai_update_traffic_route_plan(int slot) {
         s_trf_offroad_ticks[slot] >= TRF_OFFROAD_TICKS &&
         !g_actor_broken_down[slot] &&
         !(g_cop_is_cop[slot] && g_cop_phase[slot] != COP_IDLE)) {
-        static uint32_t s_last_offroad_frame[TD5_MAX_TOTAL_ACTORS];
         unsigned since = (s_last_offroad_frame[slot] != 0)
             ? (g_ai_frame_counter - s_last_offroad_frame[slot]) : 0xFFFFFFFFu;
         s_last_offroad_frame[slot] = g_ai_frame_counter ? g_ai_frame_counter : 1u;
@@ -5904,14 +5912,13 @@ void td5_ai_update_traffic_route_plan(int slot) {
         static uint16_t s_stuck_ticks[TD5_MAX_TOTAL_ACTORS];
         static uint8_t  s_stuck_logged[TD5_MAX_TOTAL_ACTORS];
         static uint32_t s_last_reset_frame[TD5_MAX_TOTAL_ACTORS];
-        static int      s_sd_init = 0;
-        if (!s_sd_init) {
+        if (!s_trf_sd_init) {
             for (int z = 0; z < TD5_MAX_TOTAL_ACTORS; z++) {
                 s_stuck_last_span[z] = ACTOR_I16(actor_ptr(z), ACTOR_SPAN_RAW);
                 s_stuck_ticks[z] = 0; s_stuck_logged[z] = 0;
                 s_last_reset_frame[z] = 0;
             }
-            s_sd_init = 1;
+            s_trf_sd_init = 1;
         }
         int16_t cur_span = ACTOR_I16(actor, ACTOR_SPAN_RAW);
         int32_t lspd     = ACTOR_I32(actor, ACTOR_LONGITUDINAL_SPEED);
