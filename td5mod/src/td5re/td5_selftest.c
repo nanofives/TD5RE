@@ -113,7 +113,8 @@ typedef struct {
                                * latched; a PASS rewrite would contradict it) */
 } StepRow;
 
-#define ST_MAX_ROWS 96
+#define ST_MAX_ROWS 256   /* [round Y YK] was 96: the full suite has 28 screen + 118 race steps, every row past the 96th ran
+                            * unreported (t3-laps-shipped .. yh7-ai-finish-brake, 50 rows) */
 static StepRow  s_rows[ST_MAX_ROWS];
 static int      s_row_count;
 
@@ -1487,7 +1488,11 @@ static void st_histo_stats(float *avg, float *p95, unsigned *mx)
 static StepRow *st_new_row(const char *name, char kind)
 {
     StepRow *r;
-    if (s_row_count >= ST_MAX_ROWS) return NULL;
+    if (s_row_count >= ST_MAX_ROWS) {
+        static int s_cap_warned;
+        if (!s_cap_warned++) TD5_LOG_W(LOG_TAG, "report full (%d rows): '%s' and every later row run UNREPORTED", ST_MAX_ROWS, name);
+        return NULL;
+    }
     r = &s_rows[s_row_count++];
     memset(r, 0, sizeof(*r));
     snprintf(r->name, sizeof(r->name), "%s", name);
