@@ -8705,6 +8705,7 @@ static int frame_run_sim_loop(int net_lockstep, int net_decoupled)
         td5_game_trace_stage("post_progress", ticks_this_frame);
         g_td5.simulation_tick_counter++;
         td5_game_tickhash_tick('R');   /* [round Y YK] DEV per-tick state hash */
+        td5_selftest_sim_tick();       /* [round Y YK] the suite's race samples + tick-budget end, per tick */
     }
     td5_rand_set_phase(1);   /* [round Y YK] DEV rand audit: back to the race frame outside the sim tick */
     return ticks_this_frame;

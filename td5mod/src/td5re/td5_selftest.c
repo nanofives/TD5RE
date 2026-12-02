@@ -3585,6 +3585,97 @@ const char *td5_selftest_row_name(void)
     return s_rows[s_row_count - 1].name;
 }
 
+/* [round Y YK] The race samples of the scripted rows (damage invariants, the human-drive plant, the per-row tick
+ * probes) and the end of a race that stops on a tick budget / a finished scripted drive, PER SIM TICK
+ * (TD5RE_SELFTEST_TICK_SAMPLE, default 1). They ran once per rendered frame on whichever tick the frame ended at, so
+ * a sample, the human-drive encounter plant (a sim write) and the tick the race was ended on followed the frame
+ * rate: two runs of one `police` row ended 1734 and 1735 ticks in. td5_game.c calls td5_selftest_sim_tick at the end
+ * of every race tick. */
+static int s_tick_sample = -1;
+static int st_tick_sample_on(void)
+{
+    if (s_tick_sample < 0) {
+        s_tick_sample = td5_env_int("TD5RE_SELFTEST_TICK_SAMPLE", 1, 0, 1);
+        TD5_LOG_I(LOG_TAG, "race samples: TD5RE_SELFTEST_TICK_SAMPLE=%d (1 = every sim tick, 0 = once per frame)",
+                  s_tick_sample);
+    }
+    return s_tick_sample;
+}
+
+static void st_sim_sample(const RaceScenario *sc, int tick)
+{
+    st_inv_sample();                    /* [NEW SUITE] per-tick damage check */
+    if (sc->u_check) {                      /* [round UB] what the race runs */
+        int s, live = 0;
+        const int total = td5_game_get_total_actor_count();
+        if (!s_u_cap) {
+            s_u_cap = 1;
+            s_u_traffic = g_td5.traffic_enabled; s_u_vol = g_td5.traffic_volume;
+            s_u_police = g_td5.special_encounter_enabled;
+            s_u_coll = td5_physics_get_collisions_flag() == 0 ? 1 : 0;
+            s_u_cp = g_td5.checkpoint_timers_enabled; s_u_tier = g_td5.difficulty_tier;
+            s_u_track = g_td5.track_index; s_u_car = td5_game_get_slot_car_index(0);
+            s_u_wanted = g_td5.wanted_mode_enabled;
+        }
+        /* [round UE] ue-shadow-sun: sample a few ticks in (the sky + zone lights are live by then) */
+        if (sc->u_check == 106) st_v6_tick(tick - s_race_start_tick);   /* [round VC] */
+        if (sc->u_check == 201) st_ye3_tick(tick - s_race_start_tick);  /* [round Y YE] */
+        if (sc->u_check == 202) st_ye1_tick(tick - s_race_start_tick);  /* [round Y YE] */
+        if (sc->u_check >= 301 && sc->u_check <= 304)                   /* [integ round Y] yh rows */
+            st_yh_tick(sc->u_check, tick - s_race_start_tick);
+        if (sc->u_check == 63 && s_ue_shadow_cls == -99 && tick - s_race_start_tick >= 5)
+            s_ue_shadow_cls = td5_render_shadow_sun_query(s_ue_shadow, s_ue_sky, &s_ue_sky_cls);
+        for (s = g_traffic_slot_base; s < total; s++)
+            if (!td5_ai_traffic_dynamic_parked(s)) live++;
+        if (live > s_u_max_traffic) s_u_max_traffic = live;
+    }
+    if (sc->strip_check && !s_x12_cap) st_x12_capture();   /* [round X item 12] */
+    if (sc->laps_menu > 0 && !sc->roam) {   /* [round TA] t3-laps-shipped: laps the player completed */
+        const int l = td5_game_get_player_lap(0);
+        TD5_Actor *a0 = td5_game_get_actor(0);
+        static int s_t3_air_logged;
+        if (l > s_t3_max_lap) s_t3_max_lap = l;
+        if (tick - s_race_start_tick < 30) s_t3_air_logged = 0;
+        if (a0 && (int)a0->airborne_frame_counter >= 300 && !s_t3_air_logged) {
+            s_t3_air_logged = 1;
+            TD5_LOG_W(LOG_TAG, "t3: slot0 airborne %d frames at lap %d (of %d) tick %d span %d speed %d",
+                      (int)a0->airborne_frame_counter, l, g_td5.circuit_lap_count,
+                      tick - s_race_start_tick, td5_game_get_slot_span(0),
+                      (int)(a0->longitudinal_speed >> 8));
+        }
+    }
+    /* [CHAOS CO-OP 2026-10-01] One-shot per-pane binding check. Must run
+     * HERE, while the race is live: the drawn-mask it reads is per-frame
+     * state, so SS_RACE_POST_MENU would see it cleared. No-op on every
+     * non-chaos row and after the first sample. */
+    if (sc->chaos_seats > 0)
+        st_chaos_pane_sample(tick - s_race_start_tick);
+    if (sc->human_drive > 0)
+        st_drive_sample(tick - s_race_start_tick);   /* [R1026 K] */
+    if (sc->sun_check && s_u7_res == -99) {         /* [round UC] once, at race start */
+        s_u7_res = td5_render_sky_sun_check(s_u7_note, (int)sizeof s_u7_note);
+        TD5_LOG_I(LOG_TAG, "u7: sun check %d: %s", s_u7_res, s_u7_note);
+    }
+}
+
+void td5_selftest_sim_tick(void)
+{
+    const RaceScenario *sc;
+    int tick;
+    if (!s_active || s_phase != PH_RACES || s_sub != SS_RACE_RUNNING || !st_tick_sample_on()) return;
+    if (g_td5.game_state != TD5_GAMESTATE_RACE) return;
+    sc = st_race_at(s_step);
+    if (!sc) return;
+    tick = g_td5.simulation_tick_counter;
+    st_sim_sample(sc, tick);
+    if (sc->roam > 0 && !s_roam_captured && (st_roam_done() || tick - s_race_start_tick >= s_race_budget))
+        st_roam_capture();
+    if (!sc->natural_finish &&
+        (tick - s_race_start_tick >= s_race_budget || (sc->roam > 0 && !sc->ve_check && st_roam_done()) ||
+         (sc->police > 0 && td5_police_test_done())))
+        td5_game_selftest_end_race();   /* the frame code sees the same condition and waits for the menu */
+}
+
 static void st_tick_races(uint32_t now)
 {
     const RaceScenario *sc = st_race_at(s_step);
@@ -3967,60 +4058,11 @@ static void st_tick_races(uint32_t now)
         if (sc->y_check) st_yi_frame(sc);  /* [round Y YI] */
         if (tick != s_last_sim_tick) {          /* sim is advancing */
             st_histo_add(now);
-            st_inv_sample();                    /* [NEW SUITE] per-tick damage check */
             if (sc->y_check == 2 && (tick & 1) == 0)   /* [round Y YI] yi2: tyre smoke at the rear wheels */
                 td5_vfx_selftest_spawn_tyre_smoke(td5_game_get_actor(0), 0);
-            if (sc->u_check) {                      /* [round UB] what the race runs */
-                int s, live = 0;
-                const int total = td5_game_get_total_actor_count();
-                if (!s_u_cap) {
-                    s_u_cap = 1;
-                    s_u_traffic = g_td5.traffic_enabled; s_u_vol = g_td5.traffic_volume;
-                    s_u_police = g_td5.special_encounter_enabled;
-                    s_u_coll = td5_physics_get_collisions_flag() == 0 ? 1 : 0;
-                    s_u_cp = g_td5.checkpoint_timers_enabled; s_u_tier = g_td5.difficulty_tier;
-                    s_u_track = g_td5.track_index; s_u_car = td5_game_get_slot_car_index(0);
-                    s_u_wanted = g_td5.wanted_mode_enabled;
-                }
-                /* [round UE] ue-shadow-sun: sample a few ticks in (the sky + zone lights are live by then) */
-                if (sc->u_check == 106) st_v6_tick(tick - s_race_start_tick);   /* [round VC] */
-                if (sc->u_check == 201) st_ye3_tick(tick - s_race_start_tick);  /* [round Y YE] */
-                if (sc->u_check == 202) st_ye1_tick(tick - s_race_start_tick);  /* [round Y YE] */
-                if (sc->u_check >= 301 && sc->u_check <= 304)                   /* [integ round Y] yh rows */
-                    st_yh_tick(sc->u_check, tick - s_race_start_tick);
-                if (sc->u_check == 63 && s_ue_shadow_cls == -99 && tick - s_race_start_tick >= 5)
-                    s_ue_shadow_cls = td5_render_shadow_sun_query(s_ue_shadow, s_ue_sky, &s_ue_sky_cls);
-                for (s = g_traffic_slot_base; s < total; s++)
-                    if (!td5_ai_traffic_dynamic_parked(s)) live++;
-                if (live > s_u_max_traffic) s_u_max_traffic = live;
-            }
-            if (sc->strip_check && !s_x12_cap) st_x12_capture();   /* [round X item 12] */
-            if (sc->laps_menu > 0 && !sc->roam) {   /* [round TA] t3-laps-shipped: laps the player completed */
-                const int l = td5_game_get_player_lap(0);
-                TD5_Actor *a0 = td5_game_get_actor(0);
-                static int s_t3_air_logged;
-                if (l > s_t3_max_lap) s_t3_max_lap = l;
-                if (tick - s_race_start_tick < 30) s_t3_air_logged = 0;
-                if (a0 && (int)a0->airborne_frame_counter >= 300 && !s_t3_air_logged) {
-                    s_t3_air_logged = 1;
-                    TD5_LOG_W(LOG_TAG, "t3: slot0 airborne %d frames at lap %d (of %d) tick %d span %d speed %d",
-                              (int)a0->airborne_frame_counter, l, g_td5.circuit_lap_count,
-                              tick - s_race_start_tick, td5_game_get_slot_span(0),
-                              (int)(a0->longitudinal_speed >> 8));
-                }
-            }
-            /* [CHAOS CO-OP 2026-10-01] One-shot per-pane binding check. Must run
-             * HERE, while the race is live: the drawn-mask it reads is per-frame
-             * state, so SS_RACE_POST_MENU would see it cleared. No-op on every
-             * non-chaos row and after the first sample. */
-            if (sc->chaos_seats > 0)
-                st_chaos_pane_sample(tick - s_race_start_tick);
-            if (sc->human_drive > 0)
-                st_drive_sample(tick - s_race_start_tick);   /* [R1026 K] */
-            if (sc->sun_check && s_u7_res == -99) {         /* [round UC] once, at race start */
-                s_u7_res = td5_render_sky_sun_check(s_u7_note, (int)sizeof s_u7_note);
-                TD5_LOG_I(LOG_TAG, "u7: sun check %d: %s", s_u7_res, s_u7_note);
-            }
+            /* [round Y YK] the race samples run per SIM TICK from td5_selftest_sim_tick (TD5RE_SELFTEST_TICK_SAMPLE=0:
+             * here, once per rendered frame on the frame's last tick, as before) */
+            if (!st_tick_sample_on()) st_sim_sample(sc, tick);
             s_last_sim_tick = tick;
         }
         /* [GPU TDR guard] Warm up each race at FF=1 (see s_race_warmup_ms) so
