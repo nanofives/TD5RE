@@ -825,10 +825,14 @@ static int s_branch_frame_on = 1;
  * spline covers the ring only), which on a 2-lane branch is the far rail (London rev
  * 2442-2454: rb 210-226 = u 0.82-0.88 of a 3400 wide road). The port also uses TD6's
  * LEFT/RIGHT as the main road's drivable band, so the rows cannot be rewritten for the
- * branch without moving that band. Instead: a byte sampled on a TD6 branch span is the
- * branch centre (128); a car on a branch aiming past its exit onto the main road gets the
- * byte of the branch mouth. TD5RE_TD6_BRANCH_ROUTE=0 restores the table bytes. */
-static int s_td6_branch_route_on = 1;
+ * branch without moving that band. TD5RE_TD6_BRANCH_ROUTE:
+ *   2 (default) the HEADING of a car on a branch is the branch's own (ai_td6_branch_heading);
+ *     lane bytes stay the table's.
+ *   1 also: a byte sampled on a branch span is the branch centre (128), a car aiming past the
+ *     exit gets the byte of the branch mouth, SMART's u_base is 0.5. Measured worse than 2
+ *     (19 vs 15 branch stalls on 9 runs: the centre aims at the inside of the exit bends).
+ *   0 the table's bytes and heading (master). */
+static int s_td6_branch_route_on = 2;
 /* [round Z ZA] TD6 branch SIGHT LINE (also on the approach: a car whose aim is already in the
  * branch must enter it through the mouth, not across the gore: London 252 -> 2163 hit the
  * branch's left rail at 29 deg and 219 units/tick). London's branches are long spans (~2200 units) on tight
@@ -841,7 +845,7 @@ static int s_td6_branch_sight_on = 1;
 static int ai_td6_branch_rb(const char *actor, int sample_span, int row, int rb)
 {
     int ring, raw;
-    if (!s_td6_branch_route_on || g_active_td6_level <= 0) return rb;
+    if (s_td6_branch_route_on != 1 || g_active_td6_level <= 0) return rb;   /* 2 = heading only */
     ring = td5_track_get_ring_length();
     if (ring <= 0) return rb;
     /* row = the route-table row the byte came from. Past the ring it is not a branch read
@@ -2940,11 +2944,12 @@ void td5_ai_init_race_actor_runtime(void) {
      * SMART and DRIVER modes (the driver model reuses skill for its gains), so
      * seed it whenever the mode isn't CLASSIC — no longer gated on the legacy
      * smart_ai flag. td5_ai_driver_race_init self-gates to DRIVER mode. */
-    s_td6_branch_route_on = td5_env_int("TD5RE_TD6_BRANCH_ROUTE", 1, 0, 1);
+    s_td6_branch_route_on = td5_env_int("TD5RE_TD6_BRANCH_ROUTE", 2, 0, 2);
     s_td6_branch_sight_on = td5_env_int("TD5RE_TD6_BRANCH_SIGHT", 1, 0, 1);
     if (g_active_td6_level > 0)
         TD5_LOG_I(LOG_TAG, "td6_branch_route: %s (TD5RE_TD6_BRANCH_ROUTE), sight line %s (TD5RE_TD6_BRANCH_SIGHT)",
-                  s_td6_branch_route_on ? "branch centre + mouth" : "route table bytes",
+                  s_td6_branch_route_on == 2 ? "branch heading" :
+                  s_td6_branch_route_on == 1 ? "branch heading + centre + mouth" : "route table bytes",
                   s_td6_branch_sight_on ? "on" : "off");
     if (td5_ai_driver_mode() != TD5_AI_MODE_CLASSIC) td5_ai_smart_race_init();
     td5_ai_driver_race_init();
@@ -6385,7 +6390,7 @@ static void td5_ai_smart_lane_bias(int slot) {
     /* [round Z ZA] on a TD6 branch the aim line is the branch centre (ai_td6_branch_rb),
      * and in the branch frame of fix A that is u = 0.5 to the mouth: u_base must name the
      * same line, or the bias (cu - u_base) * cwidth walks the aim off it. */
-    if (on_branch && frame_raw && s_td6_branch_route_on && g_active_td6_level > 0)
+    if (on_branch && frame_raw && s_td6_branch_route_on == 1 && g_active_td6_level > 0)
         u_base = 0.5;
     int proj_span = (span_raw >= 0 && span_raw < span_count) ? span_raw : span;
     double u_self = smart_actor_u(actor, proj_span);
@@ -8186,11 +8191,11 @@ void td5_ai_update_track_behavior(int slot) {
                             target_span = t2; route_byte = 128; lateral_bias = 0;
                         }
                     }
-                    if (ring_s > 0 && target_span > ring_s &&
+                    if (ring_s > 0 && (target_span > ring_s || raw_s > ring_s) &&
                         td5_track_sample_target_point(target_span, route_byte, &sx, &sz, lateral_bias)) {
                         const int j = td5_track_td6_branch_sight(raw_s, target_span,
                                           ACTOR_I32(actor, ACTOR_WORLD_POS_X), ACTOR_I32(actor, ACTOR_WORLD_POS_Z), sx, sz);
-                        if (j > ring_s && j <= target_span) { target_span = j; route_byte = 128; }
+                        if (j > ring_s && (j <= target_span || target_span <= ring_s)) { target_span = j; route_byte = 128; }
                     }
                 }
                 TD5_LOG_I(LOG_TAG, "route_byte_pick: slot=%d lin=%d tspan=%d rb=%d",

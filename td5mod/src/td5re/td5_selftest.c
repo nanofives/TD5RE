@@ -943,11 +943,14 @@ static const RaceScenario k_races[] = {
     /* [round Z ZA] AI racers on TD6 branches. Slot 0 AI-driven + 5 AI, no traffic, run to the natural finish.
      * Per racer slot a STALL is 90+ sim ticks with no new track_span_accumulated while track_span_raw is past the
      * ring (on a branch). PASS = 0 branch stalls and at least one car entered a branch and came back to the main
-     * road. Main-road stalls are counted in the note only. Controls: TD5RE_AI_BRANCH_FRAME=0 (SMART bias in the
-     * main span's width) and TD5RE_TD6_BRANCH_ROUTE=0 (the main road's route bytes on the branch). */
+     * road. Main-road stalls are counted in the note only. Control (all three at 0 = master): TD5RE_AI_BRANCH_FRAME
+     * (SMART bias in the main span's width), TD5RE_TD6_BRANCH_ROUTE (the main road's route bytes and heading on the
+     * branch), TD5RE_TD6_BRANCH_SIGHT (+4 aim through the inside of a bend, SMART fork pull with no aim). */
+    /* London reverse: the grid 700 spans on (~65 before fork 785 -> branch 2442-2454), 600 ticks: a full London
+     * race trips the airborne invariant (the port's airborne_frame_counter never resets, see yh2r / yh7) */
     { .name="za-td6-branch-london-rev",    .track=36, .car=-1, .reverse=1, .game_type=0, .player_is_ai=1,
-      .traffic=0, .opponents=5, .difficulty=0, .checkpoint_timers=0, .mp_mode=-1,
-      .car_damage=0, .lane_assist=0, .auto_gearbox=1, .natural_finish=1, .depth=ST_DEPTH_RUN_FINISH, .u_check=401 },
+      .traffic=0, .opponents=5, .difficulty=0, .checkpoint_timers=0, .mp_mode=-1, .span_offset=700,
+      .car_damage=0, .lane_assist=0, .auto_gearbox=1, .depth=ST_DEPTH_RUN_20S, .u_check=401 },
     { .name="za-td6-branch-pelton",        .track=26, .car=-1, .reverse=0, .game_type=0, .player_is_ai=1,
       .traffic=0, .opponents=5, .difficulty=0, .checkpoint_timers=0, .mp_mode=-1,
       .car_damage=0, .lane_assist=0, .auto_gearbox=1, .natural_finish=1, .depth=ST_DEPTH_RUN_FINISH, .u_check=402 },

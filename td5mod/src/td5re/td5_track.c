@@ -8902,22 +8902,36 @@ int td5_track_td6_branch_sight(int raw, int target_span, int32_t ax, int32_t az,
     int i, j, dst = -1, end = -1;
     double px, pz, qx, qz;
     if (!s_span_array || !s_jump_entries || s_jump_entry_count <= 0) return -1;
-    int first;
+    int first, last;
+    const int ring = g_td5.track_span_ring_length;
     if (raw < 0 || raw >= s_span_count || target_span < 0 || target_span >= s_span_count) return -1;
+    /* the record holding the aim, or (aim already on the main road) the one holding the car */
+    const int key = (target_span > ring) ? target_span : raw;
     for (i = 0; i < s_jump_entry_count; ++i) {
         const uint8_t *entry = s_jump_entries + i * 6;
         dst = (int)*(const uint16_t *)(entry + 0);
         end = (int)*(const uint16_t *)(entry + 2);
-        if (target_span >= dst && target_span <= end) break;
+        if (key >= dst && key <= end) break;
     }
     if (i >= s_jump_entry_count) return -1;
-    if (raw >= dst && raw <= end) first = raw + 1;        /* on the branch */
-    else if (raw < dst && raw <= g_td5.track_span_ring_length) first = dst;   /* approaching it */
+    last = target_span;
+    if (target_span <= ring) {
+        /* leaving: the aim is on the main road past the exit. Check the branch edges up to
+         * the mouth, the far edge of the type-10 exit span (= the near edge of the next one). */
+        int k, e = -1;
+        if (raw < dst || raw > end) return -1;
+        for (k = end; k >= dst; --k) if (s_span_array[k].span_type == 10) { e = k; break; }
+        if (e < 0 || e + 1 > end) return -1;
+        last = e + 1;
+        first = raw + 1;
+    } else if (raw >= dst && raw <= end) first = raw + 1;        /* on the branch */
+    else if (raw < dst && raw <= ring) first = dst;                /* approaching it */
     else return -1;
-    if (target_span < first || target_span - first > 8) return -1;
+    if (last < first) return -1;
+    if (last - first > 8) last = first + 8;
     px = (double)ax / 256.0; pz = (double)az / 256.0;
     qx = (double)tx / 256.0; qz = (double)tz / 256.0;
-    for (j = first; j <= target_span; ++j) {
+    for (j = first; j <= last; ++j) {
         const TD5_StripSpan *sp = &s_span_array[j];
         int n = span_lane_count(sp);
         TD5_StripVertex *l = vertex_at((int)sp->left_vertex_index);
