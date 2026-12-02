@@ -3462,6 +3462,7 @@ void td5_render_actors_for_view(int view_index)
         if (!s_photobooth_active) {
             td5_render_drag_stadium_extension();
             td5_render_drag_finish_line();
+            td5_render_td6_finish_gantry(start_entry, n_entries);   /* [round Z ZF item 2] */
         }
         #undef TD5_RENDER_SUBMITTED_CAP
     }

@@ -475,6 +475,9 @@ void td5_track_get_span_edges(int span_index,
  * Used by the smart-AI lane brain so its lateral target shares the bias sign. */
 int  td5_track_get_span_route_frame(int span_index, int *lx, int *lz,
                                     int *rx, int *rz);
+/* [round Z ZF item 2] World ends (integer world units, x/y/z) of a span's NEAR cross row: vertex 0
+ * (out_a) and vertex `lanes` (out_b). 0 for a sentinel span (type 9/10) or no strip. */
+int  td5_track_get_span_row_ends(int span_index, int out_a[3], int out_b[3]);
 int  td5_track_get_span_center_world(int span_index,
                                       int *out_x, int *out_y, int *out_z);
 int  td5_track_get_span_lane_world(int span_index, int sub_lane,

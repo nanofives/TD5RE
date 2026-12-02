@@ -3919,6 +3919,287 @@ void td5_render_drag_finish_line(void)   /* extern: mesh TU calls it (seam heade
     }
 }
 
+/* ========================================================================
+ * [round Z ZF item 2] TD6 FINISH GANTRY (PORT-ONLY, TD5RE-only: TD6 tracks are a port addition)
+ *
+ * Rome (TD6 level002 -> level010) ships no finish gantry: its last banner, Check05a ("4"), is the
+ * 4th checkpoint at span 1838, and the finish (span 2288 since round Y) is an invisible line. The
+ * only finish-style art in Rome's texture set is its START gantry, Check01a/b (a checkered flag and
+ * the dome of St Peter; textures.dir pages 342/343) on two posts (page 66), MODELS entry 12, meshes
+ * 142/143. Those meshes also bundle the start straight's road and kerbs (pages 94/107/108/64), so the
+ * whole mesh cannot be moved: this builds ONE heap mesh holding only the post + panel commands of
+ * the source meshes, re-laid once per level load from the road frame at the gantry's own span (the
+ * span whose near row is nearest the posts' midpoint) onto the road frame at the finish span:
+ * across-road offset scaled by the road-width ratio, along-road offset kept, height relative to the
+ * road, post feet extended down to the road surface, the posts 150 units outside the finish road's edges. Drawn through the normal level-geometry pass
+ * (banner one-side cull, daylight, frustum cull) when the finish span's display-list entry is inside
+ * the span walk's window. Track meshes never collide in TD5 (walls are the strip's), so the copy,
+ * like every gantry, has no collision; its posts stand outside the road edges as at the start. In
+ * REVERSE the same world placement results (pivot and target both come from STRIPB, ring - span).
+ * TD5RE_TD6_FINISH_GANTRY=0 = no gantry (the round Y look).
+ * ======================================================================== */
+typedef struct {
+    int level;           /* converted TD5 level number (g_active_td6_level) */
+    int entry;           /* MODELS display-list entry holding the source gantry */
+    int panel_pages[2];  /* a source mesh qualifies when it draws one of these */
+    int post_page;       /* the posts (feet extended to the road) */
+} TD6_FinishGantrySrc;
+static const TD6_FinishGantrySrc k_td6_finish_gantry_src[] = {
+    { 10, 12, { 342, 343 }, 66 },   /* ROME: Check01a/b start gantry -> finish span 2288 */
+};
+static TD5_MeshHeader      *s_fg_mesh  = NULL;
+static TD5_MeshHeader      *s_fg_slot  = NULL;
+static TD5_SpanDisplayList  s_fg_block = { 0, NULL };
+static const void          *s_fg_key_entry = NULL;
+static int                  s_fg_key_level = -1, s_fg_key_span = -1, s_fg_key_rev = -1;
+static int                  s_fg_target_span = -1;
+
+static int fg_cmd_page_in(const TD6_FinishGantrySrc *src, int page)
+{
+    return page == src->panel_pages[0] || page == src->panel_pages[1] || page == src->post_page;
+}
+
+/* Near-row midpoint, across-road unit (vertex 0 -> vertex lanes), forward unit and width of a span. */
+static int fg_span_frame(int span, int ring, float o[3], float u[2], float n[2], float *w)
+{
+    int a[3], b[3], a2[3], b2[3];
+    float fx, fz, d;
+    if (!td5_track_get_span_row_ends(span, a, b)) return 0;
+    if (!td5_track_get_span_row_ends((span + 1 < ring) ? span + 1 : span - 1, a2, b2)) return 0;
+    o[0] = (a[0] + b[0]) * 0.5f; o[1] = (a[1] + b[1]) * 0.5f; o[2] = (a[2] + b[2]) * 0.5f;
+    u[0] = (float)(b[0] - a[0]); u[1] = (float)(b[2] - a[2]);
+    *w = sqrtf(u[0] * u[0] + u[1] * u[1]);
+    if (*w < 1.0f) return 0;
+    u[0] /= *w; u[1] /= *w;
+    fx = (a2[0] + b2[0]) * 0.5f - o[0]; fz = (a2[2] + b2[2]) * 0.5f - o[2];
+    if (span + 1 >= ring) { fx = -fx; fz = -fz; }
+    d = fx * u[0] + fz * u[1];                     /* orthogonalise against u */
+    fx -= d * u[0]; fz -= d * u[1];
+    d = sqrtf(fx * fx + fz * fz);
+    if (d < 1.0f) return 0;
+    n[0] = fx / d; n[1] = fz / d;
+    return 1;
+}
+
+static void fg_free(void)
+{
+    free(s_fg_mesh);
+    s_fg_mesh = NULL; s_fg_slot = NULL;
+    s_fg_block.count = 0; s_fg_block.meshes = NULL;
+}
+
+static void fg_build(const TD6_FinishGantrySrc *src, const TD5_SpanDisplayList *e, int fwd_finish)
+{
+    const int ring = td5_track_get_ring_length();
+    const int rev = g_td5.reverse_direction ? 1 : 0;
+    int nmesh = 0, ncmd = 0, nvert = 0, has_norm = 1, i, c, best = -1, tgt, npost = 0;
+    float pmx = 0.0f, pmz = 0.0f, bestd = 1e30f;
+    float o0[3], u0[2], n0[2], w0, o1[3], u1[2], n1[2], w1, k, kb = 0.0f;
+    float post_x[2] = { 0.0f, 0.0f }, post_z[2] = { 0.0f, 0.0f };
+    int nposts = 0;
+    TD5_MeshHeader *srcm[8];
+    TD5_PrimitiveCmd *oc;
+    TD5_MeshVertex *ov;
+    TD5_VertexNormal *on;
+    uint8_t *blk;
+    float minx = 1e30f, miny = 1e30f, minz = 1e30f, maxx = -1e30f, maxy = -1e30f, maxz = -1e30f;
+
+    fg_free();
+    s_fg_target_span = -1;
+    if (ring < 8) return;
+    /* 1. source meshes + the sizes of the kept commands; the posts' midpoint (xz) */
+    for (i = 0; i < (int)e->count && nmesh < 8; i++) {
+        TD5_MeshHeader *m = e->meshes[i];
+        int hit = 0, vc = 0;
+        if (!m || !td5_track_is_valid_mesh_ptr(m) || !m->commands || !m->vertices) continue;
+        if (m->command_count <= 0 || m->command_count > 4096) continue;
+        for (c = 0; c < m->command_count; c++) {
+            int p = m->commands[c].texture_page_id;
+            if (p == src->panel_pages[0] || p == src->panel_pages[1]) hit = 1;
+            if (m->commands[c].vertex_data_ptr != 0) { hit = 0; break; }   /* sequential layout only */
+        }
+        if (!hit) continue;
+        srcm[nmesh++] = m;
+        if (!m->normals) has_norm = 0;
+        for (c = 0; c < m->command_count; c++) {
+            const TD5_PrimitiveCmd *cm = &m->commands[c];
+            int nv = cm->triangle_count * 3 + cm->quad_count * 4, v;
+            if (vc + nv > m->total_vertex_count) break;
+            if (fg_cmd_page_in(src, cm->texture_page_id)) {
+                ncmd++; nvert += nv;
+                if (cm->texture_page_id == src->post_page) {
+                    float cx = 0.0f, cz = 0.0f;
+                    for (v = 0; v < nv; v++) {
+                        const TD5_MeshVertex *mv = &m->vertices[vc + v];
+                        pmx += mv->pos_x; pmz += mv->pos_z; npost++;
+                        cx += mv->pos_x; cz += mv->pos_z;
+                    }
+                    if (nposts < 2 && nv > 0) {
+                        post_x[nposts] = cx / (float)nv + m->origin_x * (1.0f / 256.0f);
+                        post_z[nposts] = cz / (float)nv + m->origin_z * (1.0f / 256.0f);
+                        nposts++;
+                    }
+                }
+            }
+            vc += nv;
+        }
+    }
+    if (nmesh == 0 || ncmd == 0 || npost == 0) {
+        TD5_LOG_W(LOG_TAG, "TD6 finish gantry: level %d entry %d: no source gantry found", src->level, src->entry);
+        return;
+    }
+    pmx /= (float)npost; pmz /= (float)npost;
+    /* 2. pivot = the span whose near-row midpoint is nearest the posts' midpoint */
+    for (i = 0; i < ring; i++) {
+        int a[3], b[3];
+        float dx, dz, d;
+        if (!td5_track_get_span_row_ends(i, a, b)) continue;
+        dx = (a[0] + b[0]) * 0.5f - pmx; dz = (a[2] + b[2]) * 0.5f - pmz;
+        d = dx * dx + dz * dz;
+        if (d < bestd) { bestd = d; best = i; }
+    }
+    tgt = rev ? ring - fwd_finish : fwd_finish;
+    if (tgt < 1) tgt = 1;
+    if (tgt > ring - 2) tgt = ring - 2;
+    if (best < 0 || !fg_span_frame(best, ring, o0, u0, n0, &w0) || !fg_span_frame(tgt, ring, o1, u1, n1, &w1)) {
+        TD5_LOG_W(LOG_TAG, "TD6 finish gantry: level %d: no road frame (pivot %d target %d)", src->level, best, tgt);
+        return;
+    }
+    if ((u0[0] * n0[1] - u0[1] * n0[0]) * (u1[0] * n1[1] - u1[1] * n1[0]) < 0.0f) {
+        TD5_LOG_W(LOG_TAG, "TD6 finish gantry: level %d: road frames of span %d and %d differ in handedness, not placed",
+                  src->level, best, tgt);
+        return;
+    }
+    /* Across the road: the two posts go FG_POST_MARGIN outside the finish road's edges (Rome's finish is
+     * walled by building fronts at the strip edge, so the start's ~1000-unit verge would bury the posts in
+     * the facades); the banner between them stretches with them: s' = k * s + kb. One post or none: the
+     * road-width ratio. */
+    k = w1 / w0;
+    if (nposts == 2) {
+        float sa = (post_x[0] - o0[0]) * u0[0] + (post_z[0] - o0[2]) * u0[1];
+        float sb = (post_x[1] - o0[0]) * u0[0] + (post_z[1] - o0[2]) * u0[1];
+        const float m = 150.0f;    /* FG_POST_MARGIN */
+        if (sa > sb) { float t = sa; sa = sb; sb = t; }
+        if (sb - sa > 1.0f) {
+            k  = (w1 + 2.0f * m) / (sb - sa);
+            kb = (-0.5f * w1 - m) - k * sa;
+        }
+    }
+    if (k < 0.6f) k = 0.6f;
+    if (k > 2.0f) k = 2.0f;
+    /* 3. one heap block: header | commands | vertices | normals */
+    blk = (uint8_t *)calloc(1, sizeof(TD5_MeshHeader) + (size_t)ncmd * sizeof(TD5_PrimitiveCmd) +
+                               (size_t)nvert * sizeof(TD5_MeshVertex) +
+                               (has_norm ? (size_t)nvert * sizeof(TD5_VertexNormal) : 0));
+    if (!blk) return;
+    s_fg_mesh = (TD5_MeshHeader *)blk;
+    oc = (TD5_PrimitiveCmd *)(blk + sizeof(TD5_MeshHeader));
+    ov = (TD5_MeshVertex *)(oc + ncmd);
+    on = has_norm ? (TD5_VertexNormal *)(ov + nvert) : NULL;
+    *s_fg_mesh = *srcm[0];
+    s_fg_mesh->command_count = ncmd;
+    s_fg_mesh->total_vertex_count = nvert;
+    s_fg_mesh->origin_x = s_fg_mesh->origin_y = s_fg_mesh->origin_z = 0.0f;
+    s_fg_mesh->runtime_flags = 0;
+    s_fg_mesh->commands = oc; s_fg_mesh->vertices = ov; s_fg_mesh->normals = on;
+    {
+        int oci = 0, ovi = 0, mi;
+        for (mi = 0; mi < nmesh; mi++) {
+            TD5_MeshHeader *m = srcm[mi];
+            const float mox = m->origin_x * (1.0f / 256.0f), moy = m->origin_y * (1.0f / 256.0f),
+                        moz = m->origin_z * (1.0f / 256.0f);
+            int vc = 0;
+            for (c = 0; c < m->command_count; c++) {
+                const TD5_PrimitiveCmd *cm = &m->commands[c];
+                int nv = cm->triangle_count * 3 + cm->quad_count * 4, v;
+                if (vc + nv > m->total_vertex_count) break;
+                if (fg_cmd_page_in(src, cm->texture_page_id)) {
+                    float foot = 1e30f;   /* this command's lowest vertex: a post's foot */
+                    for (v = 0; v < nv; v++)
+                        if (m->vertices[vc + v].pos_y < foot) foot = m->vertices[vc + v].pos_y;
+                    oc[oci] = *cm; oc[oci].vertex_data_ptr = 0; oci++;
+                    for (v = 0; v < nv; v++) {
+                        const TD5_MeshVertex *sv = &m->vertices[vc + v];
+                        TD5_MeshVertex *dv = &ov[ovi];
+                        float wx = sv->pos_x + mox - o0[0], wz = sv->pos_z + moz - o0[2];
+                        float s = wx * u0[0] + wz * u0[1], t = wx * n0[0] + wz * n0[1];
+                        float y = sv->pos_y + moy - o0[1];
+                        *dv = *sv;
+                        if (cm->texture_page_id == src->post_page && sv->pos_y < foot + 1.0f)
+                            y = -150.0f;                     /* post foot: down into the road surface */
+                        dv->pos_x = o1[0] + u1[0] * (s * k + kb) + n1[0] * t;
+                        dv->pos_z = o1[2] + u1[1] * (s * k + kb) + n1[1] * t;
+                        dv->pos_y = o1[1] + y;
+                        if (on) {
+                            const TD5_VertexNormal *sn = &m->normals[vc + v];
+                            float ns = sn->nx * u0[0] + sn->nz * u0[1], nt = sn->nx * n0[0] + sn->nz * n0[1];
+                            on[ovi] = *sn;
+                            on[ovi].nx = u1[0] * ns + n1[0] * nt;
+                            on[ovi].nz = u1[1] * ns + n1[1] * nt;
+                        }
+                        if (dv->pos_x < minx) minx = dv->pos_x;
+                        if (dv->pos_x > maxx) maxx = dv->pos_x;
+                        if (dv->pos_y < miny) miny = dv->pos_y;
+                        if (dv->pos_y > maxy) maxy = dv->pos_y;
+                        if (dv->pos_z < minz) minz = dv->pos_z;
+                        if (dv->pos_z > maxz) maxz = dv->pos_z;
+                        ovi++;
+                    }
+                }
+                vc += nv;
+            }
+        }
+    }
+    s_fg_mesh->bounding_center_x = (minx + maxx) * 0.5f;
+    s_fg_mesh->bounding_center_y = (miny + maxy) * 0.5f;
+    s_fg_mesh->bounding_center_z = (minz + maxz) * 0.5f;
+    s_fg_mesh->bounding_radius = 0.5f * sqrtf((maxx - minx) * (maxx - minx) + (maxy - miny) * (maxy - miny) +
+                                              (maxz - minz) * (maxz - minz));
+    s_fg_slot = s_fg_mesh;
+    s_fg_block.count = 1;
+    s_fg_block.meshes = &s_fg_slot;
+    s_fg_target_span = tgt;
+    TD5_LOG_I(LOG_TAG, "TD6 finish gantry: level %d %s, source entry %d (%d meshes, %d cmds, %d verts) at span %d "
+              "(road %.0f wide) -> span %d (road %.0f wide, across x%.2f %+.0f), centre (%.0f,%.0f,%.0f) "
+              "(TD5RE_TD6_FINISH_GANTRY=0 = none)",
+              src->level, rev ? "reverse" : "forward", src->entry, nmesh, ncmd, nvert, best, w0, tgt, w1, k, kb,
+              s_fg_mesh->bounding_center_x, s_fg_mesh->bounding_center_y, s_fg_mesh->bounding_center_z);
+}
+
+/* Draw the TD6 finish gantry when the finish is inside the span walk's window
+ * [start_entry, start_entry + n_entries) of display-list entries (span >> 2). */
+void td5_render_td6_finish_gantry(int start_entry, int n_entries)
+{
+    static int s_on = -1;
+    const TD6_FinishGantrySrc *src = NULL;
+    const TD5_SpanDisplayList *e;
+    int fwd_finish, i, ent, ring_entries;
+    if (s_on < 0) s_on = td5_env_flag_on("TD5RE_TD6_FINISH_GANTRY") ? 1 : 0;
+    if (!s_on || g_active_td6_level <= 0 || g_td5.drag_race_enabled) return;
+    for (i = 0; i < (int)(sizeof(k_td6_finish_gantry_src) / sizeof(k_td6_finish_gantry_src[0])); i++)
+        if (k_td6_finish_gantry_src[i].level == g_active_td6_level) src = &k_td6_finish_gantry_src[i];
+    if (!src) return;
+    fwd_finish = td5_asset_td6_finish_span_for_level(g_active_td6_level);
+    if (fwd_finish <= 0) return;
+    e = td5_track_get_display_list_entry(src->entry);
+    if (!e || e->count < 1 || !e->meshes) return;
+    if (e != s_fg_key_entry || s_fg_key_level != g_active_td6_level || s_fg_key_span != fwd_finish ||
+        s_fg_key_rev != (g_td5.reverse_direction ? 1 : 0)) {
+        s_fg_key_entry = e; s_fg_key_level = g_active_td6_level; s_fg_key_span = fwd_finish;
+        s_fg_key_rev = g_td5.reverse_direction ? 1 : 0;
+        fg_build(src, e, fwd_finish);
+    }
+    if (!s_fg_mesh || s_fg_target_span < 0) return;
+    ent = s_fg_target_span >> 2;
+    ring_entries = (td5_track_get_ring_length() + 3) >> 2;
+    if (ring_entries < 1) ring_entries = 1;
+    i = ent - start_entry;
+    while (i < 0) i += ring_entries;
+    while (i >= ring_entries) i -= ring_entries;
+    if (i >= n_entries) return;
+    td5_render_span_display_list(&s_fg_block);
+}
+
 /* [DRAG RIBBON TEXTURE 2026-07-01] Find the asphalt texture page the original drag
  * road uses, so the procedural ribbon (which paints the inserted spans) can texture
  * them to match instead of flat grey. Heuristic: scan the stadium display-list blocks

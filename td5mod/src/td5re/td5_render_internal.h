@@ -522,6 +522,7 @@ void td5_render_fallback_strip_ribbon(int center_span, int window,
                                       int ring, int total_spans,
                                       int is_circuit, int min_span, int max_span);
 void td5_render_drag_finish_line(void);
+void td5_render_td6_finish_gantry(int start_entry, int n_entries);   /* [round Z ZF item 2] */
 
 /* Mesh-TU API consumed by the core / effects TUs (td5_render_mesh.c). */
 void td5_render_drag_stadium_extension(void);

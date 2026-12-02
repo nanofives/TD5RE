@@ -3079,6 +3079,29 @@ static int compute_span_center_world(int span_index,
     return 1;
 }
 
+/* [round Z ZF item 2] see td5_track.h */
+int td5_track_get_span_row_ends(int span_index, int out_a[3], int out_b[3])
+{
+    const TD5_StripSpan *sp;
+    const TD5_StripVertex *a, *b;
+    int lanes, vl0, vl1, vr0, vr1;
+    if (!s_span_array || !s_vertex_table || span_index < 0 || span_index >= s_span_count)
+        return 0;
+    sp = &s_span_array[span_index];
+    if (sp->span_type == 9 || sp->span_type == 10)
+        return 0;
+    lanes = span_lane_count(sp);
+    if (lanes < 1) lanes = 1;
+    get_quad_vertices(sp, 0, &vl0, &vl1, &vr0, &vr1);
+    a = vertex_at(vl0);
+    get_quad_vertices(sp, lanes - 1, &vl0, &vl1, &vr0, &vr1);
+    b = vertex_at(vl1);
+    if (!a || !b) return 0;
+    out_a[0] = sp->origin_x + a->x; out_a[1] = sp->origin_y + a->y; out_a[2] = sp->origin_z + a->z;
+    out_b[0] = sp->origin_x + b->x; out_b[1] = sp->origin_y + b->y; out_b[2] = sp->origin_z + b->z;
+    return 1;
+}
+
 int td5_track_get_span_center_world(int span_index,
                                     int *out_x, int *out_y, int *out_z)
 {
