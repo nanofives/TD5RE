@@ -1105,6 +1105,59 @@ int td5_rt_warmup_prepare(void)
     return 1;
 }
 
+/* [round Y YI item 3] Loading-screen warmup, after the BLAS wave: build the real
+ * TLAS (the same feed the first race frame builds: track chunks, the scenery
+ * window, the cars on the grid) and trace an 8x8 grid of primary rays from just
+ * above player 1's car, output discarded. The caller runs this on TWO loading
+ * frames so both double-buffered TLAS parities (instance upload buffer, TLAS
+ * buffer, scratch) are allocated and built once before the race; one build per
+ * frame keeps the CPU-written instance buffer of the parity being built out of
+ * the frame the GPU may still be reading. Two views per call (looking down and
+ * looking up) so the rays hit the road and the scenery as well as missing.
+ * Returns 1 when it ran. TD5RE_RT_WARMUP_TRACE=0 skips it (old warmup). */
+int td5_rt_warmup_trace_enabled(void)
+{
+    static int v = -1;
+    if (v < 0) {
+        v = td5_env_int("TD5RE_RT_WARMUP_TRACE", 1, 0, 1);
+        TD5_LOG_I("rt", "RT warmup trace: %s (TD5RE_RT_WARMUP_TRACE)",
+                  v ? "ON (TLAS + first TraceRay on the loading screen)" : "OFF (BLAS-only warmup)");
+    }
+    return v;
+}
+
+static int s_warm_trace_runs;   /* [round Y YI] selftest yi3 counter */
+int td5_rt_warmup_trace_runs(void) { return s_warm_trace_runs; }
+
+int td5_rt_warmup_trace(void)
+{
+    static const float k_dirs[2][9] = {
+        /* right        up            forward */
+        { 1,0,0,        0,0,1,        0,-1,0 },   /* looking down at the road */
+        { 1,0,0,        0,0,-1,       0,1,0  },   /* looking up (sky / overhangs) */
+    };
+    float cam[3];
+    TD5_Actor *a;
+    int k;
+    if (!td5_rt_active() || !td5_rt_warmup_trace_enabled()) return 0;
+    rt_build_tlas();
+    a = td5_game_get_actor(0);
+    if (a) {
+        cam[0] = (float)a->world_pos.x * RT_INV256;
+        cam[1] = (float)a->world_pos.y * RT_INV256 + 300.0f;
+        cam[2] = (float)a->world_pos.z * RT_INV256;
+    } else {
+        cam[0] = cam[1] = cam[2] = 0.0f;
+    }
+    for (k = 0; k < 2; k++) {
+        /* focal 2 over an 8x8 pane = ~127 deg field: a wide fan of rays. */
+        td5_plat_rt_set_view(cam, k_dirs[k], 2.0f, 4.0f, 4.0f, 0, 0, 8, 8, NULL);
+        td5_plat_rt_warmup_trace();
+    }
+    s_warm_trace_runs++;
+    return 1;
+}
+
 void td5_rt_frame(int vp, int pane_x, int pane_y, int pane_w, int pane_h)
 {
     float cam[3], right[3], up[3], fwd[3], basis9[9];
@@ -1164,8 +1217,16 @@ void td5_rt_frame(int vp, int pane_x, int pane_y, int pane_w, int pane_h)
      * already (same ~136180 scale as track verts and world_pos/256) -- do NOT
      * divide by 256 (verified via diag: /256 placed the camera 256x too close
      * to the origin, ~135k units from the scene). */
-    td5_camera_get_position(&cam[0], &cam[1], &cam[2]);
-    td5_camera_get_basis(right, up, fwd);
+    if (td5_render_camera_prebaked()) {
+        /* [round Y YI item 1] Threaded panes: this runs at replay time with the
+         * pane's g_rs bound; the camera module's "current" holds only the LAST
+         * pane's view, so take the pane's baked render camera instead. */
+        td5_render_get_camera_pos(cam);
+        td5_render_get_camera_axes(right, up, fwd);
+    } else {
+        td5_camera_get_position(&cam[0], &cam[1], &cam[2]);
+        td5_camera_get_basis(right, up, fwd);
+    }
     basis9[0]=right[0]; basis9[1]=right[1]; basis9[2]=right[2];
     basis9[3]=up[0];    basis9[4]=up[1];    basis9[5]=up[2];
     basis9[6]=fwd[0];   basis9[7]=fwd[1];   basis9[8]=fwd[2];

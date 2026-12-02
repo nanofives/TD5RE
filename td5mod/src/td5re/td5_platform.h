@@ -864,6 +864,9 @@ void td5_plat_fx_end(void);
  *  (draw normally, no soft fade). */
 int  td5_plat_fx_soft_begin(void);
 void td5_plat_fx_soft_end(void);
+/* [round Y YI] soft-particle bind counters (selftest yi2 row): smoke draws that
+ * asked for the depth, and how many got it. */
+void td5_plat_fx_soft_stats(int *calls, int *ok, int reset);
 
 /** Draw pre-transformed lines (LINELIST, no texture, vertex color only).
  *  vert_count must be even — each consecutive pair forms one line segment.
@@ -1022,6 +1025,9 @@ void td5_plat_rt_register_page(unsigned page_id);
 void td5_plat_rt_warmup_begin(void);
 void td5_plat_rt_warmup_step(void);
 int  td5_plat_rt_warmup_pending(void);
+/* [round Y YI item 3] One tiny TraceRay against the current TLAS + view (output
+ * discarded). Inside an open frame; no-op without RT. */
+void td5_plat_rt_warmup_trace(void);
 /* [round UA] Append the backend's GPU per-pass timing summary (TD5RE_RT_TIMESTAMPS=2)
  * and the VRAM budget/peak to `path`. No-op when nothing was collected. */
 void td5_plat_gpu_stats_dump(const char *path);

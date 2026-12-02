@@ -314,6 +314,12 @@ void td5_render_scratch_unbind(void);
  * that baked camera instead of re-reading the shared current snapshot. */
 void td5_render_bake_camera(void);
 void td5_render_set_camera_prebaked(int on);
+/* [round Y YI] 1 while the threaded-pane path renders from per-pane baked
+ * cameras; the bound g_rs's camera position (render-float world). Consumers that
+ * normally read the camera module's single "current" view (td5_rt_frame) use
+ * these then, since "current" holds only the last pane's view. */
+int  td5_render_camera_prebaked(void);
+void td5_render_get_camera_pos(float pos[3]);
 void td5_render_log_pane_proj(int vp);   /* [diag] log per-pane projection inputs */
 
 /* --- Texture cache --- */

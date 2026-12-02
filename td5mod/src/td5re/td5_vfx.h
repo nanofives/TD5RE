@@ -110,6 +110,9 @@ void td5_vfx_spawn_wreck_smoke(TD5_Actor *actor);
  * Per-view budget-respecting; no-op for tier<=0. See td5_damage_smoke_tier(). */
 void td5_vfx_spawn_damage_smoke(TD5_Actor *actor, int tier);
 void td5_vfx_spawn_rear_wheel_smoke(TD5_Actor *actor, int view_index);
+#ifndef TD5RE_RELEASE
+void td5_vfx_selftest_spawn_tyre_smoke(TD5_Actor *actor, int view_index);   /* [round Y YI] yi2 row only */
+#endif
 
 /* TD5_PU_NITRO speed trail -- [MOVED 2026-07-04] now td5_render_arcade_nitro_trail
  * (td5_render.h / td5_render_effects.c). */

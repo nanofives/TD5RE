@@ -3692,6 +3692,15 @@ int td5_plat_fx_begin(TD5_FxShader which, float time_seconds, float p0)
     cb.p0   = p0;
     cb.p1   = 0.0f;
     cb.p2   = 0.0f;
+#ifndef TD5RE_RELEASE
+    /* [round Y YI] TD5RE_SOFT_DEBUG=1: smoke draws its soft-particle fade as a
+     * colour (red = fade, green = puff behind the scene) instead of smoke. */
+    if (which == TD5_FX_SMOKE) {
+        static int s_sdbg = -1;
+        if (s_sdbg < 0) s_sdbg = td5_env_int("TD5RE_SOFT_DEBUG", 0, 0, 1);
+        cb.p1 = (float)s_sdbg;
+    }
+#endif
     Backend_UpdateConstBuffer(s_fx_cb, &cb, sizeof(cb));
     /* b1 is never touched by td5_plat_render_draw_tris (it binds b0/fog only),
      * so this binding survives every draw inside the begin/end bracket. */
@@ -3713,9 +3722,20 @@ void td5_plat_fx_end(void)
  * resources exist (the caller passes that as the smoke shader's soft flag and
  * MUST call td5_plat_fx_soft_end() after the draw to restore the writable depth
  * target). Returns 0 (soft disabled) if the backend couldn't create them. */
+static int s_soft_calls, s_soft_ok;   /* [round Y YI] selftest yi2 counters */
 int td5_plat_fx_soft_begin(void)
 {
-    return Backend_BindSceneDepthReadonly();
+    int ok = Backend_BindSceneDepthReadonly();
+    s_soft_calls++;
+    if (ok) s_soft_ok++;
+    return ok;
+}
+
+void td5_plat_fx_soft_stats(int *calls, int *ok, int reset)
+{
+    if (calls) *calls = s_soft_calls;
+    if (ok)    *ok    = s_soft_ok;
+    if (reset) s_soft_calls = s_soft_ok = 0;
 }
 
 void td5_plat_fx_soft_end(void)
@@ -4369,6 +4389,7 @@ void td5_plat_rt_register_page(unsigned page_id) { Backend_RTRegisterBoundPage(p
 void td5_plat_rt_warmup_begin(void) { Backend_RTWarmupBegin(); }
 void td5_plat_rt_warmup_step(void)  { Backend_RTWarmupStep(); }
 int  td5_plat_rt_warmup_pending(void) { return Backend_RTWarmupPending(); }
+void td5_plat_rt_warmup_trace(void)  { Backend_RTWarmupTrace(); }
 void td5_plat_gpu_stats_dump(const char *path) { Backend_GpuStatsDump(path); }
 
 void td5_plat_render_apply_shadow(const float cam_pos[3], const float basis9[9],

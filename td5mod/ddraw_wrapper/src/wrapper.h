@@ -358,6 +358,11 @@ void Backend_RTPoolStats(unsigned *vb_used, unsigned *vb_cap, unsigned *ib_used,
 void Backend_RTWarmupBegin(void);
 void Backend_RTWarmupStep(void);
 int  Backend_RTWarmupPending(void);
+/* [round Y YI item 3] After the BLAS wave: one tiny primary-ray TraceRay against
+ * the TLAS the game just built (view set by Backend_RTSetView), output discarded.
+ * Warms traversal + hit/miss shaders + TLAS buffers + half-res upsample PSOs.
+ * Must run inside an open frame. */
+void Backend_RTWarmupTrace(void);
 
 /* Push an RT work crumb (RTMARK:<tag>) to the crash-forensics ring so a TDR
  * post-mortem shows which RT operation was in flight. */

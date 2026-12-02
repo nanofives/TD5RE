@@ -21,6 +21,7 @@
 #include "td5_roam_furniture.h" /* [F4f] td5_roam_night_active */
 #include "td5_rt.h"          /* [RT2 P7] td5_rt_active() — HIGH street-lamp default */
 #include "td5_render.h"      /* td5_render_actor_display_pose — beams ride the drawn body */
+#include "td5re.h"           /* [round Y YI] g_td5.viewport_count: per-pane lamp selection */
 
 #define LOG_TAG "render"   /* routes to engine.log */
 
@@ -520,7 +521,43 @@ void td5_light_emit_street_lamps(void)
      * emit only those when the env reads bright. */
     int any_tunnel = 0;
     for (int i = 0; i < s_lamp_count; i++) if (s_lamp_tunnel[i]) { any_tunnel = 1; break; }
-    if (!s_env_dark && !any_tunnel) return;
+
+    /* [round Y YI item 1] Reference points = the car of EVERY split-screen pane,
+     * each with its own dark verdict. The registry is shared by all panes, but
+     * before this the ranking and the dark gate used slot 0 only, so a pane far
+     * from player 1 got no lamps (and a pane in the dark got none while player
+     * 1 drove in daylight). One pane = slot 0 with s_env_dark, exactly as before.
+     * TD5RE_LAMP_PER_PANE=0 = the old slot-0-only selection (A/B). */
+    static int s_lamp_per_pane = -1;
+    if (s_lamp_per_pane < 0) {
+        const char *e = getenv("TD5RE_LAMP_PER_PANE");
+        s_lamp_per_pane = (e && e[0] == '0') ? 0 : 1;
+        TD5_LOG_I(LOG_TAG, "street lamps: per-pane selection %s (TD5RE_LAMP_PER_PANE)",
+                  s_lamp_per_pane ? "ON (every pane's car ranks lamps)" : "OFF (slot 0 only)");
+    }
+    TD5_Actor *ref_actor[TD5_MAX_VIEWPORTS];
+    int   ref_dark[TD5_MAX_VIEWPORTS];
+    int   nref = 0, any_dark = 0;
+    {
+        int nvp = s_lamp_per_pane ? g_td5.viewport_count : 1;
+        if (nvp < 1) nvp = 1;
+        if (nvp > TD5_MAX_VIEWPORTS) nvp = TD5_MAX_VIEWPORTS;
+        for (int v = 0; v < nvp; v++) {
+            int slot = (nvp == 1) ? 0 : td5_game_get_player_slot(v);
+            TD5_Actor *a = td5_game_get_actor(slot);
+            int dup = 0;
+            if (!a) continue;
+            for (int r = 0; r < nref; r++) if (ref_actor[r] == a) { dup = 1; break; }
+            if (dup) continue;
+            ref_actor[nref] = a;
+            ref_dark[nref]  = (nvp == 1) ? s_env_dark
+                            : ((slot >= 0 && slot < TD5_ACTOR_MAX_TOTAL_SLOTS) ? s_env_dark_slot[slot] : s_env_dark);
+            any_dark |= ref_dark[nref];
+            nref++;
+        }
+    }
+    if (nref == 0) return;
+    if (!any_dark && !any_tunnel) return;
 
     if (!s_lamp_knobs_read) {
         s_lamp_knobs_read = 1;
@@ -557,12 +594,18 @@ void td5_light_emit_street_lamps(void)
     }
     if (s_lamp_budget <= 0 || s_lamp_intensity <= 0.0f) return;
 
-    /* Reference point: player slot 0 (lights are shared across panes). */
-    TD5_Actor *p = td5_game_get_actor(0);
-    if (!p) return;
+    /* Reference point 0 (player slot 0 with one pane) drives the tunnel floor
+     * probe and the debug log; the ranking below uses every reference. */
+    TD5_Actor *p = ref_actor[0];
     float px = (float)p->world_pos.x * (1.0f / 256.0f);
     float py = (float)p->world_pos.y * (1.0f / 256.0f);
     float pz = (float)p->world_pos.z * (1.0f / 256.0f);
+    float rpos[TD5_MAX_VIEWPORTS][3];
+    for (int r = 0; r < nref; r++) {
+        rpos[r][0] = (float)ref_actor[r]->world_pos.x * (1.0f / 256.0f);
+        rpos[r][1] = (float)ref_actor[r]->world_pos.y * (1.0f / 256.0f);
+        rpos[r][2] = (float)ref_actor[r]->world_pos.z * (1.0f / 256.0f);
+    }
 
     /* Nearest-N selection (insertion into a small sorted list — lamp counts
      * are a few hundred, budget ~10; runs once per frame). FULL 3D distance:
@@ -581,45 +624,84 @@ void td5_light_emit_street_lamps(void)
      * nothing. Street-lamp-only levels keep the untouched s_lamp_budget window. */
     int   cand_budget = s_lamp_budget;
     if (any_tunnel && s_tlamp_budget > cand_budget) cand_budget = s_tlamp_budget;
+    /* [round Y YI] each extra pane brings its own budget, capped by the room the
+     * shared registry has left after the headlights (one pane: unchanged). */
+    int   tlamp_budget = s_tlamp_budget;
+    if (nref > 1) {
+        int room = TD5_LIGHT_MAX - s_light_count;
+        cand_budget *= nref;
+        tlamp_budget *= nref;
+        if (room < 1) room = 1;
+        if (cand_budget > room) cand_budget = room;
+        if (tlamp_budget > room) tlamp_budget = room;
+    }
     if (cand_budget > TD5_LIGHT_MAX) cand_budget = TD5_LIGHT_MAX;
     /* Direction of travel, for the forward bias. World-space velocity, so no
      * body/world axis-sign guess is needed; below the speed floor the bias is
      * skipped entirely (parked cars have no meaningful "ahead"). */
-    float fwd_x = 0.0f, fwd_z = 0.0f;
-    int   fwd_ok = 0;
-    if (s_tlamp_ahead > 0.0f) {
-        float vx = (float)p->linear_velocity_x;
-        float vz = (float)p->linear_velocity_z;
-        float vlen = (float)sqrt((double)(vx * vx + vz * vz));
-        if (vlen > 64.0f) { fwd_x = vx / vlen; fwd_z = vz / vlen; fwd_ok = 1; }
-    }
-    for (int i = 0; i < s_lamp_count; i++) {
-        /* In bright daylight only tunnel lamps emit (street lamps gated off);
-         * don't let daylight street lamps consume the nearest-N budget. */
-        if (!s_env_dark && !s_lamp_tunnel[i]) continue;
-        float dx = s_lamp_pos[i][0] - px;
-        float dy = s_lamp_pos[i][1] - py;
-        float dz = s_lamp_pos[i][2] - pz;
-        /* Vertical gap alone beyond the light's range => it can never touch
-         * the player's plane (quay glows 3000 below the embankment road). */
-        if (dy > s_lamp_range * 1.25f || dy < -s_lamp_range * 1.25f) continue;
-        float d2 = dx * dx + dy * dy + dz * dz;
-        if (d2 > cutoff2) continue;
-        /* Forward bias: drop TUNNEL lamps the car has already driven well past, so
-         * their budget slots go to the corridor ahead instead. Street lamps are
-         * left on pure nearest-N (they ring junctions, where "behind" still
-         * matters visually). */
-        if (fwd_ok && s_lamp_tunnel[i] &&
-            (dx * fwd_x + dz * fwd_z) < -s_tlamp_ahead)
-            continue;
-        int j = nbest;
-        if (nbest < cand_budget) nbest++;
-        else if (d2 >= best_d2[nbest - 1]) continue;
-        else j = nbest - 1;
-        while (j > 0 && best_d2[j - 1] > d2) {
-            best_d2[j] = best_d2[j - 1]; best_idx[j] = best_idx[j - 1]; j--;
+    float fwd_x[TD5_MAX_VIEWPORTS], fwd_z[TD5_MAX_VIEWPORTS];
+    int   fwd_ok[TD5_MAX_VIEWPORTS];
+    for (int r = 0; r < nref; r++) {
+        fwd_x[r] = fwd_z[r] = 0.0f; fwd_ok[r] = 0;
+        if (s_tlamp_ahead > 0.0f) {
+            float vx = (float)ref_actor[r]->linear_velocity_x;
+            float vz = (float)ref_actor[r]->linear_velocity_z;
+            float vlen = (float)sqrt((double)(vx * vx + vz * vz));
+            if (vlen > 64.0f) { fwd_x[r] = vx / vlen; fwd_z[r] = vz / vlen; fwd_ok[r] = 1; }
         }
-        best_d2[j] = d2; best_idx[j] = i;
+    }
+    /* Per reference car: its own nearest-N list (the single-pane window), with
+     * that car's gates: in bright daylight only tunnel lamps emit (street lamps
+     * gated off, so they don't consume the nearest-N budget); a vertical gap
+     * beyond the light's range can never touch that car's plane (quay glows 3000
+     * below the embankment road); and the forward bias drops TUNNEL lamps that
+     * car has already driven well past, so their slots go to the corridor ahead.
+     * Street lamps stay on pure nearest-N (they ring junctions, where "behind"
+     * still matters visually).
+     * [round Y YI] The lists are then merged TAKING TURNS (every car's nearest,
+     * then every car's second nearest, ...) up to the room the shared list has
+     * left after the headlights, so when that room is short every pane keeps its
+     * own nearest lamps instead of one crowded spot taking them all. One
+     * reference = its list unchanged = exactly as before. */
+    int   per_budget = s_lamp_budget;
+    if (any_tunnel && s_tlamp_budget > per_budget) per_budget = s_tlamp_budget;
+    if (per_budget > TD5_LIGHT_MAX) per_budget = TD5_LIGHT_MAX;
+    int   ridx[TD5_MAX_VIEWPORTS][TD5_LIGHT_MAX];
+    float rd2[TD5_MAX_VIEWPORTS][TD5_LIGHT_MAX];
+    int   rn[TD5_MAX_VIEWPORTS];
+    for (int r = 0; r < nref; r++) rn[r] = 0;
+    for (int i = 0; i < s_lamp_count; i++) {
+        for (int r = 0; r < nref; r++) {
+            if (!ref_dark[r] && !s_lamp_tunnel[i]) continue;
+            float dx = s_lamp_pos[i][0] - rpos[r][0];
+            float dy = s_lamp_pos[i][1] - rpos[r][1];
+            float dz = s_lamp_pos[i][2] - rpos[r][2];
+            if (dy > s_lamp_range * 1.25f || dy < -s_lamp_range * 1.25f) continue;
+            float d2 = dx * dx + dy * dy + dz * dz;
+            if (d2 > cutoff2) continue;
+            if (fwd_ok[r] && s_lamp_tunnel[i] &&
+                (dx * fwd_x[r] + dz * fwd_z[r]) < -s_tlamp_ahead)
+                continue;
+            int j = rn[r];
+            if (rn[r] < per_budget) rn[r]++;
+            else if (d2 >= rd2[r][rn[r] - 1]) continue;
+            else j = rn[r] - 1;
+            while (j > 0 && rd2[r][j - 1] > d2) {
+                rd2[r][j] = rd2[r][j - 1]; ridx[r][j] = ridx[r][j - 1]; j--;
+            }
+            rd2[r][j] = d2; ridx[r][j] = i;
+        }
+    }
+    for (int k = 0; k < per_budget && nbest < cand_budget; k++) {
+        for (int r = 0; r < nref && nbest < cand_budget; r++) {
+            int dup = 0;
+            if (k >= rn[r]) continue;
+            for (int q = 0; q < nbest; q++) if (best_idx[q] == ridx[r][k]) { dup = 1; break; }
+            if (dup) continue;
+            best_idx[nbest] = ridx[r][k];
+            best_d2[nbest]  = rd2[r][k];
+            nbest++;
+        }
     }
 
     /* [POP-IN FADE 2026-08-13] Distance at the tunnel emit boundary = the
@@ -631,7 +713,7 @@ void td5_light_emit_street_lamps(void)
         int tc = 0;
         for (int k = 0; k < nbest; k++) {
             if (!s_lamp_tunnel[best_idx[k]]) continue;
-            if (++tc == s_tlamp_budget) {
+            if (++tc == tlamp_budget) {
                 float bd = (float)sqrt((double)best_d2[k]);
                 if (bd < tlamp_fade_r) tlamp_fade_r = bd;
                 break;
@@ -647,7 +729,7 @@ void td5_light_emit_street_lamps(void)
         if (s_lamp_tunnel[li]) {
             /* best_idx is distance-sorted, so this keeps the NEAREST N tunnel
              * lamps and drops farther ones (per-light RT-pass work headroom). */
-            if (tunnel_emitted >= s_tlamp_budget) continue;
+            if (tunnel_emitted >= tlamp_budget) continue;
             tunnel_emitted++;
             /* Drop the emitter DOWN toward the FLOOR so the pool lands on the road
              * and lights cars under it — the captured patch sits up on the
