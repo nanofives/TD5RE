@@ -4016,6 +4016,27 @@ void td5_frontend_auto_race_setup(void) {
          * spawned inside the suspect stack and launched cars at high counts. */
         mp_mode_config_apply_defaults(g_td5.ini.mp_mode);
         g_td5.mp_mode_config.mode = g_td5.ini.mp_mode;
+#ifndef TD5RE_RELEASE
+        /* [round Y YE item 3] DEV: a cop chase with the cop role on chosen panes
+         * (an AI pane runs cop_drive) and INFECT on, for the ye3 selftest row.
+         * TD5RE_AUTORACE_COP_MASK=<racer-slot bitmask>, TD5RE_AUTORACE_COP_INFECT=1. */
+        if (g_td5.ini.mp_mode == TD5_MP_MODE_COP_CHASE) {
+            const int cm = td5_env_int("TD5RE_AUTORACE_COP_MASK", 0, 0, 0xFFFF);
+            if (cm) {
+                int s0 = 0;
+                while (s0 < 15 && !((cm >> s0) & 1)) s0++;
+                g_td5.mp_mode_config.cop_slot_mask = cm;
+                g_td5.mp_mode_config.cop_slot      = s0;
+                g_td5.mp_mode_config.cop_random    = 0;
+            }
+            if (td5_env_int("TD5RE_AUTORACE_COP_INFECT", 0, 0, 1))
+                g_td5.mp_mode_config.cop_infect_enabled = 1;
+            if (cm || g_td5.mp_mode_config.cop_infect_enabled)
+                TD5_LOG_I(LOG_TAG, "AutoRace: cop chase override cop_mask=0x%X infect=%d",
+                          g_td5.mp_mode_config.cop_slot_mask,
+                          g_td5.mp_mode_config.cop_infect_enabled);
+        }
+#endif
         if (g_td5.ini.mp_ai_players > 0) {
             int total = 1 + g_td5.ini.mp_ai_players;   /* slot 0 human + N AI panes */
             int p;

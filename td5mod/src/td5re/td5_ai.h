@@ -178,6 +178,9 @@ int  td5_ai_traffic_lane_is_authored(int span, int lane_count, int pol, int lane
 void td5_ai_traffic_note_offroad(int slot, int depth);
 /* Once-per-sim-tick driver (called from td5_ai_pre_tick). */
 void td5_ai_traffic_dynamic_tick(void);
+#ifndef TD5RE_RELEASE
+void td5_ai_progress_watch_tick(void);   /* [round Y YE] DEV: TD5RE_PROGRESS_WATCH=1 stall lines */
+#endif
 /* [TRAFFIC BATTLE HWM] Racer's cumulative furthest-progress mark, or -1. */
 int  td5_ai_traffic_battle_hwm(int slot);
 /* Race-start seeding (called from td5_ai_init_traffic_actors). */
@@ -250,6 +253,7 @@ void td5_ai_traffic_police_make_room(int n);
 int  td5_ai_traffic_police_recruit(int target, int min_spans);   /* [round H HH] a far car ahead becomes a cop */
 #ifndef TD5RE_RELEASE
 int  td5_ai_traffic_police_dev_plant_cop(int spans_ahead);   /* [round H HH] DEV: the `police` self-test */
+int  td5_ai_traffic_dev_plant_wreck(int spans_ahead);        /* [round Y YE] DEV: the `ye1-pass-wreck` self-test */
 #endif
 /* [COP OVERHAUL 2026-06-29] Q8 (0x100 = 1.0) propulsion multiplier for a chasing
  * traffic-slot cop, applied to the throttle force in td5_physics_update_traffic
