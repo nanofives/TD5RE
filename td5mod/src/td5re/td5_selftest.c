@@ -2061,7 +2061,9 @@ static struct {
      * SEE severity of "cars fly / jump / don't stay on the road" that the
      * generous FAIL thresholds don't trip, and per-slot progress to spot an
      * AI that never accelerates / a car spawned off-track. */
-    int       peak_air;                       /* max airborne_frame_counter (any slot) */
+    int       peak_air;                       /* max airborne RUN (any slot), see st_inv air below */
+    int       air_base[ST_INV_MAX_SLOTS];    /* [integ round Z] counter when the slot was last seen grounded */
+    int       air_last[ST_INV_MAX_SLOTS];    /* [integ round Z] counter at the previous sample */
     long long peak_speed;                     /* max |longitudinal_speed| raw (8.8) */
     long long peak_jump;                      /* max per-sample |pos delta| raw (24.8) */
     int       peak_jump_slot;                 /* [roam F8] which slot made it */
@@ -2584,11 +2586,23 @@ static void st_inv_sample(void)
           if (sp > s_inv.peak_speed) s_inv.peak_speed = sp; }
         if (llabs((long long)a->longitudinal_speed) > s_inv_max_speed)
             st_inv_flag(ST_FAIL, "slot%d speed insane %d", slot, a->longitudinal_speed);
-        if ((int)a->airborne_frame_counter > s_inv.peak_air)
-            s_inv.peak_air = (int)a->airborne_frame_counter;
-        if ((int)a->airborne_frame_counter > (s_inv_air_row > 0 ? s_inv_air_row : s_inv_max_air))
-            st_inv_flag(ST_FAIL, "slot%d airborne %d frames (launched)",
-                        slot, (int)a->airborne_frame_counter);
+        {   /* [integ round Z] airborne_frame_counter (+0x360) only ever counts up (the engine never
+             * resets it, td5_physics_suspension.c), so it is the race's TOTAL airborne time: a long race
+             * with ordinary jumps passed 450 and failed as "launched" (auto track seeds 11/22/33/99991
+             * once they reach the finish, full TD6 races). The check is about ONE launch: the counter's
+             * growth since the slot was last seen with it standing still (= wheels down between two
+             * samples). TD5RE_SELFTEST_AIR_TOTAL=1 = the old total. */
+            static int s_air_total = -1;
+            int c = (int)a->airborne_frame_counter, run;
+            if (s_air_total < 0) s_air_total = td5_env_flag_off("TD5RE_SELFTEST_AIR_TOTAL");
+            if (!s_inv.seen[slot] || c < s_inv.air_last[slot]) s_inv.air_base[slot] = c;
+            else if (c == s_inv.air_last[slot]) s_inv.air_base[slot] = c;
+            s_inv.air_last[slot] = c;
+            run = s_air_total ? c : c - s_inv.air_base[slot];
+            if (run > s_inv.peak_air) s_inv.peak_air = run;
+            if (run > (s_inv_air_row > 0 ? s_inv_air_row : s_inv_max_air))
+                st_inv_flag(ST_FAIL, "slot%d airborne %d frames (launched)", slot, run);
+        }
         prog = td5_game_get_slot_progress(slot);
         if (!s_inv.seen[slot]) { s_inv.seen[slot] = 1; s_inv.prog0[slot] = prog; }
         s_inv.progN[slot] = prog;
