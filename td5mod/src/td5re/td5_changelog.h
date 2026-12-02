@@ -31,6 +31,11 @@ static const TD5_ChangelogLine k_changelog_lines[] = {
 
     { CL_SECTION, "LAST 7 DAYS" },
     { CL_BLANK,   "" },
+    { CL_DATE,    "December 2 (round Y: race-to-race fixes)" },
+    { CL_ITEM,    "Traffic no longer keeps the car tuning of the race" },
+    { CL_ITEM,    "  before it (after a 10-car race the next race's" },
+    { CL_ITEM,    "  traffic drove differently)." },
+    { CL_BLANK,   "" },
     { CL_DATE,    "December 1 (fixes: shadows, traffic, pads, net)" },
     { CL_ITEM,    "After a crash or a wall hit the car settles onto" },
     { CL_ITEM,    "  its wheels at once, as in the original game." },

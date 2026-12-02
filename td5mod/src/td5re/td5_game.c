@@ -3787,6 +3787,7 @@ static void init_race_level_and_assets(void)
 
     /* ---- Step 5: Load vehicle assets and sound banks for all active slots ---- */
     loadscreen_phase(6, "Loading cars and engine sounds");
+    td5_physics_reset_carparam_cache();   /* [round Y YJ item 2] no carparam row survives from the last race */
     for (int i = 0; i < TD5_MAX_RACER_SLOTS; i++) {
         if (s_slot_state[i].state != 3) {
             /* [S31] Net race: slot 0 must come from the replicated schedule

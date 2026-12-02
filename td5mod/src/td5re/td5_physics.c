@@ -5358,6 +5358,25 @@ int td5_physics_get_carparam_top_speed(int slot)
     return (int)*(const int16_t *)(s_loaded_tuning[slot] + 0x74);
 }
 
+void td5_physics_reset_carparam_cache(void)
+{
+    /* The original reloads gVehicleTuningTable / gVehiclePhysicsTable rows 0..racers-1
+     * per race and copies slot 0's cardef into g_trafficActorTuningTable for traffic
+     * [CONFIRMED @ 0x00443280]; it has no per-slot carry-over because its field never
+     * grows past 6 racers. The port's big field (up to 10 racers) writes rows 6..9,
+     * which a following legacy race uses as traffic rows: measured 2026-12-02,
+     * police-smoke after race-r2-stress-max bound traffic slot 6 with k_pos_damp=50
+     * k_spring=30 (race-r2's racer 6) instead of the 0 it gets when run alone. */
+    const int on = td5_env_flag_on("TD5RE_CARPARAM_RACE_RESET");
+    TD5_LOG_I(LOG_TAG, "carparam_race_reset: TD5RE_CARPARAM_RACE_RESET=%d (1=every slot's carparam rows cleared before the race loads its cars)", on);
+    if (!on) return;
+    memset(s_carparam_loaded, 0, sizeof(s_carparam_loaded));
+    memset(s_loaded_cardef, 0, sizeof(s_loaded_cardef));
+    memset(s_loaded_tuning, 0, sizeof(s_loaded_tuning));
+    memset(s_default_cardef, 0, sizeof(s_default_cardef));
+    memset(s_default_tuning, 0, sizeof(s_default_tuning));
+}
+
 void td5_physics_load_carparam(int slot, const uint8_t *data_268)
 {
     if (slot < 0 || slot >= TD5_MAX_TOTAL_ACTORS || !data_268) return;
