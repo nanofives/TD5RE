@@ -26,6 +26,7 @@
  */
 
 #include "td5_asset.h"
+#include "td5_config.h"   /* [round Y YH] td5_env_flag_on */
 #include "td5_bytes.h"
 #include "td5_assetsrc.h" /* pack-on-load editable sources (step 0) */
 #include "td5_carbalance.h" /* tracked per-car carparam corrections */
@@ -1576,7 +1577,7 @@ static const struct { int slot; int level; int start_span; int finish_span; floa
      * stays a walled 6-8 lanes to the end, so it keeps span_cnt-8 (2348). */
     { 32,  8,  76, 2762, 0.08f },  /* PARIS      (TD6 level000, P2P, start~76  finish 1finish~2762) */
     { 33,  9,  59, 2523, 0.22f },  /* NEW YORK   (TD6 level001, P2P, start~59  finish Finish~2523) — [#12 2026-06-19] pitch 0.08->0.22 to LOWER the too-high horizon further (both fwd+back); TD5RE_SKY_PITCH overrides at runtime */
-    { 34, 10,  51, 2348, 0.08f },  /* ROME       (TD6 level002, P2P, start=Check01 gantry~51, walled to end) */
+    { 34, 10,  51, 2288, 0.08f },  /* ROME       (TD6 level002, P2P, start=Check01 gantry~51, walled to end; finish see below) */
     { 35, 11,  70, 2014, 0.08f },  /* HONG KONG  (TD6 level003, P2P, start~70  finish 1finish~2014)  */
     { 36, 12,  20, 2083, 0.08f },  /* LONDON     (TD6 level004, P2P, start~28  finish Kfin~2083)     */
 };
@@ -1629,8 +1630,20 @@ int td5_asset_td6_finish_span_for_level(int level_num)
 {
     size_t i;
     for (i = 0; i < sizeof(k_td6_menu_slots) / sizeof(k_td6_menu_slots[0]); i++)
-        if (k_td6_menu_slots[i].level == level_num)
+        if (k_td6_menu_slots[i].level == level_num) {
+            /* [round Y YH item 2] Rome: the old span_cnt-8 finish (2348) left 8 spans to the
+             * strip end (2355). MEASURED (AI field, natural finish): both cars that crossed it at
+             * ~160 km/h still reached the end, the walker wrapped to the type-9 sentinel span 0
+             * and they fell out of the world. 2288 leaves 68 spans, the 50-90 run-off the four
+             * gantry-finished TD6 P2P tracks have. Rome has no finish gantry, so nothing visible
+             * moves. TD5RE_ROME_FINISH_FIX=0 restores 2348. */
+            if (level_num == 10 && !td5_env_flag_on("TD5RE_ROME_FINISH_FIX")) return 2348;
+            if (level_num == 10) {
+                static int s_logged = 0;
+                if (!s_logged) { s_logged = 1; TD5_LOG_I(LOG_TAG, "Rome finish span %d (run-off to the strip end; TD5RE_ROME_FINISH_FIX=0 = 2348)", k_td6_menu_slots[i].finish_span); }
+            }
             return k_td6_menu_slots[i].finish_span;
+        }
     /* Custom point-to-point tracks carry their finish span in the registry
      * manifest; circuits report 0 there (lap-based, no finish trigger). */
     if (td5_track_registry_has_level(level_num)) {

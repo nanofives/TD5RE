@@ -431,6 +431,8 @@ int32_t td5_track_shadow_probe_height(int slot, int node,
  * refresh reads this immediately after its bestlane call to force the wheel
  * airborne instead of letting it "ground" on a fictional extrapolated plane. */
 int td5_track_last_contact_was_capped(void);
+/* [round Y YH] lane sampled by the most recent td5_track_compute_contact_height_bounded() (diagnostic). */
+int td5_track_last_bounded_lane(void);
 
 /* --- Table-parameterised strip height math (GEO FREE ROAM, roam F1-T6a) ---
  * The strip's own integer height code with the vertex table passed in, so the
