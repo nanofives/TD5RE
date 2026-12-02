@@ -35,6 +35,8 @@ static const TD5_ChangelogLine k_changelog_lines[] = {
     { CL_ITEM,    "An AI car stuck against a wall on a generated track" },
     { CL_ITEM,    "  now reverses out first, and is only put back on the" },
     { CL_ITEM,    "  road when that fails." },
+    { CL_ITEM,    "Wrecked traffic in a normal race is cleared once no" },
+    { CL_ITEM,    "  player can see it, so AI cars stop queueing behind it." },
     { CL_ITEM,    "Free roam: a police car turning round close to you" },
     { CL_ITEM,    "  keeps sight of you, so a chase no longer ends while" },
     { CL_ITEM,    "  it is still making its three-point turn." },

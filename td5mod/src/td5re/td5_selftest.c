@@ -844,6 +844,19 @@ static const RaceScenario k_races[] = {
     { .name="zb1-wedge-census",            .track=60, .car=-1, .game_type=0, .player_is_ai=1,
       .traffic=1, .opponents=-1, .difficulty=0, .checkpoint_timers=0, .car_damage=0,
       .lane_assist=0, .auto_gearbox=1, .mp_mode=-1, .natural_finish=1, .depth=ST_DEPTH_RUN_FINISH, .u_check=402 },
+    /* [round Z ZB item 2] TRAFFIC WRECKS RETIRE. zb2-wreck-retire: Moscow SPLIT SCREEN (mp_mode 0, 1 human + 1 AI
+     * player pane), slot 0 the HUMAN parked on the grid, slot 1 the AI player driving, no AI opponents, traffic VERY
+     * HIGH, CAR DAMAGE on. Once slot 1 is 360+ spans ahead of slot 0 a wreck is planted 100 spans BEHIND slot 1: out
+     * of slot 1's forward view (> 65 behind) and of slot 0's (> 229 ahead), yet only 100 spans from a player, so no
+     * old despawn arm reaches it. PASS = it retired through the wreck arm (0x100) at an age >= 300 ticks.
+     * TD5RE_TRAFFIC_WRECK_RETIRE=0 is the control: the wreck stays, the row FAILS. zb2-wreck-census: the measurement
+     * (single player, AI-driven slot 0, full field, real finish), always PASS; `traffic_wrecks:` census lines. */
+    { .name="zb2-wreck-retire",            .track=0,  .car=-1, .game_type=0, .player_is_ai=0,
+      .traffic=4, .difficulty=0, .checkpoint_timers=0, .car_damage=1,
+      .lane_assist=0, .auto_gearbox=1, .mp_mode=0, .mp_ai_players=1, .depth=ST_DEPTH_RUN_100S, .u_check=403 },
+    { .name="zb2-wreck-census",            .track=0,  .car=-1, .game_type=0, .player_is_ai=1,
+      .traffic=4, .opponents=-1, .difficulty=0, .checkpoint_timers=0, .car_damage=1,
+      .lane_assist=0, .auto_gearbox=1, .mp_mode=-1, .natural_finish=1, .depth=ST_DEPTH_RUN_FINISH, .u_check=404 },
     { .name="ye1-pass-wreck",              .track=0,  .car=-1, .game_type=0, .player_is_ai=1,
       .traffic=1, .opponents=0, .difficulty=0, .checkpoint_timers=0, .car_damage=0,
       .lane_assist=0, .auto_gearbox=1, .mp_mode=-1, .depth=ST_DEPTH_RUN_20S, .u_check=202 },
@@ -1095,6 +1108,37 @@ static int st_zb1_verdict(int u, char *un, size_t cap)
     snprintf(un, cap, "slot %d planted rel=%d on span %d, ends on span %d; attempts %d, freed %d (avg %d ticks), resets %d",
              ZB1_SLOT, s_zb1_plant_rel, s_zb1_plant_span, s_zb1_end_span, att, freed, freed > 0 ? ft / freed : -1, resets);
     return s_zb1_plant_span < 0 || att < 1 || freed < 1 || resets != 0 || s_zb1_end_span < s_zb1_plant_span + 10;
+}
+
+/* [round Z ZB item 2] zb2-wreck-retire: a wreck between two split-screen players, out of both views */
+static int s_zb2_wreck, s_zb2_plant_rel, s_zb2_gone_rel, s_zb2_anchor, s_zb2_d0, s_zb2_d1;
+static void st_zb2_tick(int rel)
+{
+    const int sp0 = td5_game_get_slot_span(0), sp1 = td5_game_get_slot_span(1);
+    if (s_zb2_wreck >= 0) {
+        if (s_zb2_gone_rel < 0) {
+            TD5_Actor *w = td5_game_get_actor(s_zb2_wreck);
+            if (w) { s_zb2_d0 = (int)(int16_t)w->track_span_normalized - sp0; s_zb2_d1 = (int)(int16_t)w->track_span_normalized - sp1; }
+            if (td5_ai_traffic_dynamic_parked(s_zb2_wreck)) s_zb2_gone_rel = rel;
+        }
+        return;
+    }
+    if (s_zb2_plant_rel >= 0 || rel < 60 || sp1 - sp0 < 360) return;
+    s_zb2_plant_rel = rel;
+    s_zb2_anchor = 1;
+    s_zb2_wreck = td5_ai_traffic_dev_plant_wreck_at(1, -100);
+}
+static int st_zb2_verdict(int u, char *un, size_t cap)
+{
+    int n = 0, last = -1, age = 0, nearest = 0;
+    td5_ai_traffic_wreck_retire_stats(&n, &last, &age, &nearest);
+    if (u == 404) {
+        snprintf(un, cap, "wrecks retired by the wreck arm: %d (last slot %d age %d nearest camera car %d spans)", n, last, age, nearest);
+        return 0;
+    }
+    snprintf(un, cap, "wreck %d planted rel=%d (to slot0 %+d, slot1 %+d spans), gone rel=%d; arm 0x100 retired %d (last %d age %d)",
+             s_zb2_wreck, s_zb2_plant_rel, s_zb2_d0, s_zb2_d1, s_zb2_gone_rel, n, last, age);
+    return s_zb2_wreck < 0 || n < 1 || last != s_zb2_wreck || age < 300 || s_zb2_gone_rel < 0;
 }
 
 /* [round Y YE item 3] ye3-infect-retarget: script one infection of the AI cop's target */
@@ -2185,6 +2229,9 @@ static int st_drive_result(char *note, size_t n)
 /* [roam F9a] the generic checker's jump metric is span/strip shaped: a roam row's cars are put on a grid (and the
  * opponents parked / unparked) with td5_roam_place_actor, which read as 24 m "jumps" (peak jump 10514 / 14490 WARNs on
  * the AI rows). In a roam row the step metric restarts after every placement and is reported in metres. */
+/* [round Z ZB] a slot the row parks on purpose (zb2-wreck-retire: the human on the grid): not a "no progress" car */
+static int s_inv_parked_slot = -1;
+
 static void st_inv_forget_slot(int slot)
 {
     if (slot < 0 || slot >= ST_INV_MAX_SLOTS) return;
@@ -2329,7 +2376,7 @@ static int st_inv_result(char *note, size_t nsz)
         if (!s_inv.seen[i]) continue;
         active++;
         if (s_inv.progN[i] != s_inv.prog0[i]) moved++;
-        else if (!td5_game_slot_is_finished(i)) stuck++;
+        else if (!td5_game_slot_is_finished(i) && i != s_inv_parked_slot) stuck++;
     }
     /* Moving depths: a racing car that never advanced is a stuck / no-accel /
      * spawned-off-track signal (catches AI-not-accelerating + off-track spawn).
@@ -2516,6 +2563,11 @@ static void st_apply_scenario(const RaceScenario *sc)
     if (sc->player_is_ai >= 0) g_td5.ini.player_is_ai    = sc->player_is_ai;
     /* auto_throttle stays ON (boot pin, the synthetic slot-0 driver); rows omit
      * it so applying per-row would zero it. */
+    s_inv_parked_slot = -1;
+    if (sc->u_check == 403) {   /* [round Z ZB] zb2-wreck-retire: slot 0 parked on the grid */
+        g_td5.ini.auto_throttle = 0;
+        s_inv_parked_slot = 0;
+    }
     /* [NEW SUITE] per-scenario option overrides (>=0 = apply, else keep base). */
     if (sc->game_type         >= 0) g_td5.ini.default_game_type = sc->game_type;
     if (sc->difficulty        >= 0) g_td5.ini.difficulty        = sc->difficulty;
@@ -2550,6 +2602,7 @@ static void st_apply_scenario(const RaceScenario *sc)
     s_ye3_victim = -1; s_ye3_infect_rel = -1; s_ye3_conv_rel = -1; s_ye3_kept = 0; s_ye3_after = 0;  /* [round Y YE] */
     s_ye1_wreck = -1; s_ye1_plant_rel = -1; s_ye1_pass_rel = -1; s_ye1_wspan = -1;
     s_zb1_plant_span = -1; s_zb1_plant_rel = -1; s_zb1_end_span = -1;   /* [round Z ZB] */
+    s_zb2_wreck = -1; s_zb2_plant_rel = -1; s_zb2_gone_rel = -1; s_zb2_anchor = -1; s_zb2_d0 = s_zb2_d1 = 0;
     st_yh_reset();                                   /* [integ round Y] yh rows */
     if (sc->u_check == 303) _putenv("TD5RE_TD6_CP_TIMER=0");   /* yh2-rome-finish: TD6 timer off */
     if (sc->u_check == 201) {
@@ -3701,6 +3754,7 @@ static void st_sim_sample(const RaceScenario *sc, int tick)
         if (sc->u_check == 201) st_ye3_tick(tick - s_race_start_tick);  /* [round Y YE] */
         if (sc->u_check == 202) st_ye1_tick(tick - s_race_start_tick);  /* [round Y YE] */
         if (sc->u_check == 401) st_zb1_tick(tick - s_race_start_tick);  /* [round Z ZB] */
+        if (sc->u_check == 403) st_zb2_tick(tick - s_race_start_tick);  /* [round Z ZB] */
         if (sc->u_check >= 301 && sc->u_check <= 304)                   /* [integ round Y] yh rows */
             st_yh_tick(sc->u_check, tick - s_race_start_tick);
         if (sc->u_check == 63 && s_ue_shadow_cls == -99 && tick - s_race_start_tick >= 5)
@@ -3771,9 +3825,9 @@ static void st_tick_races(uint32_t now)
             const char *only = getenv("TD5RE_SELFTEST_ONLY");
             if (only && only[0] && !strstr(sc->name, only)) { st_next_step(); return; }
         }
-        /* [round Z ZB] the MEASUREMENT row (zb1-wedge-census: minutes of real-finish racing,
+        /* [round Z ZB] the two MEASUREMENT rows (zb1-wedge-census, zb2-wreck-census: minutes of real-finish racing,
          * always PASS) run only when named in TD5RE_SELFTEST_ROWS, never in the smoke / full suite */
-        if (!s_row_map_on && sc->u_check == 402) { st_next_step(); return; }
+        if (!s_row_map_on && (sc->u_check == 402 || sc->u_check == 404)) { st_next_step(); return; }
         /* One race can take a while on first asset load; generous budget. */
         st_begin_step(sc->name, 60000);
         row = st_new_row(sc->name, 'R');
@@ -3968,6 +4022,9 @@ static void st_tick_races(uint32_t now)
                                  s_u_track, pool, prof, rec, ccnt, cs0, traf, rpool, s_u_max_traffic);
                         break;
                     }
+                    case 403: case 404:  /* [round Z ZB] item 2: traffic wrecks retire */
+                        fail = st_zb2_verdict(sc->u_check, un, sizeof un);
+                        break;
                     case 401: case 402:  /* [round Z ZB] item 1: AI wedge reverse out */
                         fail = st_zb1_verdict(sc->u_check, un, sizeof un);
                         break;
