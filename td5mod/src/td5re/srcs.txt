@@ -82,7 +82,7 @@ td5_trackgen_preview.c
 td5_trackgen_stream.c
 td5_ai.c
 td5_ai_traffic.c
-td5_ai_driver.c
+td5_ai_line.c
 td5_render.c
 td5_render_effects.c
 td5_render_mesh.c

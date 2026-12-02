@@ -23,7 +23,7 @@
 #include "td5_render.h"
 #include "td5_save.h"
 #include "td5_config.h"      /* shared TD5RE_* env-knob accessors */
-#include "td5_ai_driver.h"   /* [AI DRIVER MODEL] td5_ai_driver_mode_name */
+#include "td5_ai.h"          /* td5_ai_mode_name: the AI MODEL row label */
 #include "td5_sound.h"
 #include "td5_radio.h"         /* [SOUND OPTIONS RADIO] station select + status */
 #include "td5_hud.h"           /* per-viewport player-identity overlay (race) */
@@ -7338,7 +7338,7 @@ void td5_raceopts_value(int idx, char *out, size_t out_sz) {
         case RO_DIFFICULTY:  v = difficulty[((s_race_difficulty % 3) + 3) % 3]; break;
         case RO_AI_MODEL:    /* [AI MODEL] CLASSIC/SMART (untranslated technical label) */
             snprintf(out, out_sz, "%s",
-                     td5_ai_driver_mode_name(s_game_option_ai_model >= 1 ? 1 : 0));
+                     td5_ai_mode_name(s_game_option_ai_model >= 1 ? 1 : 0));
             return;
         case RO_CATCHUP:
             t = td5_save_get_catchup_assist(); if (t < 0) t = 0; if (t > 3) t = 3;

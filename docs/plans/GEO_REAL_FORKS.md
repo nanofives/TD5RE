@@ -373,7 +373,7 @@ pack ~40% of its speed (the open mouth-spin item), so it never got up to speed; 
 the cars run 175 spans without a mouth and arrive at the 0.089 rad/span bend at 250..275
 (and at 335, 565..610, 880..890) at ~280 km/h. The same bends stall cars on master (seeds
 11 and 22: spans 265..267), it is the pack's speed that changed. Not fixed here: it is the
-AI's corner-speed model, not the road (`td5_ai_driver.c`, `TD5RE_AI_DRIVER_CORNER_*`).
+AI's corner-speed model, not the road (`td5_ai_driver.c`, `TD5RE_AI_DRIVER_CORNER_*`; that model was deleted in round Z, 2026-12-02).
 `TD5RE_GEO_FORK_MERGE=0` brings master's selection back.
 
 ## Round 1015 E: plaza forks (BUILT)
@@ -604,7 +604,7 @@ the plaza, so there is no straight run to lengthen. The 1068 option stays at 2.4
 
 Steps that would work, in order:
 
-1. **Corridor-aware driver tables** (td5_ai_driver.c): the corner cap and the lookahead read
+1. **Corridor-aware driver tables** (td5_ai_driver.c, deleted in round Z 2026-12-02): the corner cap and the lookahead read
    `track_span_normalized` as an index into a ring point table (`s_pt_count`, main ring only).
    Build entries for corridor spans from the strip rows, take the radius from the corridor's own
    rows, and scale the lookahead in spans by `1/stretch` (a corridor span is 7.8 m, so 8 spans

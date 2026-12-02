@@ -17,7 +17,7 @@
 #include "td5_sound.h"
 #include "td5_input.h"
 #include "td5_ai.h"
-#include "td5_ai_driver.h"   /* [AI DRIVER MODEL] driver trace-row accessors */
+#include "td5_ai_line.h"     /* [round Z ZC] DEV line stats report */
 #include "td5_asset.h"
 #include "td5_trackgen.h"   /* [R14 GENPERF] auto-track build under the splash */
 #include "td5_trackgen_preview.h" /* [STUDIO] join the route preview before we build */
@@ -1685,6 +1685,7 @@ int td5_game_tick(void) {
              * the results screen forever: the cap is only tested inside the race frame, so
              * the harness killed the process and lost the unflushed logs. Quit cleanly here.
              * TD5RE_TRACE_CAP_QUIT_ON_FINISH=0 keeps the old behaviour. */
+            td5_ai_line_stats_report(result == 1 ? "finish" : "exit");   /* [round Z ZC] DEV stats */
             if (result == 1 && g_td5.ini.race_trace_max_sim_ticks > 0 &&
                 td5_env_flag_on("TD5RE_TRACE_CAP_QUIT_ON_FINISH")) {
                 TD5_LOG_I(LOG_TAG, "Race finished at sim tick %d before RaceTraceMaxSimTicks=%d -> quit",
@@ -6059,6 +6060,7 @@ static void td5_game_trace_stage_impl(const char *stage, unsigned int stage_bit,
                       g_td5.ini.race_trace_max_sim_ticks);
             s_trace_cap_logged = 1;
         }
+        td5_ai_line_stats_report("tick_cap");   /* [round Z ZC] DEV stats */
         td5_trace_shutdown();
         g_td5.quit_requested = 1;
         return;
@@ -6229,18 +6231,19 @@ static void td5_game_trace_stage_impl(const char *stage, unsigned int stage_bit,
             }
 
             if (td5_trace_active(TD5_TRACE_MOD_DRIVER, stage_bit)) {
-                /* [AI DRIVER MODEL] target-vs-actual + command outputs for the
-                 * driver-model calibration harness (P0: target_speed is 0). */
+                /* Command outputs per slot (speed, steering, throttle, brake, slip).
+                 * [round Z ZC] owned / target_speed / rec_state belonged to the
+                 * retired DRIVER model and read 0; the columns stay for old tools. */
                 TD5_TraceDriverRow r;
                 r.slot         = i;
-                r.ai_mode      = td5_ai_driver_mode();
-                r.owned        = td5_ai_driver_owns_slot(i);
-                r.target_speed = td5_ai_driver_target_speed(i);
+                r.ai_mode      = td5_ai_mode();
+                r.owned        = 0;
+                r.target_speed = 0;
                 r.long_speed   = actor->longitudinal_speed;
                 r.steering_cmd = actor->steering_command;
                 r.throttle_cmd = actor->encounter_steering_cmd;
                 r.brake_flag   = actor->brake_flag;
-                r.rec_state    = td5_ai_driver_rec_state(i);
+                r.rec_state    = 0;
                 r.rear_slip    = actor->rear_axle_slip_excess;
                 td5_trace_emit_driver(frame, sim_tick, stage, &r);
             }
@@ -10051,6 +10054,7 @@ static int mp_cop_chase_resolved(void) {
     return 0;
 }
 
+static int race_wait_all_ai(void);   /* [round Z ZC] DEV, defined below */
 static int check_race_completion(uint32_t sim_delta) {
     int i;
 
@@ -10167,7 +10171,7 @@ static int check_race_completion(uint32_t sim_delta) {
             if (s_slot_state[i].companion_1 == 0) {     /* not finished */
                 /* Unfinished AI (incl. AI-driven players) don't hold up the
                  * results once all real humans are done. */
-                if (!is_human && all_humans_done) continue;
+                if (!is_human && all_humans_done && !race_wait_all_ai()) continue;
                 all_finished = 0;
                 break;
             }
@@ -11850,6 +11854,21 @@ static void td5_game_pause_execute_action(int which)
 /* ========================================================================
  * Race Flow
  * ======================================================================== */
+
+/* [round Z ZC] DEV-ONLY: TD5RE_RACE_WAIT_ALL_AI=1 makes an all-AI stats run (PlayerIsAI)
+ * wait until every racer has finished (RaceTraceMaxSimTicks is the backstop) instead of
+ * ending when slot 0 crosses the line, so every AI slot gets a real finish time
+ * (verify/zc_smart_line.py). Unset = no change. Compiled out of RELEASE. */
+static int race_wait_all_ai(void)
+{
+#ifndef TD5RE_RELEASE
+    static int s_w = -1;
+    if (s_w < 0) s_w = td5_env_flag_off("TD5RE_RACE_WAIT_ALL_AI");
+    return s_w;
+#else
+    return 0;
+#endif
+}
 
 int td5_game_check_race_completion(void) {
     return check_race_completion(td5_game_normalized_dt_to_accum(g_td5.normalized_frame_dt));

@@ -21,8 +21,7 @@
 #include "td5_types.h"
 #include "td5_race_state.h"
 #include "td5_asset.h"          /* td5_asset_get_car_zip_path: is an opponent car index loadable */
-#include "td5_ai.h"             /* td5_ai_get_catchup_level: the CATCHUP setting scales the band */
-#include "td5_ai_driver.h"      /* td5_ai_driver_persona: the same personalities as span races */
+#include "td5_ai.h"             /* td5_ai_get_catchup_level (CATCHUP scales the band), td5_ai_persona */
 #include "td5_roam_mode.h"
 #include "td5_roam_locate.h"
 #include "td5_roam_route.h"
@@ -786,7 +785,7 @@ int td5_roam_ai_race_start(const double *px, const double *pz, const double *dis
         }
         c->live = 1;
         c->car_index = td5_game_get_slot_car_index(c->slot);
-        td5_ai_driver_persona(c->slot, g_td5.difficulty_tier, &c->skill, &c->aggr, &c->cons, &c->line_bias);
+        td5_ai_persona(c->slot, g_td5.difficulty_tier, &c->skill, &c->aggr, &c->cons, &c->line_bias);
         c->lane = A.grid_lane[k] == 0.0 ? 0.0 : (A.grid_lane[k] < 0.0 ? -A.lane_m : A.lane_m);
         ra_place(k);
     }

@@ -308,7 +308,7 @@ comment — regenerate after adding/splitting modules with
 | `td5_trackgen_stream.c` | streamed scenery worker (PORT-ONLY). |
 | `td5_ai.c` | AI routing, rubber-banding, traffic, script VM |
 | `td5_ai_traffic.c` | Traffic subsystem (S5 module split, see REFACTOR_PLAN.md) |
-| `td5_ai_driver.c` | closed-loop "Driver Model" AI (PORT-ONLY) |
+| `td5_ai_line.c` | SMART racing line (PORT-ONLY, round Z ZC) |
 | `td5_render.c` | Scene setup, mesh transform, frustum cull |
 | `td5_render_effects.c` | Per-actor render effects & world billboards |
 | `td5_render_mesh.c` | Scene rendering: meshes, actors, spans, texture cache |

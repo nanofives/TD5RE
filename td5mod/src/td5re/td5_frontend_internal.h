@@ -758,9 +758,9 @@ void Screen_AutoTrackOptions(void);   /* [AUTOTRACK R2 item 25] */
 enum {
     RO_OPPONENTS = 0, RO_TRAFFIC, RO_POLICE, RO_DIFFICULTY,
     /* [AI DRIVER MODEL 2026-08-17, trimmed 2026-09-29] Opponent-AI mode:
-     * CLASSIC / SMART. Edits g_td5.ini.ai_model (see td5_ai_driver.h). Sits
-     * with DIFFICULTY as the other opponent-behaviour lever. The DRIVER model
-     * stays compiled but is INI/env-only — it is not offered on the row. */
+     * CLASSIC / SMART. Edits g_td5.ini.ai_model (see td5_ai_mode in td5_ai.h).
+     * Sits with DIFFICULTY as the other opponent-behaviour lever. (The DRIVER
+     * model was retired in round Z; an old AIModel=2 runs SMART.) */
     RO_AI_MODEL,
     /* [SP DRAG DISTANCE 2026-07-23] Drag-only DISTANCE preset (SHORT/MEDIUM/
      * LONG/EPIC), matching the MP drag DISTANCE option. Edits g_td5.ini.drag_length
