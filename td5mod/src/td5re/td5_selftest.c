@@ -293,10 +293,15 @@ typedef struct {
      *       original zips); with TD5RE_STRIP_OVERRIDES=0 no list and `strip_fnv_raw`. The LIVE spans at
      *       the first race tick must give the same FNV. Drag (game_type 9) runs lengthened
      *       (TD5RE_DRAG_EXTRA): every live span, inserted ones included, must hold the list's one value.
-     *   2 = no list (TD6, auto track): list 0, 0 spans changed, live FNV == raw FNV. */
+     *   2 = no list (TD6, auto track): list 0, 0 spans changed, live FNV == raw FNV.
+     *   3 = [round Z ZD item 1] port-only reverse circuit: forward list `strip_list` MIRRORED onto
+     *       STRIPB (TD5RE_STRIP_OVERRIDES_REV_MIRROR). Same FNV test as 1 plus the FNV of byte +0x02
+     *       (lane masks, mirrored too): `strip_fnv_lane_on` / `_raw`, load and live. Expected values
+     *       from verify/zd1_rev_overrides.py. With either knob at 0: no list, raw FNVs. */
     int strip_check;
     int strip_list;
     unsigned strip_fnv_on, strip_fnv_raw;
+    unsigned strip_fnv_lane_on, strip_fnv_lane_raw;
     /* [round Y YI 2026-12-01] lighting / render rows (0 = none):
      *   1 yi1-mt-pane-lights : 4 panes, ThreadedPanes ON, scene forced dark. PASS = the threaded path
      *                          ran, the per-pane deferred-pass hook ran once per pane per threaded
@@ -887,6 +892,24 @@ static const RaceScenario k_races[] = {
     { .name="yd-rev-circuit",              .track=16, .car=-1, .reverse=1, .game_type=0, .player_is_ai=1,   /* Cheddar reverse: port-mirrored record */
       .traffic=0, .opponents=0, .difficulty=0, .checkpoint_timers=1, .mp_mode=-1,
       .car_damage=0, .lane_assist=0, .auto_gearbox=1, .depth=ST_DEPTH_COUNTDOWN },
+    /* [round Z ZD item 1] reverse on a port-only reverse circuit: the forward list mirrored onto
+     * STRIPB. FNVs from verify/zd1_rev_overrides.py. Bez: all 727 spans change; Cheddar 265; Maui 84
+     * + 218 lane masks (branches). */
+    { .name="zd1-overrides-rev-bez",       .track=18, .car=-1, .reverse=1, .game_type=0, .player_is_ai=1,   /* Bez reverse, fwd list 37 */
+      .traffic=0, .opponents=0, .difficulty=0, .checkpoint_timers=0, .mp_mode=-1,
+      .car_damage=0, .lane_assist=0, .auto_gearbox=1, .depth=ST_DEPTH_COUNTDOWN,
+      .strip_check=3, .strip_list=37, .strip_fnv_on=0xD3EBF21Eu, .strip_fnv_raw=0x57D9CD97u,
+      .strip_fnv_lane_on=0x175A88E7u, .strip_fnv_lane_raw=0x175A88E7u },
+    { .name="zd1-overrides-rev-cheddar",   .track=16, .car=-1, .reverse=1, .game_type=0, .player_is_ai=1,   /* Cheddar reverse, fwd list 25 */
+      .traffic=0, .opponents=0, .difficulty=0, .checkpoint_timers=0, .mp_mode=-1,
+      .car_damage=0, .lane_assist=0, .auto_gearbox=1, .depth=ST_DEPTH_COUNTDOWN,
+      .strip_check=3, .strip_list=25, .strip_fnv_on=0xCA81622Fu, .strip_fnv_raw=0xDB26B147u,
+      .strip_fnv_lane_on=0x3268A089u, .strip_fnv_lane_raw=0x3268A089u },
+    { .name="zd1-overrides-rev-maui",      .track=6,  .car=-1, .reverse=1, .game_type=0, .player_is_ai=1,   /* Maui reverse, fwd list 28 */
+      .traffic=0, .opponents=0, .difficulty=0, .checkpoint_timers=0, .mp_mode=-1,
+      .car_damage=0, .lane_assist=0, .auto_gearbox=1, .depth=ST_DEPTH_COUNTDOWN,
+      .strip_check=3, .strip_list=28, .strip_fnv_on=0x5BF4E436u, .strip_fnv_raw=0x44E96AA6u,
+      .strip_fnv_lane_on=0x25E73255u, .strip_fnv_lane_raw=0x1C7CFFB7u },
     { .name="x12-overrides-drag",          .track=19, .car=-1, .game_type=9, .player_is_ai=1,   /* drag strip, list 30 */
       .traffic=0, .opponents=1, .difficulty=0, .checkpoint_timers=0, .mp_mode=-1,
       .car_damage=0, .lane_assist=0, .auto_gearbox=1, .depth=ST_DEPTH_COUNTDOWN,
@@ -945,7 +968,7 @@ static const RaceScenario k_races[] = {
 static int s_t3_max_lap;   /* [round TA] t3-laps-shipped: highest lap the player completed */
 /* [round X item 12] x12-overrides-* live capture at the first race tick */
 static int      s_x12_cap, s_x12_live_n, s_x12_live_b0, s_x12_live_odd;
-static unsigned s_x12_live_fnv;
+static unsigned s_x12_live_fnv, s_x12_live_lane_fnv;
 static int      s_x12_drag_extra_set;   /* TD5RE_DRAG_EXTRA was set by a row: clear it at the row's end */
 
 /* First race tick: byte +0x01 of the live spans after every load-time step ran. */
@@ -959,9 +982,11 @@ static void st_x12_capture(void)
     s_x12_live_fnv = td5_track_surface_attr_fnv(0, r->spans);
     s_x12_live_b0 = s0 ? (int)s0->surface_attribute : -1;
     s_x12_live_odd = 0;
+    s_x12_live_lane_fnv = 0x811C9DC5u;
     for (i = 0; i < s_x12_live_n; i++) {
         const TD5_StripSpan *sp = td5_track_get_span(i);
         if (sp && (int)sp->surface_attribute != s_x12_live_b0) s_x12_live_odd++;
+        if (sp && i < r->spans) { s_x12_live_lane_fnv ^= sp->pad_02[0]; s_x12_live_lane_fnv *= 16777619u; }
     }
 }
 
@@ -972,6 +997,21 @@ static int st_x12_verdict(const RaceScenario *sc, char *un, size_t cap)
     const int on = td5_env_flag_on("TD5RE_STRIP_OVERRIDES");
     int fail;
     if (!s_x12_cap) { snprintf(un, cap, "race never ran a tick"); return 1; }
+    if (sc->strip_check == 3) {   /* [round Z ZD item 1] forward list mirrored onto STRIPB */
+        const int mon = on && td5_env_flag_on("TD5RE_STRIP_OVERRIDES_REV_MIRROR");
+        const unsigned want = mon ? sc->strip_fnv_on : sc->strip_fnv_raw;
+        const unsigned want_lane = mon ? sc->strip_fnv_lane_on : sc->strip_fnv_lane_raw;
+        const int want_list = mon ? sc->strip_list : 0;
+        fail = !(r->list == want_list && r->mirrored == mon && r->fnv_after == want &&
+                 s_x12_live_fnv == want && r->fnv_lane_after == want_lane &&
+                 s_x12_live_lane_fnv == want_lane);
+        snprintf(un, cap, "mirror %s: list %d (want %d) mirrored=%d, %d/%d spans changed, fnv %08X want %08X "
+                 "live %08X; %d lane masks changed, lane fnv %08X want %08X live %08X%s%s",
+                 mon ? "on" : "OFF", r->list, want_list, r->mirrored, r->changed, r->spans,
+                 (unsigned)r->fnv_after, want, s_x12_live_fnv, r->lane_changed, (unsigned)r->fnv_lane_after,
+                 want_lane, s_x12_live_lane_fnv, r->why ? ", " : "", r->why ? r->why : "");
+        return fail;
+    }
     if (sc->strip_check == 2) {
         fail = !(r->list == 0 && r->changed == 0 && r->fnv_after == r->fnv_raw && s_x12_live_fnv == r->fnv_raw);
         snprintf(un, cap, "no list (%s), %d spans, %d changed, fnv %08X live %08X",

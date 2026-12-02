@@ -291,7 +291,11 @@ static const int s_td6_col_radius[8] = { 319, 478, 607, 558, 269, 207, 433, 283 
 static int              s_attr_ov_pending_list = 0;     /* 1..40, 0 = none */
 static const char      *s_attr_ov_pending_why = NULL;   /* why none (string literal) */
 static TD5_StripAttrOverrideReport s_attr_ov_report;
-static void apply_attribute_overrides(int list, const char *why);
+/* [round Z ZD item 1] forward STRIP.DAT for the reverse mirror (one-shot, NOT owned) */
+static const uint8_t   *s_attr_ov_pending_mirror = NULL;
+static size_t           s_attr_ov_pending_mirror_size = 0;
+static void apply_attribute_overrides(int list, const char *why,
+                                      const uint8_t *mirror_fwd, size_t mirror_fwd_size);
 
 /** MODELS.DAT entries */
 TD5_ModelsDatEntry s_models[MODELS_DAT_MAX_ENTRIES];
@@ -4632,8 +4636,12 @@ int td5_track_load_strip(const void *data, size_t size)
     /* The override pick is for THIS load only (one-shot). */
     const int   ov_list = s_attr_ov_pending_list;
     const char *ov_why  = s_attr_ov_pending_why;
+    const uint8_t *ov_mirror = s_attr_ov_pending_mirror;
+    const size_t   ov_mirror_size = s_attr_ov_pending_mirror_size;
     s_attr_ov_pending_list = 0;
     s_attr_ov_pending_why  = NULL;
+    s_attr_ov_pending_mirror = NULL;        /* the caller frees it after this call */
+    s_attr_ov_pending_mirror_size = 0;
 
     /* [STALE SPAN FIX 2026-10-09] A new strip means a new span space: every span
      * index that was valid a moment ago now belongs to a track that no longer
@@ -4753,7 +4761,7 @@ int td5_track_load_strip(const void *data, size_t size)
      * the reverse fork divider, the TD6 surface grid (no list for TD6), the drag
      * lengthen/widen (port-only: inserted spans are copies of overridden spans),
      * the road display lists' lane colours, the RT build, AI, physics, VFX. */
-    apply_attribute_overrides(ov_list, ov_why);
+    apply_attribute_overrides(ov_list, ov_why, ov_mirror, ov_mirror_size);
 
     /* Branch segment-remap table (the "jump table"). [RE-CORRECTED 2026-06-13
      * against TD6.exe FUN_0045d0b0/FUN_0045d040 @ ghidra_td6.] The strip header
@@ -5108,7 +5116,124 @@ static uint32_t attr_fnv(const TD5_StripSpan *arr, int first, int count)
     return h;
 }
 
-static void apply_attribute_overrides(int list, const char *why)
+static uint32_t lane_mask_fnv(const TD5_StripSpan *arr, int count)
+{
+    uint32_t h = 0x811C9DC5u;
+    int i;
+    if (!arr) return h;
+    for (i = 0; i < count; i++) {
+        h ^= arr[i].pad_02[0];   /* byte +0x02 */
+        h *= 16777619u;
+    }
+    return h;
+}
+
+/* [round Z ZD item 1] REVERSE MIRROR of a forward list -- a PORT decision layered on original
+ * data (Mariano 2026-12-02: "use the forward list"). The original never races Cheddar, Jarash,
+ * Courmayeur, Maui, Newcastle, Bez or Montego in reverse (gTrackPoolReverseSpanCountTable
+ * 0x00466E3C rows 12..18 = -1), so 0x0042FB40 has no reverse list for them. Their STRIPB is the
+ * port's own (re/tools/gen_reverse_track.py), built span by span from STRIP:
+ *   ring     STRIPB k in [0, R]  <- STRIP (R - k) mod R        (R = header[1], span R closes)
+ *   branches every STRIP corridor [E..X] (a ring span of type 8 links to E, X = first type 10
+ *            from E), in ring order of its departure, appended from R + 1 reversed:
+ *            STRIPB R+1+base+p <- STRIP X - p
+ *   rows     laterally flipped, so STRIPB lane L lies on STRIP lane lc-1-L.
+ * So byte +0x01 of STRIPB span k = the forward list's value at its STRIP span (the forward list
+ * run exactly as 0x0042FB40 runs it on STRIP), and byte +0x02 = the STRIP lane mask mirrored
+ * within the lane count (the generator copied that mask unflipped, which put a lane-only surface
+ * on the wrong side of the road). Every STRIPB span is checked first (its STRIP span exists,
+ * same origin, same RAW byte +0x01: the generator copies both); one miss = nothing written.
+ * Offline proof: verify/zd1_rev_overrides.py. Returns NULL on success, else why it failed. */
+static const char *attr_ov_mirror_reverse(const TD5_StripAttrOverrideList *ov, const uint8_t *fb,
+                                          size_t fsz, int rcount, TD5_StripAttrOverrideReport *r)
+{
+    uint32_t fh[5];
+    TD5_StripSpan *fsp = NULL;
+    uint8_t *fval = NULL;
+    int *map = NULL;
+    int fphys, fcount, ring, i, k, base;
+    const char *fail = NULL;
+
+    if (!fb || fsz < sizeof(fh)) return "no forward strip";
+    memcpy(fh, fb, sizeof(fh));
+    if (fh[0] >= fh[2] || fh[2] > fsz) return "forward strip header out of range";
+    fphys = (int)((fh[2] - fh[0]) / 24);
+    ring  = (int)fh[1];
+    fcount = (int)fh[4] < fphys ? (int)fh[4] : fphys;
+    if (ring <= 1 || ring > fphys) return "forward ring out of range";
+    if (ring != g_td5.track_span_ring_length) return "forward and reverse rings differ";
+    if (rcount <= 0) return "empty reverse strip";
+
+    fsp  = (TD5_StripSpan *)malloc((size_t)fphys * sizeof(TD5_StripSpan));
+    fval = (uint8_t *)malloc((size_t)fphys);
+    map  = (int *)malloc((size_t)rcount * sizeof(int));
+    if (!fsp || !fval || !map) { fail = "out of memory"; goto done; }
+    memcpy(fsp, fb + fh[0], (size_t)fphys * sizeof(TD5_StripSpan));
+
+    /* The forward list on STRIP: the same walk as below / 0x0042FB40. Spans past header
+     * +0x10 keep their raw byte, as in a forward race. */
+    {
+        uint8_t cur = (uint8_t)fcount;
+        int j = 0;
+        for (i = 0; i < fphys; i++) fval[i] = fsp[i].surface_attribute;
+        for (i = 0; i < fcount; i++) {
+            if (j < ov->count && i == ov->list[j].span) { cur = (uint8_t)ov->list[j].value; j++; }
+            fval[i] = cur;
+        }
+    }
+
+    for (k = 0; k < rcount; k++) map[k] = -1;
+    for (k = 0; k <= ring && k < rcount; k++) map[k] = (ring - k) % ring;
+    base = ring + 1;
+    for (i = 0; i < ring; i++) {
+        int e, x, p;
+        if (fsp[i].span_type != 8 || (uint16_t)fsp[i].link_next == 0xFFFFu) continue;
+        e = (int)(uint16_t)fsp[i].link_next;
+        for (x = e; x < fphys && fsp[x].span_type != 10; x++) {}
+        if (x >= fphys) continue;               /* the generator skips it too */
+        for (p = 0; p <= x - e; p++)
+            if (base + p < rcount) map[base + p] = x - p;
+        base += x - e + 1;
+    }
+
+    for (k = 0; k < rcount; k++) {
+        const TD5_StripSpan *rs = &s_span_array[k];
+        const int j = map[k];
+        if (j < 0 || j >= fphys) { fail = "a reverse span has no forward span"; break; }
+        if (rs->origin_x != fsp[j].origin_x || rs->origin_y != fsp[j].origin_y ||
+            rs->origin_z != fsp[j].origin_z) { fail = "origin differs from the forward span"; break; }
+        if (rs->surface_attribute != fsp[j].surface_attribute) { fail = "raw byte +0x01 differs"; break; }
+    }
+    if (fail) {
+        TD5_LOG_W(LOG_TAG, "strip surface overrides: reverse mirror refused at STRIPB span %d "
+                  "(STRIP span %d): %s", k, map[k], fail);
+        goto done;
+    }
+
+    for (k = 0; k < rcount; k++) {
+        TD5_StripSpan *rs = &s_span_array[k];
+        const TD5_StripSpan *f = &fsp[map[k]];
+        const int lc = f->pad_02[1] & 0x0F;   /* byte +0x03 low nibble = lane count */
+        uint8_t m = 0;
+        int b;
+        /* mask bit b (lanes 0..7) -> lane lc-1-b; on a 9- or 10-lane span (Maui) a lane past 7
+         * has no bit, the same as in forward */
+        for (b = 0; b < lc && b < 8; b++)
+            if ((f->pad_02[0] & (1u << b)) && lc - 1 - b < 8) m |= (uint8_t)(1u << (lc - 1 - b));
+        if (rs->surface_attribute != fval[map[k]]) r->changed++;
+        rs->surface_attribute = fval[map[k]];
+        if (rs->pad_02[0] != m) r->lane_changed++;
+        rs->pad_02[0] = m;
+    }
+done:
+    free(fsp);
+    free(fval);
+    free(map);
+    return fail;
+}
+
+static void apply_attribute_overrides(int list, const char *why,
+                                      const uint8_t *mirror_fwd, size_t mirror_fwd_size)
 {
     TD5_StripAttrOverrideReport *r = &s_attr_ov_report;
     int count = s_aux_count;   /* header +0x10 = g_trackStripValidSpanCount (0x004C3D94) */
@@ -5135,12 +5260,34 @@ static void apply_attribute_overrides(int list, const char *why)
         r->why = (list >= 1 && list <= TD5_STRIP_ATTR_OVERRIDE_LISTS) ? "empty strip"
                : (why ? why : "no list picked");
         r->fnv_after = r->fnv_raw;
+        r->fnv_lane_after = lane_mask_fnv(s_span_array, count);
         TD5_LOG_I(LOG_TAG, "strip surface overrides: none (%s), %d spans keep the raw byte +0x01 "
                   "(fnv %08X)", r->why, count, (unsigned)r->fnv_raw);
         return;
     }
 
     ov  = &td5_strip_attr_override_lists[list - 1];
+    if (mirror_fwd) {
+        /* [round Z ZD item 1] port-only reverse circuit: the forward list, mirrored */
+        const char *fail = attr_ov_mirror_reverse(ov, mirror_fwd, mirror_fwd_size, count, r);
+        r->fnv_after = attr_fnv(s_span_array, 0, count);
+        r->fnv_lane_after = lane_mask_fnv(s_span_array, count);
+        if (fail) {
+            r->why = "reverse mirror refused";
+            r->changed = r->lane_changed = 0;
+            TD5_LOG_I(LOG_TAG, "strip surface overrides: none (%s: %s), %d spans keep the raw "
+                      "bytes (fnv %08X)", r->why, fail, count, (unsigned)r->fnv_raw);
+            return;
+        }
+        r->list = list;
+        r->mirrored = 1;
+        TD5_LOG_I(LOG_TAG, "strip surface overrides: forward list %d (VA 0x%08X, %d pairs) MIRRORED "
+                  "onto the reverse strip (port decision, TD5RE_STRIP_OVERRIDES_REV_MIRROR): %d spans, "
+                  "%d byte +0x01 changed (fnv %08X -> %08X), %d lane masks changed (fnv %08X)",
+                  list, (unsigned)ov->va, ov->count, count, r->changed, (unsigned)r->fnv_raw,
+                  (unsigned)r->fnv_after, r->lane_changed, (unsigned)r->fnv_lane_after);
+        return;
+    }
     cur = (uint8_t)count;                       /* [CONFIRMED @ 0x0042FB4C] bl = low byte of span_count */
     for (i = 0; i < count; i++) {
         if (k < ov->count && i == ov->list[k].span) {   /* [CONFIRMED @ 0x0042FB61] */
@@ -5152,6 +5299,7 @@ static void apply_attribute_overrides(int list, const char *why)
     }
     r->list = list;
     r->fnv_after = attr_fnv(s_span_array, 0, count);
+    r->fnv_lane_after = lane_mask_fnv(s_span_array, count);
     TD5_LOG_I(LOG_TAG, "strip surface overrides: list %d (VA 0x%08X, %d pairs) over %d spans, "
               "%d spans changed (fnv %08X -> %08X)", list, (unsigned)ov->va, ov->count, count,
               r->changed, (unsigned)r->fnv_raw, (unsigned)r->fnv_after);
@@ -5161,6 +5309,20 @@ void td5_track_select_attribute_overrides(int list, const char *why_none)
 {
     s_attr_ov_pending_list = (list >= 1 && list <= TD5_STRIP_ATTR_OVERRIDE_LISTS) ? list : 0;
     s_attr_ov_pending_why  = why_none;
+    s_attr_ov_pending_mirror = NULL;
+    s_attr_ov_pending_mirror_size = 0;
+}
+
+void td5_track_select_attribute_overrides_mirrored(int fwd_list, const void *fwd_strip,
+                                                   size_t fwd_size)
+{
+    td5_track_select_attribute_overrides(fwd_list, fwd_strip ? NULL : "no forward strip to mirror");
+    if (s_attr_ov_pending_list && fwd_strip) {
+        s_attr_ov_pending_mirror = (const uint8_t *)fwd_strip;
+        s_attr_ov_pending_mirror_size = fwd_size;
+    } else {
+        s_attr_ov_pending_list = 0;
+    }
 }
 
 const TD5_StripAttrOverrideReport *td5_track_attribute_override_report(void)
@@ -11714,6 +11876,8 @@ int td5_track_init(void)
     s_jump_entries = NULL;
     s_attr_ov_pending_list = 0;
     s_attr_ov_pending_why = NULL;
+    s_attr_ov_pending_mirror = NULL;
+    s_attr_ov_pending_mirror_size = 0;
     memset(&s_attr_ov_report, 0, sizeof(s_attr_ov_report));
     s_display_lists = NULL;
     s_models_blob = NULL;

@@ -2425,7 +2425,7 @@ int td5_asset_track_is_circuit(int track_index)
 }
 
 static int strip_override_list_for_load(int track_index, int is_reverse, int roam_host,
-                                        const char **why);
+                                        const char **why, int *mirror);
 
 int td5_asset_load_level(int track_index)
 {
@@ -2478,6 +2478,8 @@ int td5_asset_load_level(int track_index)
     void *levelinf_data = NULL;
     const char *checkpoint_name = "CHECKPT.NUM";
     const char *levelinf_name = "LEVELINF.DAT";
+    void *ov_mirror_fwd = NULL;   /* [round Z ZD item 1] forward STRIP.DAT for a reverse mirror */
+    int ov_mirror_fwd_sz = 0;
 
     /* g_track_environment_config is now defined at file scope above */
 
@@ -2549,8 +2551,18 @@ int td5_asset_load_level(int track_index)
         /* [round X item 12] which per-track surface override list the strip load applies
          * (ApplyTrackStripAttributeOverrides 0x0042FB40, see strip_override_list_for_load). */
         const char *ov_why = NULL;
-        const int ov_list = strip_override_list_for_load(track_index, is_reverse, roam_host, &ov_why);
+        int ov_mirror = 0;
+        const int ov_list = strip_override_list_for_load(track_index, is_reverse, roam_host, &ov_why,
+                                                         &ov_mirror);
         td5_track_select_attribute_overrides(ov_list, ov_why);
+        if (ov_mirror) {
+            /* [round Z ZD item 1] the forward strip of the same level, read only by the strip
+             * load below (freed right after it) */
+            ov_mirror_fwd = load_first_available_level_entry(track_index, s_strip_fwd, 1,
+                                                             &ov_mirror_fwd_sz, NULL, 0);
+            td5_track_select_attribute_overrides_mirrored(ov_list, ov_mirror_fwd,
+                                                          ov_mirror_fwd ? (size_t)ov_mirror_fwd_sz : 0);
+        }
     }
     strip_data = roam_host ? NULL
                : load_first_available_level_entry(track_index, strip_names, 1,
@@ -2565,6 +2577,8 @@ int td5_asset_load_level(int track_index)
         TD5_LOG_I(LOG_TAG, "loaded strip data from %s", strip_source);
         ok = td5_track_load_strip(strip_data, (size_t)strip_sz) ? ok : 0;
     }
+    free(ov_mirror_fwd);   /* [round Z ZD item 1] consumed by the load above (or never set) */
+    ov_mirror_fwd = NULL;
 
     left_data = roam_host ? NULL : load_first_available_level_entry(track_index, left_names, 1, &left_sz, NULL, 0);
     right_data = roam_host ? NULL : load_first_available_level_entry(track_index, right_names, 1, &right_sz, NULL, 0);
@@ -4863,13 +4877,14 @@ int td5_asset_track_pool_index(int track_index, int reverse)
  * 18..22 are the original's REVERSE list numbers), custom / generated tracks (auto track 90, geo
  * 91+, registry levels), anything outside 1..40. */
 static int strip_override_list_for_load(int track_index, int is_reverse, int roam_host,
-                                        const char **why)
+                                        const char **why, int *mirror)
 {
     int level, p;
     const int npool = (int)(sizeof(s_track_pool_span_count_table) / sizeof(int32_t));
     const int nrev  = (int)(sizeof(s_track_pool_reverse_span_count_table) / sizeof(int32_t));
 
     *why = NULL;
+    *mirror = 0;
     if (roam_host) { *why = "free roam"; return 0; }
     if (g_td5.ini.override_track_zip > 0) { *why = "OverrideTrackZip"; return 0; }
     level = td5_asset_level_number(track_index);   /* also (re)sets g_active_td6_level */
@@ -4890,7 +4905,22 @@ static int strip_override_list_for_load(int track_index, int is_reverse, int roa
         if (s_track_pool_span_count_table[p] == level) break;
     if (p < npool && p < nrev && s_track_pool_reverse_span_count_table[p] > 0)
         return s_track_pool_reverse_span_count_table[p];
-    *why = "reverse strip of a level with no reverse list";
+    /* [round Z ZD item 1] PORT decision on original data (Mariano 2026-12-02, "use the forward
+     * list"): the seven port-only reverse circuits (pools 12..18: Cheddar, Jarash, Courmayeur,
+     * Maui, Newcastle, Bez, Montego; 0x00466E3C[12..18] = -1, the original never loads them in
+     * reverse) take their FORWARD list, mapped span by span onto the port's STRIPB by
+     * td5_track.c (attr_ov_mirror_reverse). TD5RE_STRIP_OVERRIDES_REV_MIRROR=0 = the old
+     * behaviour (no list, raw bytes). */
+    if (p < npool && td5_env_flag_on("TD5RE_STRIP_OVERRIDES_REV_MIRROR")) {
+        TD5_LOG_I(LOG_TAG, "strip surface overrides: reverse level %d has no reverse list; "
+                  "mirroring forward list %d onto STRIPB (TD5RE_STRIP_OVERRIDES_REV_MIRROR=1)",
+                  level, level);
+        *mirror = 1;
+        return level;
+    }
+    *why = (p < npool) ? "reverse strip of a level with no reverse list "
+                         "(TD5RE_STRIP_OVERRIDES_REV_MIRROR=0)"
+                       : "reverse strip of a level with no reverse list";
     return 0;
 }
 
