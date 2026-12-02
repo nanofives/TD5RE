@@ -652,6 +652,10 @@ int  td5_track_td6_branch_mouth_rb(int branch_span, int main_span, int fallback)
 /* [round Z ZA] 12-bit heading of the branch road at branch_span (centre line over +-3 spans,
  * kept inside that branch). Returns -1 when branch_span is not on a jump-table branch. */
 int  td5_track_td6_branch_heading(int branch_span);
+/* [round Z ZA] sight line on a TD6 branch: the first span j in (raw, target_span] whose near
+ * edge the segment car (ax,az) -> aim (tx,tz) crosses outside 5..95% of the road (or misses),
+ * i.e. the aim line leaves the branch there; -1 = clear. 24.8 world coordinates. */
+int  td5_track_td6_branch_sight(int raw, int target_span, int32_t ax, int32_t az, int32_t tx, int32_t tz);
 
 /* --- Per-probe contact helpers (0x4440F0 region, defined in td5_track.c) --- */
 void UpdateActorTrackPosition(short *probe, int *pos);

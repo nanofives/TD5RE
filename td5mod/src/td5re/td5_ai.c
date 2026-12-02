@@ -829,14 +829,28 @@ static int s_branch_frame_on = 1;
  * branch centre (128); a car on a branch aiming past its exit onto the main road gets the
  * byte of the branch mouth. TD5RE_TD6_BRANCH_ROUTE=0 restores the table bytes. */
 static int s_td6_branch_route_on = 1;
-static int ai_td6_branch_rb(const char *actor, int sample_span, int rb)
+/* [round Z ZA] TD6 branch SIGHT LINE (also on the approach: a car whose aim is already in the
+ * branch must enter it through the mouth, not across the gore: London 252 -> 2163 hit the
+ * branch's left rail at 29 deg and 219 units/tick). London's branches are long spans (~2200 units) on tight
+ * bends (2247-2265 turns 61 deg): the +4 span aim (~10000 units ahead) lies across the inside
+ * of the bend, so the line to it runs through the inner wall and the car drives into it (slot 5
+ * at 2248, 9 ticks after the fork). On a TD6 branch, when the line from the car to the aim point
+ * crosses a span edge outside 5..95% of the road, aim at the centre of that edge instead.
+ * TD5RE_TD6_BRANCH_SIGHT=0 keeps the +4 aim. */
+static int s_td6_branch_sight_on = 1;
+static int ai_td6_branch_rb(const char *actor, int sample_span, int row, int rb)
 {
     int ring, raw;
     if (!s_td6_branch_route_on || g_active_td6_level <= 0) return rb;
     ring = td5_track_get_ring_length();
     if (ring <= 0) return rb;
-    if (sample_span > ring) return 128;
+    /* row = the route-table row the byte came from. Past the ring it is not a branch read
+     * but classify_v2's wrap by the PHYSICAL span count (pre-existing; the original wraps
+     * by the ring): the last 4 spans before the line sample span ring+1.. with byte 0.
+     * Leave that as it was. */
+    if (row < 0 || row >= ring) return rb;
     raw = (int)ACTOR_I16(actor, ACTOR_SPAN_RAW);
+    if (sample_span > ring) return 128;
     if (raw > ring) return td5_track_td6_branch_mouth_rb(raw, sample_span, rb);
     return rb;
 }
@@ -1807,7 +1821,7 @@ static int td5_ai_classify_track_offset_clamp(int slot, int track_offset_bias) {
         const uint8_t *table = td5_ai_route_table(rs[RS_ROUTE_TABLE_PTR]);
         if (!table) return 0;
         route_byte = ai_route_byte(table, route_byte_idx, 0);
-        route_byte = ai_td6_branch_rb(actor, sample_span, route_byte);   /* [round Z ZA] */
+        route_byte = ai_td6_branch_rb(actor, sample_span, route_byte_idx, route_byte);   /* [round Z ZA] */
         if (!td5_track_sample_target_point(sample_span, route_byte,
                                            &target_x, &target_z,
                                            cardef8 + track_offset_bias)) {
@@ -1835,7 +1849,7 @@ static int td5_ai_classify_track_offset_clamp(int slot, int track_offset_bias) {
     {
         const uint8_t *table = td5_ai_route_table(rs[RS_ROUTE_TABLE_PTR]);
         route_byte = ai_route_byte(table, route_byte_idx, 0);
-        route_byte = ai_td6_branch_rb(actor, sample_span, route_byte);   /* [round Z ZA] */
+        route_byte = ai_td6_branch_rb(actor, sample_span, route_byte_idx, route_byte);   /* [round Z ZA] */
         if (!td5_track_sample_target_point(sample_span, route_byte,
                                            &target_x, &target_z,
                                            cardef0 + track_offset_bias)) {
@@ -2927,9 +2941,11 @@ void td5_ai_init_race_actor_runtime(void) {
      * seed it whenever the mode isn't CLASSIC — no longer gated on the legacy
      * smart_ai flag. td5_ai_driver_race_init self-gates to DRIVER mode. */
     s_td6_branch_route_on = td5_env_int("TD5RE_TD6_BRANCH_ROUTE", 1, 0, 1);
+    s_td6_branch_sight_on = td5_env_int("TD5RE_TD6_BRANCH_SIGHT", 1, 0, 1);
     if (g_active_td6_level > 0)
-        TD5_LOG_I(LOG_TAG, "td6_branch_route: %s (TD5RE_TD6_BRANCH_ROUTE)",
-                  s_td6_branch_route_on ? "branch centre + mouth" : "route table bytes");
+        TD5_LOG_I(LOG_TAG, "td6_branch_route: %s (TD5RE_TD6_BRANCH_ROUTE), sight line %s (TD5RE_TD6_BRANCH_SIGHT)",
+                  s_td6_branch_route_on ? "branch centre + mouth" : "route table bytes",
+                  s_td6_branch_sight_on ? "on" : "off");
     if (td5_ai_driver_mode() != TD5_AI_MODE_CLASSIC) td5_ai_smart_race_init();
     td5_ai_driver_race_init();
     /* [CONFIRMED @ InitializeRaceActorRuntime 0x00432E60 reads gRaceDifficultyTier
@@ -3845,7 +3861,7 @@ static int td5_ai_classify_track_offset_clamp_v2(int param_1, int param_2) {
                     param_1, iVar3, iVar4, g_strip_span_count);
             }
         }
-        int route_byte_a = ai_td6_branch_rb(self, iVar5, ai_route_byte(route_bytes, iVar4, 0));   /* [round Z ZA] */
+        int route_byte_a = ai_td6_branch_rb(self, iVar5, iVar4, ai_route_byte(route_bytes, iVar4, 0));   /* [round Z ZA] */
         int bias_arg = (int)self_cd[4] + param_2; /* cardef+0x08 = hi bound */
         if (!td5_track_sample_target_point(iVar5, route_byte_a,
                                             &local_c[0], &local_c[2], bias_arg)) {
@@ -3864,7 +3880,7 @@ static int td5_ai_classify_track_offset_clamp_v2(int param_1, int param_2) {
         }
         /* [STALE SPAN GUARD 2026-10-09] Same single-subtraction wrap as the
          * first sample above -> same exposure. See the WARN there. */
-        route_byte_b = ai_td6_branch_rb(self, iVar5, ai_route_byte(route_bytes, iVar3c, 0));   /* [round Z ZA] */
+        route_byte_b = ai_td6_branch_rb(self, iVar5, iVar3c, ai_route_byte(route_bytes, iVar3c, 0));   /* [round Z ZA] */
         bias_arg2 = (int)self_cd[0] + param_2;
         if (!td5_track_sample_target_point(iVar5, route_byte_b,
                                             &local_c[0], &local_c[2], bias_arg2)) {
@@ -8144,10 +8160,39 @@ void td5_ai_update_track_behavior(int slot) {
                     /* [STALE SPAN GUARD 2026-10-09] see the rt_probe reads above. */
                     route_byte = ai_route_byte(route_bytes, lin_span, 0);
                 }
-                route_byte = ai_td6_branch_rb(actor, target_span, route_byte);   /* [round Z ZA] */
+                route_byte = ai_td6_branch_rb(actor, target_span, lin_span, route_byte);   /* [round Z ZA] */
                 route_byte = ai_corr_aim_rb(slot, (int)ACTOR_I16(actor, ACTOR_SPAN_RAW), target_span, route_byte);
                 (void)ai_fork_aim_frame(slot, (int)ACTOR_I16(actor, ACTOR_SPAN_RAW), target_span,
                                         &route_byte, &lateral_bias);          /* [R1029 W] */
+                if (s_td6_branch_sight_on && g_active_td6_level > 0) {   /* [round Z ZA] */
+                    const int ring_s = td5_track_get_ring_length();
+                    const int raw_s  = (int)ACTOR_I16(actor, ACTOR_SPAN_RAW);
+                    int sx = 0, sz = 0;
+                    /* A SMART car committed to TAKE the fork ahead aims INTO the branch (the
+                     * jump-remapped span, its centre), as a RIGHT-table car does in the
+                     * original (0x00434FE0 remaps when the table is not LEFT). Its lane pull
+                     * alone aims at the high side of the MAIN span ahead and crosses the fork
+                     * at the divider (London 252 -> 2163: sub-lane 3.49 of a 3-lane split).
+                     * The lateral bias is a main-road offset, so it is not applied there. */
+                    if (ring_s > 0 && raw_s <= ring_s && target_span <= ring_s &&
+                        td5_ai_driver_mode() != TD5_AI_MODE_CLASSIC && slot >= 0 && slot < TD5_MAX_TOTAL_ACTORS &&
+                        g_smart_branch_commit_take[slot] && g_smart_branch_commit_span[slot] >= raw_s &&
+                        g_strip_span_base) {
+                        const int fork = (int)g_smart_branch_commit_span[slot];
+                        const int link = (int)*(const int16_t *)(const void *)
+                                         ((const uint8_t *)g_strip_span_base + (size_t)fork * 0x18 + 8);
+                        const int t2 = td5_track_apply_target_span_remap(lin_span, /*is_canonical=*/0);
+                        if (link > ring_s && t2 >= link && t2 <= link + 8) {
+                            target_span = t2; route_byte = 128; lateral_bias = 0;
+                        }
+                    }
+                    if (ring_s > 0 && target_span > ring_s &&
+                        td5_track_sample_target_point(target_span, route_byte, &sx, &sz, lateral_bias)) {
+                        const int j = td5_track_td6_branch_sight(raw_s, target_span,
+                                          ACTOR_I32(actor, ACTOR_WORLD_POS_X), ACTOR_I32(actor, ACTOR_WORLD_POS_Z), sx, sz);
+                        if (j > ring_s && j <= target_span) { target_span = j; route_byte = 128; }
+                    }
+                }
                 TD5_LOG_I(LOG_TAG, "route_byte_pick: slot=%d lin=%d tspan=%d rb=%d",
                           slot, lin_span, target_span, route_byte);
 

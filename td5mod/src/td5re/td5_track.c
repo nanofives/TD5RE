@@ -8893,6 +8893,49 @@ int td5_track_td6_branch_heading(int branch_span)
     return -1;
 }
 
+/* [round Z ZA] see td5_track.h. target_span must lie on a branch (a jump record's [dst, end]).
+ * A car ON that branch checks the edges raw+1..target_span; a car still on the MAIN road (its
+ * aim already remapped into the branch, 0x00434FE0) checks dst..target_span, dst's near edge
+ * being the branch mouth. Anything else is reported clear. */
+int td5_track_td6_branch_sight(int raw, int target_span, int32_t ax, int32_t az, int32_t tx, int32_t tz)
+{
+    int i, j, dst = -1, end = -1;
+    double px, pz, qx, qz;
+    if (!s_span_array || !s_jump_entries || s_jump_entry_count <= 0) return -1;
+    int first;
+    if (raw < 0 || raw >= s_span_count || target_span < 0 || target_span >= s_span_count) return -1;
+    for (i = 0; i < s_jump_entry_count; ++i) {
+        const uint8_t *entry = s_jump_entries + i * 6;
+        dst = (int)*(const uint16_t *)(entry + 0);
+        end = (int)*(const uint16_t *)(entry + 2);
+        if (target_span >= dst && target_span <= end) break;
+    }
+    if (i >= s_jump_entry_count) return -1;
+    if (raw >= dst && raw <= end) first = raw + 1;        /* on the branch */
+    else if (raw < dst && raw <= g_td5.track_span_ring_length) first = dst;   /* approaching it */
+    else return -1;
+    if (target_span < first || target_span - first > 8) return -1;
+    px = (double)ax / 256.0; pz = (double)az / 256.0;
+    qx = (double)tx / 256.0; qz = (double)tz / 256.0;
+    for (j = first; j <= target_span; ++j) {
+        const TD5_StripSpan *sp = &s_span_array[j];
+        int n = span_lane_count(sp);
+        TD5_StripVertex *l = vertex_at((int)sp->left_vertex_index);
+        TD5_StripVertex *r = vertex_at((int)sp->left_vertex_index + n);
+        double lx, lz, ex, ez, dx, dz, den, t, u;
+        if (!l || !r || n <= 0) return -1;
+        lx = (double)l->x + (double)sp->origin_x; lz = (double)l->z + (double)sp->origin_z;
+        ex = (double)r->x + (double)sp->origin_x - lx; ez = (double)r->z + (double)sp->origin_z - lz;
+        dx = qx - px; dz = qz - pz;
+        den = dx * ez - dz * ex;                    /* segment p + t d  vs  edge l + u e */
+        if (den > -1e-6 && den < 1e-6) return j;
+        t = ((lx - px) * ez - (lz - pz) * ex) / den;
+        u = ((lx - px) * dz - (lz - pz) * dx) / den;
+        if (t < 0.0 || t > 1.0001 || u < 0.05 || u > 0.95) return j;
+    }
+    return -1;
+}
+
 /* ========================================================================
  * Signed spline distance — forwarder to td5_track_compute_signed_offset
  *
