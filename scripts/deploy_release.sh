@@ -5,8 +5,8 @@
 # Run from the dev machine (Git Bash). One-shot: manifest -> upload -> nginx -> firewall -> verify.
 #
 # Upload strategy (no rsync required):
-#   * first publish        -> tar the whole release over SSH and extract on the server
-#   * subsequent publishes -> diff local vs remote manifest and tar ONLY changed files.
+#   * hash every file on the server, compare with the local manifest, tar ONLY what differs
+#     (a first publish is the same path: everything differs), then upload the manifest last.
 #     The diff uses python (always on the dev PCs), jq if python is missing. Before
 #     2026-12-01 it needed jq, which MARIANO-PA does not have, so every publish there
 #     fell through to the full 18k-file upload and called it a "first publish".
@@ -51,51 +51,39 @@ if command -v rsync >/dev/null 2>&1; then
     rsync -az --delete --info=progress2 -e "$SSH_CMD" \
         "$ROOT/re/assets/" "$SERVER_HOST:$REMOTE_DIR/re/assets/"
 else
+    # The server is compared by the REAL sha256 of its files, not by its manifest.json.
+    # 2026-12-02: an upload failed half-way (manifest paths use backslashes, and tar -T
+    # reads a backslash as an escape, so files under re/assets could not be found), the manifest
+    # still landed, and the next publish trusted it and said "nothing changed" while the
+    # server kept serving the old exes. Hashing ~600 MB on the server takes a few seconds.
     tmp_remote="$(mktemp)"
     trap 'rm -f "$tmp_remote"' EXIT
-    $SSH_CMD "$SERVER_HOST" "cat '$REMOTE_DIR/manifest.json' 2>/dev/null" > "$tmp_remote" || true
     PY=""
     for c in python python3; do
         if command -v "$c" >/dev/null 2>&1 && "$c" -I -c "import json" >/dev/null 2>&1; then PY="$c"; break; fi
     done
-    if [ -s "$tmp_remote" ] && { [ -n "$PY" ] || command -v jq >/dev/null 2>&1; }; then
-        echo "    incremental: diffing against the server manifest ..."
-        if [ -n "$PY" ]; then
-            # utf-8-sig: make_release_manifest.ps1 may write a BOM. tr -d '': Windows newlines.
-            mapfile -t CHANGED < <("$PY" -I -c '
-import json, sys
-a = json.load(open(sys.argv[1], encoding="utf-8-sig"))
-b = json.load(open(sys.argv[2], encoding="utf-8-sig"))
-have = {f["path"]: f["sha256"] for f in b["files"]}
-sys.stdout.reconfigure(encoding="utf-8")
-for f in a["files"]:
-    if have.get(f["path"]) != f["sha256"]:
-        print(f["path"])
-' "$(cygpath -w "$ROOT/manifest.json")" "$(cygpath -w "$tmp_remote")" | tr -d '')
-        else
-            # tr -d '': the Windows jq build emits CRLF; strip CR so paths stat cleanly.
-            mapfile -t CHANGED < <(jq -r -n                 --slurpfile a "$ROOT/manifest.json"                 --slurpfile b "$tmp_remote" '
-                  ($b[0].files | map({key: .path, value: .sha256}) | from_entries) as $bmap
-                  | $a[0].files[] | select($bmap[.path] != .sha256) | .path' | tr -d '')
-        fi
-        if [ "${#CHANGED[@]}" -eq 0 ]; then
-            echo "    nothing changed; refreshing manifest only."
-            tar -czf - -C "$ROOT" manifest.json | $SSH_CMD "$SERVER_HOST" "tar -xzf - -C '$REMOTE_DIR'"
-        else
-            echo "    ${#CHANGED[@]} changed file(s); uploading just those."
-            printf '%s\n' "${CHANGED[@]}" manifest.json \
-                | tar -czf - -C "$ROOT" -T - \
-                | $SSH_CMD "$SERVER_HOST" "tar -xzf - -C '$REMOTE_DIR'"
-        fi
+    [ -n "$PY" ] || { echo "[!] python is needed for the incremental publish."; exit 1; }
+    echo "    hashing the files on the server ..."
+    $SSH_CMD "$SERVER_HOST" "cd '$REMOTE_DIR' && find . -type f ! -path './manifest*.json' -print0 | xargs -0 -r sha256sum" > "$tmp_remote"
+    # The comparison runs to a file, not in a process substitution: a crash there must
+    # stop the publish (set -e), never read as "nothing changed".
+    tmp_changed="$(mktemp)"
+    trap 'rm -f "$tmp_remote" "$tmp_changed"' EXIT
+    "$PY" -I "$(cygpath -w "$ROOT/scripts/deploy_changed_files.py")" \
+        "$(cygpath -w "$ROOT/manifest.json")" "$(cygpath -w "$tmp_remote")" > "$tmp_changed"
+    mapfile -t CHANGED < <(tr -d '\r' < "$tmp_changed")
+    if [ "${#CHANGED[@]}" -eq 0 ]; then
+        echo "    every file on the server already matches."
     else
-        if [ -s "$tmp_remote" ]; then
-            echo "    [!] the server has a manifest but neither python nor jq is here to diff it: full upload."
-        else
-            echo "    first publish (no manifest on the server): full upload via tar-over-ssh ..."
-        fi
-        tar -czf - -C "$ROOT" "${META_FILES[@]}" re/assets \
+        echo "    ${#CHANGED[@]} file(s) differ on the server; uploading just those:"
+        printf '        %s\n' "${CHANGED[@]:0:8}"
+        [ "${#CHANGED[@]}" -gt 8 ] && echo "        ... and $(( ${#CHANGED[@]} - 8 )) more"
+        tar -czf - -C "$ROOT" --verbatim-files-from -T "$tmp_changed" \
             | $SSH_CMD "$SERVER_HOST" "tar -xzf - -C '$REMOTE_DIR'"
     fi
+    # The manifest goes LAST and only after the files arrived (set -e stops above on a failure),
+    # so the server never advertises files it does not have.
+    tar -czf - -C "$ROOT" manifest.json | $SSH_CMD "$SERVER_HOST" "tar -xzf - -C '$REMOTE_DIR'"
 fi
 
 echo "[+] (4/6) Syncing docker-compose.yml and starting the nginx host ..."
