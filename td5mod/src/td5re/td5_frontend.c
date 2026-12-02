@@ -12224,12 +12224,10 @@ void td5_frontend_tick(void) {
  * States: 6. "Sorry, Session Locked" network error.
  * Identical structure to CupFailed.
  *
- * [ARCH-DIVERGENCE: DXPTYPE] Entered only via the kicked-from-lobby path
- * which itself is gated on the DXPTYPE protocol being live. In the port,
- * s_kicked_flag is never set by a remote peer (no compatible peer exists);
- * the dialog is reachable only by manually setting the flag for testing.
- * Kept faithful to orig FSM so the path lights up if the network ever
- * works against another td5re.exe build that adopts the same protocol.
+ * Entered via the kicked-from-lobby path: a client that receives LOBBY_KICK
+ * (DXPDATA [0x12][slot]) for its own slot sets s_kicked_flag (td5_fe_net.c,
+ * Screen_NetworkLobby) and lands here. [round Z ZD item 3c: this comment used
+ * to say no peer ever sets the flag; the host lobby's KICK buttons do.]
  * ======================================================================== */
 
 
