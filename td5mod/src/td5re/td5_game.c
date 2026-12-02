@@ -646,6 +646,29 @@ static uint32_t s_race_end_timer_start;
  * [user 2026-05-30: "animation too fast" / "number sometimes not present".] */
 #define TD5_VICTORY_HOLD_MS 2500u
 static uint32_t s_victory_hold_start;   /* ms timestamp the star armed (0 = none) */
+/* [round Y YK] The race end in SIM TICKS (TD5RE_RACE_END_PER_TICK, default 1). Before, the finish check ran once per
+ * rendered frame with that frame's delta, the fade-out added the frame's wall time, the victory hold and the replay
+ * timeout read the wall clock, and every sim tick drained in the frames of the fade still ran: how many ticks a race
+ * got after its finish (and so its final state) followed the frame rate and the machine load. Now the check runs at
+ * the head of each race tick with one tick of delta, the fade is TD5_FADE_TICKS ticks (30 = 1 s, what a 60 fps
+ * fade took), the hold TD5_VICTORY_HOLD_TICKS, and no tick runs once the fade is complete. At 60 fps the player sees
+ * the same 1 s fade, drawn with the sub-tick fraction so it still moves every frame. 0 = the old per-frame rules. */
+#define TD5_FADE_TICKS          30
+#define TD5_VICTORY_HOLD_TICKS  ((int)(TD5_VICTORY_HOLD_MS * 30u / 1000u))
+#define TD5_REPLAY_END_TICKS    (45 * 30)
+static int      s_race_end_per_tick = -1;
+static int      s_fade_ticks;                /* fade ticks run since td5_game_begin_fade_out */
+static int      s_victory_hold_ticks = -1;   /* hold ticks run since the star armed (-1 = none) */
+static uint32_t s_race_end_tick;             /* simulation_tick_counter + 1 when the finish latched (0 = none) */
+static int td5_game_race_end_per_tick(void)
+{
+    if (s_race_end_per_tick < 0) {
+        s_race_end_per_tick = td5_env_int("TD5RE_RACE_END_PER_TICK", 1, 0, 1);
+        TD5_LOG_I(LOG_TAG, "race end per tick: TD5RE_RACE_END_PER_TICK=%d (1 = finish check, fade and hold counted in sim "
+                  "ticks; 0 = per rendered frame / wall clock)", s_race_end_per_tick);
+    }
+    return s_race_end_per_tick;
+}
 static int      s_finish_position_display; /* 1-based place captured at finish (0 = none) */
 static int      s_roam_finish_results;     /* [round VE] this fade ends a FINISHED free-roam race: results screen */
 /* [MP per-viewport finish 2026-06-13] 1-based finishing place captured PER SLOT
@@ -5929,6 +5952,9 @@ int td5_game_init_race_session(void) {
     s_post_finish_cooldown = 0;
     s_race_end_timer_start = 0;
     s_victory_hold_start = 0;
+    s_fade_ticks = 0;            /* [round Y YK] */
+    s_victory_hold_ticks = -1;
+    s_race_end_tick = 0;
     s_finish_position_display = 0;
     s_roam_finish_results = 0;     /* [round VE] */
 
@@ -7081,7 +7107,13 @@ static void roam_check_completion(void)
     td5_game_begin_fade_out(g_td5.split_screen_mode);
 }
 
+static void frame_check_completion_ex(uint32_t frame_accum);
 static void frame_check_completion(void)
+{
+    frame_check_completion_ex(td5_game_normalized_dt_to_accum(g_td5.normalized_frame_dt));
+}
+
+static void frame_check_completion_ex(uint32_t frame_accum)
 {
     /* ---- Race completion check (before sim loop) ----
      *
@@ -7097,7 +7129,6 @@ static void frame_check_completion(void)
     if (td5_roam_active()) { roam_check_completion(); return; }
     if (g_td5.race_end_fade_state == 0) {
         int pf;
-        uint32_t frame_accum = td5_game_normalized_dt_to_accum(g_td5.normalized_frame_dt);
         /* [INFECT 2026-06-25] Convert suspects arrested during last frame's sim
          * loop into cops (random police car). Deferred here so the heavy per-slot
          * car-swap runs OUTSIDE the sim loop, and BEFORE check_race_completion so
@@ -7153,8 +7184,21 @@ static int frame_fade_step(void)
 {
     /* ---- Fade-out accumulation ---- */
     if (g_td5.race_end_fade_state > 0) {
+        /* [round Y YK] per tick: the sim loop counts the fade (and the hold) in ticks; this only draws it and ends it */
+        int per_tick = td5_game_race_end_per_tick();
+        if (per_tick) {
+            if (s_replay_mode && s_race_end_tick > 0 &&
+                g_td5.simulation_tick_counter - (s_race_end_tick - 1u) > (uint32_t)TD5_REPLAY_END_TICKS)
+                s_fade_ticks = TD5_FADE_TICKS;
+            if (s_fade_ticks >= TD5_FADE_TICKS) {
+                s_fade_accumulator = 255.0f;
+            } else {
+                float f = ((float)s_fade_ticks + g_subTickFraction) * (255.0f / (float)TD5_FADE_TICKS);
+                s_fade_accumulator = f < 254.0f ? f : 254.0f;
+            }
+        }
         /* Replay timeout: force fade after 45 seconds */
-        if (s_replay_mode && s_race_end_timer_start > 0) {
+        if (!per_tick && s_replay_mode && s_race_end_timer_start > 0) {
             uint32_t elapsed = td5_plat_time_ms() - s_race_end_timer_start;
             if (elapsed > 45000) {
                 s_fade_accumulator = 255.0f;
@@ -7172,6 +7216,7 @@ static int frame_fade_step(void)
         int victory_holding =
             (s_race_end_radial_pulse_enabled && s_victory_hold_start != 0 &&
              (td5_plat_time_ms() - s_victory_hold_start) < TD5_VICTORY_HOLD_MS);
+        if (per_tick) victory_holding = 0;   /* [round Y YK] held in ticks by the sim loop */
 
         if (!victory_holding) {
             /* Accumulate fade — ~1s wipe at 60fps.
@@ -7186,7 +7231,7 @@ static int frame_fade_step(void)
             float fade_cap = 0.034f;
             if (g_td5.ini.trace_fast_forward > 1.0f) fade_cap *= g_td5.ini.trace_fast_forward;
             if (fade_dt_seconds > fade_cap) fade_dt_seconds = fade_cap;
-            s_fade_accumulator += fade_dt_seconds * 255.0f;
+            if (!per_tick) s_fade_accumulator += fade_dt_seconds * 255.0f;
             if (s_fade_accumulator >= 255.0f) {
                 s_fade_accumulator = 255.0f;
 
@@ -7438,6 +7483,16 @@ static int frame_run_sim_loop(int net_lockstep, int net_decoupled)
     if (g_td5.sim_time_accumulator > 0xFFFF) td5_physics_restore_sim_render_pos();
     while (g_td5.sim_time_accumulator > 0xFFFF &&
            ticks_this_frame < max_ticks_per_frame) {
+        /* [round Y YK] race end per tick: the fade (and the victory hold before it) is counted in drained ticks, and no
+         * tick runs once it is complete; frame_fade_step ends the race at the next frame. */
+        if (g_td5.race_end_fade_state > 0 && td5_game_race_end_per_tick()) {
+            if (s_fade_ticks >= TD5_FADE_TICKS) break;
+            if (s_race_end_radial_pulse_enabled && s_victory_hold_ticks >= 0 &&
+                s_victory_hold_ticks < TD5_VICTORY_HOLD_TICKS)
+                s_victory_hold_ticks++;
+            else
+                s_fade_ticks++;
+        }
         /* [GEO FREE ROAM F9b] World-origin rebase at the TOP of the sim tick: every stored world
          * position moves by a whole number of tiles before anything reads one. Self-gated (roam). */
         td5_roam_rebase_tick();
@@ -8364,6 +8419,11 @@ static int frame_run_sim_loop(int net_lockstep, int net_decoupled)
             continue;
         }
         td5_physics_set_paused(0);
+
+        /* [round Y YK] race end per tick: the finish check (CheckRaceCompletionState @ 0x00409E80 runs once per
+         * RunRaceFrame with the frame's accumulator) runs here at the head of every race tick with one tick of
+         * delta, so the tick a finish is seen on no longer depends on how many ticks a frame drained. */
+        if (td5_game_race_end_per_tick()) frame_check_completion_ex(TD5_TICK_ACCUMULATOR_ONE);
 
         /* Continue ticking the countdown timer through the post-paused level==0
          * window so the "1" indicator stays visible for the full ~40 sub-ticks
@@ -9460,7 +9520,7 @@ int td5_game_run_race_frame(void) {
     td5_game_update_device_disconnect();
 
 
-    frame_check_completion();
+    if (!td5_game_race_end_per_tick()) frame_check_completion();   /* [round Y YK] else once per race tick */
 
     {
         int fade_r = frame_fade_step();
@@ -10013,6 +10073,7 @@ static int check_race_completion(uint32_t sim_delta) {
     if (mp_cop_chase_resolved()) {
         s_post_finish_cooldown = 1;
         s_race_end_timer_start = td5_plat_time_ms();
+        s_race_end_tick = g_td5.simulation_tick_counter + 1u;   /* [round Y YK] */
         TD5_LOG_I(LOG_TAG, "Cop chase: win condition met -> race end");
         return 0;
     }
@@ -10097,6 +10158,7 @@ static int check_race_completion(uint32_t sim_delta) {
         /* Latch the cooldown accumulator to begin phase 2 */
         s_post_finish_cooldown = 1;
         s_race_end_timer_start = td5_plat_time_ms();
+        s_race_end_tick = g_td5.simulation_tick_counter + 1u;   /* [round Y YK] */
         TD5_LOG_I(LOG_TAG,
                   "Race completion triggered: slot0=%d slot1=%d slot2=%d slot3=%d slot4=%d slot5=%d",
                   s_slot_state[0].companion_1,
@@ -11593,6 +11655,7 @@ static void td5_game_force_finish_race(void)
 
     s_post_finish_cooldown = 1;
     s_race_end_timer_start = td5_plat_time_ms();
+    s_race_end_tick = g_td5.simulation_tick_counter + 1u;   /* [round Y YK] */
     TD5_LOG_I(LOG_TAG,
               "Force-finish (END RACE NOW): ending race; %d active car(s) ranked by current progress",
               active_racer_count());
@@ -11792,6 +11855,7 @@ int td5_game_check_race_completion(void) {
 void td5_game_begin_fade_out(int param) {
     g_td5.race_end_fade_state = 1;
     s_fade_accumulator = 0.0f;
+    s_fade_ticks = 0;            /* [round Y YK] the fade in sim ticks */
 
     /* [#3 2026-06-20] Kill the race-start countdown the instant ANY exit fade
      * begins (quit / back-to-lobby / finish / restart all route through here).
@@ -11883,6 +11947,7 @@ void td5_game_begin_fade_out(int param) {
             /* Arm the victory hold so the star animation + finishing number get
              * TD5_VICTORY_HOLD_MS of screen time before the cut to results. */
             s_victory_hold_start = td5_plat_time_ms();
+            s_victory_hold_ticks = 0;   /* [round Y YK] */
             TD5_LOG_I(LOG_TAG, "Victory hold armed: pos=%d hold=%ums",
                       s_finish_position_display, TD5_VICTORY_HOLD_MS);
         }
