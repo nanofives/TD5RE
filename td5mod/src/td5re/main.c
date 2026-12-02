@@ -1520,8 +1520,8 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
      * [AI MODEL 2026-09-29] 0=CLASSIC, 1=SMART (default). The DRIVER model (2)
      * left the RACE OPTIONS row, so the INI clamps to 1 as well: an existing
      * td5re.ini carrying AIModel=2 now boots SMART instead of a mode with no UI
-     * to turn it off. td5_ai_driver.c stays compiled and TD5RE_AI_MODEL=2 still
-     * reaches it (td5_ai_driver_mode applies the env override after this). */
+     * to turn it off. [round Z ZC] td5_ai_driver.c is deleted; TD5RE_AI_MODEL=2
+     * also runs SMART (td5_ai_mode applies the env override after this). */
     g_td5.ini.ai_model = td5_ini_int("GameOptions", "AIModel", 1);
     if (g_td5.ini.ai_model < 0) g_td5.ini.ai_model = 0;
     if (g_td5.ini.ai_model > 1) g_td5.ini.ai_model = 1;

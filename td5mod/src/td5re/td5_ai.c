@@ -21,7 +21,7 @@
 
 #include "td5_ai.h"
 #include "td5_police.h"   /* [round H HH] the pursuit layer of the normal races */
-#include "td5_ai_driver.h"  /* [AI DRIVER MODEL] mode gate + per-tick fork */
+#include "td5_ai_line.h"    /* [round Z ZC] SMART racing line + line-radius corner speed */
 #include "td5_bytes.h"
 #include "td5_math_util.h"
 #include "td5_track.h"
@@ -81,21 +81,45 @@ const uint8_t *td5_ai_route_table(int32_t handle)
     return g_route_tables[handle - 1];
 }
 
-/* [AI DRIVER MODEL 2026-08-18] Authored per-span speed hint from the PRIMARY
- * (LEFT) route table: byte[2] of each 3-byte span record, 0..255 (higher =
- * faster; it is the same value the faithful throttle-threshold path consumes,
- * so it encodes the designers' hand-tuned speed for every corner). The driver
- * model uses this as its corner-speed reference so it inherits proven per-track
- * pace instead of guessing from curvature. Returns -1 when no route table is
- * loaded or the span is out of range (e.g. custom tracks) -> caller falls back
- * to its curvature heuristic. */
-int td5_ai_route_speed_hint(int span_normalized)
+/* [round Z ZC] Opponent-AI mode + personalities (the DRIVER model's authored
+ * speed feed td5_ai_route_speed_hint was removed with that model). */
+int td5_ai_mode(void)
 {
-    const uint8_t *t = g_route_tables[0];
-    if (!t || span_normalized < 0) return -1;
-    size_t off = (size_t)(unsigned)span_normalized * 3u + 2u;
-    if (off >= g_route_table_sizes[0]) return -1;
-    return (int)t[off];
+    /* [round Z ZC] CLASSIC or SMART. The retired DRIVER value 2 (old INIs,
+     * TD5RE_AI_MODEL=2) runs SMART, silently. Env override for quick A/B. */
+    int mode = g_td5.ini.ai_model;
+    int ov = td5_env_int_opt("TD5RE_AI_MODEL", 0, 2, -1);
+    if (ov >= 0) mode = ov;
+    return (mode <= 0) ? TD5_AI_MODE_CLASSIC : TD5_AI_MODE_SMART;
+}
+
+const char *td5_ai_mode_name(int mode)
+{
+    return (mode == TD5_AI_MODE_CLASSIC) ? "CLASSIC" : "SMART";
+}
+
+/* Deterministic integer hash for the personalities (no runtime RNG). */
+static uint32_t ai_persona_hash(uint32_t x)
+{
+    x ^= x >> 16; x *= 0x7feb352dU;
+    x ^= x >> 15; x *= 0x846ca68bU;
+    x ^= x >> 16;
+    return x;
+}
+static float ai_persona_clamp(float v, float lo, float hi) { return v < lo ? lo : (v > hi ? hi : v); }
+
+void td5_ai_persona(int slot, int tier, float *skill, float *aggression,
+                    float *consistency, float *line_bias)
+{
+    float base = (tier <= 0) ? 0.42f : (tier == 1 ? 0.63f : 0.86f);
+    uint32_t h = ai_persona_hash((uint32_t)slot * 2654435761u + (uint32_t)(tier + 1) * 40503u);
+    float sk = ai_persona_clamp(base + ((float)(h & 0xFFFF) / 65535.0f - 0.5f) * 0.24f, 0.12f, 0.99f);
+    *skill      = sk;
+    *aggression = 0.25f + (float)((h >> 16) & 0xFF) / 255.0f * 0.70f;
+    /* consistency correlates with skill (aces make fewer mistakes) */
+    *consistency = ai_persona_clamp(
+        (0.55f + (float)((h >> 8) & 0xFF) / 255.0f * 0.40f) * 0.6f + sk * 0.4f, 0.40f, 0.97f);
+    *line_bias  = ((float)((h >> 1) & 0x3FF) / 1023.0f - 0.5f) * 2.0f;
 }
 
 static int32_t  g_route_state_storage[TD5_MAX_TOTAL_ACTORS * RS_STRIDE_DWORDS];
@@ -750,6 +774,7 @@ static void  td5_ai_smart_race_init(void);       /* per-race skill + seeds */
  float td5_ai_smart_skill(int slot);       /* continuous 0..1 competence */
 static void  td5_ai_smart_lane_bias(int slot);   /* writes RS_TRACK_OFFSET_BIAS */
 static void  td5_ai_smart_speed(int slot);       /* post-modulates throttle/brake */
+static void  ai_smart_line_race_init(void);      /* [round Z ZC] racing line build */
 static void  td5_ai_smart_branch(int slot);      /* strategic junction selector */
  int   td5_ai_smart_traffic_lane(int slot, int target_span,
                                         int lane_count, int base_sub_lane,
@@ -2951,18 +2976,17 @@ void td5_ai_init_race_actor_runtime(void) {
     /* [SmartAI overhaul] derive per-car skill + per-car branch tie-breaks once
      * per race (cheap; only consumed when SmartAI is on). Must run after
      * g_td5.difficulty_tier is set for this race. */
-    /* [AI DRIVER MODEL 2026-08-17] SmartAI per-car skill is needed for both
-     * SMART and DRIVER modes (the driver model reuses skill for its gains), so
-     * seed it whenever the mode isn't CLASSIC — no longer gated on the legacy
-     * smart_ai flag. td5_ai_driver_race_init self-gates to DRIVER mode. */
+    /* SmartAI per-car skill: seeded whenever the mode isn't CLASSIC (not gated
+     * on the legacy smart_ai flag). [round Z ZC] The DRIVER model is gone. */
     za_knobs();
     if (g_active_td6_level > 0)
         TD5_LOG_I(LOG_TAG, "td6_branch_route: %s (TD5RE_TD6_BRANCH_ROUTE), sight line %s (TD5RE_TD6_BRANCH_SIGHT)",
                   s_td6_branch_route_on == 2 ? "branch heading" :
                   s_td6_branch_route_on == 1 ? "branch heading + centre + mouth" : "route table bytes",
                   s_td6_branch_sight_on ? "on" : "off");
-    if (td5_ai_driver_mode() != TD5_AI_MODE_CLASSIC) td5_ai_smart_race_init();
-    td5_ai_driver_race_init();
+    if (td5_ai_mode() != TD5_AI_MODE_CLASSIC) td5_ai_smart_race_init();
+    ai_smart_line_race_init();   /* [round Z ZC] after the smart init; clears in CLASSIC */
+    td5_ai_line_stats_reset();
     /* [CONFIRMED @ InitializeRaceActorRuntime 0x00432E60 reads gRaceDifficultyTier
      * @ 0x00463210 throughout the Layer-2 decision tree.] The port previously
      * read a file-static `g_race_difficulty_tier` that was never written —
@@ -5094,17 +5118,15 @@ static inline uint32_t smart_hash_u32(uint32_t x) {
 
 /* Race-level master gate: on, and not in a faithful-only mode.
  *
- * [AI DRIVER MODEL 2026-08-17] The opponent-AI mode (g_td5.ini.ai_model) is now
- * the authoritative switch, via td5_ai_driver_mode():
+ * [AI MODEL] The opponent-AI mode (g_td5.ini.ai_model) is the authoritative
+ * switch, via td5_ai_mode():
  *   CLASSIC -> SmartAI OFF (byte-faithful original AI)
  *   SMART   -> SmartAI ON, faithful execution layer
- *   DRIVER  -> SmartAI ON, with the closed-loop driver model of
- *              td5_ai_driver.c owning steering/speed for its cars (not in the
- *              AI MODEL row; reached only via AIModel=2 / TD5RE_AI_MODEL=2)
+ *   (DRIVER, 2, retired in round Z: runs SMART; its racing line is SMART's now)
  * The legacy [GameOptions] SmartAI flag is retained in the INI/CLI surface but
  * no longer gates here — the RACE OPTIONS "AI MODEL" row supersedes it. */
  int td5_ai_smart_active(void) {
-    int mode = td5_ai_driver_mode();
+    int mode = td5_ai_mode();
     if (mode == TD5_AI_MODE_CLASSIC) return 0;
     return !g_td5.drag_race_enabled
         && !g_td5.wanted_mode_enabled;
@@ -5319,6 +5341,55 @@ static void td5_ai_smart_race_init(void) {
     TD5_LOG_I(LOG_TAG, "smart_ai_init: tier=%d base_skill=%.2f aggression=%d leash=%d",
               tier, (double)base, g_td5.ini.smart_ai_aggression,
               g_td5.ini.smart_ai_leash);
+}
+
+/* ===== SECTION: SMART RACING LINE (round Z ZC) ==============================
+ * PORT-ONLY. The racing line + line-radius corner speed of td5_ai_line.c,
+ * moved from the retired DRIVER model. SMART aims its lane brain at the line
+ * (td5_ai_smart_lane_bias, the clear-road case: no fork pull, no branch road,
+ * ray avoidance still added on top) and takes its corner speed from the line's
+ * planned speed (td5_ai_smart_speed: the line speed replaces the authored coast
+ * gate and caps the throttle; car following, the wall brake, rubber band and
+ * recovery are unchanged). Built here once per race; cleared for CLASSIC, drag
+ * and wanted races. TD5RE_AI_SMART_LINE=0 restores SMART exactly as before. */
+static void ai_smart_line_race_init(void)
+{
+    int ring = td5_track_get_ring_length();
+    int n, s;
+    float *lo = NULL, *hi = NULL, *ref = NULL;
+    if (!td5_ai_smart_active() ||
+        !td5_ai_line_wanted(g_td5.track_index, g_td5.reverse_direction, g_active_td6_level)) {
+        td5_ai_line_clear();
+        TD5_LOG_I(LOG_TAG, "smart_line: off (smart=%d)", td5_ai_smart_active());
+        return;
+    }
+    if (ring <= 2) ring = td5_track_get_span_count();
+    n = ring;
+    if (n < 8) { td5_ai_line_clear(); return; }
+    ref = (float *)malloc((size_t)n * sizeof(float));
+    if (g_active_td6_level > 0 && td6_ai_band_enabled()) {
+        lo = (float *)malloc((size_t)n * sizeof(float));
+        hi = (float *)malloc((size_t)n * sizeof(float));
+    }
+    for (s = 0; s < n; s++) {
+        int rb = g_route_tables[0] ? ai_route_byte(g_route_tables[0], s, 0) : 128;
+        if (ref) ref[s] = (rb >= 0) ? (float)rb / 256.0f : 0.5f;
+        if (lo && hi) {
+            /* the TD6 drivable band between the LEFT and RIGHT route lines,
+             * shrunk 10% per side (same band as the lane brain's TD6 clamp) */
+            const uint8_t *lt = g_route_tables[0], *rtb = g_route_tables[1];
+            size_t idx = (size_t)(unsigned)s * 3u;
+            float ul = 0.0f, ur = 1.0f;
+            if (lt && rtb && idx < g_route_table_sizes[0] && idx < g_route_table_sizes[1]) {
+                ul = (float)lt[idx] / 256.0f; ur = (float)rtb[idx] / 256.0f;
+                if (ul > ur) { float t = ul; ul = ur; ur = t; }
+                { float m = (ur - ul) * 0.10f; ul += m; ur -= m; }
+            }
+            lo[s] = ul; hi[s] = ur;
+        }
+    }
+    td5_ai_line_build(n, g_td5.track_type == TD5_TRACK_CIRCUIT, lo, hi, ref);
+    free(lo); free(hi); free(ref);
 }
 
 /* Left-rail origin + unit edge vector + road width (all in track units) for a
@@ -6373,6 +6444,14 @@ static void td5_ai_smart_lane_bias(int slot) {
 
     int look_span = span + 2;
     if (look_span >= span_count) look_span -= span_count;
+    /* [round Z ZC] span is the ring-normalized span, so span+2 past the ring end
+     * belongs to the ring start (the faithful aim wraps lin_span by the ring, not
+     * by the span count). Wrapped by span_count it reads the route byte off the
+     * end of the table (0) for the last 2 ring spans: u_base drops 0.5 -> 0 there
+     * (Newcastle 632-633). Fixed only while the racing line aims, so SMART with
+     * the line off stays byte-identical. */
+    if (td5_ai_line_aim_on() && ring_len > 0 && span < ring_len && look_span >= ring_len)
+        look_span -= ring_len;
     if (corr_here) {
         int pth[3];
         smart_build_path(slot, span_raw, span_count, 3, pth);
@@ -6465,6 +6544,29 @@ static void td5_ai_smart_lane_bias(int slot) {
             double anchor = smart_fork_anchor(slot, bpull);
             double w = (bpull < 0.0) ? -bpull : bpull; if (w > 1.0) w = 1.0;
             target_u = u_base * (1.0 - w) + anchor * w + se.avoid_u;
+        } else if (td5_ai_line_aim_on() && span_raw < ring_len) {
+            /* [round Z ZC] the computed racing line instead of the ray brain's
+             * apex shift. The aim point sits on span+4 (lin_span: route byte of
+             * span+4 + RS_TRACK_OFFSET_BIAS, a lateral shift in TRACK UNITS), and
+             * the bias below is (cu - u_base) * cwidth (this span's width). So the
+             * line's offset from this car's own route line at span+4 is turned
+             * into track units with span+4's width, then into this span's u.
+             * (As fractions alone they double where the road halves in width:
+             * Moscow reverse 882-884, 10.9k -> 5.3k units, car parked on the rail.)
+             * The line weight (0 near a fork / merge / width jump) blends back to
+             * SMART's own target (the ray brain on the car's authored line) there. */
+            const int ls = (span + 4) % ring_len;            /* = lin_span of the aim */
+            double lu = td5_ai_line_u(ls), rb4 = u_base, w4 = cwidth;
+            double flx, flz, fex, fez, fw;
+            const uint8_t *rt4 = td5_ai_route_table(rs[RS_ROUTE_TABLE_PTR]);
+            if (rt4) rb4 = (double)ai_route_byte(rt4, ls, 0) / 256.0;
+            if (smart_span_frame(ls, &flx, &flz, &fex, &fez, &fw) && fw > 1.0) w4 = fw;
+            if (lu >= 0.0 && cwidth > 1.0) {
+                const double lt = u_base + (lu - rb4) * w4 / cwidth;
+                target_u = co.u_line + td5_ai_line_weight(ls) * (lt - co.u_line) + se.avoid_u;
+            } else {
+                target_u = co.u_line + se.avoid_u;
+            }
         } else {
             target_u = co.u_line + se.avoid_u;             /* racing line + ray avoidance */
         }
@@ -7229,6 +7331,77 @@ static int ai_follow_apply(int slot, char *actor, int span_raw, int span_count,
 /* Speed brain (car-following): after route_threshold sets throttle, if a car
  * we can't yet clear sits ahead in our corridor and we're closing, ease the
  * throttle (or brake when very close). Never raises throttle. */
+/* ===== [round Z ZC] LINE SPEED ==============================================
+ * The speed the racing line allows at the car's span (td5_ai_line_speed: the
+ * line-radius corner speed, planned backwards over the braking distance to
+ * every corner ahead), scaled by the car's skill. Compared with the car's speed
+ * ALONG the track (fwd_comp, units/tick), the same quantity the authored coast
+ * gate (route byte 2, td5_ai_update_route_threshold) uses.
+ *   pre:  where the authored gate coasted the car but the line allows more,
+ *         restore the faithful throttle command (the rubber-band bias), so the
+ *         line, not the authored threshold, decides the corner speed. Speed
+ *         mode 0 skips this (cap only).
+ *   cap:  runs LAST (after car following and the corridor governor): over the
+ *         line speed lift, well over brake, near it taper. Only ever lowers.
+ * Ring spans only (a branch road has no line); not while a fork pull holds the
+ * car on a fork anchor. */
+static int ai_line_owns_speed(int slot, int span_raw)
+{
+    int ring = td5_track_get_ring_length();
+    if (!td5_ai_line_active() || td5_ai_line_speed_mode() == 2) return 0;
+    if (slot < 0 || slot >= g_traffic_slot_base) return 0;
+    if (ring > 0 && span_raw >= ring) return 0;
+    return 1;
+}
+
+static double ai_line_allow(int slot)
+{
+    char *actor = actor_ptr(slot);
+    int span = (int)ACTOR_I16(actor, ACTOR_SPAN_NORMALIZED);
+    double v = td5_ai_line_speed(span);
+    if (v <= 0.0) return -1.0;
+    return v * td5_ai_line_skill_scale(td5_ai_smart_skill(slot));
+}
+
+static void ai_line_speed_pre(int slot)
+{
+    char *actor = actor_ptr(slot);
+    double allow, fwd;
+    if (td5_ai_line_speed_mode() != 1) return;
+    if (!ai_line_owns_speed(slot, (int)ACTOR_I16(actor, ACTOR_SPAN_RAW))) return;
+    if (ACTOR_U8(actor, ACTOR_BRAKE_FLAG)) return;              /* the authored hard stop (threshold 0) stays */
+    if (ACTOR_I16(actor, ACTOR_ENCOUNTER_STEER) != 0) return;   /* not coasting */
+    allow = ai_line_allow(slot);
+    if (allow <= 0.0) return;
+    fwd = (double)g_actor_forward_track_component[slot];
+    if (fwd < allow * 0.94) {
+        ACTOR_I16(actor, ACTOR_ENCOUNTER_STEER) = (int16_t)g_actor_route_steer_bias[slot];
+        ACTOR_U8(actor, ACTOR_THROTTLE_STATE) = 0;
+    }
+}
+
+static void ai_line_speed_cap(int slot)
+{
+    char *actor = actor_ptr(slot);
+    double allow, fwd;
+    int16_t thr;
+    if (!ai_line_owns_speed(slot, (int)ACTOR_I16(actor, ACTOR_SPAN_RAW))) return;
+    allow = ai_line_allow(slot);
+    if (allow <= 0.0) return;
+    fwd = (double)g_actor_forward_track_component[slot];
+    thr = ACTOR_I16(actor, ACTOR_ENCOUNTER_STEER);
+    if (fwd > allow * 1.06) {
+        ACTOR_U8(actor, ACTOR_BRAKE_FLAG)       = 1;
+        ACTOR_I16(actor, ACTOR_ENCOUNTER_STEER) = (int16_t)0xFF00;
+        ACTOR_U8(actor, ACTOR_THROTTLE_STATE)   = 1;
+    } else if (fwd > allow) {
+        if (thr > 0) ACTOR_I16(actor, ACTOR_ENCOUNTER_STEER) = 0;     /* lift */
+    } else if (fwd > allow * 0.94 && thr > 0) {
+        const double k = (allow - fwd) / (0.06 * allow);              /* 1 at 0.94, 0 at 1.0 */
+        ACTOR_I16(actor, ACTOR_ENCOUNTER_STEER) = (int16_t)((double)thr * k);
+    }
+}
+
 static void td5_ai_smart_speed_core(int slot) {
     char *actor = actor_ptr(slot);
     int span_count = td5_track_get_span_count();
@@ -7289,6 +7462,7 @@ static void td5_ai_smart_speed_core(int slot) {
                 TD5_LOG_I(LOG_TAG, "smart_ray_wall: slot=%d brake front=%.0f v=%d",
                           slot, se.front_clear, (int)self_speed);
         } else if (co.speed_cap < 0.999 && thr0 > 0 &&
+                   !(td5_ai_line_speed_mode() == 1 && ai_line_owns_speed(slot, span_raw)) &&
                    co.apex_d <= (4 + (int)(skill * 6.0f))) {
             /* slow-in: ease toward the corner cap before the apex */
             int v = (int)((double)thr0 * co.speed_cap);
@@ -7407,6 +7581,7 @@ static void td5_ai_smart_speed_core(int slot) {
  * forces a coasting car on any corridor back to throttle 0xA0 with the brake off, which
  * would silently undo a governor that ran before it. */
 static void td5_ai_smart_speed(int slot) {
+    ai_line_speed_pre(slot);
     td5_ai_smart_speed_core(slot);
     {
         char *actor = actor_ptr(slot);
@@ -7414,6 +7589,7 @@ static void td5_ai_smart_speed(int slot) {
         if (span_count > 0)
             ai_gov_apply(slot, (int)ACTOR_I16(actor, ACTOR_SPAN_RAW), span_count);
     }
+    ai_line_speed_cap(slot);
 }
 
 /* Gentle symmetric catch-up leash. Returns 1 and writes *out_modifier to be
@@ -8191,7 +8367,7 @@ void td5_ai_update_track_behavior(int slot) {
                      * at the divider (London 252 -> 2163: sub-lane 3.49 of a 3-lane split).
                      * The lateral bias is a main-road offset, so it is not applied there. */
                     if (ring_s > 0 && raw_s <= ring_s && target_span <= ring_s &&
-                        td5_ai_driver_mode() != TD5_AI_MODE_CLASSIC && slot >= 0 && slot < TD5_MAX_TOTAL_ACTORS &&
+                        td5_ai_mode() != TD5_AI_MODE_CLASSIC && slot >= 0 && slot < TD5_MAX_TOTAL_ACTORS &&
                         g_smart_branch_commit_take[slot] && g_smart_branch_commit_span[slot] >= raw_s &&
                         g_strip_span_base) {
                         const int fork = (int)g_smart_branch_commit_span[slot];
@@ -8998,6 +9174,7 @@ void td5_ai_update_race_actors(void) {
             racer_count = g_active_actor_count;
 
         for (i = 0; i < racer_count; i++) {
+            td5_ai_line_stats_tick(i);   /* [round Z ZC] DEV read-only stats (TD5RE_AI_LINE_STATS=1) */
             ai_update_single_racer(i);
         }
     }
@@ -9244,15 +9421,6 @@ static void ai_update_single_racer(int slot) {
             }
             return;
         }
-
-        /* [AI DRIVER MODEL 2026-08-17] In DRIVER mode the closed-loop driver
-         * owns this racer: it writes the command fields itself and, when it
-         * returns "handled", we skip the classic/SmartAI path AND the collision
-         * escape (the driver has its own recovery). In P0 the tick forwards
-         * (returns 0), so the SmartAI path below still runs. Cop/drag/wanted
-         * special cases were already handled above, matching td5_ai_driver_active. */
-        if (td5_ai_driver_tick(slot))
-            break;
 
         td5_ai_update_track_behavior(slot);
         /* [AI UNSTICK] If this AI racer is wedged against another car, override

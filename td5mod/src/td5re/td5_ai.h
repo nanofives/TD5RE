@@ -132,10 +132,19 @@ int td5_ai_track_sub_progress_enabled(void);
  * guards keep working. */
 const uint8_t *td5_ai_route_table(int32_t handle);
 
-/* [AI DRIVER MODEL] Authored per-span speed hint (primary/LEFT route byte[2],
- * 0..255; higher = faster), or -1 if unavailable. Used by td5_ai_driver.c to
- * seed its corner-speed profile from the designers' tuned per-corner speeds. */
-int td5_ai_route_speed_hint(int span_normalized);
+/* Opponent-AI mode ([GameOptions] AIModel, RACE OPTIONS "AI MODEL" row,
+ * --AIModel=N, env TD5RE_AI_MODEL). 0 = CLASSIC (byte-faithful), 1 = SMART.
+ * The DRIVER model (2) was retired in round Z (2026-12-02): its racing line
+ * lives on in SMART (td5_ai_line.c); an INI or env value of 2 runs SMART. */
+enum { TD5_AI_MODE_CLASSIC = 0, TD5_AI_MODE_SMART = 1 };
+int  td5_ai_mode(void);
+const char *td5_ai_mode_name(int mode);   /* "CLASSIC" / "SMART" */
+/* A driver's personality, a pure function of (slot, difficulty tier): skill
+ * 0.12..0.99, aggression 0.25..0.95, consistency 0.40..0.97, line_bias -1..+1.
+ * Read by the free-roam route driver (td5_roam_ai.c). Moved from the retired
+ * DRIVER model, unchanged. */
+void td5_ai_persona(int slot, int tier, float *skill, float *aggression,
+                    float *consistency, float *line_bias);
 /* Correct an AI actor's spawn heading to match the LEFT.TRK route byte.
  * Called from td5_game.c after td5_track_compute_heading() for AI slots.
  * Prevents the recovery-script loop that keeps throttle=0 forever. */

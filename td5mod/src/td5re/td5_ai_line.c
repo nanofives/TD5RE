@@ -1,0 +1,593 @@
+/* ========================================================================
+ * td5_ai_line.c -- SMART racing line (PORT-ONLY, round Z ZC)
+ *
+ * See td5_ai_line.h for the contract. History: the line and the sqrt(R) corner
+ * cap were written for the DRIVER model (td5_ai_driver.c C2+C3, 2026-08-19),
+ * which was opt-in because one Newcastle corner (span 744) spun or stalled on a
+ * knife-edge RREF. Measured cause (round Z ZC): DRIVER added the line offset,
+ * in TRACK units, to an aim point in 24.8 WORLD units, so the car steered 1/256
+ * of the offset: it drove the road centre while its corner speed came from the
+ * WIDER line's radius. Every corner was entered faster than its driven radius
+ * allowed, and whether a marginal corner held depended on where in the corner
+ * the overspeed landed. Here the line is the path SMART actually aims at, the
+ * radius is the radius of that path, and the speed at a span is planned
+ * backwards from every corner ahead (braking distance), not read at the span.
+ *
+ * Knobs (read at race init):
+ *   TD5RE_AI_SMART_LINE          1 = on (default), 0 = off (SMART as before)
+ *   TD5RE_AI_SMART_LINE_TRACKS   comma list of tracks the line runs on ("5",
+ *                                "0r" = reverse), or "all"; default = the
+ *                                measured list k_line_tracks_default below
+ *   TD5RE_AI_SMART_LINE_EXCLUDE  comma list of tracks kept off on top of that
+ *   TD5RE_AI_SMART_LINE_SPEED    0 = the line speed is an extra cap on top of
+ *                                SMART's own corner slow-in (default), 1 = it
+ *                                replaces the authored coast gate and the slow-in
+ *                                (measured worse: overspeed into hairpins), 2 = off
+ *   TD5RE_AI_SMART_LINE_AIM      1 = SMART aims at the line (default), 0 = not
+ *   TD5RE_AI_SMART_LINE_RREF     radius (track units) where the line allows the
+ *                                authored full speed 1024 u/t (default 34000)
+ *   TD5RE_AI_SMART_LINE_BRAKE    braking decel, 1/100 units/tick^2
+ *   TD5RE_AI_SMART_LINE_FLOOR    planned-speed floor, units/tick
+ *   TD5RE_AI_SMART_LINE_MARGIN   rail margin, % of the road width
+ *   TD5RE_AI_SMART_LINE_MARGIN_ABS  rail margin floor, track units
+ *   TD5RE_AI_SMART_LINE_RLO      below this line radius the line blends back
+ *                                to the route line (0 = never)
+ *   TD5RE_AI_SMART_LINE_ITERS    relaxation iterations
+ *   TD5RE_AI_SMART_LINE_MODE     1 = minimum curvature (default), 0 = the DRIVER
+ *                                taut string (neighbour midpoint = shortest path)
+ *   TD5RE_AI_SMART_LINE_SAG      pursuit-cut inside margin, % of the aim chord
+ *                                sagitta L^2/(8R) (0 = off)
+ *   TD5RE_AI_SMART_LINE_DEV      max deviation from the authored route line, %
+ *                                of the road width (100 = unbounded)
+ *   TD5RE_AI_SMART_LINE_PAD      spans over which the line returns to the
+ *                                authored line at a lane-count / width jump
+ *                                (fork, merge, TD6 plaza gate); 0 = off
+ * ======================================================================== */
+
+#include "td5_ai_line.h"
+
+#include "td5_types.h"
+#include "td5re.h"
+#include "td5_platform.h"
+#include "td5_config.h"
+#include "td5_race_state.h"
+#include "td5_track.h"
+#include "../../../re/include/td5_actor_struct.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <math.h>
+
+#define LOG_TAG "ai"
+
+#define LINE_VREF 1024.0   /* authored full speed: route byte 255 -> 0x400 u/t */
+
+static int     s_count;        /* ring spans in the table, 0 = inactive */
+static int     s_circuit;
+static double *s_u;            /* line lateral fraction per span */
+static double *s_r;            /* line radius per span (track units) */
+static double *s_v;            /* planned speed per span (u/t) */
+static double *s_g;            /* line weight per span: 0 at a road discontinuity .. 1 */
+
+static int     s_speed_mode = 0;
+static int     s_aim_on = 1;
+static double  s_rref = 34000.0, s_brake = 4.0, s_floor = 160.0;
+static double  s_margin = 0.14, s_margin_abs = 0.0, s_rlo = 0.0;
+static int     s_iters = 600;
+static int     s_mode = 1;
+static double  s_sag = 2.0, s_dev = 1.0;
+static int     s_pad = 12;
+
+static void line_read_knobs(void)
+{
+    s_speed_mode = td5_env_int("TD5RE_AI_SMART_LINE_SPEED", 0, 0, 2);
+    s_aim_on     = td5_env_int("TD5RE_AI_SMART_LINE_AIM", 1, 0, 1);
+    s_rref       = (double)td5_env_int("TD5RE_AI_SMART_LINE_RREF", 34000, 1000, 4000000);
+    s_brake      = (double)td5_env_int("TD5RE_AI_SMART_LINE_BRAKE", 400, 50, 4000) / 100.0;
+    s_floor      = (double)td5_env_int("TD5RE_AI_SMART_LINE_FLOOR", 160, 0, 1024);
+    s_margin     = (double)td5_env_int("TD5RE_AI_SMART_LINE_MARGIN", 14, 2, 45) / 100.0;
+    s_margin_abs = (double)td5_env_int("TD5RE_AI_SMART_LINE_MARGIN_ABS", 0, 0, 4000);
+    s_rlo        = (double)td5_env_int("TD5RE_AI_SMART_LINE_RLO", 0, 0, 2000000);
+    s_iters      = td5_env_int("TD5RE_AI_SMART_LINE_ITERS", 600, 0, 5000);
+    s_mode       = td5_env_int("TD5RE_AI_SMART_LINE_MODE", 1, 0, 1);
+    s_sag        = (double)td5_env_int("TD5RE_AI_SMART_LINE_SAG", 200, 0, 400) / 100.0;
+    s_dev        = (double)td5_env_int("TD5RE_AI_SMART_LINE_DEV", 100, 0, 100) / 100.0;
+    s_pad        = td5_env_int("TD5RE_AI_SMART_LINE_PAD", 12, 0, 200);
+}
+
+/* The tracks the line runs on by default ("<track_index>" forward, "<idx>r"
+ * reverse): exactly the configurations where the round Z ZC evidence table
+ * (verify/zc_smart_line.py, 3 race seeds x traffic OFF and 3, full AI field,
+ * 2026-12-02) measured it NOT slower on average AND NOT adding stalls, in both
+ * traffic settings:
+ *   0 Moscow, 1r Edinburgh rev, 2 Sydney, 4 Jarash, 7 Courmayeur, 9 Tokyo,
+ *   10r Keswick rev, 11r San Francisco rev, 12 / 12r Bern, 14 / 14r Washington,
+ *   15 / 15r Munich, 16, 28 Lake Tahoe (TD6), 60 the auto track (seed 99991).
+ * Every other track is off: 19 measured configurations failed the rule (slower
+ * on average, or more stall episodes: 0r 1 2r 3 3r 5 6 8 8r 9r 10 11 13 13r 17
+ * 18 26 32 33), and the rest (other TD6 slots, custom tracks, geo slots) were
+ * not measured. In effect this is the per-track exclusion list of the brief,
+ * with "not measured" counted as excluded. */
+static const char *k_line_tracks_default = "0,1r,2,4,7,9,10r,11r,12,12r,14,14r,15,15r,16,28,60";
+
+static int list_has(const char *list, const char *key)
+{
+    size_t kl = strlen(key);
+    const char *p = list;
+    while (p && *p) {
+        while (*p == ',' || *p == ' ') p++;
+        if (!*p) break;
+        if (strncmp(p, key, kl) == 0 && (p[kl] == ',' || p[kl] == ' ' || p[kl] == 0))
+            return 1;
+        while (*p && *p != ',') p++;
+    }
+    return 0;
+}
+
+int td5_ai_line_wanted(int track_index, int reverse, int td6_level)
+{
+    char key[16];
+    const char *ex, *on;
+    (void)td6_level;
+    line_read_knobs();
+    if (!td5_env_flag_on("TD5RE_AI_SMART_LINE")) return 0;
+    snprintf(key, sizeof key, "%d%s", track_index, reverse ? "r" : "");
+    on = getenv("TD5RE_AI_SMART_LINE_TRACKS");
+    if (!on || !*on) on = k_line_tracks_default;
+    if (strcmp(on, "all") != 0 && !list_has(on, key)) {
+        TD5_LOG_I(LOG_TAG, "smart_line: track %s is not on the line's track list -> off", key);
+        return 0;
+    }
+    ex = getenv("TD5RE_AI_SMART_LINE_EXCLUDE");
+    if (ex && list_has(ex, key)) {
+        TD5_LOG_I(LOG_TAG, "smart_line: track %s is on TD5RE_AI_SMART_LINE_EXCLUDE -> off", key);
+        return 0;
+    }
+    return 1;
+}
+
+void td5_ai_line_clear(void)
+{
+    free(s_g); s_g = NULL;
+    free(s_u); s_u = NULL;
+    free(s_r); s_r = NULL;
+    free(s_v); s_v = NULL;
+    s_count = 0;
+}
+
+int td5_ai_line_active(void)      { return s_count > 0; }
+int td5_ai_line_speed_mode(void)  { return s_speed_mode; }
+int td5_ai_line_aim_on(void)      { return s_count > 0 && s_aim_on; }
+
+static int wrap(int s, int n) { s %= n; return s < 0 ? s + n : s; }
+
+double td5_ai_line_u(int span)      { return s_count > 0 ? s_u[wrap(span, s_count)] : -1.0; }
+double td5_ai_line_speed(int span)  { return s_count > 0 ? s_v[wrap(span, s_count)] : -1.0; }
+double td5_ai_line_radius(int span) { return s_count > 0 ? s_r[wrap(span, s_count)] : -1.0; }
+double td5_ai_line_weight(int span) { return s_count > 0 ? s_g[wrap(span, s_count)] : 0.0; }
+
+double td5_ai_line_skill_scale(float skill)
+{
+    /* Easy (skill ~0.42) ~0.96, Medium (~0.63) ~0.98, Hard (~0.86) ~1.00 */
+    return 0.92 + 0.09 * (double)skill;
+}
+
+/* Radius of the circle through three points (track units); 1e12 when straight. */
+static double circ_radius(double ax, double az, double bx, double bz, double cx, double cz)
+{
+    double abx = bx - ax, abz = bz - az, bcx = cx - bx, bcz = cz - bz, cax = ax - cx, caz = az - cz;
+    double a = sqrt(abx * abx + abz * abz), b = sqrt(bcx * bcx + bcz * bcz), c = sqrt(cax * cax + caz * caz);
+    double cross = abx * (cz - az) - abz * (cx - ax);   /* 2 * signed area */
+    if (cross < 0) cross = -cross;
+    if (cross < 1e-6) return 1e12;
+    return (a * b * c) / (2.0 * cross);
+}
+
+/* Relaxation: each point moves toward its target, projected on its own rail
+ * segment, clamped to its bounds. Point-to-point rings pin both ends.
+ * Mode 1 (default) targets zero second difference: a MINIMUM-CURVATURE line,
+ * smooth through apexes and S-bends. Mode 0 is the DRIVER model's neighbour
+ * midpoint, which is a taut string (shortest path): it bends sharply where it
+ * touches a bound and crosses the road in a few spans between corners, which
+ * pinned SMART's steering at full lock (Newcastle 514-521: target bias -1059 ->
+ * +983 units in 18 ticks, steering -98304, brake on 12 ticks). */
+static void line_relax(int n, int circuit, const double *lx, const double *lz,
+                       const double *rx, const double *rz, double *t,
+                       const double *bl, const double *bh, int iters)
+{
+    int it, s;
+    for (it = 0; it < iters; it++) {
+        for (s = 0; s < n; s++) {
+            int sp = wrap(s - 1, n), sn = wrap(s + 1, n);
+            double dx = rx[s] - lx[s], dz = rz[s] - lz[s], len2 = dx * dx + dz * dz;
+            double ax, az, cx, cz, mx, mz, ts;
+            if (!circuit && (s == 0 || s == n - 1)) continue;
+            if (len2 < 1.0) continue;
+            ax = lx[sp] + t[sp] * (rx[sp] - lx[sp]); az = lz[sp] + t[sp] * (rz[sp] - lz[sp]);
+            cx = lx[sn] + t[sn] * (rx[sn] - lx[sn]); cz = lz[sn] + t[sn] * (rz[sn] - lz[sn]);
+            if (s_mode == 1 && (circuit || (s >= 2 && s <= n - 3))) {
+                /* minimum curvature: the point that zeroes the second difference
+                 * over the 5-point stencil, (-p[s-2] + 4p[s-1] + 4p[s+1] - p[s+2]) / 6 */
+                int sp2 = wrap(s - 2, n), sn2 = wrap(s + 2, n);
+                double a2x = lx[sp2] + t[sp2] * (rx[sp2] - lx[sp2]), a2z = lz[sp2] + t[sp2] * (rz[sp2] - lz[sp2]);
+                double c2x = lx[sn2] + t[sn2] * (rx[sn2] - lx[sn2]), c2z = lz[sn2] + t[sn2] * (rz[sn2] - lz[sn2]);
+                mx = (-a2x + 4.0 * ax + 4.0 * cx - c2x) / 6.0;
+                mz = (-a2z + 4.0 * az + 4.0 * cz - c2z) / 6.0;
+            } else {
+                mx = 0.5 * (ax + cx); mz = 0.5 * (az + cz);   /* taut string (shortest path) */
+            }
+            ts = ((mx - lx[s]) * dx + (mz - lz[s]) * dz) / len2;
+            if (ts < bl[s]) ts = bl[s];
+            if (ts > bh[s]) ts = bh[s];
+            t[s] += 0.5 * (ts - t[s]);
+        }
+    }
+}
+
+/* Line points from t, and the line radius per span (three-point circle over +-2 spans). */
+static void line_points(int n, int circuit, const double *lx, const double *lz,
+                        const double *rx, const double *rz, const double *t,
+                        double *px, double *pz, double *r)
+{
+    int s;
+    for (s = 0; s < n; s++) {
+        px[s] = lx[s] + t[s] * (rx[s] - lx[s]);
+        pz[s] = lz[s] + t[s] * (rz[s] - lz[s]);
+    }
+    for (s = 0; s < n; s++) {
+        int a = wrap(s - 2, n), c = wrap(s + 2, n);
+        r[s] = circ_radius(px[a], pz[a], px[s], pz[s], px[c], pz[c]);
+        if (!circuit && (s < 2 || s > n - 3)) r[s] = 1e12;
+    }
+}
+
+void td5_ai_line_build(int ring, int circuit, const float *lo, const float *hi, const float *ref)
+{
+    int n = ring, s, ok = 1;
+    double *lx, *lz, *rx, *rz, *t, *bl, *bh, *px, *pz, *seg;
+    td5_ai_line_clear();
+    line_read_knobs();
+    if (n < 8) return;
+
+    lx = (double *)malloc((size_t)n * sizeof(double));
+    lz = (double *)malloc((size_t)n * sizeof(double));
+    rx = (double *)malloc((size_t)n * sizeof(double));
+    rz = (double *)malloc((size_t)n * sizeof(double));
+    t  = (double *)malloc((size_t)n * sizeof(double));
+    bl = (double *)malloc((size_t)n * sizeof(double));
+    bh = (double *)malloc((size_t)n * sizeof(double));
+    px = (double *)malloc((size_t)n * sizeof(double));
+    pz = (double *)malloc((size_t)n * sizeof(double));
+    seg = (double *)malloc((size_t)n * sizeof(double));
+    s_u = (double *)malloc((size_t)n * sizeof(double));
+    s_r = (double *)malloc((size_t)n * sizeof(double));
+    s_v = (double *)malloc((size_t)n * sizeof(double));
+    s_g = (double *)malloc((size_t)n * sizeof(double));
+    if (!lx || !lz || !rx || !rz || !t || !bl || !bh || !px || !pz || !seg || !s_u || !s_r || !s_v || !s_g)
+        ok = 0;
+
+    if (ok) {
+        int bad = 0;
+        for (s = 0; s < n; s++) {
+            int ilx, ilz, irx, irz;
+            double w, m, b0, b1, r0;
+            if (!td5_track_get_span_route_frame(s, &ilx, &ilz, &irx, &irz)) { bad++; ilx = ilz = irx = irz = 0; }
+            lx[s] = ilx; lz[s] = ilz; rx[s] = irx; rz[s] = irz;
+            w = sqrt((rx[s] - lx[s]) * (rx[s] - lx[s]) + (rz[s] - lz[s]) * (rz[s] - lz[s]));
+            m = s_margin;
+            if (w > 1.0 && s_margin_abs / w > m) m = s_margin_abs / w;
+            if (m > 0.45) m = 0.45;
+            b0 = m; b1 = 1.0 - m;
+            if (lo && (double)lo[s] > b0) b0 = (double)lo[s];
+            if (hi && (double)hi[s] < b1) b1 = (double)hi[s];
+            r0 = ref ? (double)ref[s] : 0.5;
+            if (r0 - s_dev > b0) b0 = r0 - s_dev;       /* max deviation from the reference */
+            if (r0 + s_dev < b1) b1 = r0 + s_dev;
+            if (b1 < b0) { double c = 0.5 * (b0 + b1); b0 = b1 = c; }
+            if (w < 1.0) { b0 = b1 = r0; }              /* degenerate rails: hold the reference */
+            if (r0 < b0) r0 = b0;
+            if (r0 > b1) r0 = b1;
+            bl[s] = b0; bh[s] = b1; t[s] = r0;
+        }
+        if (bad > n / 4) ok = 0;
+    }
+
+    if (ok) for (s = 0; s < n; s++) s_g[s] = 1.0;
+    if (ok && s_pad > 0) {
+        /* Road discontinuities: a lane-count change or a >30% width change to the
+         * next span (a fork's widened approach, a merge, a TD6 plaza gate). Near
+         * one the rails do not describe one road, so a free line can steer into
+         * the other carriageway (Honolulu reverse, native forks: cars parked at
+         * spans 2476 / 2529). Within s_pad spans of a jump the line WEIGHT ramps
+         * down to 0 at the jump: SMART then blends back to the car's own authored
+         * line (its LEFT or RIGHT route table), and the line's radius does not
+         * cap the speed there. (Pinning the single line to the LEFT table instead
+         * dragged a RIGHT-table car across a road that halves in width at
+         * Moscow reverse 882-884, and it parked on the rail.) */
+        int *dist = (int *)malloc((size_t)n * sizeof(int));
+        int njump = 0;
+        if (dist) {
+            int pass;
+            for (s = 0; s < n; s++) dist[s] = 1 << 20;
+            for (s = 0; s < n; s++) {
+                int sn = wrap(s + 1, n);
+                int la = td5_track_get_span_lane_count(s), lb = td5_track_get_span_lane_count(sn);
+                double wa = sqrt((rx[s] - lx[s]) * (rx[s] - lx[s]) + (rz[s] - lz[s]) * (rz[s] - lz[s]));
+                double wb = sqrt((rx[sn] - lx[sn]) * (rx[sn] - lx[sn]) + (rz[sn] - lz[sn]) * (rz[sn] - lz[sn]));
+                double wr = (wa > wb) ? (wb > 1.0 ? wa / wb : 99.0) : (wa > 1.0 ? wb / wa : 99.0);
+                if (!circuit && s == n - 1) continue;
+                if (la != lb || wr > 1.3) { dist[s] = 0; dist[sn] = 0; njump++; }
+            }
+            for (pass = 0; pass < 2; pass++) {       /* distance to the nearest jump, both ways */
+                int i;
+                for (i = 0; i < n; i++) {
+                    int a = i, b = wrap(i - 1, n);
+                    if (!circuit && i == 0) continue;
+                    if (dist[b] + 1 < dist[a]) dist[a] = dist[b] + 1;
+                }
+                for (i = n - 1; i >= 0; i--) {
+                    int a = i, b = wrap(i + 1, n);
+                    if (!circuit && i == n - 1) continue;
+                    if (dist[b] + 1 < dist[a]) dist[a] = dist[b] + 1;
+                }
+            }
+            for (s = 0; s < n; s++)
+                s_g[s] = (dist[s] >= s_pad) ? 1.0 : (double)dist[s] / (double)s_pad;
+            free(dist);
+        }
+        TD5_LOG_I(LOG_TAG, "smart_line: %d road discontinuities (lane count / width jumps), pad %d spans",
+                  njump, s_pad);
+    }
+
+    if (ok) {
+        line_relax(n, circuit, lx, lz, rx, rz, t, bl, bh, s_iters);
+        line_points(n, circuit, lx, lz, rx, rz, t, px, pz, s_r);
+        /* Pursuit-cut margin. SMART's steering cascade turns the car's HEADING at
+         * an aim point ~4 spans ahead (td5_ai_update_track_behavior), so on a
+         * corner the car runs inside the line by about the sagitta of that chord,
+         * L^2 / (8 R). A line that already sits on the inside rail margin then
+         * puts the car on the inside wall (Newcastle 274-282 and 552-558: line at
+         * u 0.139 for 9 spans, the cars at u 0.12-0.15, four stalls at span 276).
+         * Grow the INSIDE bound by that sagitta and solve again. */
+        if (s_sag > 0.0) {
+            for (s = 0; s < n; s++) {
+                int a = wrap(s - 2, n), c = wrap(s + 2, n), k;
+                double L = 0.0, sag, w, ex, ez, cx, cz;
+                if (!circuit && (s < 2 || s > n - 3)) continue;
+                if (s_r[s] > 1e11) continue;
+                for (k = 0; k < 4; k++) {
+                    int q = wrap(s + k, n), q1 = wrap(s + k + 1, n);
+                    L += sqrt((px[q1] - px[q]) * (px[q1] - px[q]) + (pz[q1] - pz[q]) * (pz[q1] - pz[q]));
+                }
+                if (L > 20000.0) continue;
+                sag = s_sag * L * L / (8.0 * s_r[s]);
+                ex = rx[s] - lx[s]; ez = rz[s] - lz[s];
+                w = sqrt(ex * ex + ez * ez);
+                if (w < 1.0) continue;
+                /* the circle centre lies on the side of the chord midpoint */
+                cx = 0.5 * (px[a] + px[c]) - px[s]; cz = 0.5 * (pz[a] + pz[c]) - pz[s];
+                if (cx * ex + cz * ez > 0.0) {      /* inside is the +u (right rail) side */
+                    double b = 1.0 - s_margin - sag / w;
+                    if (b < bh[s]) bh[s] = b;
+                } else {
+                    double b = s_margin + sag / w;
+                    if (b > bl[s]) bl[s] = b;
+                }
+                if (bh[s] < bl[s]) { double m = 0.5 * (bl[s] + bh[s]); bl[s] = bh[s] = m; }
+                if (t[s] < bl[s]) t[s] = bl[s];
+                if (t[s] > bh[s]) t[s] = bh[s];
+            }
+            line_relax(n, circuit, lx, lz, rx, rz, t, bl, bh, s_iters);
+            line_points(n, circuit, lx, lz, rx, rz, t, px, pz, s_r);
+        }
+        /* Optional tight-corner blend back to the reference line. */
+        if (s_rlo > 0.0) {
+            for (s = 0; s < n; s++) {
+                double f = (s_r[s] - s_rlo) / s_rlo, r0 = ref ? (double)ref[s] : 0.5;
+                if (f < 0.0) f = 0.0;
+                if (f > 1.0) f = 1.0;
+                t[s] = r0 + (t[s] - r0) * f;
+            }
+            line_points(n, circuit, lx, lz, rx, rz, t, px, pz, s_r);
+        }
+        for (s = 0; s < n; s++) {
+            int sn = wrap(s + 1, n);
+            double dx = px[sn] - px[s], dz = pz[sn] - pz[s];
+            seg[s] = sqrt(dx * dx + dz * dz);
+            if (seg[s] < 1.0) seg[s] = 1.0;
+            if (seg[s] > 20000.0) seg[s] = 20000.0;   /* a P2P ring's end -> start jump */
+            s_u[s] = t[s];
+            s_v[s] = (s_g[s] < 1.0) ? LINE_VREF : LINE_VREF * sqrt(s_r[s] / s_rref);
+            if (s_v[s] > LINE_VREF) s_v[s] = LINE_VREF;
+            if (s_v[s] < s_floor) s_v[s] = s_floor;
+        }
+        /* Backward braking pass: v[s] <= sqrt(v[s+1]^2 + 2 * a * seg[s]). */
+        {
+            int passes = circuit ? 2 : 1, p, i;
+            for (p = 0; p < passes; p++) {
+                for (i = 0; i < n; i++) {
+                    int a = n - 1 - i, b = wrap(a + 1, n);
+                    double lim;
+                    if (!circuit && a == n - 1) continue;
+                    lim = sqrt(s_v[b] * s_v[b] + 2.0 * s_brake * seg[a]);
+                    if (lim < s_v[a]) s_v[a] = lim;
+                }
+            }
+        }
+        s_count = n;
+        s_circuit = circuit;
+        {
+            double vmin = 1e9, rmin = 1e12, umin = 1.0, umax = 0.0;
+            int smin = 0;
+            for (s = 0; s < n; s++) {
+                if (s_v[s] < vmin) { vmin = s_v[s]; smin = s; }
+                if (s_r[s] < rmin) rmin = s_r[s];
+                if (s_u[s] < umin) umin = s_u[s];
+                if (s_u[s] > umax) umax = s_u[s];
+            }
+            TD5_LOG_I(LOG_TAG, "smart_line: built spans=%d circuit=%d rref=%.0f brake=%.2f floor=%.0f "
+                      "margin=%.2f/%.0f rlo=%.0f sag=%.2f dev=%.2f speed_mode=%d | Rmin=%.0f vmin=%.0f at span %d u=[%.2f..%.2f]",
+                      n, circuit, s_rref, s_brake, s_floor, s_margin, s_margin_abs, s_rlo, s_sag, s_dev, s_speed_mode,
+                      rmin, vmin, smin, umin, umax);
+        }
+#ifndef TD5RE_RELEASE
+        if (td5_env_flag_off("TD5RE_AI_SMART_LINE_DUMP"))
+            for (s = 0; s < n; s++)
+                TD5_LOG_I(LOG_TAG, "smart_line_dump: span=%d u=%.3f R=%.0f v=%.0f g=%.2f", s, s_u[s], s_r[s], s_v[s], s_g[s]);
+#endif
+    }
+
+    free(lx); free(lz); free(rx); free(rz); free(t); free(bl); free(bh);
+    free(px); free(pz); free(seg);
+    if (!ok) {
+        td5_ai_line_clear();
+        TD5_LOG_W(LOG_TAG, "smart_line: geometry unusable -> line off this race");
+    }
+}
+
+/* ------------------------------------------------------------------------
+ * DEV stats: read-only observation of the racers for the evidence table.
+ * ---------------------------------------------------------------------- */
+#ifndef TD5RE_RELEASE
+#define LINE_MILES 512   /* progress milestones every LINE_MILE_STEP spans */
+#define LINE_MILE_STEP 10
+typedef struct {
+    int seen, launched, finished, fin_tick;
+    int launch_tick, launch_prog, fin_prog;
+    int stall_run, stalls, stall_ticks;
+    int spin_run, spin_out, spinning, spins;
+    int wall_ticks, ticks;
+    int mile_n;
+    int mile[LINE_MILES];
+} LineStat;
+static LineStat s_st[TD5_MAX_RACER_SLOTS];
+static int s_stats_on = -1;
+static int s_reported;
+
+void td5_ai_line_stats_force(int on) { s_stats_on = on ? 1 : 0; }
+
+int td5_ai_line_stats_get(int slot, int *fin_tick, int *stalls, int *spins)
+{
+    const LineStat *st;
+    if (slot < 0 || slot >= TD5_MAX_RACER_SLOTS) return 0;
+    st = &s_st[slot];
+    if (fin_tick) *fin_tick = st->fin_tick;
+    if (stalls) *stalls = st->stalls;
+    if (spins) *spins = st->spins;
+    return st->finished;
+}
+
+void td5_ai_line_stats_reset(void)
+{
+    memset(s_st, 0, sizeof s_st);
+    s_reported = 0;
+    if (s_stats_on < 0) s_stats_on = td5_env_flag_off("TD5RE_AI_LINE_STATS");
+}
+
+void td5_ai_line_stats_tick(int slot)
+{
+    TD5_Actor *a;
+    LineStat *st;
+    int32_t v;
+    double vx, vz, sp2;
+    if (s_stats_on <= 0 || slot < 0 || slot >= TD5_MAX_RACER_SLOTS) return;
+    a = td5_game_get_actor(slot);
+    if (!a) return;
+    st = &s_st[slot];
+    st->seen = 1;
+    if (st->finished) return;
+    if (td5_game_slot_is_finished(slot)) {
+        st->finished = 1;
+        st->fin_tick = g_td5.simulation_tick_counter;
+        st->fin_prog = td5_game_get_slot_progress(slot);
+        TD5_LOG_I(LOG_TAG, "line_stats_finish: slot=%d tick=%d", slot, st->fin_tick);
+        return;
+    }
+    v = a->longitudinal_speed;
+    if (v < 0) v = -v;
+    if (v > 0x3000 && !st->launched) {
+        st->launched = 1;
+        st->launch_tick = g_td5.simulation_tick_counter;
+        st->launch_prog = td5_game_get_slot_progress(slot);
+    }
+    if (!st->launched) return;
+    {   /* progress milestones: tick at which launch + k*STEP spans was first reached */
+        int cov = td5_game_get_slot_progress(slot) - st->launch_prog;
+        while (st->mile_n < LINE_MILES && cov >= st->mile_n * LINE_MILE_STEP)
+            st->mile[st->mile_n++] = g_td5.simulation_tick_counter;
+    }
+    st->ticks++;
+    if (a->track_contact_flag) st->wall_ticks++;
+    /* stall: crawling (< 24 u/t) for 45 ticks after the launch */
+    if (v < 0x1800) {
+        if (++st->stall_run == 45) {
+            st->stalls++;
+            TD5_LOG_I(LOG_TAG, "line_stats_stall: slot=%d tick=%d span=%d cov=%d",
+                      slot, g_td5.simulation_tick_counter, (int)a->track_span_normalized,
+                      td5_game_get_slot_progress(slot) - st->launch_prog);
+        }
+        if (st->stall_run >= 45) st->stall_ticks++;
+    } else {
+        st->stall_run = 0;
+    }
+    /* spin: velocity more than 0x600 (135 deg) off the heading, at speed, 3 ticks */
+    vx = (double)a->linear_velocity_x; vz = (double)a->linear_velocity_z;
+    sp2 = sqrt(vx * vx + vz * vz);
+    {
+        int head = ((int)a->euler_accum.yaw >> 8) & 0xFFF;
+        int vh = (int)(atan2(vx, vz) * (4096.0 / (2.0 * 3.14159265358979323846))) & 0xFFF;
+        int mis = (vh - head) & 0xFFF;
+        if (mis > 0x800) mis -= 0x1000;
+        if (mis < 0) mis = -mis;
+        if (sp2 > 8192.0 && mis > 0x600) {
+            if (!st->spinning && ++st->spin_run >= 3) {
+                st->spinning = 1; st->spins++; st->spin_out = 0;
+                TD5_LOG_I(LOG_TAG, "line_stats_spin: slot=%d tick=%d span=%d cov=%d",
+                          slot, g_td5.simulation_tick_counter, (int)a->track_span_normalized,
+                          td5_game_get_slot_progress(slot) - st->launch_prog);
+            }
+        } else {
+            st->spin_run = 0;
+            if (st->spinning && mis < 0x280 && ++st->spin_out >= 15) st->spinning = 0;
+        }
+    }
+}
+
+void td5_ai_line_stats_report(const char *why)
+{
+    int s, ring = td5_track_get_ring_length();
+    if (s_stats_on <= 0 || s_reported) return;
+    s_reported = 1;
+    for (s = 0; s < TD5_MAX_RACER_SLOTS; s++) {
+        LineStat *st = &s_st[s];
+        if (!st->seen) continue;
+        TD5_LOG_I(LOG_TAG, "line_stats: why=%s slot=%d fin=%d fin_tick=%d end_tick=%d progress=%d ring=%d laps=%d "
+                  "circuit=%d stalls=%d stall_ticks=%d spins=%d wall_pct=%.1f line=%d launch_tick=%d launch_prog=%d fin_prog=%d",
+                  why, s, st->finished, st->fin_tick, g_td5.simulation_tick_counter,
+                  td5_game_get_slot_progress(s), ring, g_td5.circuit_lap_count,
+                  g_td5.track_type == TD5_TRACK_CIRCUIT, st->stalls, st->stall_ticks, st->spins,
+                  st->ticks ? 100.0 * st->wall_ticks / st->ticks : 0.0, s_count > 0,
+                  st->launch_tick, st->launch_prog, st->fin_prog);
+        {   /* milestones, 100 per line (the log line buffer is 2 KB) */
+            int k0;
+            for (k0 = 0; k0 < st->mile_n; k0 += 100) {
+                char buf[1024];
+                int k, o = 0;
+                for (k = k0; k < st->mile_n && k < k0 + 100 && o < (int)sizeof buf - 12; k++)
+                    o += snprintf(buf + o, sizeof buf - (size_t)o, k > k0 ? ",%d" : "%d", st->mile[k]);
+                buf[o] = 0;
+                TD5_LOG_I(LOG_TAG, "line_stats_mile: slot=%d step=%d k0=%d ticks=%s",
+                          s, LINE_MILE_STEP, k0, buf);
+            }
+        }
+    }
+}
+#else
+void td5_ai_line_stats_reset(void) {}
+void td5_ai_line_stats_tick(int slot) { (void)slot; }
+void td5_ai_line_stats_report(const char *why) { (void)why; }
+void td5_ai_line_stats_force(int on) { (void)on; }
+int td5_ai_line_stats_get(int slot, int *fin_tick, int *stalls, int *spins)
+{ (void)slot; if (fin_tick) *fin_tick = 0; if (stalls) *stalls = 0; if (spins) *spins = 0; return 0; }
+#endif
