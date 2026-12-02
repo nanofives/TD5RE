@@ -140,12 +140,15 @@ def auto(a):
     for kv in a.extra or []:
         k, v = kv.split("=", 1)
         env[k] = v
-    args = [exe, "--AutoRace=1", "--SkipIntro=1", f"--DefaultTrack={a.track}", f"--DefaultReverse={a.reverse}",
+    if getattr(a, "plain", False):   # `launch`: only the given args + windowed, muted, low graphics
+        args = [exe, "--Windowed=1", "--VSync=0", "--LogEnabled=1"] + MUTE + GFX + (a.arg or []) + a.args.split()
+    else:
+      args = [exe, "--AutoRace=1", "--SkipIntro=1", f"--DefaultTrack={a.track}", f"--DefaultReverse={a.reverse}",
             f"--DefaultOpponents={a.opponents}", f"--Traffic={a.traffic}", "--Cops=0", f"--Difficulty={a.difficulty}",
             "--PlayerIsAI=1", "--AutoThrottle=0", "--CarDamage=0", "--Windowed=1", "--VSync=0",
             "--Width=640", "--Height=360", "--LogEnabled=1", "--LogRace=1", "--RaceTrace=1", "--RaceTraceSlot=0",
             f"--RaceTraceMaxSimTicks={a.ticks}", "--RaceTraceMaxFrames=4000000", "--TraceModules=track",
-            "--TraceStages=post_track", "--TraceFastForward=8"] + MUTE + GFX + (a.arg or [])
+            "--TraceStages=post_track", "--TraceFastForward=8"] + MUTE + GFX + (a.arg or []) + a.args.split()
     t0 = time.time()
     p = subprocess.Popen([sys.executable, SLOT] + args, cwd=ld, env=env)
     sent = killed = False
@@ -270,12 +273,23 @@ def main():
     u.add_argument("--extra", nargs="*")
     u.add_argument("--arg", nargs="*")
     u.add_argument("--timeout", type=int, default=1800)
+    u.add_argument("--args", default="", help='extra game args as ONE string')
+    la = sp.add_parser("launch")
+    la.add_argument("--tag", required=True)
+    la.add_argument("--lane", type=int, default=0)
+    la.add_argument("--hash", type=int, default=0)
+    la.add_argument("--exe", default="td5re.exe")
+    la.add_argument("--extra", nargs="*")
+    la.add_argument("--arg", nargs="*")
+    la.add_argument("--timeout", type=int, default=600)
+    la.add_argument("--args", default="", help='game args as ONE string: --args="--SkipIntro=1 --X=2"')
+    la.set_defaults(plain=True)
     t = sp.add_parser("table")
     t.add_argument("--tags", required=True)
     w = sp.add_parser("rows")
     w.add_argument("--tag", required=True)
     a = ap.parse_args()
-    {"run": run, "auto": auto, "table": table, "rows": rows_cmd}[a.cmd](a)
+    {"run": run, "auto": auto, "launch": auto, "table": table, "rows": rows_cmd}[a.cmd](a)
 
 
 if __name__ == "__main__":
