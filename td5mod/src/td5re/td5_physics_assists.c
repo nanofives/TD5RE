@@ -30,6 +30,7 @@
 #include "td5_input.h"    /* manual-recovery edge, FF signal consumers */
 #include "td5_race_state.h"  /* [LAYERING 2026-07-06] read-only race queries (was td5_game.h) */
 #include "td5_damage.h"
+#include "td5_fp.h"       /* [round Z ZB] FP_TRUNC */
 #include "td5_camera.h"   /* td5_camera_reset_yaw_offset (post-repair cam un-spin) */
 #include "td5_net.h"      /* td5_net_is_active (earned manual bonus is SP-only) */
 #include "td5_platform.h"
@@ -2611,16 +2612,145 @@ void td5_physics_update_stuck_recovery(void)
  * or paused car never counts. 360 ticks is four times the harness' "stall" line (90) and more than
  * the longest single stall that cleared by itself on this route (slot 5, 270 ticks).
  * ======================================================================== */
+/* [round Z ZB item 1] REVERSE OUT FIRST (Mariano 2026-12-02). When the no-progress timer expires the car first tries
+ * to free itself: it reverses with full steering lock chosen to swing the nose back toward the track (the centre of
+ * the span WEDGE_AIM_SPANS ahead; a car pointing nearly backwards swings its nose toward the nearer road edge, so the
+ * tail backs away from that wall), the shared td5_ai_command_reverse_out the free-roam driver uses; then it drives
+ * forward toward the same aim for WEDGE_FWD_TICKS and hands the wheel back to its AI for WEDGE_WATCH_TICKS. Progress
+ * past its furthest span at any point ends the attempt (FREED). Only when every attempt (TD5RE_AI_WEDGE_TRIES) ran
+ * out without progress does the old in-place reset run. TD5RE_AI_WEDGE_REVERSE=0: straight to the reset, as before.
+ * Pure sim state (spans, pose, tick counts): tick-exact and lockstep-safe. Controls are written by
+ * td5_physics_apply_ai_wedge_controls at the top of td5_physics_tick, after td5_ai_tick wrote this tick's AI
+ * controls and before the integration reads them. */
+enum { WEDGE_IDLE = 0, WEDGE_REVERSE = 1, WEDGE_FORWARD = 2, WEDGE_WATCH = 3 };
+#define WEDGE_AIM_SPANS 3
 static int     s_wedge_init = 0;
 static int     s_wedge_ticks = 360;
+static int     s_wedge_reverse = 1;
+static int     s_wedge_tries = 2;
+static int     s_wedge_rev_ticks = 45;    /* 1.5 s reversing                                  */
+static int     s_wedge_fwd_ticks = 30;    /* 1 s forward toward the aim, then the AI drives     */
+static int     s_wedge_watch_ticks = 150; /* 5 s for the AI to get past the furthest span       */
 static int     s_wedge_best[TD5_MAX_RACER_SLOTS];
 static int     s_wedge_idle[TD5_MAX_RACER_SLOTS];
+static int     s_wedge_phase[TD5_MAX_RACER_SLOTS];
+static int     s_wedge_phase_t[TD5_MAX_RACER_SLOTS];
+static int     s_wedge_attempt[TD5_MAX_RACER_SLOTS];  /* attempts used in this wedge                    */
+static int     s_wedge_att_t[TD5_MAX_RACER_SLOTS];    /* ticks since this attempt started               */
+static int     s_wedge_att_herr[TD5_MAX_RACER_SLOTS]; /* heading error at the attempt start (log)        */
+static int     s_wedge_att_side[TD5_MAX_RACER_SLOTS]; /* -1 left edge nearer, +1 right, 0 not used (log) */
+static int     s_wedge_att_span[TD5_MAX_RACER_SLOTS]; /* raw span at the attempt start (log)             */
 static int64_t s_wedge_last_tick = 0;     /* a smaller tick than last time = a new race: forget the old progress */
+/* [round Z ZB] per-race counters (the selftest row and the measurement read them) */
+static int     s_wedge_n_attempts, s_wedge_n_freed, s_wedge_n_resets, s_wedge_freed_ticks;
+#ifndef TD5RE_RELEASE
+/* [round Z ZB] DEV (zb1-wedge-reverse): a planted wedge. The car is held nose into the wall at full throttle (what a
+ * wedged AI does) until the wedge logic takes over (an attempt starts, or the reset runs). */
+static uint8_t s_wedge_dev_push[TD5_MAX_RACER_SLOTS];
+#endif
 
 void td5_physics_ai_wedge_reset_state(void)
 {
     int i;
-    for (i = 0; i < TD5_MAX_RACER_SLOTS; i++) { s_wedge_best[i] = -1; s_wedge_idle[i] = 0; }
+    for (i = 0; i < TD5_MAX_RACER_SLOTS; i++) {
+        s_wedge_best[i] = -1; s_wedge_idle[i] = 0;
+        s_wedge_phase[i] = WEDGE_IDLE; s_wedge_phase_t[i] = 0; s_wedge_attempt[i] = 0; s_wedge_att_t[i] = 0;
+#ifndef TD5RE_RELEASE
+        s_wedge_dev_push[i] = 0;
+#endif
+    }
+    s_wedge_n_attempts = s_wedge_n_freed = s_wedge_n_resets = s_wedge_freed_ticks = 0;
+}
+
+void td5_physics_ai_wedge_stats(int *attempts, int *freed, int *resets, int *freed_ticks)
+{
+    if (attempts) *attempts = s_wedge_n_attempts;
+    if (freed) *freed = s_wedge_n_freed;
+    if (resets) *resets = s_wedge_n_resets;
+    if (freed_ticks) *freed_ticks = s_wedge_freed_ticks;
+}
+
+int td5_physics_ai_wedge_phase(int slot)
+{
+    if (slot < 0 || slot >= TD5_MAX_RACER_SLOTS) return 0;
+    return s_wedge_phase[slot];
+}
+
+static int wedge_ang12(int a) { a &= 0xFFF; if (a > 0x800) a -= 0x1000; return a; }
+
+/* Heading error (12-bit, signed) from the car's nose to the road centre WEDGE_AIM_SPANS ahead (falls back to the
+ * span's forward heading). A car pointing nearly backwards (|herr| > 0x700) gets the error re-signed toward the
+ * nearer road edge of its span, and *side_out says which (-1 left, +1 right); else *side_out = 0. */
+static int wedge_aim_herr(const TD5_Actor *a, int *side_out)
+{
+    const int raw = (int)a->track_span_raw;
+    const int n = td5_track_get_span_count();
+    const int ring = td5_track_get_ring_length();
+    const int px = FP_TRUNC(a->world_pos.x), pz = FP_TRUNC(a->world_pos.z);
+    const int heading = ((int)a->euler_accum.yaw >> 8) & 0xFFF;
+    int herr = 0, k, have = 0;
+    if (side_out) *side_out = 0;
+    for (k = WEDGE_AIM_SPANS; k >= 1 && !have; k--) {
+        int t = raw + k, cx, cy, cz;
+        if (ring > 0 && raw < ring) t %= ring;
+        if (t < 0 || t >= n) continue;
+        if (td5_track_get_span_center_world(t, &cx, &cy, &cz) && (cx != px || cz != pz)) {
+            herr = wedge_ang12(AngleFromVector12(cx - px, cz - pz) - heading);
+            have = 1;
+        }
+    }
+    if (!have) herr = wedge_ang12(td5_track_get_primary_route_heading(raw) + 0x400 - heading);
+    if (herr > 0x700 || herr < -0x700) {
+        int lx, lz, rx, rz;
+        td5_track_get_span_edges(raw, &lx, &lz, &rx, &rz);
+        if (lx || lz || rx || rz) {
+            const int64_t dl = (int64_t)(lx - px) * (lx - px) + (int64_t)(lz - pz) * (lz - pz);
+            const int64_t dr = (int64_t)(rx - px) * (rx - px) + (int64_t)(rz - pz) * (rz - pz);
+            const int ex = dl <= dr ? lx : rx, ez = dl <= dr ? lz : rz;
+            const int wdir = wedge_ang12(AngleFromVector12(ex - px, ez - pz) - heading);
+            const int mag = herr < 0 ? -herr : herr;
+            herr = wdir >= 0 ? mag : -mag;        /* nose toward the wall = tail away from it */
+            if (side_out) *side_out = dl <= dr ? -1 : 1;
+        }
+    }
+    return herr;
+}
+
+static void wedge_reset(int slot, TD5_Actor *actor, int norm, const char *why)
+{
+    TD5_LOG_I(LOG_TAG, "ai_wedge_reset: slot=%d no progress past span %d for %d ticks (now span %d, raw %d)%s -> put back on the road",
+              slot, s_wedge_best[slot], s_wedge_idle[slot], norm, (int)actor->track_span_raw, why);
+    if (td5_physics_recover_player(slot))
+        td5_ai_cancel_recovery_script(slot);
+    s_wedge_n_resets++;
+    s_wedge_idle[slot] = 0;
+    s_wedge_best[slot] = norm;
+    s_wedge_phase[slot] = WEDGE_IDLE;
+    s_wedge_attempt[slot] = 0;
+#ifndef TD5RE_RELEASE
+    s_wedge_dev_push[slot] = 0;
+#endif
+}
+
+static void wedge_start_attempt(int slot, TD5_Actor *actor)
+{
+    s_wedge_attempt[slot]++;
+    s_wedge_n_attempts++;
+    s_wedge_phase[slot] = WEDGE_REVERSE;
+    s_wedge_phase_t[slot] = 0;
+    s_wedge_att_t[slot] = 0;
+    s_wedge_att_span[slot] = (int)actor->track_span_raw;
+    s_wedge_att_herr[slot] = wedge_aim_herr(actor, &s_wedge_att_side[slot]);
+    td5_ai_cancel_recovery_script(slot);   /* the blind steer-lock shuffle must not fight the reverse */
+}
+
+/* One line per attempt, at its end. */
+static void wedge_log_attempt(int slot, const TD5_Actor *actor, int norm, const char *outcome)
+{
+    TD5_LOG_I(LOG_TAG, "ai_wedge_reverse: slot=%d attempt %d/%d at raw span %d (best %d, herr %d, edge %s) %s after %d ticks (now span %d, raw %d)",
+              slot, s_wedge_attempt[slot], s_wedge_tries, s_wedge_att_span[slot], s_wedge_best[slot],
+              s_wedge_att_herr[slot], s_wedge_att_side[slot] < 0 ? "left" : s_wedge_att_side[slot] > 0 ? "right" : "-",
+              outcome, s_wedge_att_t[slot], norm, (int)actor->track_span_raw);
 }
 
 void td5_physics_update_ai_wedge(void)
@@ -2629,9 +2759,16 @@ void td5_physics_update_ai_wedge(void)
     if (!s_wedge_init) {
         s_wedge_init = 1;
         s_wedge_ticks = td5_env_int("TD5RE_AI_WEDGE_RESET", 360, 0, 6000);
+        s_wedge_reverse = td5_env_int("TD5RE_AI_WEDGE_REVERSE", 1, 0, 1);
+        s_wedge_tries = td5_env_int("TD5RE_AI_WEDGE_TRIES", 2, 1, 10);
+        s_wedge_rev_ticks = td5_env_int("TD5RE_AI_WEDGE_REV_TICKS", 45, 5, 300);
+        s_wedge_fwd_ticks = td5_env_int("TD5RE_AI_WEDGE_FWD_TICKS", 30, 0, 300);
+        s_wedge_watch_ticks = td5_env_int("TD5RE_AI_WEDGE_WATCH_TICKS", 150, 10, 900);
         td5_physics_ai_wedge_reset_state();
-        TD5_LOG_I(LOG_TAG, "ai_wedge_reset: %s (TD5RE_AI_WEDGE_RESET=%d ticks)",
-                  s_wedge_ticks > 0 ? "ON" : "off", s_wedge_ticks);
+        TD5_LOG_I(LOG_TAG, "ai_wedge_reset: %s (TD5RE_AI_WEDGE_RESET=%d ticks), reverse out first %s "
+                  "(TD5RE_AI_WEDGE_REVERSE=%d, tries %d, reverse %d + forward %d + watch %d ticks)",
+                  s_wedge_ticks > 0 ? "ON" : "off", s_wedge_ticks, s_wedge_reverse ? "ON" : "off", s_wedge_reverse,
+                  s_wedge_tries, s_wedge_rev_ticks, s_wedge_fwd_ticks, s_wedge_watch_ticks);
     }
     if (s_wedge_ticks <= 0 || !g_actor_table_base || g_game_paused) return;
     if ((int64_t)g_td5.simulation_tick_counter < s_wedge_last_tick) td5_physics_ai_wedge_reset_state();
@@ -2648,17 +2785,147 @@ void td5_physics_update_ai_wedge(void)
         if (g_race_slot_state[slot] == 1 || !actor->car_definition_ptr ||
             actor->finish_time != 0 || td5_game_slot_is_empty_racer(slot)) {
             s_wedge_best[slot] = -1; s_wedge_idle[slot] = 0;
+            s_wedge_phase[slot] = WEDGE_IDLE; s_wedge_attempt[slot] = 0;
             continue;
         }
         norm = (int)actor->track_span_normalized;
-        if (norm > s_wedge_best[slot]) { s_wedge_best[slot] = norm; s_wedge_idle[slot] = 0; continue; }
+        if (norm > s_wedge_best[slot]) {
+            if (s_wedge_phase[slot] != WEDGE_IDLE) {
+                s_wedge_n_freed++;
+                s_wedge_freed_ticks += s_wedge_att_t[slot];
+                wedge_log_attempt(slot, actor, norm, "FREED");
+                s_wedge_phase[slot] = WEDGE_IDLE;
+            }
+            s_wedge_attempt[slot] = 0;
+            s_wedge_best[slot] = norm; s_wedge_idle[slot] = 0;
+            continue;
+        }
+        if (s_wedge_phase[slot] != WEDGE_IDLE) {
+            int lim;
+            s_wedge_att_t[slot]++;
+            s_wedge_phase_t[slot]++;
+            lim = s_wedge_phase[slot] == WEDGE_REVERSE ? s_wedge_rev_ticks
+                : s_wedge_phase[slot] == WEDGE_FORWARD ? s_wedge_fwd_ticks : s_wedge_watch_ticks;
+            if (s_wedge_phase_t[slot] < lim) continue;
+            s_wedge_phase_t[slot] = 0;
+            if (s_wedge_phase[slot] == WEDGE_REVERSE) {
+                s_wedge_phase[slot] = s_wedge_fwd_ticks > 0 ? WEDGE_FORWARD : WEDGE_WATCH;
+                continue;
+            }
+            if (s_wedge_phase[slot] == WEDGE_FORWARD) { s_wedge_phase[slot] = WEDGE_WATCH; continue; }
+            /* the watch ran out: no progress after this attempt */
+            wedge_log_attempt(slot, actor, norm, "no progress");
+            if (s_wedge_attempt[slot] < s_wedge_tries) { wedge_start_attempt(slot, actor); continue; }
+            wedge_reset(slot, actor, norm, " after reversing out failed");
+            continue;
+        }
         if (++s_wedge_idle[slot] < s_wedge_ticks) continue;
-        TD5_LOG_I(LOG_TAG, "ai_wedge_reset: slot=%d no progress past span %d for %d ticks (now span %d, raw %d) -> put back on the road",
-                  slot, s_wedge_best[slot], s_wedge_idle[slot], norm, (int)actor->track_span_raw);
-        if (td5_physics_recover_player(slot))
-            td5_ai_cancel_recovery_script(slot);
-        s_wedge_idle[slot] = 0;
-        s_wedge_best[slot] = norm;
+        /* a knocked-out racer is frozen by the damage model: reversing cannot move it, keep the old path */
+        if (s_wedge_reverse && !td5_damage_slot_knocked_out(slot)) { wedge_start_attempt(slot, actor); continue; }
+        wedge_reset(slot, actor, norm, "");
+    }
+}
+
+#ifndef TD5RE_RELEASE
+static int wedge_dev_center(int s, int *x, int *z)
+{
+    int y;
+    return td5_track_get_span_center_world(s, x, &y, z);
+}
+
+/* Plant `slot` against the LEFT road edge on the first span at least `spans_ahead` ahead of it that is a straight,
+ * multi-lane stretch of the main road: spans s-2..s+3 drivable (center quad present), >= 2 lanes at s, and the road
+ * turns less than 0x30 (4 degrees) between s-2 -> s and s -> s+2. The car sits on lane 0 (the lane at the left edge),
+ * nose pointing at the edge and 0xA0 (14 degrees) back from square, stopped, ground-snapped. Returns the span or -1. */
+int td5_physics_ai_wedge_dev_plant(int slot, int spans_ahead)
+{
+    TD5_Actor *actor;
+    const int n = td5_track_get_span_count(), ring = td5_track_get_ring_length();
+    int s, s0, pick = -1, fwd = 0;
+    if (!g_actor_table_base || slot < 0 || slot >= TD5_MAX_RACER_SLOTS || n <= 0) return -1;
+    actor = (TD5_Actor *)(g_actor_table_base + (size_t)slot * TD5_ACTOR_STRIDE);
+    s0 = (int)actor->track_span_raw + spans_ahead;
+    for (s = s0; s < s0 + 400 && pick < 0; s++) {
+        int k, ok = 1, xa, za, xb, zb, xc, zc, h1, h2;
+        if (s - 2 < 0 || s + 3 >= n || (ring > 0 && s + 3 >= ring)) break;
+        for (k = -2; k <= 3 && ok; k++) ok = wedge_dev_center(s + k, &xa, &za);
+        if (!ok || td5_track_get_span_lane_count(s) < 2) continue;
+        wedge_dev_center(s - 2, &xa, &za); wedge_dev_center(s, &xb, &zb); wedge_dev_center(s + 2, &xc, &zc);
+        h1 = AngleFromVector12(xb - xa, zb - za);
+        h2 = AngleFromVector12(xc - xb, zc - zb);
+        if (wedge_ang12(h2 - h1) > 0x30 || wedge_ang12(h2 - h1) < -0x30) continue;
+        pick = s; fwd = h2;
+    }
+    if (pick < 0) {
+        TD5_LOG_W(LOG_TAG, "ai_wedge DEV: no straight multi-lane span within 400 of span %d", s0);
+        return -1;
+    }
+    {
+        int wx, wy, wz, lx, lz, rx, rz, px, pz, wall, heading, sgn;
+        if (!td5_track_get_span_lane_world(pick, 0, &wx, &wy, &wz)) return -1;   /* 24.8 */
+        td5_track_get_span_edges(pick, &lx, &lz, &rx, &rz);                      /* world units */
+        px = FP_TRUNC(wx); pz = FP_TRUNC(wz);
+        /* the perpendicular of the road (fwd +- 90 degrees) that points at the left edge */
+        wall = wedge_ang12(AngleFromVector12(lx - px, lz - pz) - (fwd + 0x400)) > -0x400 &&
+               wedge_ang12(AngleFromVector12(lx - px, lz - pz) - (fwd + 0x400)) < 0x400 ? fwd + 0x400 : fwd - 0x400;
+        sgn = wedge_ang12(fwd - wall) > 0 ? 1 : -1;
+        heading = (wall - sgn * 0xA0) & 0xFFF;    /* turned away from the track forward */
+        actor->track_span_raw         = (int16_t)pick;
+        actor->track_span_accumulated = (int16_t)pick;
+        actor->track_span_high_water  = (int16_t)pick;
+        actor->track_span_normalized  = (int16_t)pick;
+        actor->track_sub_lane_index   = 0;
+        actor->world_pos.x = wx;
+        actor->world_pos.y = (int32_t)0xC0000000;   /* ground-snap sentinel */
+        actor->world_pos.z = wz;
+        actor->euler_accum.yaw = (int32_t)(heading << 8);
+        td5_physics_reset_actor_state(actor);
+        actor->track_span_raw = (int16_t)pick;
+        td5_ai_cancel_recovery_script(slot);
+        s_wedge_dev_push[slot] = 1;
+        TD5_LOG_I(LOG_TAG, "ai_wedge DEV: slot %d planted on span %d lane 0 nose at the left edge (fwd 0x%03X heading 0x%03X, from span %d + %d)",
+                  slot, pick, fwd & 0xFFF, heading, s0 - spans_ahead, spans_ahead);
+    }
+    return pick;
+}
+#endif
+
+/* Top of td5_physics_tick: the controls of a car that is reversing out / pulling away (see above). */
+void td5_physics_apply_ai_wedge_controls(void)
+{
+    int slot, nslots;
+    if (s_wedge_ticks <= 0 || !g_actor_table_base || g_game_paused) return;
+    nslots = g_traffic_slot_base;
+    if (nslots > TD5_MAX_RACER_SLOTS) nslots = TD5_MAX_RACER_SLOTS;
+    for (slot = 0; slot < nslots; slot++) {
+        TD5_Actor *actor;
+        int herr, side;
+#ifndef TD5RE_RELEASE
+        if (s_wedge_dev_push[slot]) {
+            if (s_wedge_phase[slot] != WEDGE_IDLE) s_wedge_dev_push[slot] = 0;
+            else {
+                actor = (TD5_Actor *)(g_actor_table_base + (size_t)slot * TD5_ACTOR_STRIDE);
+                actor->steering_command = 0;
+                actor->encounter_steering_cmd = (int16_t)0x100;
+                actor->brake_flag = 0; actor->handbrake_flag = 0; actor->throttle_state = 0;
+                continue;
+            }
+        }
+#endif
+        if (!s_wedge_reverse) continue;
+        if (s_wedge_phase[slot] != WEDGE_REVERSE && s_wedge_phase[slot] != WEDGE_FORWARD) continue;
+        actor = (TD5_Actor *)(g_actor_table_base + (size_t)slot * TD5_ACTOR_STRIDE);
+        herr = wedge_aim_herr(actor, &side);
+        if (s_wedge_phase[slot] == WEDGE_REVERSE) {
+            td5_ai_command_reverse_out(actor, herr);
+        } else {
+            int32_t sc = herr * 0x60;   /* 0x400 (90 degrees) = full lock */
+            if (sc > 0x18000) sc = 0x18000;
+            if (sc < -0x18000) sc = -0x18000;
+            actor->steering_command       = sc;
+            actor->encounter_steering_cmd = (int16_t)0xC0;
+            actor->brake_flag = 0; actor->handbrake_flag = 0; actor->throttle_state = 0;
+        }
     }
 }
 

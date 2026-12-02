@@ -1232,6 +1232,16 @@ void td5_ai_cancel_recovery_script(int slot)
     g_recovery_ticks[slot] = 0;
 }
 
+/* [round Z ZB] see td5_ai.h. The numbers are the roam driver's (F7): RA_STEER_CLAMP 0x18000, reverse -0xC0. */
+int32_t td5_ai_command_reverse_out(TD5_Actor *a, int herr12)
+{
+    const int32_t sc = herr12 > 0 ? -0x18000 : 0x18000;
+    a->steering_command       = sc;
+    a->encounter_steering_cmd = (int16_t)(-0xC0);
+    a->brake_flag = 0; a->handbrake_flag = 0; a->throttle_state = 0;
+    return sc;
+}
+
 /* Nearest chasing cop to the given listener world position (24.8 fixed), or
  * -1 if none. td5_sound.c uses this to drive the (single) siren channel from
  * the closest active chase, then attenuates by that cop's distance. */

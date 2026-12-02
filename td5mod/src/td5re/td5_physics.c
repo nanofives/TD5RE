@@ -897,6 +897,9 @@ void td5_physics_tick(void)
         total = TD5_MAX_TOTAL_ACTORS;
     }
 
+    /* [round Z ZB] an AI car reversing out of a wedge: its controls replace what td5_ai_tick wrote this tick */
+    td5_physics_apply_ai_wedge_controls();
+
     /* Snapshot world_pos -> prev_world_pos BEFORE any per-actor integration.
      * Sub-tick render interpolation lerps prev -> cur using g_subTickFraction
      * once the sim loop drains for this render frame. */

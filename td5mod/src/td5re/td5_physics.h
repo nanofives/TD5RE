@@ -125,6 +125,12 @@ int  td5_physics_recover_player(int slot);
 void td5_physics_update_stuck_recovery(void);
 void td5_physics_update_ai_wedge(void);        /* [ROUND 1024 H] AI wedge reset (TD5RE_AI_WEDGE_RESET) */
 void td5_physics_ai_wedge_reset_state(void);
+void td5_physics_apply_ai_wedge_controls(void); /* [round Z ZB] reverse-out controls, top of td5_physics_tick */
+void td5_physics_ai_wedge_stats(int *attempts, int *freed, int *resets, int *freed_ticks);
+int  td5_physics_ai_wedge_phase(int slot);       /* 0 idle, 1 reversing, 2 forward, 3 watching */
+#ifndef TD5RE_RELEASE
+int  td5_physics_ai_wedge_dev_plant(int slot, int spans_ahead);   /* [round Z ZB] DEV: zb1-wedge-reverse */
+#endif
 /* [TRAFFIC BATTLE ANTI-REVERSE] Snap a human who reversed past their furthest point
  * back onto the track there (battle mode only). Deterministic; called per sim tick. */
 void td5_physics_battle_antireverse_tick(void);

@@ -1439,6 +1439,8 @@ static uint8_t  s_racer_contact_flag[TD5_MAX_TOTAL_ACTORS];    /* set by physics
 static int8_t   s_racer_contact_peer[TD5_MAX_TOTAL_ACTORS];    /* slot most recently collided with */
 static int16_t  s_racer_contact_load[TD5_MAX_TOTAL_ACTORS];    /* leaky accumulator of recent contacts */
 static int8_t   s_racer_block_peer[TD5_MAX_TOTAL_ACTORS];      /* [round Y YE] car the steer-around armed on, -1 none */
+static uint32_t s_trf_racer_touch_tick[TD5_MAX_TOTAL_ACTORS];  /* [round Z ZB] last sim tick + 1 a racer touched this traffic car, 0 never */
+static int      s_trf_wreck_retired_n, s_trf_wreck_last_slot = -1, s_trf_wreck_last_age, s_trf_wreck_last_near;   /* [round Z ZB] per race */
 static uint8_t  s_racer_pass_logged[TD5_MAX_TOTAL_ACTORS];     /* [round Y YE] pass-hold logged this manoeuvre */
 
 /* Per-race diagnostic counters — observe which behaviours actually trigger
@@ -1483,7 +1485,9 @@ void td5_traffic_smart_reset(void) {
         s_racer_block_peer[i]      = -1;   /* [round Y YE item 1] */
         s_racer_pass_logged[i]     = 0;
         s_racer_contact_load[i]    = 0;
+        s_trf_racer_touch_tick[i]  = 0;     /* [round Z ZB item 2] */
     }
+    s_trf_wreck_retired_n = 0; s_trf_wreck_last_slot = -1; s_trf_wreck_last_age = 0; s_trf_wreck_last_near = 0;
     memset(&s_smart_stat, 0, sizeof(s_smart_stat));
 }
 
@@ -1918,6 +1922,9 @@ void td5_ai_note_v2v_contact(int slot, int peer) {
     if (slot < 0 || slot >= TD5_MAX_TOTAL_ACTORS) return;
     s_racer_contact_flag[slot] = 1;
     s_racer_contact_peer[slot] = (int8_t)peer;
+    /* [round Z ZB item 2] a racer touching a TRAFFIC car: the wreck retire waits until the contact is over */
+    if (slot >= g_traffic_slot_base && peer >= 0 && peer < g_traffic_slot_base)
+        s_trf_racer_touch_tick[slot] = (uint32_t)g_td5.simulation_tick_counter + 1u;
 }
 
 /* Per-tick racer unstick. Runs AFTER td5_ai_update_track_behavior so it can
@@ -2911,6 +2918,81 @@ static int trf_rear_keep_spans(void)
         v = td5_env_int("TD5RE_TRAFFIC_REAR_KEEP",
                         g_td5.ini.traffic_dyn_despawn, 1, 100000);
     return v;
+}
+
+/* [round Z ZB item 2] TRAFFIC WRECKS RETIRE (Mariano 2026-12-02). With CAR DAMAGE on a knocked-out traffic car was
+ * parked for good (td5_ai_mark_actor_broken_down, ticks -1) and only the battle / drag arm retired wrecks by age. In an
+ * ordinary race the distance arms could not reach a wreck that an AI racer sits behind: with the per-player cap every
+ * racer anchors traffic (trf_dyn_min_player_dist counts AI racers), so the AI stuck behind the wreck kept the wreck,
+ * and the wreck kept the AI stuck (round Y YE: AI racers held behind wrecks, two wrecks blocking lanes 0 and 2 on
+ * Moscow). A wreck now fades out and its slot returns to the spawner (normal traffic) once ALL of:
+ *   - it has been a wreck for TD5RE_TRAFFIC_WRECK_MIN_TICKS (default 300 = 10 s, the battle arm's age), so it is
+ *     still an obstacle for the cars right behind it;
+ *   - no racer has touched it for 30 ticks;
+ *   - it is out of the view of EVERY camera: for each human racer slot and each slot a local pane shows, it is
+ *     either more than rear_keep spans BEHIND that car (the near-fill arm's "behind the forward camera" distance) or
+ *     more than front_keep spans from it (beyond the actor render cull + 24 spans, trf_dyn_front_keep_floor).
+ * Racers that are knocked out keep their freeze (racer slots never reach this code). Battle and drag keep their own
+ * age arm. Cops are left to their own recovery timer. TD5RE_TRAFFIC_WRECK_RETIRE=0: wrecks stay as before. */
+static int trf_wreck_retire_enabled(void)
+{
+    static int s = -1;
+    if (s < 0) {
+        s = td5_env_flag_on("TD5RE_TRAFFIC_WRECK_RETIRE");
+        TD5_LOG_I(LOG_TAG, "traffic_wreck_retire: TD5RE_TRAFFIC_WRECK_RETIRE=%d (min %d ticks on the road, out of every view)",
+                  s, td5_env_int("TD5RE_TRAFFIC_WRECK_MIN_TICKS", 300, 0, 30000));
+    }
+    return s;
+}
+static int trf_wreck_min_ticks(void)
+{
+    static int v = -1;
+    if (v < 0) v = td5_env_int("TD5RE_TRAFFIC_WRECK_MIN_TICKS", 300, 0, 30000);
+    return v;
+}
+#define TRF_WRECK_TOUCH_CLEAR 30   /* ticks since the last racer contact */
+
+/* Signed span distance car - from on the main-road axis (corridor spans folded to their main span, ring-aware). */
+static int trf_wreck_span_delta(int car_span, int from_span)
+{
+    const int ring = td5_track_get_ring_length();
+    int d;
+    if (ring > 0 && car_span >= ring) { int m = td5_track_branch_to_main_span(car_span); if (m >= 0) car_span = m; }
+    if (ring > 0 && from_span >= ring) { int m = td5_track_branch_to_main_span(from_span); if (m >= 0) from_span = m; }
+    d = car_span - from_span;
+    if (g_td5.track_type == TD5_TRACK_CIRCUIT && ring > 0) {
+        const int half = ring / 2;
+        while (d >  half) d -= ring;
+        while (d < -half) d += ring;
+    }
+    return d;
+}
+
+/* 1 when the car on span `sp` is out of the view of every camera (see above); *near_out = the smallest |delta|. */
+static int trf_wreck_out_of_view(int sp, int front_keep, int *near_out)
+{
+    int cams[TD5_MAX_RACER_SLOTS + TD5_MAX_VIEWPORTS], nc = 0, i, j, nearest = 0x7FFFFFFF;
+    const int rear = trf_rear_keep_spans();
+    int humans = g_td5.num_human_players;
+    if (humans < 1) humans = 1;
+    if (humans > g_traffic_slot_base) humans = g_traffic_slot_base;
+    if (humans > TD5_MAX_RACER_SLOTS) humans = TD5_MAX_RACER_SLOTS;
+    for (i = 0; i < humans; i++) cams[nc++] = i;
+    for (i = 0; i < g_td5.viewport_count && i < TD5_MAX_VIEWPORTS; i++) {
+        const int v = td5_game_get_player_slot(i);
+        int dup = 0;
+        if (v < 0 || v >= g_traffic_slot_base) continue;
+        for (j = 0; j < nc; j++) if (cams[j] == v) dup = 1;
+        if (!dup) cams[nc++] = v;
+    }
+    for (i = 0; i < nc; i++) {
+        const int d = trf_wreck_span_delta(sp, (int)(int16_t)ACTOR_I16(actor_ptr(cams[i]), ACTOR_SPAN_NORMALIZED));
+        const int ad = d < 0 ? -d : d;
+        if (ad < nearest) nearest = ad;
+        if (!(d < -rear || ad > front_keep)) { if (near_out) *near_out = nearest; return 0; }
+    }
+    if (near_out) *near_out = nearest;
+    return 1;
 }
 
 /* [PER-PLAYER TRAFFIC CAP 2026-07-21] Each racer (human OR AI) anchors its own
@@ -5078,6 +5160,9 @@ void td5_ai_traffic_dynamic_tick(void)
                 if (s_trf_wreck_age[slot] < 0x7fff) s_trf_wreck_age[slot]++;
                 if (s_trf_wreck_age[slot] >= (int16_t)battle_wreck_despawn_ticks())
                     wreck_expired = 1;
+            } else if (g_actor_broken_down[slot] && trf_wreck_retire_enabled()) {
+                /* [round Z ZB item 2] an ordinary race ages its wrecks too (the retire arm 0x100 below) */
+                if (s_trf_wreck_age[slot] < 0x7fff) s_trf_wreck_age[slot]++;
             } else {
                 s_trf_wreck_age[slot] = 0;
             }
@@ -5121,6 +5206,7 @@ void td5_ai_traffic_dynamic_tick(void)
              * 0x04 battle/drag rear, 0x08 near-fill rear_keep, 0x10 ahead of leader,
              * 0x20 far_from_all, 0x40 per-player union, 0x80 stuck */
             int trf_arm = 0;
+            int wreck_retire = 0, wreck_near = -1;   /* [round Z ZB item 2] */
 #define TRF_ARM(bit, cond) ((cond) ? (trf_arm |= (bit), 1) : 0)
             trf_dyn_effective_spawn_window(&eff_lo, &eff_hi);
             /* [traffic-front-despawn 2026-06-24] Forward-keep distance: cars
@@ -5153,6 +5239,14 @@ void td5_ai_traffic_dynamic_tick(void)
             far_from_all = trf_dyn_density_enabled() &&
                            !td5_ai_cop_is_chasing(slot) &&
                            trf_dyn_min_player_dist(sp) > front_keep;
+            /* [round Z ZB item 2] an old wreck nobody can see and no racer touches retires (see trf_wreck_retire_enabled) */
+            wreck_retire = g_actor_broken_down[slot] && !g_cop_is_cop[slot] &&
+                           !td5_game_battle_mode_active() && !g_td5.drag_race_enabled &&
+                           trf_wreck_retire_enabled() &&
+                           s_trf_wreck_age[slot] >= trf_wreck_min_ticks() &&
+                           (s_trf_racer_touch_tick[slot] == 0 ||
+                            (uint32_t)g_td5.simulation_tick_counter + 1u - s_trf_racer_touch_tick[slot] > TRF_WRECK_TOUCH_CLEAR) &&
+                           trf_wreck_out_of_view(sp, front_keep, &wreck_near);
             /* [#20] (Removed) The branch idle-fade + blacklist self-heal that used to
              * sit here coped with traffic stranded on "displaced/off-road" forks.
              * Branches are connected drivable roads, so branch traffic is ordinary
@@ -5212,6 +5306,7 @@ void td5_ai_traffic_dynamic_tick(void)
                 TRF_ARM(0x20, far_from_all) ||
                 TRF_ARM(0x40, trf_perplayer_cap_enabled() &&
                  trf_dyn_min_player_dist(sp) > front_keep) ||
+                TRF_ARM(0x100, wreck_retire) ||
                 TRF_ARM(0x80, g_traffic_recovery_stage[slot] != 0 &&
                  s_traffic_stuck_frames[slot] >= 45 &&
                  /* [traffic-front-despawn 2026-06-29] far enough that the fade is
@@ -5225,6 +5320,16 @@ void td5_ai_traffic_dynamic_tick(void)
                   * rear despawn retires it out of view). */
                  trf_dyn_min_player_dist(sp) > front_keep))) {
                 s_trf_dyn_state[slot] = TRF_DYN_FADE_OUT;
+                if (trf_arm == 0x100) {
+                    s_trf_wreck_retired_n++;
+                    s_trf_wreck_last_slot = slot;
+                    s_trf_wreck_last_age = (int)s_trf_wreck_age[slot];
+                    s_trf_wreck_last_near = wreck_near;
+                    TD5_LOG_I(LOG_TAG, "traffic_wreck_retire: slot=%d span=%d lane=%d wreck for %d ticks, nearest camera car %d spans "
+                              "(rear_keep %d, front_keep %d) -> fading out, slot back to traffic",
+                              slot, sp, (int)ACTOR_U8(a, ACTOR_SUB_LANE_INDEX), (int)s_trf_wreck_age[slot], wreck_near,
+                              trf_rear_keep_spans(), front_keep);
+                }
                 s_trf_wreck_age[slot] = 0;
                 TD5_LOG_I(LOG_TAG,
                           "traffic_dyn_despawn: slot=%d arm=0x%02X sp=%d raw=%d acc=%d hw=%d "
@@ -5516,6 +5621,34 @@ void td5_ai_traffic_dynamic_tick(void)
                   ai_player_span_lead(),
                   p_span, s_near_radius, near_cnt, ahead_near, nearest_ahd,
                   tot_ahead, tot_behind, b0, b1, b2, b3, maxfar, n_far);
+        /* [round Z ZB item 2] wrecks on the road: count, each wreck's span/lane/age, and AI racers held behind one
+         * (stopped, 1..4 spans behind it on the main axis). Measurement only. */
+        {
+            char wb[320];
+            int wl = 0, nw = 0, held = 0;
+            wb[0] = 0;
+            for (int i = g_traffic_slot_base;
+                 i < g_traffic_slot_base + TD5_MAX_TRAFFIC_SLOTS && i < TD5_MAX_TOTAL_ACTORS; i++) {
+                int wsp;
+                if (s_trf_dyn_state[i] == TRF_DYN_INACTIVE || !g_actor_broken_down[i]) continue;
+                nw++;
+                wsp = (int)(int16_t)ACTOR_I16(actor_ptr(i), ACTOR_SPAN_NORMALIZED);
+                if (wl < (int)sizeof(wb) - 32)
+                    wl += snprintf(wb + wl, sizeof(wb) - (size_t)wl, " %d@%d/L%d/a%d", i, wsp,
+                                   (int)ACTOR_U8(actor_ptr(i), ACTOR_SUB_LANE_INDEX), (int)s_trf_wreck_age[i]);
+                for (int r = 0; r < g_traffic_slot_base && r < TD5_MAX_RACER_SLOTS; r++) {
+                    int32_t rs;
+                    int d;
+                    if (r < g_td5.num_human_players || td5_game_slot_is_empty_racer(r)) continue;
+                    rs = ACTOR_I32(actor_ptr(r), ACTOR_LONGITUDINAL_SPEED);
+                    if (rs < 0) rs = -rs;
+                    d = trf_wreck_span_delta(wsp, (int)(int16_t)ACTOR_I16(actor_ptr(r), ACTOR_SPAN_NORMALIZED));
+                    if (rs < RACER_STUCK_SPEED && d >= 1 && d <= 4) held++;
+                }
+            }
+            TD5_LOG_I(LOG_TAG, "traffic_wrecks: tick=%u live=%d ai_held=%d (slot@span/lane/age)%s",
+                      (unsigned)g_td5.simulation_tick_counter, nw, held, wb);
+        }
         /* [round Y YE item 2] split screen: the same near/ahead counts for EVERY local
          * human (the line above only looks at slot 0), plus the cap and cluster count. */
         if (g_td5.num_human_players > 1) {
@@ -6983,9 +7116,24 @@ void td5_ai_progress_watch_tick(void)
  * Returns the slot, -1 when none is free. */
 int td5_ai_traffic_dev_plant_wreck(int spans_ahead)
 {
+    return td5_ai_traffic_dev_plant_wreck_at(0, spans_ahead);
+}
+
+/* [round Z ZB] wrecks retired by the 0x100 arm this race + the last one (slot, age in ticks, nearest camera car in spans) */
+void td5_ai_traffic_wreck_retire_stats(int *n, int *last_slot, int *last_age, int *last_near)
+{
+    if (n) *n = s_trf_wreck_retired_n;
+    if (last_slot) *last_slot = s_trf_wreck_last_slot;
+    if (last_age) *last_age = s_trf_wreck_last_age;
+    if (last_near) *last_near = s_trf_wreck_last_near;
+}
+
+/* [round Z ZB] the same plant ahead of racer `anchor` (zb2-wreck-retire plants it in front of an AI racer) */
+int td5_ai_traffic_dev_plant_wreck_at(int anchor, int spans_ahead)
+{
     const int ring = td5_track_get_ring_length(), nspan = td5_track_get_span_count();
     int lo = g_traffic_slot_base, hi = g_active_actor_count, pick = -1, sp, span, lanes, lane, pol;
-    char *pl = actor_ptr(0);
+    char *pl = (anchor >= 0 && anchor < g_traffic_slot_base) ? actor_ptr(anchor) : NULL;
     if (!td5_ai_traffic_dynamic_active() || !pl || nspan <= 0) return -1;
     if (hi > lo + TD5_MAX_TRAFFIC_SLOTS) hi = lo + TD5_MAX_TRAFFIC_SLOTS;
     if (hi > TD5_MAX_TOTAL_ACTORS) hi = TD5_MAX_TOTAL_ACTORS;
@@ -7007,8 +7155,8 @@ int td5_ai_traffic_dev_plant_wreck(int spans_ahead)
     g_cop_phase[pick]  = COP_IDLE;
     g_cop_target[pick] = -1;
     td5_ai_mark_actor_broken_down(pick);
-    TD5_LOG_I(LOG_TAG, "ye1 DEV: wreck planted in slot %d on span %d lane %d/%d pol %d (%d spans ahead of slot 0 at %d)",
-              pick, span, lane, lanes, pol, spans_ahead, sp);
+    TD5_LOG_I(LOG_TAG, "ye1 DEV: wreck planted in slot %d on span %d lane %d/%d pol %d (%d spans ahead of slot %d at %d)",
+              pick, span, lane, lanes, pol, spans_ahead, anchor, sp);
     return pick;
 }
 #endif

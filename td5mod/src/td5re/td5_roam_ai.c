@@ -1439,12 +1439,8 @@ static void ra_drive(RaCar *c, int hold)
         }
     }
     if (c->rec == 1) {
-        int32_t sc = herr > 0 ? -RA_STEER_CLAMP : RA_STEER_CLAMP;
         if (++c->rec_t > 36) { c->rec = 0; c->cool_t = 45; c->thr_i = 0.3; }
-        a->steering_command = sc;
-        c->steer = sc;
-        a->encounter_steering_cmd = (int16_t)(-0xC0);
-        a->brake_flag = 0; a->handbrake_flag = 0; a->throttle_state = 0;
+        c->steer = td5_ai_command_reverse_out(a, herr);   /* [round Z ZB] shared with the span-AI wedge reverse */
         return;
     }
 
