@@ -1375,9 +1375,26 @@ static int rs_wait_tiles(RsSession *s, const int *idx, int n, const char *what)
     uint32_t next_draw = 0;
     int ready = 0, k;
     char label[96];
+    if (s->exact) {
+        /* [round Y YK] sync: exactly these tiles become resident (read here; a build is awaited and installed below), never
+         * whichever other results happen to be in the inbox while this waits */
+        for (k = 0; k < n; k++) {
+            RsTile *t = &s->tile[idx[k]];
+            if (t->road || t->failed) continue;
+            if (rs_sync_road(s, idx[k])) { s->tick_reads++; continue; }
+            if (t->failed) continue;
+            t->road_await = 1;
+            if (!(t->pend & RS_ROAD)) rs_submit(s, idx[k], RS_JOB_LOAD, RS_ROAD, RS_PRIO_URGENT);
+        }
+    }
     for (;;) {
         if (!s->thread) rs_inline_one(s);
         rs_drain(s, -1, -1, 1);
+        if (s->exact)
+            for (k = 0; k < n; k++) {
+                RsTile *t = &s->tile[idx[k]];
+                if (t->held_road && !t->road) { RoamTile *h = t->held_road; t->held_road = NULL; t->road_await = 0; rs_install_road(s, idx[k], h); s->st.loaded++; }
+            }
         ready = 0;
         for (k = 0; k < n; k++) ready += (s->tile[idx[k]].road != NULL || s->tile[idx[k]].failed);
         if (ready >= n) break;
@@ -1393,7 +1410,7 @@ static int rs_wait_tiles(RsSession *s, const int *idx, int n, const char *what)
         if (s->thread) WaitForSingleObject(s->done, 20);
     }
     ready = 0;
-    for (k = 0; k < n; k++) ready += (s->tile[idx[k]].road != NULL);
+    for (k = 0; k < n; k++) { ready += (s->tile[idx[k]].road != NULL); s->tile[idx[k]].road_await = 0; }
     return ready;
 }
 
@@ -1535,6 +1552,12 @@ int td5_roam_stream_guard(TD5_Actor *a)
         if (i < 0 || s->tile[i].road) continue;
         for (j = 0; j < nm; j++) if (miss[j] == i) break;
         if (j == nm) miss[nm++] = i;
+    }
+    if (nm > 0 && s->exact) {
+        /* [round Y YK] sync: a tile the tick step has not reached yet (a placement between ticks) is read now, not a miss */
+        int k2 = 0;
+        for (j = 0; j < nm; j++) if (!rs_sync_road(s, miss[j])) miss[k2++] = miss[j]; else s->tick_reads++;
+        nm = k2;
     }
     if (nm > 0) {
         s->st.misses++;
