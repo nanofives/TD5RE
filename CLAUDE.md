@@ -152,8 +152,11 @@ includers, no new compiler warnings per -W class.
   **A fresh worktree is NOT a variable**: the same exe and seed give the same
   bytes in the main tree and in fresh worktrees; only a knob that changes
   generation moves them. Synthetic level090 reference (seed 99991): MODELS
-  sha256 `B3427F8D…`, md5 `FA502CCE…` (round Y, 2026-12-01: YF's water plane
-  follows the river + over-water audit). With `TD5RE_YF_WATER_FOLLOW=0` and
+  sha256 `63F4D047…`, md5 `20E55F6F…` (round Z ZI, 2026-12-02: seed 99991 rolls
+  RUN-OFF NONE and its finish now sits 12 spans before the end wall, so the
+  finish gantry is built). With `TD5RE_AUTOTRACK_RUNOFF_MIN=0` it is the round Y
+  bytes: sha256 `B3427F8D…`, md5 `FA502CCE…` (YF's water plane follows the
+  river + over-water audit). With that and `TD5RE_YF_WATER_FOLLOW=0` and
   `TD5RE_YF_WATER_AUDIT=0` it is still the round S bytes: sha256 `E2F1F33C…`,
   md5 `43FA3161…`. STRIP / TEXTURES unchanged (`0641EDB7…` / `5B4E005A…`).
 - **Live-control socket** (dev builds): `td5re.exe --Control=1` (or `[Control]
