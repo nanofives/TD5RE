@@ -1815,11 +1815,15 @@ static int td5_ai_classify_track_offset_clamp(int slot, int track_offset_bias) {
  * [CONFIRMED @ 0x00434175 left, 0x00434227 right]. ai_sin_fixed12 is libm sin()*4096
  * TRUNCATED: 1 off on 132 of the 256 angles of that band. Every AI model reaches
  * this cascade (CLASSIC and SMART's faithful execution layer; DRIVER where it does
- * not own the car). TD5RE_AI_STEER_SIN_FAITHFUL=0 = the libm sine. Logged once. */
+ * not own the car). Logged once.
+ * [integ round Y] OPT-IN, default OFF (0 = the libm sine, as before round Y): on the
+ * one Moscow seed YB measured, the faithful sine made most AI cars slower (slot 4
+ * 206 spans behind), and one seed is not enough to change how every AI drives.
+ * TD5RE_AI_STEER_SIN_FAITHFUL=1 = the original's LUT sine, for the A/B. */
 static int32_t ai_steer_sin(int32_t angle) {
     static int s = -1;
     if (s < 0) {
-        s = td5_env_flag_on("TD5RE_AI_STEER_SIN_FAITHFUL");
+        s = td5_env_flag_off("TD5RE_AI_STEER_SIN_FAITHFUL");
         TD5_LOG_I(LOG_TAG, "steering bias: TD5RE_AI_STEER_SIN_FAITHFUL=%d (%s)", s,
                   s ? "orig LUT SinFixed12bit @0x004340C0" : "previous libm sine");
     }
