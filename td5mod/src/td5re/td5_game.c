@@ -4251,6 +4251,12 @@ static void init_race_spawn_actors(void)
 
         /* Original order (0x42AFE2-0x42AFE7): vehicle + AI runtime init
          * BEFORE actor placement (step 22). */
+        {   /* [round Y YJ item 2] the AI template for THIS race before the slots bind it (orig 0x00432E60) */
+            const int early = td5_env_flag_on("TD5RE_AI_TEMPLATE_BEFORE_BIND");
+            TD5_LOG_I(LOG_TAG, "ai_template_before_bind: TD5RE_AI_TEMPLATE_BEFORE_BIND=%d (1=AI slots bind the template "
+                      "scaled for this race, 0=the one the last race left)", early);
+            if (early) td5_ai_prepare_physics_template();
+        }
         td5_physics_init_vehicle_runtime();
 
         /* Compute mesh-derived collision envelopes per slot (0x42F6D0).

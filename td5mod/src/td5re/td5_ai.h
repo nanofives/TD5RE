@@ -59,6 +59,12 @@ extern char *g_actor_base;
  * around these Wf=400/Wr=400/I=180000 values and flipping to per-car tuning
  * flipped the sign of D in the bicycle-solve matrix. */
 uint8_t *td5_ai_get_physics_template(void);
+/* [round Y YJ item 2] Restore the AI physics template and scale it for THIS race (as
+ * td5_ai_init_race_actor_runtime does, idempotent). InitRace calls it before
+ * td5_physics_init_vehicle_runtime so the AI slots bind this race's template, not the
+ * last race's (orig 0x00432E60 copies the pristine template per slot, then scales).
+ * TD5RE_AI_TEMPLATE_BEFORE_BIND=0: the old order (A/B). */
+void td5_ai_prepare_physics_template(void);
 
 /* --- Per-actor AI update --- */
 void td5_ai_update_track_behavior(int slot);

@@ -2628,6 +2628,240 @@ void td5_ai_compute_rubber_band(void) {
  * the active actor count (6/12/2).
  * ======================================================================== */
 
+/* [round Y YJ item 2] The AI physics template for THIS race: restore the pristine copy, then the dynamics and the
+ * mode/circuit/traffic/tier layers of InitializeRaceActorRuntime @ 0x00432E60 (moved here unchanged from
+ * td5_ai_init_race_actor_runtime). The exe copies the PRISTINE g_aiVehicleTuningTemplate into each AI slot's row
+ * and scales that row in the same function [CONFIRMED @ 0x00432E60: 0x20-dword copy, then the per-slot
+ * multiplies]; the port binds the slots (td5_physics_init_vehicle_runtime) BEFORE this ran, so an AI car drove on
+ * the template as the PREVIOUS race left it (the first race of a session on the unscaled one): measured
+ * 2026-12-02, police-smoke alone bound slot 1 with dt=100 top=1066, after race-r2-stress-max dt=87 top=929. */
+static void ai_prepare_physics_template(int tier, int is_circuit, int has_traffic, int is_cop_chase, int is_time_trial)
+{
+    /* --- First layer: DYNAMICS (arcade/sim) scaling on AI physics template ---
+     * Mirrors InitializeRaceActorRuntime [@ 0x00432F2F..0x00432FEC]. The original
+     * gates this block on the dynamics globals gDifficultyHard @0x004AAF80 /
+     * gDifficultyEasy @0x004AAF84 — NOT on the user difficulty selector
+     * (gRaceDifficultyTier @0x00463210 is only read AFTER it, @0x00432FFD).
+     * gDifficultyEasy = gDynamicsConfigShadow (the ARCADE/SIMULATION toggle);
+     * gDifficultyHard has NO writers, so its HARD 4-field branch never executes
+     * and is omitted here (matching runtime). Live three-way collapses to:
+     *   ARCADE     (Easy==0): steer *= 0x168/256, grip *= 0x12C/256  [@0x432FBC..0x432FEC]
+     *   SIMULATION (Easy!=0): no scaling                             [@0x432FBA skip]
+     *
+     * Previously keyed on g_td5.difficulty — a documented deviation (see the
+     * note at ConfigureGameTypeFlags, td5_frontend.c). Now keyed on the dynamics
+     * flag via td5_physics_get_dynamics() (0=ARCADE, 1=SIMULATION == gDifficultyEasy),
+     * matching the player path (td5_physics_init_vehicle_runtime, 0x42F140).
+     *
+     * Template field offsets:  +0x2C grip (short), +0x68 steer (short).
+     */
+    /* [DEGRADATION FIX 2026-08-09] The block below scales g_ai_physics_template
+     * IN PLACE (drive-torque +0x68 x1.406, grip +0x2C x1.172, then a tier/mode
+     * factor) every race init. The template is a persistent file-scope static
+     * that is otherwise NEVER reset, so those multipliers COMPOUND across races:
+     * race 1 ~x1.4, race 2 ~x2.0, race 3 ~x2.8 -> AI drive torque balloons and
+     * cars over-accelerate (longitudinal_speed ~2040 vs ~640) -- the "cars fly on
+     * repeated races" degradation (1st race clean, every repeat worse). Restore
+     * the pristine template (snapshot once, before any scaling) at the top of
+     * every race init so the scaling always starts from base. */
+    {
+        static uint8_t s_ai_template_pristine[sizeof(g_ai_physics_template)];
+        static int     s_ai_template_saved = 0;
+        if (!s_ai_template_saved) {
+            memcpy(s_ai_template_pristine, g_ai_physics_template,
+                   sizeof(s_ai_template_pristine));
+            s_ai_template_saved = 1;
+        }
+        memcpy(g_ai_physics_template, s_ai_template_pristine,
+               sizeof(g_ai_physics_template));
+    }
+    {
+        int16_t *steer = (int16_t *)(g_ai_physics_template + 0x68);
+        int16_t *grip  = (int16_t *)(g_ai_physics_template + 0x2C);
+
+        /* [ARCADE/SIM CONSOLIDATION 2026-06-26] Apply the arcade template
+         * scaling (steer*0x168/256, grip*300/256) in BOTH dynamics modes so AI
+         * cars get the same grip/steer values the player cars now get in both
+         * modes (player path: td5_physics_init_vehicle_runtime). Previously this
+         * was gated `get_dynamics()==0` (arcade only); SIMULATION skipped it,
+         * leaving AI on raw template values. The user's consolidation makes
+         * SIMULATION use arcade stats too, so the AI must match. */
+        {
+            /* [@ 0x00432FBC..0x00432FEC]: steer*0x168/256, grip*300/256. */
+            *steer = (int16_t)(((int32_t)*steer * 0x168) >> 8);
+            *grip  = (int16_t)(((int32_t)*grip  * 0x12C) >> 8); /* 0x12C = 300 */
+        }
+    }
+
+    /* --- Second layer: mode/circuit/traffic/tier decision tree ---
+     *
+     * Mirrors [@ 0x00432FF0..0x004334E1] verbatim.
+     *
+     * Every leaf writes: steer (+0x68), grip (+0x2C), brake (+0x6E)=1000,
+     *                    lspd_brake (+0x70)=1000, top_speed (+0x74)=branch_const
+     * plus the rubber-band tuples: rb_behind_scale, rb_behind_range,
+     *                              rb_ahead_scale, rb_ahead_range.
+     */
+    {
+        int16_t *steer = (int16_t *)(g_ai_physics_template + 0x68);
+        int16_t *grp   = (int16_t *)(g_ai_physics_template + 0x2C);
+        int16_t *brake = (int16_t *)(g_ai_physics_template + 0x6E);
+        int16_t *lspdb = (int16_t *)(g_ai_physics_template + 0x70);
+        int16_t *spd   = (int16_t *)(g_ai_physics_template + 0x74);
+
+        if (is_time_trial) {
+            /* [@ 0x00432F01-1F] Time-Trial path — skip all template scaling,
+             * write rb_*=0/0x40/0/0x40 only. No brake/spd writes. */
+            g_rb_behind_scale = 0;
+            g_rb_behind_range = 0x40;
+            g_rb_ahead_scale  = 0;
+            g_rb_ahead_range  = 0x40;
+        } else if (!is_circuit) {
+            /* [@ 0x00432FF7 JZ 0x00433178] !circuit branch */
+            if (is_cop_chase) {
+                /* [@ 0x00433181..0x004331F0] g_raceOverlayPresetMode == 4 (Cop Chase) */
+                *steer = (int16_t)(((int32_t)*steer * 0x91) >> 8);   /* [@ 0x00433185-99] */
+                *brake = 1000;                                       /* [@ 0x004331B3] */
+                *lspdb = 1000;                                       /* [@ 0x004331B7] */
+                *spd   = 0x3A1;                                      /* [@ 0x004331BB] */
+                *grp   = (int16_t)(((int32_t)*grp   * 0xB9) >> 8);   /* [@ 0x004331A1-C4] */
+                g_rb_behind_scale = 0x8C;                            /* [@ 0x004331C8] */
+                g_rb_behind_range = 0x64;                            /* [@ 0x004331D2] */
+                g_rb_ahead_scale  = 0xC0;                            /* [@ 0x004331DC] */
+                g_rb_ahead_range  = 0x40;                            /* [@ 0x004331E6] */
+            } else if (!has_traffic) {
+                /* [@ 0x004331F5-FA reads gTrafficActorsEnabled; 0x004331FC
+                 * loads gRaceDifficultyTier; 0x00433201 JNZ → traffic-on path.
+                 * Fall through: P2P no-traffic tier dispatch. */
+                switch (tier) {
+                case 0:
+                    /* [@ 0x00433300..0x00433370 tier-0] */
+                    *steer = (int16_t)(((int32_t)*steer * 0xAA) >> 8);
+                    *brake = 1000;
+                    *lspdb = 1000;
+                    *spd   = 0x3A1;
+                    *grp   = (int16_t)(((int32_t)*grp * 0x100) >> 8); /* [@ 0x00433324] */
+                    g_rb_behind_scale = 0xA0;                          /* [@ 0x00433345] */
+                    g_rb_behind_range = 0x64;                          /* [@ 0x0043334F] */
+                    g_rb_ahead_scale  = 0x96;                          /* [@ 0x00433359] */
+                    g_rb_ahead_range  = 0x50;                          /* [@ 0x00433363] */
+                    break;
+                case 1:
+                    /* [@ 0x00433299..0x004332FB] */
+                    *steer = (int16_t)(((int32_t)*steer * 0xB4) >> 8);
+                    *brake = 1000;
+                    *lspdb = 1000;
+                    *spd   = 0x3A1;                                   /* [@ 0x004332D2] */
+                    *grp   = (int16_t)(((int32_t)*grp * 0x100) >> 8); /* [@ 0x004332B7] */
+                    g_rb_behind_scale = 0xC8;                          /* [@ 0x004332DD] */
+                    g_rb_behind_range = 0x4B;                          /* [@ 0x004332E7] */
+                    g_rb_ahead_scale  = 0xC0;                          /* [@ 0x004332EC] */
+                    g_rb_ahead_range  = 0x4B;                          /* [@ 0x004332F6] */
+                    break;
+                default: /* tier 2 */
+                    /* [@ 0x0043321E..0x00433294] */
+                    *steer = (int16_t)(((int32_t)*steer * 0xDC) >> 8);
+                    *brake = 1000;
+                    *lspdb = 1000;
+                    *spd   = 0x433;                                   /* [@ 0x0043325F] */
+                    *grp   = (int16_t)(((int32_t)*grp * 0x10E) >> 8);
+                    g_rb_behind_scale = 0x10E;                         /* [@ 0x0043326C] */
+                    g_rb_behind_range = 0x41;                          /* [@ 0x00433276] */
+                    g_rb_ahead_scale  = 0x96;                          /* [@ 0x00433280] */
+                    g_rb_ahead_range  = 0x50;                          /* [@ 0x0043328A] */
+                    break;
+                }
+            } else {
+                /* [@ 0x00433372..0x004334DF] P2P WITH traffic */
+                switch (tier) {
+                case 0:
+                    /* [@ 0x00433478..0x004334DF] */
+                    *steer = (int16_t)(((int32_t)*steer * 0xB4) >> 8);
+                    *brake = 1000;
+                    *lspdb = 1000;
+                    *spd   = 0x3A1;
+                    *grp   = (int16_t)(((int32_t)*grp * 0x100) >> 8);
+                    g_rb_behind_scale = 0xB4;
+                    g_rb_behind_range = 0x4B;
+                    g_rb_ahead_scale  = 0xBE;
+                    g_rb_ahead_range  = 0x64;
+                    break;
+                case 1:
+                    /* [@ 0x00433402..0x00433476] note unique top_spd=0x3B9 */
+                    *steer = (int16_t)(((int32_t)*steer * 0xBE) >> 8);
+                    *brake = 1000;
+                    *lspdb = 1000;
+                    *spd   = 0x3B9;                                   /* [@ 0x00433441] */
+                    *grp   = (int16_t)(((int32_t)*grp * 0x10E) >> 8);
+                    g_rb_behind_scale = 0xC8;
+                    g_rb_behind_range = 0x3C;
+                    g_rb_ahead_scale  = 0xBE;
+                    g_rb_ahead_range  = 0x64;
+                    break;
+                default: /* tier 2 */
+                    /* [@ 0x00433389..0x004333FD] */
+                    *steer = (int16_t)(((int32_t)*steer * 0xDC) >> 8);
+                    *brake = 1000;
+                    *lspdb = 1000;
+                    *spd   = 0x433;
+                    *grp   = (int16_t)(((int32_t)*grp * 0x122) >> 8);
+                    g_rb_behind_scale = 0xDC;
+                    g_rb_behind_range = 0x3C;
+                    g_rb_ahead_scale  = 0x64;
+                    g_rb_ahead_range  = 0x40;
+                    break;
+                }
+            }
+        } else {
+            /* [@ 0x00432FFD..0x00433173] CIRCUIT branch — tier dispatch */
+            switch (tier) {
+            case 0:
+                /* [@ 0x00433104..0x00433173] */
+                *steer = (int16_t)(((int32_t)*steer * 0x91) >> 8);
+                *brake = 1000;
+                *lspdb = 1000;
+                *spd   = 0x3A1;                                       /* [@ 0x0043313E] */
+                *grp   = (int16_t)(((int32_t)*grp * 0xC8) >> 8);
+                g_rb_behind_scale = 0x8C;                              /* [@ 0x0043314B] */
+                g_rb_behind_range = 0x64;                              /* [@ 0x00433155] */
+                g_rb_ahead_scale  = 0xC8;                              /* [@ 0x0043315F] */
+                g_rb_ahead_range  = 0x37;                              /* [@ 0x00433169] */
+                break;
+            case 1:
+                /* [@ 0x0043308C..0x004330FF] */
+                *steer = (int16_t)(((int32_t)*steer * 0xA0) >> 8);
+                *brake = 1000;
+                *lspdb = 1000;
+                *spd   = 0x3A1;                                       /* [@ 0x004330CA] */
+                *grp   = (int16_t)(((int32_t)*grp * 0xEC) >> 8);
+                g_rb_behind_scale = 0x96;                              /* [@ 0x004330D7] */
+                g_rb_behind_range = 0x64;                              /* [@ 0x004330E1] */
+                g_rb_ahead_scale  = 0xC0;                              /* [@ 0x004330EB] */
+                g_rb_ahead_range  = 0x40;                              /* [@ 0x004330F5] */
+                break;
+            default: /* tier 2 */
+                /* [@ 0x00433015..0x00433087] circuit tier-2 leaf */
+                *steer = (int16_t)(((int32_t)*steer * 0xC3) >> 8);
+                *brake = 1000;
+                *lspdb = 1000;
+                *spd   = 0x433;                                       /* [@ 0x00433052] */
+                *grp   = (int16_t)(((int32_t)*grp * 0x104) >> 8);
+                g_rb_behind_scale = 0xC8;                              /* [@ 0x0043305F] */
+                g_rb_behind_range = 0x64;                              /* [@ 0x00433069] */
+                g_rb_ahead_scale  = 0x78;                              /* [@ 0x00433073] */
+                g_rb_ahead_range  = 0x40;                              /* [@ 0x0043307D] */
+                break;
+            }
+        }
+    }
+}
+
+void td5_ai_prepare_physics_template(void)
+{
+    ai_prepare_physics_template(g_td5.difficulty_tier, g_td5.track_type == TD5_TRACK_CIRCUIT, g_td5.traffic_enabled,
+                                g_td5.wanted_mode_enabled, g_td5.time_trial_enabled);
+}
+
 void td5_ai_init_race_actor_runtime(void) {
     /* [S20 smart-traffic] reset per-actor smart-traffic state once per race
      * (route assignments, PRNG seeds, lane biases). Cheap; harmless when the
@@ -2918,223 +3152,10 @@ void td5_ai_init_race_actor_runtime(void) {
                   total, g_td5.num_human_players, g_td5.num_ai_opponents);
     }
 
-    /* --- First layer: DYNAMICS (arcade/sim) scaling on AI physics template ---
-     * Mirrors InitializeRaceActorRuntime [@ 0x00432F2F..0x00432FEC]. The original
-     * gates this block on the dynamics globals gDifficultyHard @0x004AAF80 /
-     * gDifficultyEasy @0x004AAF84 — NOT on the user difficulty selector
-     * (gRaceDifficultyTier @0x00463210 is only read AFTER it, @0x00432FFD).
-     * gDifficultyEasy = gDynamicsConfigShadow (the ARCADE/SIMULATION toggle);
-     * gDifficultyHard has NO writers, so its HARD 4-field branch never executes
-     * and is omitted here (matching runtime). Live three-way collapses to:
-     *   ARCADE     (Easy==0): steer *= 0x168/256, grip *= 0x12C/256  [@0x432FBC..0x432FEC]
-     *   SIMULATION (Easy!=0): no scaling                             [@0x432FBA skip]
-     *
-     * Previously keyed on g_td5.difficulty — a documented deviation (see the
-     * note at ConfigureGameTypeFlags, td5_frontend.c). Now keyed on the dynamics
-     * flag via td5_physics_get_dynamics() (0=ARCADE, 1=SIMULATION == gDifficultyEasy),
-     * matching the player path (td5_physics_init_vehicle_runtime, 0x42F140).
-     *
-     * Template field offsets:  +0x2C grip (short), +0x68 steer (short).
-     */
-    /* [DEGRADATION FIX 2026-08-09] The block below scales g_ai_physics_template
-     * IN PLACE (drive-torque +0x68 x1.406, grip +0x2C x1.172, then a tier/mode
-     * factor) every race init. The template is a persistent file-scope static
-     * that is otherwise NEVER reset, so those multipliers COMPOUND across races:
-     * race 1 ~x1.4, race 2 ~x2.0, race 3 ~x2.8 -> AI drive torque balloons and
-     * cars over-accelerate (longitudinal_speed ~2040 vs ~640) -- the "cars fly on
-     * repeated races" degradation (1st race clean, every repeat worse). Restore
-     * the pristine template (snapshot once, before any scaling) at the top of
-     * every race init so the scaling always starts from base. */
-    {
-        static uint8_t s_ai_template_pristine[sizeof(g_ai_physics_template)];
-        static int     s_ai_template_saved = 0;
-        if (!s_ai_template_saved) {
-            memcpy(s_ai_template_pristine, g_ai_physics_template,
-                   sizeof(s_ai_template_pristine));
-            s_ai_template_saved = 1;
-        }
-        memcpy(g_ai_physics_template, s_ai_template_pristine,
-               sizeof(g_ai_physics_template));
-    }
-    {
-        int16_t *steer = (int16_t *)(g_ai_physics_template + 0x68);
-        int16_t *grip  = (int16_t *)(g_ai_physics_template + 0x2C);
-
-        /* [ARCADE/SIM CONSOLIDATION 2026-06-26] Apply the arcade template
-         * scaling (steer*0x168/256, grip*300/256) in BOTH dynamics modes so AI
-         * cars get the same grip/steer values the player cars now get in both
-         * modes (player path: td5_physics_init_vehicle_runtime). Previously this
-         * was gated `get_dynamics()==0` (arcade only); SIMULATION skipped it,
-         * leaving AI on raw template values. The user's consolidation makes
-         * SIMULATION use arcade stats too, so the AI must match. */
-        {
-            /* [@ 0x00432FBC..0x00432FEC]: steer*0x168/256, grip*300/256. */
-            *steer = (int16_t)(((int32_t)*steer * 0x168) >> 8);
-            *grip  = (int16_t)(((int32_t)*grip  * 0x12C) >> 8); /* 0x12C = 300 */
-        }
-    }
-
-    /* --- Second layer: mode/circuit/traffic/tier decision tree ---
-     *
-     * Mirrors [@ 0x00432FF0..0x004334E1] verbatim.
-     *
-     * Every leaf writes: steer (+0x68), grip (+0x2C), brake (+0x6E)=1000,
-     *                    lspd_brake (+0x70)=1000, top_speed (+0x74)=branch_const
-     * plus the rubber-band tuples: rb_behind_scale, rb_behind_range,
-     *                              rb_ahead_scale, rb_ahead_range.
-     */
-    {
-        int16_t *steer = (int16_t *)(g_ai_physics_template + 0x68);
-        int16_t *grp   = (int16_t *)(g_ai_physics_template + 0x2C);
-        int16_t *brake = (int16_t *)(g_ai_physics_template + 0x6E);
-        int16_t *lspdb = (int16_t *)(g_ai_physics_template + 0x70);
-        int16_t *spd   = (int16_t *)(g_ai_physics_template + 0x74);
-
-        if (is_time_trial) {
-            /* [@ 0x00432F01-1F] Time-Trial path — skip all template scaling,
-             * write rb_*=0/0x40/0/0x40 only. No brake/spd writes. */
-            g_rb_behind_scale = 0;
-            g_rb_behind_range = 0x40;
-            g_rb_ahead_scale  = 0;
-            g_rb_ahead_range  = 0x40;
-        } else if (!is_circuit) {
-            /* [@ 0x00432FF7 JZ 0x00433178] !circuit branch */
-            if (is_cop_chase) {
-                /* [@ 0x00433181..0x004331F0] g_raceOverlayPresetMode == 4 (Cop Chase) */
-                *steer = (int16_t)(((int32_t)*steer * 0x91) >> 8);   /* [@ 0x00433185-99] */
-                *brake = 1000;                                       /* [@ 0x004331B3] */
-                *lspdb = 1000;                                       /* [@ 0x004331B7] */
-                *spd   = 0x3A1;                                      /* [@ 0x004331BB] */
-                *grp   = (int16_t)(((int32_t)*grp   * 0xB9) >> 8);   /* [@ 0x004331A1-C4] */
-                g_rb_behind_scale = 0x8C;                            /* [@ 0x004331C8] */
-                g_rb_behind_range = 0x64;                            /* [@ 0x004331D2] */
-                g_rb_ahead_scale  = 0xC0;                            /* [@ 0x004331DC] */
-                g_rb_ahead_range  = 0x40;                            /* [@ 0x004331E6] */
-            } else if (!has_traffic) {
-                /* [@ 0x004331F5-FA reads gTrafficActorsEnabled; 0x004331FC
-                 * loads gRaceDifficultyTier; 0x00433201 JNZ → traffic-on path.
-                 * Fall through: P2P no-traffic tier dispatch. */
-                switch (tier) {
-                case 0:
-                    /* [@ 0x00433300..0x00433370 tier-0] */
-                    *steer = (int16_t)(((int32_t)*steer * 0xAA) >> 8);
-                    *brake = 1000;
-                    *lspdb = 1000;
-                    *spd   = 0x3A1;
-                    *grp   = (int16_t)(((int32_t)*grp * 0x100) >> 8); /* [@ 0x00433324] */
-                    g_rb_behind_scale = 0xA0;                          /* [@ 0x00433345] */
-                    g_rb_behind_range = 0x64;                          /* [@ 0x0043334F] */
-                    g_rb_ahead_scale  = 0x96;                          /* [@ 0x00433359] */
-                    g_rb_ahead_range  = 0x50;                          /* [@ 0x00433363] */
-                    break;
-                case 1:
-                    /* [@ 0x00433299..0x004332FB] */
-                    *steer = (int16_t)(((int32_t)*steer * 0xB4) >> 8);
-                    *brake = 1000;
-                    *lspdb = 1000;
-                    *spd   = 0x3A1;                                   /* [@ 0x004332D2] */
-                    *grp   = (int16_t)(((int32_t)*grp * 0x100) >> 8); /* [@ 0x004332B7] */
-                    g_rb_behind_scale = 0xC8;                          /* [@ 0x004332DD] */
-                    g_rb_behind_range = 0x4B;                          /* [@ 0x004332E7] */
-                    g_rb_ahead_scale  = 0xC0;                          /* [@ 0x004332EC] */
-                    g_rb_ahead_range  = 0x4B;                          /* [@ 0x004332F6] */
-                    break;
-                default: /* tier 2 */
-                    /* [@ 0x0043321E..0x00433294] */
-                    *steer = (int16_t)(((int32_t)*steer * 0xDC) >> 8);
-                    *brake = 1000;
-                    *lspdb = 1000;
-                    *spd   = 0x433;                                   /* [@ 0x0043325F] */
-                    *grp   = (int16_t)(((int32_t)*grp * 0x10E) >> 8);
-                    g_rb_behind_scale = 0x10E;                         /* [@ 0x0043326C] */
-                    g_rb_behind_range = 0x41;                          /* [@ 0x00433276] */
-                    g_rb_ahead_scale  = 0x96;                          /* [@ 0x00433280] */
-                    g_rb_ahead_range  = 0x50;                          /* [@ 0x0043328A] */
-                    break;
-                }
-            } else {
-                /* [@ 0x00433372..0x004334DF] P2P WITH traffic */
-                switch (tier) {
-                case 0:
-                    /* [@ 0x00433478..0x004334DF] */
-                    *steer = (int16_t)(((int32_t)*steer * 0xB4) >> 8);
-                    *brake = 1000;
-                    *lspdb = 1000;
-                    *spd   = 0x3A1;
-                    *grp   = (int16_t)(((int32_t)*grp * 0x100) >> 8);
-                    g_rb_behind_scale = 0xB4;
-                    g_rb_behind_range = 0x4B;
-                    g_rb_ahead_scale  = 0xBE;
-                    g_rb_ahead_range  = 0x64;
-                    break;
-                case 1:
-                    /* [@ 0x00433402..0x00433476] note unique top_spd=0x3B9 */
-                    *steer = (int16_t)(((int32_t)*steer * 0xBE) >> 8);
-                    *brake = 1000;
-                    *lspdb = 1000;
-                    *spd   = 0x3B9;                                   /* [@ 0x00433441] */
-                    *grp   = (int16_t)(((int32_t)*grp * 0x10E) >> 8);
-                    g_rb_behind_scale = 0xC8;
-                    g_rb_behind_range = 0x3C;
-                    g_rb_ahead_scale  = 0xBE;
-                    g_rb_ahead_range  = 0x64;
-                    break;
-                default: /* tier 2 */
-                    /* [@ 0x00433389..0x004333FD] */
-                    *steer = (int16_t)(((int32_t)*steer * 0xDC) >> 8);
-                    *brake = 1000;
-                    *lspdb = 1000;
-                    *spd   = 0x433;
-                    *grp   = (int16_t)(((int32_t)*grp * 0x122) >> 8);
-                    g_rb_behind_scale = 0xDC;
-                    g_rb_behind_range = 0x3C;
-                    g_rb_ahead_scale  = 0x64;
-                    g_rb_ahead_range  = 0x40;
-                    break;
-                }
-            }
-        } else {
-            /* [@ 0x00432FFD..0x00433173] CIRCUIT branch — tier dispatch */
-            switch (tier) {
-            case 0:
-                /* [@ 0x00433104..0x00433173] */
-                *steer = (int16_t)(((int32_t)*steer * 0x91) >> 8);
-                *brake = 1000;
-                *lspdb = 1000;
-                *spd   = 0x3A1;                                       /* [@ 0x0043313E] */
-                *grp   = (int16_t)(((int32_t)*grp * 0xC8) >> 8);
-                g_rb_behind_scale = 0x8C;                              /* [@ 0x0043314B] */
-                g_rb_behind_range = 0x64;                              /* [@ 0x00433155] */
-                g_rb_ahead_scale  = 0xC8;                              /* [@ 0x0043315F] */
-                g_rb_ahead_range  = 0x37;                              /* [@ 0x00433169] */
-                break;
-            case 1:
-                /* [@ 0x0043308C..0x004330FF] */
-                *steer = (int16_t)(((int32_t)*steer * 0xA0) >> 8);
-                *brake = 1000;
-                *lspdb = 1000;
-                *spd   = 0x3A1;                                       /* [@ 0x004330CA] */
-                *grp   = (int16_t)(((int32_t)*grp * 0xEC) >> 8);
-                g_rb_behind_scale = 0x96;                              /* [@ 0x004330D7] */
-                g_rb_behind_range = 0x64;                              /* [@ 0x004330E1] */
-                g_rb_ahead_scale  = 0xC0;                              /* [@ 0x004330EB] */
-                g_rb_ahead_range  = 0x40;                              /* [@ 0x004330F5] */
-                break;
-            default: /* tier 2 */
-                /* [@ 0x00433015..0x00433087] circuit tier-2 leaf */
-                *steer = (int16_t)(((int32_t)*steer * 0xC3) >> 8);
-                *brake = 1000;
-                *lspdb = 1000;
-                *spd   = 0x433;                                       /* [@ 0x00433052] */
-                *grp   = (int16_t)(((int32_t)*grp * 0x104) >> 8);
-                g_rb_behind_scale = 0xC8;                              /* [@ 0x0043305F] */
-                g_rb_behind_range = 0x64;                              /* [@ 0x00433069] */
-                g_rb_ahead_scale  = 0x78;                              /* [@ 0x00433073] */
-                g_rb_ahead_range  = 0x40;                              /* [@ 0x0043307D] */
-                break;
-            }
-        }
-    }
+    /* [round Y YJ item 2] the template restore + both scaling layers live in ai_prepare_physics_template, which
+     * td5_game.c also runs BEFORE td5_physics_init_vehicle_runtime binds the AI slots (idempotent: it restarts
+     * from the pristine copy). Re-run here so a caller that skips the early call keeps the old result. */
+    ai_prepare_physics_template(tier, is_circuit, has_traffic, is_cop_chase, is_time_trial);
 
     /* Cop Chase (wanted_mode): initialize gWantedDamageStateTable proxy.
      * Original: InitializeWantedHudOverlays @ 0x43D2FC sets all 6 int16 entries
