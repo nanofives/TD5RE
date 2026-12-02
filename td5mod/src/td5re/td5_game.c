@@ -11050,7 +11050,24 @@ static void build_results_table(void) {
 
         /* If AI didn't actually finish, synthesize a finish time */
         if (m->post_finish_metric_base == 0 && s_slot_state[i].state != 3) {
-            int estimated = (rand() & 0x1F) + m->cumulative_timer + 100;
+            /* [round Y YK] BuildRaceResultsTable @ 0x0040A8C0 draws rand() & 0x1F here. The CRT sequence is also drawn
+             * per rendered frame (engine pitch, particles, the trackside camera), so the draw, and the estimated finish
+             * of a car still racing, changed from run to run. TD5RE_RESULTS_EST_SEEDED (default 1): the same & 0x1F of
+             * an MSVC-rule LCG step seeded from this race's seed and the slot; 0 = the shared rand(). */
+            static int s_est_seeded = -1;
+            int jitter;
+            if (s_est_seeded < 0) {
+                s_est_seeded = td5_env_int("TD5RE_RESULTS_EST_SEEDED", 1, 0, 1);
+                TD5_LOG_I(LOG_TAG, "results estimate: TD5RE_RESULTS_EST_SEEDED=%d (1 = drawn from the race seed, 0 = rand())",
+                          s_est_seeded);
+            }
+            if (s_est_seeded) {
+                uint32_t h = (s_saved_race_seed ^ (0x9E3779B9u * (uint32_t)(i + 1))) * 0x343FDu + 0x269EC3u;
+                jitter = (int)((h >> 16) & 0x7FFFu) & 0x1F;
+            } else {
+                jitter = rand() & 0x1F;
+            }
+            int estimated = jitter + m->cumulative_timer + 100;
             m->post_finish_metric_base = estimated;
         }
 
