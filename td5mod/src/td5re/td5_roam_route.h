@@ -78,6 +78,8 @@ int  td5_roam_route_graph_ready(void);
 void td5_roam_route_graph_begin_async(const char *place);
 int  td5_roam_route_graph_building(void);
 void td5_roam_route_graph_free(void);
+/* [round Y YK] Top of every roam sim tick (td5_game.c): the tick-exact half of the poll below (TD5RE_ROAM_GRAPH_SYNC). */
+void td5_roam_route_graph_sim_tick(void);
 /* [F9b] Per frame (td5_roam_route_ui_frame): grow the region round the car / the waypoints, queue its missing
  * tiles on the stream worker, rebuild the graph off-thread and swap it in. */
 void td5_roam_route_graph_poll(void);
