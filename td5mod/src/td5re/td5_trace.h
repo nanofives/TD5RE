@@ -40,7 +40,8 @@
 #define TD5_TRACE_MOD_CAMERA    0x200
 #define TD5_TRACE_MOD_SOUND     0x400
 #define TD5_TRACE_MOD_DRIVER    0x800   /* [AI DRIVER MODEL] target vs actual speed, cmd outputs */
-#define TD5_TRACE_MOD_ALL       0xFFF
+#define TD5_TRACE_MOD_AIROUTE   0x1000  /* [round Y YB] per-actor route state (fwd comp, span progress, offset bias) + pose, racers AND traffic */
+#define TD5_TRACE_MOD_ALL       0x1FFF
 
 /* -------- Stage bitmask --------------------------------------------------
  * One bit per emit call site in RunRaceFrame's tick loop. Each module emits
@@ -217,6 +218,22 @@ typedef struct TD5_TraceDriverRow {
 
 void td5_trace_emit_driver  (uint32_t frame, uint32_t tick, const char *stage,
                              const TD5_TraceDriverRow *r);
+
+/* [round Y YB 2026-12-01] Route state of UpdateRaceActors' per-actor block
+ * (0x00436A70): forward track component (RS[0x18]), span progress (RS[0x19]),
+ * lateral offset bias (RS[0x09]), route selector (RS[0x03]), plus the pose.
+ * Unlike the other slot modules it covers EVERY active slot, traffic included
+ * (the traffic forward-edge push A/B reads the traffic rows). */
+typedef struct TD5_TraceAiRouteRow {
+    int      slot;
+    int      span_raw, span_norm;
+    int32_t  fwd_comp, track_progress, offset_bias;
+    int      selector;
+    int32_t  world_x, world_y, world_z;
+    int      disp_yaw;
+} TD5_TraceAiRouteRow;
+void td5_trace_emit_airoute(uint32_t frame, uint32_t tick, const char *stage,
+                            const TD5_TraceAiRouteRow *r);
 
 /* Camera stream: the per-TICK solved pose (td5_camera_get_tick_pose) --
  * NOT g_camWorldPos, whose subtick extrapolation is render-frame-paced and

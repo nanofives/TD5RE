@@ -35,6 +35,7 @@
 #include "td5_save.h"   /* td5_save_get_catchup_assist — CATCHUP level (S06) */
 #include "td5re.h"
 #include "td5_config.h"  /* td5_env_int/float/flag_* — TD5RE_* knob helpers */
+#include "td5_render.h"  /* [round Y YB] CosFixed12bit / SinFixed12bit: the original int trig LUT */
 #include "td5_trackgen.h"  /* [GEO CORNERS] td5_trackgen_is_auto_slot */
 #include <string.h>
 #include <math.h>
@@ -104,6 +105,17 @@ int32_t *td5_ai_get_route_state(int slot) {
     if (slot < 0 || slot >= TD5_MAX_TOTAL_ACTORS || !g_route_state_base)
         return NULL;
     return route_state(slot);
+}
+
+int td5_ai_trace_route_fields(int slot, int32_t out[4]) {
+    int32_t *rs = td5_ai_get_route_state(slot);
+    out[0] = out[1] = out[2] = out[3] = 0;
+    if (!rs) return 0;
+    out[0] = rs[RS_FORWARD_TRACK_COMP];
+    out[1] = rs[RS_TRACK_PROGRESS];
+    out[2] = rs[RS_TRACK_OFFSET_BIAS];
+    out[3] = rs[RS_ROUTE_TABLE_SELECTOR];
+    return 1;
 }
 
 
@@ -1798,6 +1810,36 @@ static int td5_ai_classify_track_offset_clamp(int slot, int track_offset_bias) {
     return 0;
 }
 
+/* [round Y YB item 3] UpdateActorSteeringBias 0x004340C0, fine band (deviation
+ * < 0x100): the original calls SinFixed12bit 0x0040A700, i.e. the ROUNDED int LUT
+ * [CONFIRMED @ 0x00434175 left, 0x00434227 right]. ai_sin_fixed12 is libm sin()*4096
+ * TRUNCATED: 1 off on 132 of the 256 angles of that band. Every AI model reaches
+ * this cascade (CLASSIC and SMART's faithful execution layer; DRIVER where it does
+ * not own the car). TD5RE_AI_STEER_SIN_FAITHFUL=0 = the libm sine. Logged once. */
+static int32_t ai_steer_sin(int32_t angle) {
+    static int s = -1;
+    if (s < 0) {
+        s = td5_env_flag_on("TD5RE_AI_STEER_SIN_FAITHFUL");
+        TD5_LOG_I(LOG_TAG, "steering bias: TD5RE_AI_STEER_SIN_FAITHFUL=%d (%s)", s,
+                  s ? "orig LUT SinFixed12bit @0x004340C0" : "previous libm sine");
+    }
+    return s ? (int32_t)SinFixed12bit(angle) : ai_sin_fixed12(angle);
+}
+
+/* [round Y YB item 1] TD5RE_AI_FWD_COMP_FAITHFUL (default 1): forward track
+ * component with the original's int trig LUT and chopped sqrt divisor (see the
+ * use site). Resolved once per process, logged once. */
+static int ai_fwd_comp_faithful(void) {
+    static int s = -1;
+    if (s < 0) {
+        s = td5_env_flag_on("TD5RE_AI_FWD_COMP_FAITHFUL");
+        TD5_LOG_I(LOG_TAG, "route state: TD5RE_AI_FWD_COMP_FAITHFUL=%d (%s)", s,
+                  s ? "orig LUT trig + chopped sqrt divisor @0x00436B43"
+                    : "previous libm trig + rounded divisor");
+    }
+    return s;
+}
+
 static void td5_ai_refresh_route_state_slot(int slot) {
     int32_t *rs;
     char *actor;
@@ -1968,9 +2010,37 @@ static void td5_ai_refresh_route_state_slot(int slot) {
     {
         int32_t vx = ACTOR_I32(actor, ACTOR_LIN_VEL_X) >> 8;
         int32_t vz = ACTOR_I32(actor, ACTOR_LIN_VEL_Z) >> 8;
-        int32_t cos_r = ai_cos_fixed12(forward_heading);
-        int32_t sin_r = ai_sin_fixed12(forward_heading);
-        int32_t mag2  = sin_r * sin_r + cos_r * cos_r;
+        int32_t cos_r, sin_r, mag2;
+        /* [round Y YB item 1, D3] Faithful form, every AI model (CLASSIC, SMART,
+         * DRIVER) and traffic: this is the shared route state of UpdateRaceActors,
+         * not a decision of either AI layer.
+         *   sin/cos: SinFixed12bit 0x0040A700 / CosFixed12bit 0x0040A6E0, i.e. the
+         *     int LUT g_sinCosLut_fixed12 [CONFIRMED @ 0x00436B79 / 0x00436B81].
+         *     ai_sin/cos_fixed12 are libm cos()*4096 TRUNCATED, and the LUT is
+         *     ROUNDED (BuildSinCosLookupTables 0x0040A650): they differ by 1 on
+         *     2008 of the 4096 angles.
+         *   divisor: FILD, FSQRT, __ftol 0x0044817C, which sets RC = chop
+         *     (`or ah,0xc`) [CONFIRMED @ 0x00436B98..0x00436B9E, 0x0044818B], so
+         *     the divisor is the TRUNCATED root: 4095 on 2060 angles, 4096 on
+         *     2036. lrintf(sqrtf()) below rounds instead: with the libm trig it
+         *     picked a different divisor on 3140 of 4096 angles.
+         * TD5RE_AI_FWD_COMP_FAITHFUL=0 restores the previous formula for A/B. */
+        if (ai_fwd_comp_faithful()) {
+            cos_r = CosFixed12bit((unsigned int)forward_heading);
+            sin_r = SinFixed12bit(forward_heading);
+            mag2  = sin_r * sin_r + cos_r * cos_r;
+            {
+                int32_t divisor = (int32_t)sqrt((double)mag2);   /* chop, as __ftol */
+                int32_t num = vx * sin_r + vz * cos_r;
+                int32_t fwd_comp = (divisor != 0) ? (num / divisor) : 0;
+                rs[RS_FORWARD_TRACK_COMP] = fwd_comp;
+                g_actor_forward_track_component[slot] = fwd_comp;
+            }
+            goto fwd_comp_done;
+        }
+        cos_r = ai_cos_fixed12(forward_heading);
+        sin_r = ai_sin_fixed12(forward_heading);
+        mag2  = sin_r * sin_r + cos_r * cos_r;
         /* lrintf matches orig's FILD/FSQRT/__ftol (CRT _ftol on the FPU
          * with PC=64 + RC=RDN). For positive sqrt results the difference
          * between lrintf (round-nearest) and floor (RC=RDN) is at most
@@ -1984,6 +2054,7 @@ static void td5_ai_refresh_route_state_slot(int slot) {
         rs[RS_FORWARD_TRACK_COMP] = fwd_comp;
         g_actor_forward_track_component[slot] = fwd_comp;
     }
+fwd_comp_done:;
 
     /* ===================================================================
      * Pre-loop ClassifyTrackOffsetClamp chain (feature-gated)
@@ -3242,7 +3313,7 @@ void td5_ai_update_steering_bias(int *route_state, int32_t steer_weight) {
                  * For small deviation the return is ≈ arg, producing a
                  * proportional correction. sin(0) = 0 → aligned car (left=0xFFF
                  * right=0 fires this branch via the right mirror) stays put. */
-                int32_t t   = ai_sin_fixed12(left_dev);
+                int32_t t   = ai_steer_sin(left_dev);   /* [round Y YB] SinFixed12bit @ 0x00434175 */
                 int32_t mul = t * param_2;
                 ACTOR_I32(actor, ACTOR_STEERING_CMD) =
                     ACTOR_I32(actor, ACTOR_STEERING_CMD)
@@ -3279,7 +3350,7 @@ void td5_ai_update_steering_bias(int *route_state, int32_t steer_weight) {
                 /* +sin via FUN_0040a700 mirror — see left fine-band comment.
                  * Aligned car (delta=0) -> LEFT=0xFFF, RIGHT=0: this path
                  * fires with sin(0)=0 → no correction → car stays aligned. */
-                int32_t t   = ai_sin_fixed12(right_dev);
+                int32_t t   = ai_steer_sin(right_dev);  /* [round Y YB] SinFixed12bit @ 0x00434227 */
                 int32_t mul = t * param_2;
                 ACTOR_I32(actor, ACTOR_STEERING_CMD) =
                     ACTOR_I32(actor, ACTOR_STEERING_CMD)
@@ -8630,18 +8701,32 @@ void td5_ai_update_encounter_control(int slot) {
  *     to orig's WORD 0xFF00 (D5 audited MATCH).
  *
  * KNOWN DIVERGENCES (re/analysis/pilot_00436A70_audit.md):
- *   D1     Branch detection table walker collapsed in port's
- *          `td5_ai_refresh_route_state_slot` — partial port via 3-path
- *          selector (2412baf), but underlying DAT_004C3DA0 walker still
- *          simplified. PARTIAL CLOSE via commit 2412baf.
- *   D2     Per-actor track-state work (gActorTrackSpanProgress / Render
- *          TrackSegmentNearActor / UpdateActorTrackBounds /
- *          ClassifyTrackOffsetClamp / GetTrackSegmentSurfaceType /
- *          recovery-stage override / branch-aware deviation block) lives
- *          in `td5_track_recompute_actor_offsets` rather than inline in
- *          this dispatcher. PER-TICK TIMING may lag by one sub-tick.
- *   D3     Forward-track-component formula uses (>>12) instead of orig's
- *          FILD+FSQRT+IDIV by sqrt(sin²+cos²) — sub-LSB magnitude.
+ *   D1     CLOSED (round Y YB, 2026-12-01). The branch-table walker over
+ *          g_trackStripBlobAliasJunction (+0x14 count, 6-byte records from
+ *          +0x18) is ported in td5_track_route_junction_path2a_match: same
+ *          range test (main <= span_norm <= main - 1 + hi - lo), same -1
+ *          sentinel, same break, PATH 1 on span_raw > STRIP dword 1
+ *          [CONFIRMED @ 0x00436AAD..0x00436B41, 0x00444070]. The only extra
+ *          term is the [R1016 K] variable-length corridor bound, which needs
+ *          a CMRP trailer that no shipped track has.
+ *   D2     CLOSED (round Y YB). The per-actor chain (span progress,
+ *          UpdateActorTrackBounds, ClassifyTrackOffsetClamp, surface and
+ *          contact-flag zeroing, deviation writes) runs inline in
+ *          td5_ai_refresh_route_state_slot, called below BEFORE the racer and
+ *          traffic dispatch, from the pose of the previous tick's physics:
+ *          the original's order. No sub-tick lag (the function the old note
+ *          named never existed in code). Remaining CONFIRMED differences, kept:
+ *          (a) the chain runs for racers only; the original also runs it for
+ *          traffic (rewrites its offset bias), gated off 2026-05-16 (F1);
+ *          (b) the original interleaves UpdateActorTrackBehavior(i) and
+ *          UpdateVehicleActor(i) in one per-slot loop [0x00436F0F, 0x00436F23]; the port
+ *          runs all AI, then td5_physics_tick for all slots.
+ *   D3     CLOSED (round Y YB item 1): int LUT trig + chopped FSQRT divisor,
+ *          see td5_ai_refresh_route_state_slot (TD5RE_AI_FWD_COMP_FAITHFUL).
+ *          The port-only polarity flip of the heading (traffic only, racers
+ *          have polarity 0) is NOT in the original [0x00436B43..0x00436B81];
+ *          the port's traffic TTC (td5_ai_traffic.c) was rewritten around a
+ *          positive forward component, so it stays.
  *   D4     CLOSED: the state-2 (finished) 5-byte cluster at +0x371..+0x376
  *          is written below (the "precise-port D4 fix" block).
  *   D6-D8  Loop / slot iteration LOW-impact differences (audited).
@@ -8651,8 +8736,7 @@ void td5_ai_update_encounter_control(int slot) {
  *     remainder cluster).
  *
  * Audit reference: re/analysis/pilot_00436A70_audit.md (pool13, 2026-05-14).
- * Effective level: L4 (multiple shipped fixes; D1/D2 are partial-port
- * residuals tracked as cascade-unwind work).
+ * Effective level: L4 (D1-D4 closed; D2 (a)/(b) are the kept differences).
  */
 void td5_ai_update_race_actors(void) {
     int i;

@@ -1904,6 +1904,18 @@ done:
  *   psVar3 = vertex_pool[uVar6]                            ; left base
  *   pen    = ((world - psVar2) . (rotated_edge_normal)) - car_size
  */
+/* [round Y YB item 4] TD5RE_TRAFFIC_ROUTE_ADV_REPOSE (default 1): re-pose + decay
+ * after a route-advance (last-span) push, as 0x00407840 does. Resolved once, logged once. */
+static int trf_route_adv_repose_enabled(void)
+{
+    static int s = -1;
+    if (s < 0) {
+        s = td5_env_flag_on("TD5RE_TRAFFIC_ROUTE_ADV_REPOSE");
+        TD5_LOG_I(LOG_TAG, "traffic_edge knob: TD5RE_TRAFFIC_ROUTE_ADV_REPOSE=%d", s);
+    }
+    return s;
+}
+
 void process_traffic_route_advance(TD5_Actor *actor, int slot)
 {
     int total_spans = td5_track_get_span_count();
@@ -1971,7 +1983,19 @@ void process_traffic_route_advance(TD5_Actor *actor, int slot)
         &edge_angle);
 
     if (pen < 0) {
+        /* [round Y YB item 4] Original order on a push [CONFIRMED @ 0x0040797C, 0x0040799E, 0x004079A4]:
+         * DecayUltimateVariantTimer(actor, 1); ApplySimpleTrackSurfaceForce(...);
+         * UpdateTrafficVehiclePose(actor). Same one-tick-late pose as the forward
+         * edge (see process_traffic_forward_checkpoint_pass). Own knob, default ON:
+         * TD5RE_TRAFFIC_ROUTE_ADV_REPOSE=0 = push only, as before. */
+        int repose = trf_route_adv_repose_enabled();
+        if (repose && g_td5.special_encounter_enabled == 4 && actor->finish_time == 0) {
+            /* DecayUltimateVariantTimer [CONFIRMED @ 0x0040A440] */
+            if (actor->clean_driving_score > 0) actor->clean_driving_score -= 1;
+            if (actor->clean_driving_score < 0) actor->clean_driving_score  = 0;
+        }
         apply_simple_track_surface_force(actor, edge_angle, pen);
+        if (repose) integrate_traffic_pose(actor);
     }
 }
 
@@ -1991,6 +2015,18 @@ void process_traffic_route_advance(TD5_Actor *actor, int slot)
  * [CONFIRMED @ 0x443ED0] called after ProcessActorRouteAdvance, before
  *                         ProcessActorSegmentTransition.
  */
+/* [round Y YB item 2] TD5RE_TRAFFIC_FWD_EDGE_REPOSE (default 1): re-pose a traffic
+ * car right after a forward-edge push, as 0x004076C0 does. Resolved once, logged once. */
+static int trf_fwd_edge_repose_enabled(void)
+{
+    static int s = -1;
+    if (s < 0) {
+        s = td5_env_flag_on("TD5RE_TRAFFIC_FWD_EDGE_REPOSE");
+        TD5_LOG_I(LOG_TAG, "traffic_edge knob: TD5RE_TRAFFIC_FWD_EDGE_REPOSE=%d", s);
+    }
+    return s;
+}
+
 void process_traffic_forward_checkpoint_pass(TD5_Actor *actor, int slot)
 {
     int fwd_sentinel = td5_track_get_fwd_sentinel();
@@ -2066,14 +2102,28 @@ void process_traffic_forward_checkpoint_pass(TD5_Actor *actor, int slot)
         &edge_angle);
 
     if (pen < 0) {
+        /* [round Y YB item 2] Original order on a push [CONFIRMED @ 0x004076C0]:
+         *   DecayUltimateVariantTimer(actor, 1);
+         *   ApplySimpleTrackSurfaceForce(actor, AngleFromVector12(B - A), pen);
+         *   UpdateTrafficVehiclePose(actor);
+         * The port pushed without re-posing: td5_physics.c runs
+         * integrate_traffic_pose BEFORE the three containment passes, so the push
+         * reached track span, contact height and display yaw only on the NEXT
+         * tick, and the segment-edge pass right after this one tested a stale
+         * span. integrate_traffic_pose is pose-only (no velocity integration),
+         * so calling it here is the original's second UpdateTrafficVehiclePose.
+         * Own knob, default ON: the segment-edge re-pose (TD5RE_TRAFFIC_EDGE_REPOSE)
+         * ships OFF because of its interaction with the depth-limited segment
+         * clamp, which this edge does not have. TD5RE_TRAFFIC_FWD_EDGE_REPOSE=0
+         * restores the old one-tick-late push. */
+        if (trf_fwd_edge_repose_enabled() &&
+            g_td5.special_encounter_enabled == 4 && actor->finish_time == 0) {
+            /* DecayUltimateVariantTimer [CONFIRMED @ 0x0040A440], as the segment edge */
+            if (actor->clean_driving_score > 0) actor->clean_driving_score -= 1;
+            if (actor->clean_driving_score < 0) actor->clean_driving_score  = 0;
+        }
         apply_simple_track_surface_force(actor, edge_angle, pen);
-        /* Original calls UpdateTrafficVehiclePose again after this push.
-         * [2026-10-03 CORRECTION] The old note here said the port's
-         * integrate_traffic_pose "runs at end of tick" so the rebuild was
-         * redundant. It does not: td5_physics.c calls integrate_traffic_pose at
-         * :1503, BEFORE the containment at :1512-1514, so a push lands one tick
-         * late in the pose. See trf_edge_repose_enabled for the measured fix on
-         * the segment-edge path; this forward-edge path is left alone for now. */
+        if (trf_fwd_edge_repose_enabled()) integrate_traffic_pose(actor);
     }
 }
 

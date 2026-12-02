@@ -6219,6 +6219,34 @@ static void td5_game_trace_stage_impl(const char *stage, unsigned int stage_bit,
         }
     }
 
+    /* [round Y YB] Route-state rows for EVERY active slot (racers + traffic). */
+    if (td5_trace_active(TD5_TRACE_MOD_AIROUTE, stage_bit)) {
+        int total = td5_game_get_total_actor_count();
+        if (total > TD5_MAX_TOTAL_ACTORS) total = TD5_MAX_TOTAL_ACTORS;
+        for (int i = 0; i < total; i++) {
+            TD5_Actor *actor;
+            TD5_TraceAiRouteRow r;
+            int32_t f[4];
+            if (!td5_trace_selected_slot(i)) continue;
+            if (i < g_traffic_slot_base && s_slot_state[i].state == 3) continue;   /* disabled racer */
+            actor = td5_game_get_actor(i);
+            if (!actor) continue;
+            td5_ai_trace_route_fields(i, f);
+            r.slot           = i;
+            r.span_raw       = actor->track_span_raw;
+            r.span_norm      = *(int16_t *)((uint8_t *)actor + 0x082);
+            r.fwd_comp       = f[0];
+            r.track_progress = f[1];
+            r.offset_bias    = f[2];
+            r.selector       = (int)f[3];
+            r.world_x        = actor->world_pos.x;
+            r.world_y        = actor->world_pos.y;
+            r.world_z        = actor->world_pos.z;
+            r.disp_yaw       = actor->display_angles.yaw;
+            td5_trace_emit_airoute(frame, sim_tick, stage, &r);
+        }
+    }
+
     /* View rows */
     if (td5_trace_active(TD5_TRACE_MOD_VIEW, stage_bit)) {
         for (int vp = 0; vp < g_td5.viewport_count && vp < TD5_MAX_VIEWPORTS; vp++) {

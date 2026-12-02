@@ -102,6 +102,11 @@ void     td5_ai_invalidate_actor_track_state(void);
  * table named by `handle`. For modules outside td5_ai.c that index a route table
  * directly and need the same bound td5_ai.c's internal accessor applies. */
 int      td5_ai_route_span_valid(int32_t handle, int span);
+/* [round Y YB] Trace read-out of the UpdateRaceActors per-actor route state:
+ * out[0] = forward track component (RS[0x18]), out[1] = span progress (RS[0x19]),
+ * out[2] = lateral offset bias (RS[0x09]), out[3] = route selector (RS[0x03]).
+ * Returns 0 (out zeroed) when the slot has no route state. */
+int      td5_ai_trace_route_fields(int slot, int32_t out[4]);
 int32_t *td5_ai_get_route_state(int slot);
 
 /* [x64 Stage 2] RS_ROUTE_TABLE_PTR (slot 0x00) holds a small HANDLE, not a
