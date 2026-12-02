@@ -1701,6 +1701,45 @@ int td5_asset_td6_checkpoint_spans(int level_num, int out_spans[5])
     return n;
 }
 
+/* gScheduleToPoolIndex @ 0x00466894 — 20 signed-byte entries.
+ * Original decomp casts to (char), so these are int8_t. Observed values are
+ * all positive, but signedness could matter for hypothetical higher entries. */
+static const int8_t s_schedule_to_pool_index[20] = {
+    /*  0 MOSCOW     */ 11, /*  1 EDINBURGH  */  9, /*  2 SYDNEY     */  7,
+    /*  3 BLUE RIDGE */ 10, /*  4 JARASH     */ 13, /*  5 NEWCASTLE  */ 16,
+    /*  6 MAUI       */ 15, /*  7 COURMAYEUR */ 14, /*  8 HONOLULU   */  6,
+    /*  9 TOKYO      */  8, /* 10 KESWICK    */  0, /* 11 SF         */  1,
+    /* 12 BERN       */  2, /* 13 KYOTO      */  3, /* 14 WASHINGTON */  4,
+    /* 15 MUNICH     */  5, /* 16 CHEDDAR    */ 12, /* 17 MONTEGO    */ 18,
+    /* 18 BEZ        */ 17, /* 19 (invalid)  */ 19,
+};
+
+/* gTrackPoolSpanCountTable @ 0x00466D50 — 19 int32 entries, one per pool row the
+ * schedule table above reaches (rows 0..18).
+ * [round Y YC item 1] Was 18 entries, so Montego Bay (schedule 17 -> row 18) fell off
+ * the end: no replay trackside cameras, checkpoint resolver -1, traffic resolver
+ * "OOB". Entry [18] = 39 [CONFIRMED @ 0x00466D98 = 0x00466D50 + 18*4, exe bytes
+ * 27 00 00 00]; InitializeRaceSession reads it through the same index
+ * [CONFIRMED @ 0x0042AA10: *(int *)(&gTrackPoolSpanCountTable + pool * 4)]. Ghidra puts
+ * a label (gTrackModelVariantCountTable, indexed by pool number 1..40) on that dword,
+ * but the variant table's [0] is never read for a real track, so the dword is this
+ * table's row 18. 39 is also what td5_asset_level_number's own table holds for Montego. */
+static const int32_t s_track_pool_span_count_table[19] = {
+     1,  2,  3,  4,  5,  6, 13, 14, 15,
+    16, 17, 23, 25, 26, 27, 28, 29, 37,
+    39,
+};
+
+/* gTrackPoolReverseSpanCountTable @ 0x00466E3C — 19 int32 entries,
+ * with -1 sentinels at rows 12..18 (reverse is unavailable for those).
+ * [round Y YC item 1] Was 15 entries; rows 15..18 read -1 in the exe too
+ * [CONFIRMED @ 0x00466E3C..0x00466E87, 19 dwords, [12..18] = FF FF FF FF]. */
+static const int32_t s_track_pool_reverse_span_count_table[19] = {
+     7,  8,  9, 10, 11, 12,
+    18, 19, 20, 21, 22, 24,
+    -1, -1, -1, -1, -1, -1, -1,
+};
+
 int td5_asset_level_number(int track_index)
 {
     /* TD6 track migration (Phase 1, NON-faithful dev knob): when
@@ -1793,18 +1832,19 @@ int td5_asset_level_number(int track_index)
 
     /* Two-step lookup from the original binary:
      * Step 1: schedule slot index -> pool index via gScheduleToPoolIndex (VA 0x466894).
-     * Step 2: pool index -> level ZIP number via pool-to-ZIP table (VA 0x466D50). */
-    static const uint8_t k_schedule_to_pool[19] = {
-        11,  9,  7, 10, 13, 16, 15, 14,  6,  8,
-         0,  1,  2,  3,  4,  5, 12, 18, 17
-    };
-    static const int k_pool_to_zip[19] = {
-         1,  2,  3,  4,  5,  6, 13, 14, 15, 16,
-        17, 23, 25, 26, 27, 28, 29, 37, 39
-    };
+     * Step 2: pool index -> level ZIP number via gTrackPoolSpanCountTable (VA 0x466D50).
+     * [round Z ZD item 3b] Reads the file-scope tables above; this function used to keep its
+     * own copies of both (same 19 values, a second place to forget when round Y YC fixed pool
+     * 18). Schedule rows 0..18 only: row 19 of the schedule table is the invalid slot (19,
+     * past the pool table), so it keeps the old "level 1" fallback. */
     if (track_index < 0 || track_index >= 19)
         return 1;
-    return k_pool_to_zip[k_schedule_to_pool[track_index]];
+    {
+        const int pool = (int)s_schedule_to_pool_index[track_index];
+        if (pool < 0 || pool >= (int)(sizeof(s_track_pool_span_count_table) / sizeof(int32_t)))
+            return 1;
+        return (int)s_track_pool_span_count_table[pool];
+    }
 }
 
 /* Fast narrow PNG decoder for the car-preview-style assets: 8-bit, color type 6
@@ -4684,44 +4724,9 @@ TD5_MeshHeader *td5_asset_load_cop_mesh(int model_index)
  * All tables are byte-for-byte transcribed from memory_read of TD5_d3d.exe.
  * ======================================================================== */
 
-/* gScheduleToPoolIndex @ 0x00466894 — 20 signed-byte entries.
- * Original decomp casts to (char), so these are int8_t. Observed values are
- * all positive, but signedness could matter for hypothetical higher entries. */
-static const int8_t s_schedule_to_pool_index[20] = {
-    /*  0 MOSCOW     */ 11, /*  1 EDINBURGH  */  9, /*  2 SYDNEY     */  7,
-    /*  3 BLUE RIDGE */ 10, /*  4 JARASH     */ 13, /*  5 NEWCASTLE  */ 16,
-    /*  6 MAUI       */ 15, /*  7 COURMAYEUR */ 14, /*  8 HONOLULU   */  6,
-    /*  9 TOKYO      */  8, /* 10 KESWICK    */  0, /* 11 SF         */  1,
-    /* 12 BERN       */  2, /* 13 KYOTO      */  3, /* 14 WASHINGTON */  4,
-    /* 15 MUNICH     */  5, /* 16 CHEDDAR    */ 12, /* 17 MONTEGO    */ 18,
-    /* 18 BEZ        */ 17, /* 19 (invalid)  */ 19,
-};
-
-/* gTrackPoolSpanCountTable @ 0x00466D50 — 19 int32 entries, one per pool row the
- * schedule table above reaches (rows 0..18).
- * [round Y YC item 1] Was 18 entries, so Montego Bay (schedule 17 -> row 18) fell off
- * the end: no replay trackside cameras, checkpoint resolver -1, traffic resolver
- * "OOB". Entry [18] = 39 [CONFIRMED @ 0x00466D98 = 0x00466D50 + 18*4, exe bytes
- * 27 00 00 00]; InitializeRaceSession reads it through the same index
- * [CONFIRMED @ 0x0042AA10: *(int *)(&gTrackPoolSpanCountTable + pool * 4)]. Ghidra puts
- * a label (gTrackModelVariantCountTable, indexed by pool number 1..40) on that dword,
- * but the variant table's [0] is never read for a real track, so the dword is this
- * table's row 18. 39 is also what td5_asset_level_number's own table holds for Montego. */
-static const int32_t s_track_pool_span_count_table[19] = {
-     1,  2,  3,  4,  5,  6, 13, 14, 15,
-    16, 17, 23, 25, 26, 27, 28, 29, 37,
-    39,
-};
-
-/* gTrackPoolReverseSpanCountTable @ 0x00466E3C — 19 int32 entries,
- * with -1 sentinels at rows 12..18 (reverse is unavailable for those).
- * [round Y YC item 1] Was 15 entries; rows 15..18 read -1 in the exe too
- * [CONFIRMED @ 0x00466E3C..0x00466E87, 19 dwords, [12..18] = FF FF FF FF]. */
-static const int32_t s_track_pool_reverse_span_count_table[19] = {
-     7,  8,  9, 10, 11, 12,
-    18, 19, 20, 21, 22, 24,
-    -1, -1, -1, -1, -1, -1, -1,
-};
+/* gScheduleToPoolIndex (0x00466894), gTrackPoolSpanCountTable (0x00466D50) and
+ * gTrackPoolReverseSpanCountTable (0x00466E3C) live above td5_asset_level_number, the
+ * first reader [round Z ZD item 3b]. */
 
 /* g_trafficVehicleSkinTable @ 0x00474D74 — 25 int32 entries mapping pool_idx to
  * a row in s_traffic_model_table[][]. Entry [0] = 30 is the benchmark
