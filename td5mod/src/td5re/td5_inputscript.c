@@ -34,7 +34,9 @@ typedef enum {
     ISC_SYNC,       /* wait for context, re-base clock       */
     ISC_SLOT,       /* change default race slot              */
     ISC_LOG,        /* marker line                           */
-    ISC_QUIT        /* request clean shutdown                */
+    ISC_QUIT,       /* request clean shutdown                */
+    ISC_TYPE,       /* typed characters into the WM_CHAR queue */
+    ISC_FOCUS       /* focus a frontend button by its label */
 } ISC_Type;
 
 typedef struct {
@@ -45,7 +47,7 @@ typedef struct {
     int      value;     /* 0 = release, 1 = hold, 2 = press (auto-release) */
     int      slot;      /* ISC_ACTION target slot / ISC_SLOT new default */
     int      sync_race; /* ISC_SYNC: 1 = race, 0 = menu */
-    char     text[96];  /* ISC_LOG */
+    char     text[96];  /* ISC_LOG; ISC_TYPE: the characters, escapes resolved */
 } ISC_Cmd;
 
 typedef struct {
@@ -206,6 +208,37 @@ static int isc_parse_file(const char *path)
             strncpy(c.text, rest ? rest : "", sizeof(c.text) - 1);
         } else if (_stricmp(tok, "quit") == 0) {
             c.type = ISC_QUIT;
+        } else if (_stricmp(tok, "focus") == 0) {
+            /* [round Y YD 2026-12-01] `focus <label>`: move the menu focus to
+             * the button with that label (the rest of the line, spaces kept). */
+            char *rest = strtok(NULL, "");
+            c.type = ISC_FOCUS;
+            strncpy(c.text, rest ? rest : "", sizeof(c.text) - 1);
+            if (!c.text[0]) {
+                TD5_LOG_W(LOG_TAG, "InputScript:%d: focus needs a label (skipped)", lineno);
+                continue;
+            }
+        } else if (_stricmp(tok, "type") == 0) {
+            /* [round Y YD 2026-12-01] `type <text>`: queue the characters as if
+             * typed (WM_CHAR), for text fields, which read that queue and not
+             * the scancode overlay. Escapes: \n = Enter ('\r'), \b = Backspace,
+             * \s = space, \\ = backslash. */
+            char *rest = strtok(NULL, "");
+            int n = 0;
+            c.type = ISC_TYPE;
+            while (rest && *rest && n < (int)sizeof(c.text) - 1) {
+                char ch = *rest++;
+                if (ch == '\\' && *rest) {
+                    const char e = *rest++;
+                    ch = (e == 'n') ? '\r' : (e == 'b') ? '\b' : (e == 's') ? ' ' : e;
+                }
+                c.text[n++] = ch;
+            }
+            c.text[n] = '\0';
+            if (n == 0) {
+                TD5_LOG_W(LOG_TAG, "InputScript:%d: type needs text (skipped)", lineno);
+                continue;
+            }
         } else {
             char *vtok = strtok(NULL, " \t");
             int v = vtok ? isc_parse_value(vtok) : -1;
@@ -292,6 +325,20 @@ static void isc_exec(const ISC_Cmd *c)
         TD5_LOG_I(LOG_TAG, "InputScript t=%d: quit requested", s_clock - s_base);
         g_td5.quit_requested = 1;
         break;
+    case ISC_FOCUS: {
+        const int b = td5_frontend_harness_select_label(c->text);
+        if (b >= 0)
+            TD5_LOG_I(LOG_TAG, "InputScript t=%d: focus '%s' -> button %d", s_clock - s_base, c->text, b);
+        else
+            TD5_LOG_W(LOG_TAG, "InputScript t=%d: focus '%s' -> no such button", s_clock - s_base, c->text);
+        break;
+    }
+    case ISC_TYPE: {
+        int i;
+        for (i = 0; c->text[i]; i++) td5_plat_input_inject_char((unsigned char)c->text[i]);
+        TD5_LOG_I(LOG_TAG, "InputScript t=%d: typed %d char(s)", s_clock - s_base, i);
+        break;
+    }
     default:
         break;
     }

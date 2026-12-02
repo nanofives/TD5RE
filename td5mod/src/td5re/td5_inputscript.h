@@ -46,6 +46,14 @@
  *         Emit a marker line to the input log (frontend.log).
  *     quit
  *         Request a clean shutdown (flushes logs).
+ *     focus <label>
+ *         Move the frontend focus to the live, visible button with that label
+ *         (case-insensitive, rest of the line). Logs the index or a warning.
+ *         Follow with `key enter press` to activate it. (round Y YD)
+ *     type <text>
+ *         Queue <text> as typed characters (WM_CHAR) for text fields, which
+ *         read that queue rather than scancodes. Escapes: \n Enter, \b
+ *         Backspace, \s space, \\ backslash. (round Y YD)
  *
  * Inert when no script is configured (zero per-frame cost beyond one branch).
  * Release builds clamp InputScript empty in main.c like the other dev knobs.

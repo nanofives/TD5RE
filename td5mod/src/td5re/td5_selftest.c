@@ -823,6 +823,15 @@ static const RaceScenario k_races[] = {
       .traffic=0, .opponents=0, .difficulty=0, .checkpoint_timers=0, .mp_mode=-1,
       .car_damage=0, .lane_assist=0, .auto_gearbox=1, .depth=ST_DEPTH_COUNTDOWN,
       .strip_check=1, .strip_list=7, .strip_fnv_on=0x671D3C33u, .strip_fnv_raw=0xAC2C4C9Bu },
+    /* [round Y YD item 3] one row per reverse kind. Check race.log:
+     * p2p     -> "Reverse checkpoint record: track=2 fwd_record=13 -> rev_record=18"
+     * circuit -> "Reverse circuit checkpoints: track=16 fwd_record=24 mirrored 1 of 5" (ring=683, 106 -> 577) */
+    { .name="yd-rev-p2p",                  .track=2,  .car=-1, .reverse=1, .game_type=0, .player_is_ai=1,   /* Sydney reverse: original reverse record */
+      .traffic=0, .opponents=0, .difficulty=0, .checkpoint_timers=1, .mp_mode=-1,
+      .car_damage=0, .lane_assist=0, .auto_gearbox=1, .depth=ST_DEPTH_COUNTDOWN },
+    { .name="yd-rev-circuit",              .track=16, .car=-1, .reverse=1, .game_type=0, .player_is_ai=1,   /* Cheddar reverse: port-mirrored record */
+      .traffic=0, .opponents=0, .difficulty=0, .checkpoint_timers=1, .mp_mode=-1,
+      .car_damage=0, .lane_assist=0, .auto_gearbox=1, .depth=ST_DEPTH_COUNTDOWN },
     { .name="x12-overrides-drag",          .track=19, .car=-1, .game_type=9, .player_is_ai=1,   /* drag strip, list 30 */
       .traffic=0, .opponents=1, .difficulty=0, .checkpoint_timers=0, .mp_mode=-1,
       .car_damage=0, .lane_assist=0, .auto_gearbox=1, .depth=ST_DEPTH_COUNTDOWN,

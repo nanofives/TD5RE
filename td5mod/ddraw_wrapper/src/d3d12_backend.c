@@ -2202,6 +2202,81 @@ static BackendTexture *d3d12_tex_create(UINT w, UINT h, DXGI_FORMAT fmt, int rt)
     return bt;
 }
 
+/* Record the copy of a filled staging buffer (footprint `fp`, `total` bytes)
+ * into subresource 0 of `bt` at texel (dx,dy), with the state transitions and
+ * staging lifetime of the whole-texture path. Shared by d3d12_tex_upload (whole
+ * texture at 0,0) and Backend_TextureUploadRect (one dirty rectangle). Takes
+ * ownership of `staging`. */
+static void d3d12_tex_record_copy(BackendTexture *bt, ID3D12Resource *staging,
+                                  const D3D12_PLACED_SUBRESOURCE_FOOTPRINT *pfp,
+                                  UINT64 total, UINT dx, UINT dy)
+{
+    const D3D12_PLACED_SUBRESOURCE_FOOTPRINT fp = *pfp;
+    ID3D12GraphicsCommandList *cl;
+    D3D12_TEXTURE_COPY_LOCATION dst, src;
+    D3D12_RESOURCE_BARRIER b;
+    D3D12_RESOURCE_STATES before, after;
+    const D3D12_RESOURCE_STATES readable =
+        D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+    int on_frame;
+
+    /* [TDR FIX 2026-09-07] Record the transitions on the SAME list that will
+     * execute them, and never misreport StateBefore.
+     *
+     * This always used s_copy_list while taking StateBefore from bt->rstate --
+     * but bt->rstate is also mutated by barriers recorded on the FRAME list
+     * (Backend_RTRegisterBoundPage transitions a page to PIXEL|NON_PIXEL for
+     * the DXR bindless table), and the two lists are submitted independently
+     * (d3d12_flush_uploads vs d3d12_frame_end). The copy list could therefore
+     * declare a StateBefore the resource was not actually in yet, which is
+     * undefined behavior and a device removal.
+     *
+     * With a frame open the frame list is also the CORRECT place for ordering:
+     * one DIRECT queue, so the copy provably completes before that frame's
+     * draws / DispatchRays sample the texture. The copy list still serves the
+     * no-frame-open case (frontend asset load: hundreds of uploads, no stall). */
+    on_frame = (g_d3d12.frame_open && g_d3d12.list) ? 1 : 0;
+    before = bt->rstate;
+    after  = before;
+    /* Restore the state we found rather than forcing PIXEL_SHADER_RESOURCE, so a
+     * bindless-registered page keeps its NON_PIXEL bit -- a DXR hit-shader read
+     * is a compute read, and PIXEL-only is illegal for it. The font atlas
+     * (ATLAS_PAGE 984 < DXR_BINDLESS_MAX) is exactly such a page and gets a
+     * dirty-rectangle upload whenever new glyphs are rasterised. Anything
+     * that was not shader-readable settles on PSR, as before. */
+    if (!(after & readable)) after = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+
+    if (on_frame) {
+        cl = g_d3d12.list;
+    } else {
+        d3d12_copy_ensure();
+        cl = s_copy_list;
+    }
+    ZeroMemory(&dst, sizeof(dst)); dst.pResource=bt->res; dst.Type=D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX; dst.SubresourceIndex=0;
+    ZeroMemory(&src, sizeof(src)); src.pResource=staging; src.Type=D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT; src.PlacedFootprint=fp;
+    ZeroMemory(&b, sizeof(b)); b.Type=D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+    b.Transition.pResource=bt->res; b.Transition.Subresource=D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+    b.Transition.StateBefore=before; b.Transition.StateAfter=D3D12_RESOURCE_STATE_COPY_DEST;
+    ID3D12GraphicsCommandList_ResourceBarrier(cl, 1, &b);
+    ID3D12GraphicsCommandList_CopyTextureRegion(cl, &dst, dx, dy, 0, &src, NULL);
+    b.Transition.StateBefore=D3D12_RESOURCE_STATE_COPY_DEST; b.Transition.StateAfter=after;
+    ID3D12GraphicsCommandList_ResourceBarrier(cl, 1, &b);
+    bt->rstate = after;
+
+    /* Staging lifetime follows the list it was recorded on: the frame list
+     * signals the frame fence (plain retire), the copy list retires its whole
+     * batch behind s_copy_fence in d3d12_flush_uploads. Tracking a frame-list
+     * upload in s_up_staging would strand it -- d3d12_flush_uploads returns
+     * early when !s_copy_open and would never drain it. */
+    if (on_frame) {
+        d3d12_retire(staging);          /* freed once this frame's GPU work completes */
+    } else {
+        d3d12_up_track(staging, total); /* keep alive until the copy batch flushes */
+        /* Bound the batch so staging memory doesn't grow without limit during load. */
+        if (s_up_count >= 128 || s_up_bytes > (96ull << 20)) d3d12_flush_uploads();
+    }
+}
+
 /* Upload tightly/`src_pitch`-packed pixels into a DEFAULT texture via a staging
  * UPLOAD buffer + CopyTextureRegion on the one-shot copy list. */
 static void d3d12_tex_upload(BackendTexture *bt, const void *px, UINT bytes_per_px, UINT src_pitch)
@@ -2238,71 +2313,7 @@ static void d3d12_tex_upload(BackendTexture *bt, const void *px, UINT bytes_per_
     }
     (void)bytes_per_px;
 
-    {
-        ID3D12GraphicsCommandList *cl;
-        D3D12_TEXTURE_COPY_LOCATION dst, src;
-        D3D12_RESOURCE_BARRIER b;
-        D3D12_RESOURCE_STATES before, after;
-        const D3D12_RESOURCE_STATES readable =
-            D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
-        int on_frame;
-
-        /* [TDR FIX 2026-09-07] Record the transitions on the SAME list that will
-         * execute them, and never misreport StateBefore.
-         *
-         * This always used s_copy_list while taking StateBefore from bt->rstate --
-         * but bt->rstate is also mutated by barriers recorded on the FRAME list
-         * (Backend_RTRegisterBoundPage transitions a page to PIXEL|NON_PIXEL for
-         * the DXR bindless table), and the two lists are submitted independently
-         * (d3d12_flush_uploads vs d3d12_frame_end). The copy list could therefore
-         * declare a StateBefore the resource was not actually in yet, which is
-         * undefined behavior and a device removal.
-         *
-         * With a frame open the frame list is also the CORRECT place for ordering:
-         * one DIRECT queue, so the copy provably completes before that frame's
-         * draws / DispatchRays sample the texture. The copy list still serves the
-         * no-frame-open case (frontend asset load: hundreds of uploads, no stall). */
-        on_frame = (g_d3d12.frame_open && g_d3d12.list) ? 1 : 0;
-        before = bt->rstate;
-        after  = before;
-        /* Restore the state we found rather than forcing PIXEL_SHADER_RESOURCE, so a
-         * bindless-registered page keeps its NON_PIXEL bit -- a DXR hit-shader read
-         * is a compute read, and PIXEL-only is illegal for it. The font atlas
-         * (ATLAS_PAGE 984 < DXR_BINDLESS_MAX) is exactly such a page and is
-         * re-uploaded whole (16 MB) whenever a new glyph is rasterised. Anything
-         * that was not shader-readable settles on PSR, as before. */
-        if (!(after & readable)) after = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
-
-        if (on_frame) {
-            cl = g_d3d12.list;
-        } else {
-            d3d12_copy_ensure();
-            cl = s_copy_list;
-        }
-        ZeroMemory(&dst, sizeof(dst)); dst.pResource=bt->res; dst.Type=D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX; dst.SubresourceIndex=0;
-        ZeroMemory(&src, sizeof(src)); src.pResource=staging; src.Type=D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT; src.PlacedFootprint=fp;
-        ZeroMemory(&b, sizeof(b)); b.Type=D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
-        b.Transition.pResource=bt->res; b.Transition.Subresource=D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
-        b.Transition.StateBefore=before; b.Transition.StateAfter=D3D12_RESOURCE_STATE_COPY_DEST;
-        ID3D12GraphicsCommandList_ResourceBarrier(cl, 1, &b);
-        ID3D12GraphicsCommandList_CopyTextureRegion(cl, &dst, 0, 0, 0, &src, NULL);
-        b.Transition.StateBefore=D3D12_RESOURCE_STATE_COPY_DEST; b.Transition.StateAfter=after;
-        ID3D12GraphicsCommandList_ResourceBarrier(cl, 1, &b);
-        bt->rstate = after;
-
-        /* Staging lifetime follows the list it was recorded on: the frame list
-         * signals the frame fence (plain retire), the copy list retires its whole
-         * batch behind s_copy_fence in d3d12_flush_uploads. Tracking a frame-list
-         * upload in s_up_staging would strand it -- d3d12_flush_uploads returns
-         * early when !s_copy_open and would never drain it. */
-        if (on_frame) {
-            d3d12_retire(staging);          /* freed once this frame's GPU work completes */
-        } else {
-            d3d12_up_track(staging, total); /* keep alive until the copy batch flushes */
-            /* Bound the batch so staging memory doesn't grow without limit during load. */
-            if (s_up_count >= 128 || s_up_bytes > (96ull << 20)) d3d12_flush_uploads();
-        }
-    }
+    d3d12_tex_record_copy(bt, staging, &fp, total, 0, 0);
 }
 
 /* ---- [SF FENCE MIPS 2026-08-10] coverage-preserving mipmaps for track cutout
@@ -4227,6 +4238,62 @@ void Backend_TextureUpload(BackendTexture *bt, const void *sys, LONG src_pitch, 
     } else {
         d3d12_tex_upload(bt, sys, src_bpp / 8u, (UINT)src_pitch);
     }
+}
+
+/* [round Y YD 2026-12-01] Upload ONE rectangle of a 32bpp CPU image into the
+ * matching rectangle of an existing single-mip B8G8R8A8 texture. `sys` is the
+ * whole image (pitch `src_pitch`); only rows y..y+h-1, columns x..x+w-1 are
+ * read. The staging buffer is sized to the rectangle, so a new glyph in the
+ * 2048x2048 font atlas costs its own few KB instead of 16 MB. Returns 0 (and
+ * does nothing) when the texture cannot take a partial update: a mipped page
+ * needs its chain rebuilt, which only the whole-texture path does. */
+int Backend_TextureUploadRect(BackendTexture *bt, const void *sys, LONG src_pitch,
+                              DWORD x, DWORD y, DWORD w, DWORD h)
+{
+    D3D12_PLACED_SUBRESOURCE_FOOTPRINT fp;
+    D3D12_HEAP_PROPERTIES hp;
+    D3D12_RESOURCE_DESC bd;
+    ID3D12Resource *staging = NULL;
+    unsigned char *map = NULL;
+    UINT row_bytes, pitch;
+    UINT64 total;
+    DWORD r;
+    HRESULT hr;
+
+    if (!g_d3d12.device || !bt || !bt->res || !sys) return 0;
+    if (bt->want_mips || bt->fmt != DXGI_FORMAT_B8G8R8A8_UNORM) return 0;
+    if (w == 0 || h == 0 || x + w > bt->w || y + h > bt->h) return 0;
+
+    row_bytes = (UINT)w * 4u;
+    pitch = (row_bytes + (D3D12_TEXTURE_DATA_PITCH_ALIGNMENT - 1)) &
+            ~(UINT)(D3D12_TEXTURE_DATA_PITCH_ALIGNMENT - 1);
+    total = (UINT64)pitch * (h - 1) + row_bytes;
+
+    ZeroMemory(&hp, sizeof(hp)); hp.Type = D3D12_HEAP_TYPE_UPLOAD;
+    ZeroMemory(&bd, sizeof(bd));
+    bd.Dimension=D3D12_RESOURCE_DIMENSION_BUFFER; bd.Width=total; bd.Height=1; bd.DepthOrArraySize=1;
+    bd.MipLevels=1; bd.Format=DXGI_FORMAT_UNKNOWN; bd.SampleDesc.Count=1; bd.Layout=D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+    hr = ID3D12Device_CreateCommittedResource(g_d3d12.device, &hp, D3D12_HEAP_FLAG_NONE, &bd,
+            D3D12_RESOURCE_STATE_GENERIC_READ, NULL, &IID_ID3D12Resource, (void **)&staging);
+    if (FAILED(hr)) { WRAPPER_LOG("D3D12 rect staging alloc 0x%08lX", hr); return 0; }
+
+    { D3D12_RANGE rr; rr.Begin=0; rr.End=0; ID3D12Resource_Map(staging, 0, &rr, (void **)&map); }
+    if (!map) { ID3D12Resource_Release(staging); return 0; }
+    for (r = 0; r < h; r++)
+        memcpy(map + (size_t)r * pitch,
+               (const unsigned char *)sys + (size_t)(y + r) * (size_t)src_pitch + (size_t)x * 4u,
+               row_bytes);
+    ID3D12Resource_Unmap(staging, 0, NULL);
+
+    ZeroMemory(&fp, sizeof(fp));
+    fp.Offset = 0;
+    fp.Footprint.Format   = DXGI_FORMAT_B8G8R8A8_UNORM;
+    fp.Footprint.Width    = (UINT)w;
+    fp.Footprint.Height   = (UINT)h;
+    fp.Footprint.Depth    = 1;
+    fp.Footprint.RowPitch = pitch;
+    d3d12_tex_record_copy(bt, staging, &fp, total, (UINT)x, (UINT)y);
+    return 1;
 }
 
 /* [SF FENCE MIPS 2026-08-10] Flag a texture for coverage-preserving mipmaps and

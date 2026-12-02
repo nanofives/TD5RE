@@ -1265,6 +1265,16 @@ void td5_plat_input_inject_key(int scancode, int down)
     }
 }
 
+void td5_plat_input_inject_char(int ch)
+{
+    int next;
+    if (ch <= 0 || ch > 255) return;
+    next = (s_char_q_head + 1) % TD5_CHAR_QUEUE_SIZE;
+    if (next == s_char_q_tail) return;              /* full: drop, like WM_CHAR */
+    s_char_queue[s_char_q_head] = (unsigned char)ch;
+    s_char_q_head = next;
+}
+
 void td5_plat_input_inject_clear(void)
 {
     if (!s_inject_active) return;
@@ -4814,6 +4824,43 @@ int td5_plat_render_upload_texture(int page_index, const void *pixels,
     TD5_LOG_I(LOG_TAG, "Texture upload: page=%d size=%dx%d format=%d",
               page_index, width, height, format);
 
+    return 1;
+}
+
+/* [round Y YD 2026-12-01] Partial refresh of a live 32bpp page (see
+ * td5_platform.h). Mirrors the in-place fast path above: same surface, same
+ * texture, no recreation; but only the rectangle's rows are copied into
+ * sys_buffer and only the rectangle goes to the GPU. The per-page material
+ * classifier is skipped on purpose: it ran at the page's first full upload and
+ * a glyph atlas page is white + alpha everywhere. */
+int td5_plat_render_update_texture_rect(int page_index, const void *pixels, int width, int height,
+                                        int x, int y, int w, int h)
+{
+    WrapperSurface *surf;
+    int r;
+    if (g_backend.device_removed) return 0;
+    if (page_index < 0 || page_index >= MAX_TEXTURE_PAGES) return 0;
+    if (!pixels || width <= 0 || height <= 0) return 0;
+    if (x < 0 || y < 0 || w <= 0 || h <= 0 || x + w > width || y + h > height) return 0;
+    if (!Backend_HasDevice()) return 0;
+
+    surf = s_tex_surfaces[page_index];
+    if (!surf || !surf->sys_buffer || !s_tex_wrappers[page_index] || !surf->bt ||
+        surf->width != (DWORD)width || surf->height != (DWORD)height || surf->bpp != 32)
+        return td5_plat_render_upload_texture(page_index, pixels, width, height, 2);
+
+    WrapperSurface_EnsureDeviceCurrent(surf);   /* TDR-recovery safe; may set dirty */
+    for (r = 0; r < h; r++)
+        memcpy((unsigned char *)surf->sys_buffer + (size_t)(y + r) * (size_t)surf->pitch + (size_t)x * 4u,
+               (const unsigned char *)pixels + ((size_t)(y + r) * (size_t)width + (size_t)x) * 4u,
+               (size_t)w * 4u);
+    if (surf->dirty ||
+        !Backend_TextureUploadRect(surf->bt, surf->sys_buffer, surf->pitch,
+                                   (DWORD)x, (DWORD)y, (DWORD)w, (DWORD)h)) {
+        surf->dirty = 1;
+        WrapperSurface_FlushDirty(surf);         /* whole page: recreated device or refused rect */
+    }
+    s_tex_srvs[page_index] = Backend_SurfaceGetSRV(surf);
     return 1;
 }
 

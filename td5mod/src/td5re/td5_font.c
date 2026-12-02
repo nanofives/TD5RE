@@ -16,6 +16,8 @@
 
 #include "td5_platform.h"   /* td5_plat_render_upload_texture, TD5_LOG_* */
 #include "td5_font.h"
+#include "td5_config.h"     /* td5_env_* knobs */
+#include "td5_page_map.h"   /* TD5_FONT_ATLAS_PAGE_A / _B */
 
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wall"
@@ -32,9 +34,11 @@
 
 #define ATLAS_W    2048
 #define ATLAS_H    2048
-#define ATLAS_PAGE 984        /* free persistent page (frontend uses up to 983) */
+#define ATLAS_PAGES_MAX 2     /* [round Y YD] page A, then page B once A fills */
 #define GLYPH_PAD  1
-#define CACHE_N    8192       /* power of two; open-addressing glyph cache */
+#define CACHE_N    16384      /* power of two; open-addressing glyph cache (2 pages) */
+#define CACHE_FULL (CACHE_N / 4 * 3)  /* load-factor ceiling: past it, evict a page */
+#define DIRTY_MAX  32         /* dirty rectangles per page between two flushes */
 
 #define MENU_TTF      "re/assets/frontend/menu.ttf"
 #define HUD_TTF       "re/assets/frontend/hud.ttf"   /* in-race HUD overlay font (Rajdhani) */
@@ -68,10 +72,55 @@ static stbtt_fontinfo s_title_primary;
 static unsigned char *s_title_buf = NULL;
 static float          s_title_cap = 1.0f;
 
-static uint32_t      *s_atlas = NULL;       /* ATLAS_W*ATLAS_H BGRA32 (A8R8G8B8) */
-static int            s_cur_x = 0, s_cur_y = 0, s_shelf_h = 0;
-static int            s_dirty = 0;
+/* [round Y YD 2026-12-01] ATLAS PAGES + DIRTY RECTANGLES.
+ *
+ * Before: one 2048x2048 page, re-uploaded WHOLE (16 MB) by every
+ * td5_font_flush_uploads() that followed a new glyph. Every text draw calls the
+ * flush between its rasterise and draw passes, so a screen whose strings are
+ * all new (first frame of a screen, a language switch, the geo map's street
+ * names) paid 16 MB per string. A full page was wiped and rebuilt, glyph cache
+ * and all, and if one frame needed more than a page it wiped again mid-frame.
+ *
+ * Now: each page keeps the rectangles written since the last flush and the
+ * flush sends only those (td5_plat_render_update_texture_rect). A full page
+ * makes room by EVICTING THE LEAST RECENTLY USED PAGE (stamp = present count
+ * of the last glyph lookup that landed on it): page B is opened the first
+ * time A fills; after that the LRU page is cleared, its glyphs dropped from
+ * the cache, and packing restarts there. A page used in the current frame is
+ * only evicted when every page was (logged), since glyph quads recorded
+ * earlier in the frame may still sample it.
+ *
+ * A/B knobs (read once): TD5RE_FONT_RECT_UPLOAD=0 sends the whole page on
+ * every flush again; TD5RE_FONT_ATLAS_PAGES=1 restores the single page wiped
+ * when full. Dev diagnostics: TD5RE_FONT_STATS=1 logs every flush that sent
+ * bytes (bytes, rectangles, microseconds); TD5RE_FONT_ATLAS_ROWS=N packs only
+ * the top N rows of each page, to exercise the full-page path on purpose. */
+typedef struct { int x0, y0, x1, y1; } DirtyRect;
+typedef struct {
+    uint32_t *px;               /* ATLAS_W*ATLAS_H BGRA32 (A8R8G8B8); NULL until used */
+    int       cur_x, cur_y, shelf_h;
+    int       uploaded;         /* has had its first whole-page upload */
+    int       whole_dirty;      /* next flush sends the whole page (first use / cleared) */
+    int       ndirty;
+    DirtyRect dirty[DIRTY_MAX];
+    uint32_t  last_used;        /* td5_plat_present_count() of the last lookup on it */
+    int       glyphs;           /* glyphs with texels on this page */
+} AtlasPage;
+
+static const int      k_atlas_page_id[ATLAS_PAGES_MAX] = { TD5_FONT_ATLAS_PAGE_A, TD5_FONT_ATLAS_PAGE_B };
+static AtlasPage      s_pages[ATLAS_PAGES_MAX];
+static int            s_cur_page = 0;       /* page new glyphs are packed into */
+static int            s_npages = ATLAS_PAGES_MAX;
+static int            s_rect_upload = 1;
+static int            s_stats = 0;
+static int            s_atlas_rows = ATLAS_H;
+static int            s_any_dirty = 0;
+static int            s_cache_count = 0;
 static GlyphEntry     s_cache[CACHE_N];
+
+/* Cumulative counters, printed by the TD5RE_FONT_STATS lines. */
+static uint64_t       s_st_bytes = 0, s_st_us = 0;
+static unsigned       s_st_flushes = 0, s_st_rects = 0, s_st_glyphs = 0, s_st_evicts = 0;
 
 /* ---- helpers ------------------------------------------------------------- */
 
@@ -210,9 +259,22 @@ int td5_font_ready(void)
     memset(s_use_fb, 0, sizeof(s_use_fb));
     if (s_have_fb) detect_watermark();
 
-    s_atlas = (uint32_t *)calloc((size_t)ATLAS_W * ATLAS_H, 4);
-    if (!s_atlas) { s_ok = 0; return 0; }
+    memset(s_pages, 0, sizeof(s_pages));
+    s_pages[0].px = (uint32_t *)calloc((size_t)ATLAS_W * ATLAS_H, 4);
+    if (!s_pages[0].px) { s_ok = 0; return 0; }
+    s_pages[0].whole_dirty = 1;
+    s_cur_page = 0;
     memset(s_cache, 0, sizeof(s_cache));
+    s_cache_count = 0;
+    s_rect_upload = td5_env_flag_on("TD5RE_FONT_RECT_UPLOAD");
+    s_npages      = td5_env_int("TD5RE_FONT_ATLAS_PAGES", ATLAS_PAGES_MAX, 1, ATLAS_PAGES_MAX);
+    s_atlas_rows  = td5_env_int("TD5RE_FONT_ATLAS_ROWS", ATLAS_H, 64, ATLAS_H);
+#ifndef TD5RE_RELEASE
+    s_stats       = td5_env_flag_off("TD5RE_FONT_STATS");
+#endif
+    TD5_LOG_I(LOG_TAG, "font atlas: %dx%d, pages=%d (%d,%d), rect uploads=%d, rows=%d",
+              ATLAS_W, ATLAS_H, s_npages, k_atlas_page_id[0], k_atlas_page_id[1],
+              s_rect_upload, s_atlas_rows);
 
     int fb_n = 0;
     for (int i = 0; i < 128; i++) fb_n += s_use_fb[i];
@@ -220,14 +282,6 @@ int td5_font_ready(void)
               MENU_TTF, s_cap_primary, s_have_fb, fb_n);
     s_ok = 1;
     return 1;
-}
-
-static void atlas_reset(void)
-{
-    memset(s_atlas, 0, (size_t)ATLAS_W * ATLAS_H * 4);
-    memset(s_cache, 0, sizeof(s_cache));
-    s_cur_x = s_cur_y = s_shelf_h = 0;
-    s_dirty = 1;
 }
 
 static GlyphEntry *cache_slot(int key)
@@ -238,7 +292,160 @@ static GlyphEntry *cache_slot(int key)
         if (!e->used || e->key == key) return e;
         i = (i + 1) & (CACHE_N - 1);
     }
-    return &s_cache[0];   /* full (shouldn't happen: atlas overflows first) */
+    return &s_cache[0];   /* full (shouldn't happen: CACHE_FULL evicts first) */
+}
+
+static int page_index_of(int page_id)
+{
+    for (int i = 0; i < ATLAS_PAGES_MAX; i++)
+        if (k_atlas_page_id[i] == page_id) return i;
+    return -1;
+}
+
+/* Clear page `pi` and drop every cached glyph whose texels live on it. Glyphs
+ * with no texels (spaces) carry only metrics and stay. The open-addressing
+ * table is rebuilt rather than punched, so no probe chain is broken. With
+ * `drop_all` the whole cache goes (the single-page wipe of old). */
+static void atlas_clear_page(int pi, int drop_all)
+{
+    AtlasPage *p = &s_pages[pi];
+    const int page_id = k_atlas_page_id[pi];
+    int kept = 0, dropped = 0;
+
+    if (p->px) memset(p->px, 0, (size_t)ATLAS_W * ATLAS_H * 4);
+    p->cur_x = p->cur_y = p->shelf_h = 0;
+    p->ndirty = 0;
+    p->whole_dirty = 1;
+    p->glyphs = 0;
+    s_any_dirty = 1;
+
+    if (drop_all) {
+        dropped = s_cache_count;
+        memset(s_cache, 0, sizeof(s_cache));
+        s_cache_count = 0;
+        for (int i = 0; i < ATLAS_PAGES_MAX; i++) s_pages[i].glyphs = 0;
+    } else {
+        GlyphEntry *keep = (GlyphEntry *)malloc(sizeof(GlyphEntry) * ((size_t)s_cache_count + 1));
+        for (int i = 0; i < CACHE_N; i++) {
+            GlyphEntry *e = &s_cache[i];
+            if (!e->used) continue;
+            if (e->g.w > 0.0f && e->g.page == page_id) { dropped++; continue; }
+            if (keep) keep[kept++] = *e;
+        }
+        memset(s_cache, 0, sizeof(s_cache));
+        s_cache_count = 0;
+        for (int i = 0; i < kept; i++) {
+            GlyphEntry *e = cache_slot(keep[i].key);
+            *e = keep[i];
+            s_cache_count++;
+        }
+        free(keep);
+    }
+    s_st_evicts++;
+    TD5_LOG_I(LOG_TAG, "font atlas: page %d cleared (%s), %d glyphs dropped, %d kept, eviction #%u",
+              page_id, drop_all ? "single-page wipe" : "LRU eviction", dropped, kept, s_st_evicts);
+}
+
+/* The page new glyphs go to is full (or the cache is): make room. */
+static void atlas_make_room(void)
+{
+    const uint32_t now = td5_plat_present_count();
+    int pi, victim = -1;
+
+    if (s_npages <= 1) {                      /* TD5RE_FONT_ATLAS_PAGES=1: old wipe */
+        atlas_clear_page(0, 1);
+        s_cur_page = 0;
+        return;
+    }
+    /* A page never used yet is free room: open it. */
+    for (pi = 0; pi < s_npages; pi++) {
+        if (!s_pages[pi].px) {
+            s_pages[pi].px = (uint32_t *)calloc((size_t)ATLAS_W * ATLAS_H, 4);
+            if (!s_pages[pi].px) break;        /* out of memory: evict instead */
+            s_pages[pi].whole_dirty = 1;
+            s_pages[pi].last_used = now;
+            s_any_dirty = 1;
+            TD5_LOG_I(LOG_TAG, "font atlas: page %d full, opening page %d",
+                      k_atlas_page_id[s_cur_page], k_atlas_page_id[pi]);
+            s_cur_page = pi;
+            return;
+        }
+    }
+    /* Least recently used page; on a tie, the page not being packed into. */
+    for (pi = 0; pi < s_npages; pi++) {
+        if (!s_pages[pi].px) continue;
+        if (victim < 0 || s_pages[pi].last_used < s_pages[victim].last_used ||
+            (s_pages[pi].last_used == s_pages[victim].last_used && victim == s_cur_page))
+            victim = pi;
+    }
+    if (victim < 0) victim = 0;
+    if (s_pages[victim].last_used == now)
+        TD5_LOG_W(LOG_TAG, "font atlas: every page used this frame (%u); evicting page %d anyway",
+                  now, k_atlas_page_id[victim]);
+    atlas_clear_page(victim, 0);
+    s_pages[victim].last_used = now;
+    s_cur_page = victim;
+}
+
+/* Record that (x,y,w,h) of page `p` changed. Glyphs on one shelf arrive left
+ * to right, so they extend the shelf's rectangle; past DIRTY_MAX the list
+ * collapses into its bounding box. */
+static void atlas_mark_dirty(AtlasPage *p, int x, int y, int w, int h)
+{
+    int x1 = x + w, y1 = y + h;
+    if (x1 > ATLAS_W) x1 = ATLAS_W;
+    if (y1 > ATLAS_H) y1 = ATLAS_H;
+    s_any_dirty = 1;
+    if (p->whole_dirty) return;
+    if (p->ndirty > 0) {
+        DirtyRect *d = &p->dirty[p->ndirty - 1];
+        if (d->y0 == y && d->x1 == x) {
+            d->x1 = x1;
+            if (y1 > d->y1) d->y1 = y1;
+            return;
+        }
+    }
+    if (p->ndirty == DIRTY_MAX) {
+        DirtyRect b = p->dirty[0];
+        for (int i = 1; i < p->ndirty; i++) {
+            if (p->dirty[i].x0 < b.x0) b.x0 = p->dirty[i].x0;
+            if (p->dirty[i].y0 < b.y0) b.y0 = p->dirty[i].y0;
+            if (p->dirty[i].x1 > b.x1) b.x1 = p->dirty[i].x1;
+            if (p->dirty[i].y1 > b.y1) b.y1 = p->dirty[i].y1;
+        }
+        if (x  < b.x0) b.x0 = x;
+        if (y  < b.y0) b.y0 = y;
+        if (x1 > b.x1) b.x1 = x1;
+        if (y1 > b.y1) b.y1 = y1;
+        p->dirty[0] = b;
+        p->ndirty = 1;
+        return;
+    }
+    p->dirty[p->ndirty].x0 = x;  p->dirty[p->ndirty].y0 = y;
+    p->dirty[p->ndirty].x1 = x1; p->dirty[p->ndirty].y1 = y1;
+    p->ndirty++;
+}
+
+/* Find room for a gw x gh glyph (plus padding) on the current page, making
+ * room once if it is full. Returns 0 when the glyph cannot fit at all. */
+static int atlas_place(int gw, int gh, int *out_pi, int *out_x, int *out_y)
+{
+    for (int attempt = 0; attempt < 2; attempt++) {
+        AtlasPage *p = &s_pages[s_cur_page];
+        if (p->px) {
+            int cx = p->cur_x, cy = p->cur_y, sh = p->shelf_h;
+            if (cx + gw + GLYPH_PAD > ATLAS_W) {   /* next shelf */
+                cx = 0; cy += sh + GLYPH_PAD; sh = 0;
+            }
+            if (gw + GLYPH_PAD <= ATLAS_W && cy + gh + GLYPH_PAD <= s_atlas_rows) {
+                p->cur_x = cx; p->cur_y = cy; p->shelf_h = sh;
+                *out_pi = s_cur_page; *out_x = cx; *out_y = cy;
+                return 1;
+            }
+        }
+        if (attempt == 0) atlas_make_room();
+    }
+    return 0;
 }
 
 /* Rasterise `cp` at `cap_px` using face `fi` (cap-units `capu`), caching under a
@@ -258,7 +465,12 @@ static void font_rasterize(stbtt_fontinfo *fi, float capu, int face,
     if (key == 0) key = 1;
 
     GlyphEntry *e = cache_slot(key);
-    if (e->used && e->key == key) { *out = e->g; return; }
+    if (e->used && e->key == key) {
+        const int hpi = page_index_of(e->g.page);
+        if (hpi >= 0 && e->g.w > 0.0f) s_pages[hpi].last_used = td5_plat_present_count();
+        *out = e->g;
+        return;
+    }
 
     float scale = cap_px / capu;
 
@@ -268,41 +480,49 @@ static void font_rasterize(stbtt_fontinfo *fi, float capu, int face,
     td5_glyph g;
     memset(&g, 0, sizeof(g));
     g.valid   = 1;
-    g.page    = ATLAS_PAGE;
     g.advance = (float)adv * scale;
 
     int ix0, iy0, ix1, iy1;
     stbtt_GetCodepointBitmapBox(fi, cp, scale, scale, &ix0, &iy0, &ix1, &iy1);
     int gw = ix1 - ix0, gh = iy1 - iy0;
+    if (s_cache_count >= CACHE_FULL)              /* cache full -> make room first */
+        atlas_make_room();
+    g.page = k_atlas_page_id[s_cur_page];
     if (gw > 0 && gh > 0) {
-        if (s_cur_x + gw + GLYPH_PAD > ATLAS_W) {  /* next shelf */
-            s_cur_x = 0; s_cur_y += s_shelf_h + GLYPH_PAD; s_shelf_h = 0;
-        }
-        if (s_cur_y + gh + GLYPH_PAD > ATLAS_H) {   /* atlas full -> rebuild */
-            atlas_reset();
-            e = cache_slot(key);
-        }
-        int px = s_cur_x, py = s_cur_y;
-        unsigned char *tmp = (unsigned char *)malloc((size_t)gw * gh);
+        int pi = 0, px = 0, py = 0;
+        unsigned char *tmp = NULL;
+        if (atlas_place(gw, gh, &pi, &px, &py))
+            tmp = (unsigned char *)malloc((size_t)gw * gh);
         if (tmp) {
+            AtlasPage *p = &s_pages[pi];
             stbtt_MakeCodepointBitmap(fi, tmp, gw, gh, gw, scale, scale, cp);
             for (int y = 0; y < gh; y++) {
-                uint32_t *row = &s_atlas[(size_t)(py + y) * ATLAS_W + px];
+                uint32_t *row = &p->px[(size_t)(py + y) * ATLAS_W + px];
                 const unsigned char *src = &tmp[(size_t)y * gw];
                 for (int x = 0; x < gw; x++)
                     row[x] = ((uint32_t)src[x] << 24) | 0x00FFFFFFu;
             }
             free(tmp);
-            s_cur_x += gw + GLYPH_PAD;
-            if (gh + GLYPH_PAD > s_shelf_h) s_shelf_h = gh + GLYPH_PAD;
+            p->cur_x += gw + GLYPH_PAD;
+            if (gh + GLYPH_PAD > p->shelf_h) p->shelf_h = gh + GLYPH_PAD;
+            p->glyphs++;
+            p->last_used = td5_plat_present_count();
+            /* The padding is part of the rectangle: it is zero on the CPU and
+             * must be zero on the GPU too, or bilinear taps at the glyph edge
+             * would read whatever an evicted page left there. */
+            atlas_mark_dirty(p, px, py, gw + GLYPH_PAD, gh + GLYPH_PAD);
+            s_st_glyphs++;
+            g.page = k_atlas_page_id[pi];
             g.w = (float)gw; g.h = (float)gh;
             g.xoff = (float)ix0; g.yoff = (float)iy0;
             g.u0 = (float)px / ATLAS_W;       g.v0 = (float)py / ATLAS_H;
             g.u1 = (float)(px + gw) / ATLAS_W; g.v1 = (float)(py + gh) / ATLAS_H;
-            s_dirty = 1;
         }
     }
 
+    /* atlas_make_room may have rebuilt the table: look the slot up again. */
+    e = cache_slot(key);
+    if (!e->used) s_cache_count++;
     e->key = key; e->used = 1; e->g = g;
     *out = g;
 }
@@ -336,7 +556,7 @@ int td5_hudfont_ready(void)
     s_hud_tried = 1;
     /* The HUD face shares the menu face's atlas + cache, so the base font (and
      * thus the atlas) must be initialised first. */
-    if (!td5_font_ready() || !s_atlas) { s_hud_ok = 0; return 0; }
+    if (!td5_font_ready() || !s_pages[0].px) { s_hud_ok = 0; return 0; }
 
     long len = 0;
     s_hud_buf = read_file(HUD_TTF, &len);
@@ -438,7 +658,7 @@ int td5_titlefont_ready(void)
     if (s_title_tried) return s_title_ok;
     s_title_tried = 1;
     /* Shares the menu face's atlas + cache, so the base font must init first. */
-    if (!td5_font_ready() || !s_atlas) { s_title_ok = 0; return 0; }
+    if (!td5_font_ready() || !s_pages[0].px) { s_title_ok = 0; return 0; }
 
     long len = 0;
     s_title_buf = read_file(TITLE_TTF, &len);
@@ -489,9 +709,46 @@ float td5_titlefont_advance(int cp, float cap_px)
 
 void td5_font_flush_uploads(void)
 {
-    if (!s_ok || !s_dirty) return;
-    td5_plat_render_upload_texture(ATLAS_PAGE, s_atlas, ATLAS_W, ATLAS_H, 2);
-    s_dirty = 0;
+    uint64_t t0, bytes = 0;
+    unsigned rects = 0;
+    if (!s_ok || !s_any_dirty) return;
+    t0 = td5_plat_time_us();
+    for (int pi = 0; pi < ATLAS_PAGES_MAX; pi++) {
+        AtlasPage *p = &s_pages[pi];
+        const int page_id = k_atlas_page_id[pi];
+        if (!p->px || (!p->whole_dirty && p->ndirty == 0)) continue;
+        if (p->whole_dirty || !p->uploaded || !s_rect_upload) {
+            if (td5_plat_render_upload_texture(page_id, p->px, ATLAS_W, ATLAS_H, 2))
+                p->uploaded = 1;
+            bytes += (uint64_t)ATLAS_W * ATLAS_H * 4u;
+            rects++;
+        } else {
+            for (int i = 0; i < p->ndirty; i++) {
+                const DirtyRect *d = &p->dirty[i];
+                td5_plat_render_update_texture_rect(page_id, p->px, ATLAS_W, ATLAS_H,
+                                                    d->x0, d->y0, d->x1 - d->x0, d->y1 - d->y0);
+                bytes += (uint64_t)(d->x1 - d->x0) * (uint64_t)(d->y1 - d->y0) * 4u;
+                rects++;
+            }
+        }
+        p->whole_dirty = 0;
+        p->ndirty = 0;
+    }
+    s_any_dirty = 0;
+    {
+        const uint64_t us = td5_plat_time_us() - t0;
+        s_st_flushes++;
+        s_st_rects += rects;
+        s_st_bytes += bytes;
+        s_st_us    += us;
+        if (s_stats)
+            TD5_LOG_I(LOG_TAG, "font flush: frame=%u rects=%u bytes=%llu us=%llu | total flushes=%u "
+                      "rects=%u bytes=%llu us=%llu glyphs=%u evictions=%u cache=%d",
+                      td5_plat_present_count(), rects, (unsigned long long)bytes,
+                      (unsigned long long)us, s_st_flushes, s_st_rects,
+                      (unsigned long long)s_st_bytes, (unsigned long long)s_st_us,
+                      s_st_glyphs, s_st_evicts, s_cache_count);
+    }
 }
 
 /* ---- [ROUND 1021 D] generation-time text -> coverage bitmap ---------------- *

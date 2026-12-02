@@ -1,0 +1,27 @@
+# round Y YD item 2: type a span offset into RACE OPTIONS > SPAN OFFSET (Quick Race)
+# and check the value that reaches the race (race.log "start_span_offset=").
+sync menu
+90 log YD2 main menu
++10 focus QUICK RACE
++5 key enter press
++120 log YD2 quick race
++10 focus RACE OPTIONS
++5 key enter press
++120 log YD2 race options
++10 focus NEXT >
++5 key enter press
++60 focus NEXT >
++5 key enter press
++60 log YD2 on page 3
++10 focus SPAN OFFSET
++5 key enter press
++30 type 137\n
++30 log YD2 typed 137
++10 focus OK
++5 key enter press
++120 log YD2 back on quick race
++10 focus OK
++5 key enter press
+sync race
+120 log YD2 in race
++10 quit
