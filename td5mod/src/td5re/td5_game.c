@@ -462,10 +462,11 @@ static uint8_t s_td6_cp_index[TD5_MAX_RACER_SLOTS];
 /* [#R3-7 2026-06-19] TD6 P2P checkpoint-timer knobs. TD6.exe shipped NO checkpoint
  * timer for these tracks (RE-confirmed: the system was removed), so there are no
  * original values — these are tunable invented defaults (packed hi-byte = seconds). */
+/* [integ round Y] read at every race init (its only caller), not cached per process,
+ * so one self-test launch can run a row with it off (yh2-rome-finish) between rows
+ * that keep it on. Same default, same values. */
 static int td6_cp_timer_enabled(void) {
-    static int s = -1;
-    if (s < 0) { s = td5_env_flag_on("TD5RE_TD6_CP_TIMER"); }
-    return s;
+    return td5_env_flag_on("TD5RE_TD6_CP_TIMER");
 }
 /* [round Y YH] TD5RE_TD6_CP_SAT (default 1): a TD6 checkpoint bonus saturates the
  * packed 16-bit timer at 255 s 59 sub-ticks instead of wrapping it. */
