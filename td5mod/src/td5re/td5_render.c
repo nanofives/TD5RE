@@ -4197,7 +4197,11 @@ void td5_render_td6_finish_gantry(int start_entry, int n_entries)
     while (i < 0) i += ring_entries;
     while (i >= ring_entries) i -= ring_entries;
     if (i >= n_entries) return;
+    /* In REVERSE the level pass swaps banner pages (Rome 342/343 -> 366, the "4"): the copy stands near the
+     * reverse START, where the checkered start art is the right one, so it keeps its own pages. */
+    s_td6_banner_remap_suppress = 1;
     td5_render_span_display_list(&s_fg_block);
+    s_td6_banner_remap_suppress = 0;
 }
 
 /* [DRAG RIBBON TEXTURE 2026-07-01] Find the asphalt texture page the original drag

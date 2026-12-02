@@ -1601,6 +1601,7 @@ static const struct { short level, from, to; } k_td6_rev_banner[] = {
 /* Set only while drawing LEVEL geometry in reverse on a TD6 track, so the
  * shared per-cmd dispatcher (also used by vehicles/props) never remaps them. */
 static int s_td6_banner_remap_active = 0;
+int s_td6_banner_remap_suppress = 0;   /* [round Z ZF item 2] the TD6 finish gantry keeps its own art in reverse */
 
 static int td6_reverse_banner_page(int page)
 {
@@ -1924,7 +1925,8 @@ void td5_render_span_display_list(const TD5_SpanDisplayList *display_list_block)
     /* [reverse banners] enable START<->FINISH + numbered banner-page swap for
      * this level-geometry pass only (cleared after the loop so vehicles/props
      * sharing td5_render_prepared_mesh are never remapped). */
-    s_td6_banner_remap_active = (g_active_td6_level > 0 && g_td5.reverse_direction) ? 1 : 0;
+    s_td6_banner_remap_active = (g_active_td6_level > 0 && g_td5.reverse_direction &&
+                                 !s_td6_banner_remap_suppress) ? 1 : 0;
 
     /* [banners] mark the level-geometry pass so the one-sided banner cull in
      * clip_and_submit_polygon applies (and never touches cars/HUD). */
