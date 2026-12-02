@@ -44,6 +44,14 @@
 int  td5_physics_init(void);
 void td5_physics_shutdown(void);
 void td5_physics_tick(void);
+/* [round Z ZE] td5_physics_tick split (begin returns the slot count, 0 = skip slots + end) for
+ * the per-car order of UpdateRaceActors 0x00436A70; see td5_game.c actor_tick_interleaved. */
+int  td5_physics_tick_begin(void);
+void td5_physics_tick_slot(int slot);
+void td5_physics_tick_end(void);
+void td5_physics_paused_slot(int slot);   /* one slot of the middle-countdown engine/traffic steps */
+void td5_physics_snapshot_prev_world_pos_slot(int slot);
+void td5_physics_shift_prev_world_pos(int slot, int32_t dx, int32_t dy, int32_t dz);
 
 /* Paused-branch engine-smoothing helper for countdown sub-ticks where
  * the full td5_physics_tick() is skipped by the td5_game.c gate. Mirrors

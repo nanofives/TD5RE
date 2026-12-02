@@ -35,6 +35,16 @@
 int  td5_ai_init(void);
 void td5_ai_shutdown(void);
 void td5_ai_tick(void);
+/* [round Z ZE] td5_ai_tick split for the per-car order of UpdateRaceActors 0x00436A70:
+ * begin (rubber band, traffic spawn, route chain), one call per slot (racer AI or traffic
+ * plan), end (special encounter + police + orphan sweep). begin + every slot + end ==
+ * td5_ai_tick. */
+void td5_ai_tick_begin(void);
+void td5_ai_tick_slot(int slot);
+void td5_ai_tick_end(void);
+int  td5_ai_tick_racer_count(void);   /* racer slots the AI loop covers */
+int  td5_ai_tick_traffic_end(void);   /* one past the last traffic slot (0 = no traffic) */
+int  td5_ai_traffic_route_chain_on(void);   /* TD5RE_TRAFFIC_ROUTE_CHAIN (default 1) */
 
 /* Per-slot wanted/cop-chase damage state (orig gWantedDamageStateTable
  * @ 0x004bead4). Used by the smoke-spawn gate at td5_render.c that

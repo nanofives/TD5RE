@@ -940,6 +940,16 @@ static const RaceScenario k_races[] = {
     { .name="yh7-ai-finish-brake",         .track=1,  .car=-1, .reverse=0, .game_type=0, .player_is_ai=1,
       .traffic=0, .opponents=-1, .difficulty=0, .checkpoint_timers=1, .mp_mode=-1, .span_offset=2200,
       .car_damage=0, .lane_assist=0, .auto_gearbox=1, .natural_finish=1, .depth=ST_DEPTH_RUN_FINISH, .u_check=304 },
+    /* [round Z ZE item 1] per-car update order (TD5RE_ACTOR_ORDER_FAITHFUL): a full AI field WITH traffic run
+     * to the natural finish, so every AI reads peers and traffic that already moved this tick. Judged by the
+     * invariant checker; the A/B (knob 0 vs 1, --SmartAI=0 vs 1, 3 seeds) reads tick hashes, finish order
+     * ("Actor finish:" lines) and TD5RE_PROGRESS_WATCH stalls from race.log (verify/round_z_ze.py). */
+    { .name="ze1-order-moscow",            .track=0,  .car=-1, .game_type=0, .player_is_ai=1,
+      .traffic=1, .opponents=-1, .difficulty=0, .checkpoint_timers=0, .mp_mode=-1,
+      .car_damage=0, .lane_assist=0, .auto_gearbox=1, .natural_finish=1, .depth=ST_DEPTH_RUN_FINISH },
+    { .name="ze1-order-newcastle",         .track=5,  .car=-1, .game_type=0, .player_is_ai=1,
+      .traffic=1, .opponents=-1, .difficulty=0, .checkpoint_timers=0, .mp_mode=-1,
+      .car_damage=0, .lane_assist=0, .auto_gearbox=1, .natural_finish=1, .depth=ST_DEPTH_RUN_FINISH },
 };
 #define ST_RACE_COUNT  ((int)(sizeof(k_races) / sizeof(k_races[0])))
 static int s_t3_max_lap;   /* [round TA] t3-laps-shipped: highest lap the player completed */

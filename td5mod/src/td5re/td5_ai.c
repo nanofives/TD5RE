@@ -1541,6 +1541,16 @@ void td5_ai_correct_spawn_heading(int slot) {
 }
 
 
+int td5_ai_traffic_route_chain_on(void) {
+    static int s = -1;
+    if (s < 0) {
+        s = td5_env_flag_on("TD5RE_TRAFFIC_ROUTE_CHAIN");
+        TD5_LOG_I(LOG_TAG, "traffic route chain: TD5RE_TRAFFIC_ROUTE_CHAIN=%d (%s)", s,
+                  s ? "every actor, as UpdateRaceActors 0x00436A70" : "racers only (2026-05-16 gate)");
+    }
+    return s;
+}
+
 void td5_ai_refresh_route_state(void) {
     int slot_count = g_active_actor_count;
 
@@ -2197,8 +2207,22 @@ fwd_comp_done:;
      * the clamp for traffic slots was corrupting their spawn pose, route-
      * table indexing, and V2V eligibility -- causing the regression in
      * memory todo_traffic_through_ground_no_motion_no_collision_2026-05-16.md
-     * (traffic vehicles spawning underground, idle, no collision). */
-    if (slot < g_traffic_slot_base) {
+     * (traffic vehicles spawning underground, idle, no collision).
+     *
+     * [round Z ZE item 1] That diagnosis was the memory's "most likely cause", never measured
+     * (todo_traffic_through_ground_no_motion_no_collision_2026-05-16.md: "Diagnostic path
+     * (deferred)"). The original runs this chain for EVERY actor [UpdateRaceActors 0x00436A70,
+     * loop bound = actor count], and what it writes for traffic is read by racer AI:
+     * FindActorTrackOffsetPeer 0x004337E0 compares a traffic peer's RS[0x14]/RS[0x15] (active
+     * lower/upper bound) with the racer's planned band and takes the chosen peer's midpoint
+     * for the avoidance side [0x00433968, 0x004339D8]. With the gate those bounds stay at their
+     * spawn values, so racers judged traffic overlap against stale lateral extents. The
+     * original's traffic planner itself reads none of these fields (UpdateTrafficRoutePlan
+     * 0x00435E80 reads sub-progress, forward component and the route selector only), nor do the
+     * port's traffic driver and spawn code (td5_ai_traffic.c writes RS_TRACK_PROGRESS /
+     * RS_TRACK_OFFSET_BIAS at recycle and never reads them). TD5RE_TRAFFIC_ROUTE_CHAIN=1
+     * (default) runs it for traffic; =0 = the 2026-05-16 racers-only gate. */
+    if (slot < g_traffic_slot_base || td5_ai_traffic_route_chain_on()) {
         int span_raw_i = (int)(int16_t)ACTOR_I16(actor, ACTOR_SPAN_RAW);
         int span_norm_i = (int)(int16_t)ACTOR_I16(actor, ACTOR_SPAN_NORMALIZED);
 
@@ -2289,7 +2313,11 @@ fwd_comp_done:;
             int slot_is_racer = (slot < g_traffic_slot_base);
             int slot_is_encounter_9 =
                 (slot == 9 && g_encounter_tracked_handle != -1);
-            int racer_or_encounter = slot_is_racer || slot_is_encounter_9;
+            /* [round Z ZE] a chasing police car drives with the racer AI (cop_drive), the port's
+             * counterpart of the slot-9 encounter car: it keeps its AI bias like the original's
+             * slot 9 [0x00436DB5: slot < 6 || (slot == 9 && encounter tracked)]. */
+            int racer_or_encounter = slot_is_racer || slot_is_encounter_9 ||
+                                     td5_ai_cop_is_chasing(slot);
 
             if (self_table == g_route_tables[0]) {
                 /* Selector == LEFT (g_activeRouteTablePtrA_left):
@@ -2353,7 +2381,15 @@ fwd_comp_done:;
     }
 }
 
-void td5_ai_tick(void) {
+/* [round Z ZE item 1] td5_ai_tick is split into begin / per-slot / end so td5_game.c can run
+ * the original's per-car order (AI(i) then physics(i), UpdateRaceActors 0x00436A70: the
+ * UpdateActorTrackBehavior call at 0x00436F0F and UpdateVehicleActor at 0x00436F23 sit in ONE
+ * slot loop). td5_ai_tick() = begin + every slot + end, unchanged. */
+static int s_tick_has_traffic;   /* set by td5_ai_tick_begin: the traffic loop + encounter/police run */
+static void ai_race_actors_begin(void);
+static void ai_race_actors_end(void);
+
+static void ai_tick_head(void) {
     td5_ai_compute_rubber_band();
     /* [dynamic-traffic] fades, despawn checks and spawn cadence — once per
      * sim tick, before the per-actor loop (no-op when Dynamic=0). NOTE: this
@@ -2375,7 +2411,30 @@ void td5_ai_tick(void) {
             }
         }
     }
+}
+
+void td5_ai_tick(void) {
+    ai_tick_head();
     td5_ai_update_race_actors();
+    g_ai_frame_counter++;
+}
+
+void td5_ai_tick_begin(void) {
+    ai_tick_head();
+    ai_race_actors_begin();
+}
+
+void td5_ai_tick_slot(int slot) {
+    if (slot < 0 || slot >= TD5_MAX_TOTAL_ACTORS) return;
+    if (slot < g_traffic_slot_base) {
+        if (slot < td5_ai_tick_racer_count()) ai_update_single_racer(slot);
+    } else if (slot < td5_ai_tick_traffic_end()) {
+        ai_update_single_traffic(slot);
+    }
+}
+
+void td5_ai_tick_end(void) {
+    ai_race_actors_end();
     g_ai_frame_counter++;
 }
 
@@ -8840,7 +8899,24 @@ void td5_ai_update_encounter_control(int slot) {
  * Audit reference: re/analysis/pilot_00436A70_audit.md (pool13, 2026-05-14).
  * Effective level: L4 (D1-D4 closed; D2 (a)/(b) are the kept differences).
  */
-void td5_ai_update_race_actors(void) {
+int td5_ai_tick_racer_count(void) {
+    int racer_count = g_traffic_slot_base;
+    if (g_active_actor_count < racer_count)
+        racer_count = g_active_actor_count;
+    return racer_count < 0 ? 0 : racer_count;
+}
+
+int td5_ai_tick_traffic_end(void) {
+    int traffic_max;
+    if (g_active_actor_count <= g_traffic_slot_base) return 0;
+    traffic_max = g_active_actor_count;
+    if (traffic_max > TD5_MAX_TOTAL_ACTORS)
+        traffic_max = TD5_MAX_TOTAL_ACTORS;
+    return traffic_max;
+}
+
+/* Everything UpdateRaceActors runs before its slot loop (route chain for every actor). */
+static void ai_race_actors_begin(void) {
     int i;
 
     /* Age broken-down traffic/cops (parks them + drives the smoke) every tick,
@@ -8862,28 +8938,13 @@ void td5_ai_update_race_actors(void) {
                       g_slot_state[i]);
         }
     }
+    s_tick_has_traffic = (g_active_actor_count > g_traffic_slot_base);
+}
 
-    /* --- Step 2: Update racers (slots 0 through min(count, 6)) --- */
-    {
-        int racer_count = g_traffic_slot_base;
-        if (g_active_actor_count < racer_count)
-            racer_count = g_active_actor_count;
-
-        for (i = 0; i < racer_count; i++) {
-            ai_update_single_racer(i);
-        }
-    }
-
-    /* --- Step 3: Update traffic (slots 6-11) if active --- */
-    if (g_active_actor_count > g_traffic_slot_base) {
-        int traffic_max = g_active_actor_count;
-        if (traffic_max > TD5_MAX_TOTAL_ACTORS)
-            traffic_max = TD5_MAX_TOTAL_ACTORS;
-
-        for (i = g_traffic_slot_base; i < traffic_max; i++) {
-            ai_update_single_traffic(i);
-        }
-
+/* Everything UpdateRaceActors runs after its traffic loop (UpdateSpecialTrafficEncounter at
+ * the tail of 0x00436A70) plus the port's police layer and orphan sweep. */
+static void ai_race_actors_end(void) {
+    if (s_tick_has_traffic) {
         /* --- Step 4: Special encounter check --- */
         td5_ai_update_special_encounter();
         /* [round H HH] the pursuit layer of the normal races: heat, bust, escape,
@@ -8894,6 +8955,29 @@ void td5_ai_update_race_actors(void) {
     /* [R1026 K] Runs even when no traffic/cop scheduler is active (POLICE off, no
      * traffic): a latch left at 1 with no cop pulling that car over is an orphan. */
     td5_ai_encounter_sweep_orphans();
+}
+
+void td5_ai_update_race_actors(void) {
+    int i;
+    ai_race_actors_begin();
+
+    /* --- Step 2: Update racers (slots 0 through min(count, 6)) --- */
+    {
+        int racer_count = td5_ai_tick_racer_count();
+        for (i = 0; i < racer_count; i++) {
+            ai_update_single_racer(i);
+        }
+    }
+
+    /* --- Step 3: Update traffic (slots 6-11) if active --- */
+    if (s_tick_has_traffic) {
+        int traffic_max = td5_ai_tick_traffic_end();
+        for (i = g_traffic_slot_base; i < traffic_max; i++) {
+            ai_update_single_traffic(i);
+        }
+    }
+
+    ai_race_actors_end();
 }
 
 /* [item#2 2026-06-15] A/B knob: stop AI cars once a CIRCUIT race is over.

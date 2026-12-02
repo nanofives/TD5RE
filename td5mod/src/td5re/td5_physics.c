@@ -601,6 +601,23 @@ void td5_physics_shutdown(void)
  * td5_physics_apply_render_interpolation after the sim loop drains. */
 static TD5_Vec3_Fixed s_prev_world_pos[TD5_MAX_TOTAL_ACTORS];
 
+/* [round Z ZE] one slot's snapshot, taken right before that slot integrates in the per-car
+ * order (its own AI may have moved it first: a traffic recycle), and a shift for a car a
+ * post-loop hook moved (police/encounter), so neither lerps a teleport across the frame. */
+void td5_physics_snapshot_prev_world_pos_slot(int slot)
+{
+    if (!g_actor_table_base || slot < 0 || slot >= TD5_MAX_TOTAL_ACTORS) return;
+    s_prev_world_pos[slot] = ((TD5_Actor *)(g_actor_table_base + (size_t)slot * TD5_ACTOR_STRIDE))->world_pos;
+}
+
+void td5_physics_shift_prev_world_pos(int slot, int32_t dx, int32_t dy, int32_t dz)
+{
+    if (slot < 0 || slot >= TD5_MAX_TOTAL_ACTORS) return;
+    s_prev_world_pos[slot].x += dx;
+    s_prev_world_pos[slot].y += dy;
+    s_prev_world_pos[slot].z += dz;
+}
+
 void td5_physics_snapshot_prev_world_pos(void)
 {
     if (!g_actor_table_base) return;
@@ -880,18 +897,23 @@ static void td5_physics_check_td6_props(TD5_Actor *actor)
     }
 }
 
-void td5_physics_tick(void)
+/* [round Z ZE item 1] td5_physics_tick split into begin / per-slot / end so td5_game.c can
+ * run each car's physics right after its own AI, as UpdateRaceActors 0x00436A70 does
+ * (UpdateVehicleActor at 0x00436F23 inside the per-slot loop, ResolveVehicleContacts once
+ * after it at 0x0042BA0C). td5_physics_tick() = begin + every slot + end, unchanged.
+ * begin returns the slot count to integrate (0 = nothing to do, skip slots and end). */
+int td5_physics_tick_begin(void)
 {
     int total;
     static uint32_t s_physics_tick_counter;
 
     if (!g_actor_table_base) {
-        return;
+        return 0;
     }
 
     total = td5_game_get_total_actor_count();
     if (total <= 0) {
-        return;
+        return 0;
     }
     if (total > TD5_MAX_TOTAL_ACTORS) {
         total = TD5_MAX_TOTAL_ACTORS;
@@ -926,12 +948,17 @@ void td5_physics_tick(void)
     if ((s_physics_tick_counter % 60u) == 0u) {
         TD5_LOG_D(LOG_TAG, "Physics tick: actor_count=%d", total);
     }
+    return total;
+}
 
-    for (int slot = 0; slot < total; ++slot) {
-        TD5_Actor *actor = (TD5_Actor *)(g_actor_table_base + (size_t)slot * TD5_ACTOR_STRIDE);
-        td5_physics_update_vehicle_actor(actor);
-    }
+void td5_physics_tick_slot(int slot)
+{
+    if (!g_actor_table_base || slot < 0 || slot >= TD5_MAX_TOTAL_ACTORS) return;
+    td5_physics_update_vehicle_actor((TD5_Actor *)(g_actor_table_base + (size_t)slot * TD5_ACTOR_STRIDE));
+}
 
+void td5_physics_tick_end(void)
+{
     /* [FF SIGNALS #1] Refresh per-slot force-feedback signals (drift level /
      * gear-change sequence / at-redline) once per sim tick, right after the
      * per-actor integration loop so they read this tick's settled state. Pure
@@ -971,6 +998,15 @@ void td5_physics_tick(void)
      * drove backward past their furthest point back to it (battle mode only; inert
      * otherwise). Deterministic — reads only replicated span/HWM state. */
     td5_physics_battle_antireverse_tick();
+}
+
+void td5_physics_tick(void)
+{
+    int total = td5_physics_tick_begin();
+    if (total <= 0) return;
+    for (int slot = 0; slot < total; ++slot)
+        td5_physics_tick_slot(slot);
+    td5_physics_tick_end();
 }
 
 /* ========================================================================
@@ -1135,6 +1171,10 @@ void td5_physics_accumulate_metrics(void)
  *
  * Closes engine_speed_accum cluster: 42 fields across 7 scenarios at
  * sub_tick=1 (one per slot per scenario). */
+/* [round Z ZE] -1 = every slot; >= 0 = the two paused steps below touch only that slot
+ * (td5_physics_paused_slot, the per-car order on the middle countdown ticks). */
+static int s_paused_only_slot = -1;
+
 void td5_physics_run_paused_engine_step(void)
 {
     if (!g_actor_table_base) return;
@@ -1164,6 +1204,7 @@ void td5_physics_run_paused_engine_step(void)
     if (racers > TD5_MAX_RACER_SLOTS) racers = TD5_MAX_RACER_SLOTS;
 
     for (int slot = 0; slot < racers; ++slot) {
+        if (s_paused_only_slot >= 0 && slot != s_paused_only_slot) continue;
         TD5_Actor *actor = (TD5_Actor *)(g_actor_table_base + (size_t)slot * TD5_ACTOR_STRIDE);
         if (!actor) continue;
 
@@ -1224,12 +1265,23 @@ void td5_physics_run_paused_traffic_step(void)
     if (total > TD5_MAX_TOTAL_ACTORS) total = TD5_MAX_TOTAL_ACTORS;
 
     for (int slot = g_traffic_slot_base; slot < total; ++slot) {
+        if (s_paused_only_slot >= 0 && slot != s_paused_only_slot) continue;
         TD5_Actor *actor = (TD5_Actor *)(g_actor_table_base + (size_t)slot * TD5_ACTOR_STRIDE);
         if (!actor) continue;
         /* td5_physics_update_vehicle_actor runs traffic friction + pose
          * regardless of g_game_paused (slot>=6 branch at step 6). */
         td5_physics_update_vehicle_actor(actor);
     }
+}
+
+/* One slot of the middle-countdown pair (engine step for a racer, traffic step for traffic):
+ * both loops above, restricted to `slot`. Engine racers and traffic slots never overlap. */
+void td5_physics_paused_slot(int slot)
+{
+    s_paused_only_slot = slot;
+    td5_physics_run_paused_engine_step();
+    td5_physics_run_paused_traffic_step();
+    s_paused_only_slot = -1;
 }
 
 /* ========================================================================
