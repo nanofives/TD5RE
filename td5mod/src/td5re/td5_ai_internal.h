@@ -69,6 +69,8 @@ enum {
 #define RS_RECOVERY_STAGE         0x22
 #define RS_ROUTE_DIRECTION_POLARITY  0x3F  /* gActorRouteDirectionPolarity @ 0x4afc5c */
 #define RS_SLOT_INDEX             0x35
+#define RS_TRACK_SUB_PROGRESS     0x37  /* gActorTrackSubProgress @ 0x4afc3c: forward fraction across the sub-lane quad, x0x100 (writer 0x00433CE0) */
+#define RS_TRACK_SUB_LATERAL      0x38  /* +0xE0 @ 0x4afc40: lateral fraction, x0x100 (same writer; no reader in the exe) */
 #define RS_SCRIPT_BASE_PTR        0x3A
 #define RS_SCRIPT_IP              0x3B
 #define RS_SCRIPT_SPEED_PARAM     0x3C
