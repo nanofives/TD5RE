@@ -3452,6 +3452,15 @@ static void st_write_report(void)
  * Boot
  * ---------------------------------------------------------------------- */
 
+static int s_vol_saved[3];   /* [integ round Z] the INI volumes before the harness mute */
+static int s_vol_pinned;
+
+int td5_selftest_persist_volume(int which, int live)
+{
+    if (!s_vol_pinned || which < 0 || which > 2) return live;
+    return s_vol_saved[which];
+}
+
 void td5_selftest_boot(void)
 {
     if (!g_td5.ini.selftest_enabled) return;
@@ -3466,7 +3475,16 @@ void td5_selftest_boot(void)
     g_td5.ini.log_frontend   = 1;
     g_td5.ini.log_race       = 1;
     g_td5.ini.log_engine     = 1;
-    g_td5.ini.sfx_volume     = 0;      /* parallel-session audio hygiene */
+    /* Parallel-session audio hygiene: SFX, music and the internet radio all muted (Mariano 2026-12-02:
+     * the radio and the music played under every suite). The INI values are kept for
+     * td5_ini_persist_options, so a suite run never saves the mute. */
+    s_vol_saved[0] = g_td5.ini.sfx_volume;
+    s_vol_saved[1] = g_td5.ini.music_volume;
+    s_vol_saved[2] = g_td5.ini.radio_volume;
+    s_vol_pinned = 1;
+    g_td5.ini.sfx_volume     = 0;
+    g_td5.ini.music_volume   = 0;
+    g_td5.ini.radio_volume   = 0;
     g_td5.ini.debug_overlay  = 1;
     g_td5.ini.auto_throttle  = 1;      /* slot-0 synthetic driver */
     g_td5.ini.tutorial_overlay = 0;    /* would block on "press to start" w/ a pad */

@@ -809,11 +809,12 @@ void td5_ini_persist_options(void)
     }
 
     /* Audio */
-    td5_ini_write_int("Audio", "SFXVolume",    g_td5.ini.sfx_volume);
-    td5_ini_write_int("Audio", "MusicVolume",  g_td5.ini.music_volume);
+    /* [integ round Z] the selftest's mute is a session pin, never saved */
+    td5_ini_write_int("Audio", "SFXVolume",    td5_selftest_persist_volume(0, g_td5.ini.sfx_volume));
+    td5_ini_write_int("Audio", "MusicVolume",  td5_selftest_persist_volume(1, g_td5.ini.music_volume));
     td5_ini_write_int("Audio", "SFXMode",      g_td5.ini.sfx_mode);
     td5_ini_write_int("Audio", "RadioEnabled", g_td5.ini.radio_enabled);
-    td5_ini_write_int("Audio", "RadioVolume",  g_td5.ini.radio_volume);
+    td5_ini_write_int("Audio", "RadioVolume",  td5_selftest_persist_volume(2, g_td5.ini.radio_volume));
 
     /* Lighting (dynamic light system) */
     td5_ini_write_int("Lighting", "Enabled",    g_td5.ini.lighting_enabled);
