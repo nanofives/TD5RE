@@ -1078,6 +1078,11 @@ static int dxr_arena_new_chunk(int arena)
     }
     if (!c->res) { dxr_log("arena %d chunk alloc FAILED", arena); return -1; }
     c->va = ID3D12Resource_GetGPUVirtualAddress(c->res);
+    {   /* [round F FC] named for DRED */
+        WCHAR nm[64];
+        swprintf(nm, 64, arena == DXR_ARENA_BLAS ? L"TD5 BLAS arena chunk %d" : L"TD5 staging arena chunk %d", A->n);
+        ID3D12Resource_SetName(c->res, nm);
+    }
     dxr_ra_init(&c->ra, A->chunk_bytes);
     s_as.chunk_ms += dxr_now_ms() - t0;
     if (arena == DXR_ARENA_BLAS) s_as.blas_chunks++; else s_as.stage_chunks++;
@@ -1143,6 +1148,8 @@ static int dxr_ensure_pools(void)
     g_dxr.vb_pool = dxr_default_buffer(DXR_VB_POOL_BYTES, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_FLAG_NONE);
     g_dxr.ib_pool = dxr_default_buffer(DXR_IB_POOL_BYTES, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_FLAG_NONE);
     if (!g_dxr.vb_pool || !g_dxr.ib_pool) { dxr_log("pool alloc FAILED"); return 0; }
+    ID3D12Resource_SetName(g_dxr.vb_pool, L"TD5 RT vertex pool");   /* [round F FC] named for DRED */
+    ID3D12Resource_SetName(g_dxr.ib_pool, L"TD5 RT index pool");
     g_dxr.vb_cap = DXR_VB_POOL_BYTES; g_dxr.ib_cap = DXR_IB_POOL_BYTES;
     g_dxr.vb_used = g_dxr.ib_used = 0;
     g_dxr.vb_state = g_dxr.ib_state = D3D12_RESOURCE_STATE_COMMON;
@@ -1430,6 +1437,7 @@ static void dxr_build_pending(ID3D12GraphicsCommandList *cl, ID3D12GraphicsComma
             g_dxr.blas_scratch = dxr_default_buffer(pi.ScratchDataSizeInBytes,
                     D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
             g_dxr.blas_scratch_cap = g_dxr.blas_scratch ? pi.ScratchDataSizeInBytes : 0;
+            if (g_dxr.blas_scratch) ID3D12Resource_SetName(g_dxr.blas_scratch, L"TD5 BLAS scratch");
         }
         {   /* [round F FC item 3] the BLAS arena first (same state + flags, 256-aligned), else committed */
             int bc = -1; UINT boff = 0;
@@ -1446,6 +1454,7 @@ static void dxr_build_pending(ID3D12GraphicsCommandList *cl, ID3D12GraphicsComma
                             D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
                 if (!m->blas || !g_dxr.blas_scratch) { if (m->blas){d3d12_priv_retire(m->blas);m->blas=NULL;} free(geo); continue; }
                 m->blas_va = ID3D12Resource_GetGPUVirtualAddress(m->blas);
+                { WCHAR nm[48]; swprintf(nm, 48, L"TD5 BLAS mesh %u", i); ID3D12Resource_SetName(m->blas, nm); }
                 s_as.blas_commit++;
                 s_as.blas_commit_ms += dxr_now_ms() - t0;
             }
@@ -1576,6 +1585,8 @@ void Backend_RTSceneEnd(void)
             g_dxr.tlas_scratch_cap = g_dxr.tlas_scratch ? pi.ScratchDataSizeInBytes : 0;
         }
         if (!g_dxr.tlas[cur] || !g_dxr.tlas_scratch) { dxr_log("TLAS alloc FAILED"); g_dxr.scene_open = 0; return; }
+        ID3D12Resource_SetName(g_dxr.tlas[cur], cur ? L"TD5 TLAS 1" : L"TD5 TLAS 0");
+        ID3D12Resource_SetName(g_dxr.tlas_scratch, L"TD5 TLAS scratch");
     }
 
     ZeroMemory(&build, sizeof(build));

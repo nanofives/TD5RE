@@ -1179,6 +1179,72 @@ static void d3d12_write_draw_ring(FILE *f, const char *tag)
     }
 }
 
+/* [round F FC] DRED post-mortem (needs TD5RE_D3D_DEBUG=1 at device creation, which forces DRED auto-breadcrumbs
+ * + page-fault tracking on; works without the debug layer). log/d3d12_dred.log: per command list the last
+ * completed breadcrumb and the ops around it, then the page-fault VA and the allocations (live + recently freed)
+ * DRED says contain it. Resources the RT layer owns are named (SetName) so the names are readable. */
+static const char *dred_op_name(int op)
+{
+    switch (op) {
+    case 0: return "SetMarker"; case 1: return "BeginEvent"; case 2: return "EndEvent";
+    case 3: return "DrawInstanced"; case 4: return "DrawIndexedInstanced"; case 5: return "ExecuteIndirect";
+    case 6: return "Dispatch"; case 7: return "CopyBufferRegion"; case 8: return "CopyTextureRegion";
+    case 9: return "CopyResource"; case 10: return "CopyTiles"; case 11: return "ResolveSubresource";
+    case 12: return "ClearRenderTargetView"; case 13: return "ClearUnorderedAccessView"; case 14: return "ClearDepthStencilView";
+    case 15: return "ResourceBarrier"; case 16: return "ExecuteBundle"; case 17: return "Present";
+    case 18: return "ResolveQueryData"; case 19: return "BeginSubmission"; case 20: return "EndSubmission";
+    case 31: return "BuildRaytracingAccelerationStructure"; case 32: return "EmitRaytracingASPostbuildInfo";
+    case 33: return "CopyRaytracingAccelerationStructure"; case 34: return "DispatchRays";
+    case 35: return "InitializeMetaCommand"; case 36: return "ExecuteMetaCommand";
+    default: return "?";
+    }
+}
+
+static void d3d12_dred_dump(void)
+{
+    ID3D12DeviceRemovedExtendedData1 *d = NULL;
+    D3D12_DRED_AUTO_BREADCRUMBS_OUTPUT1 bo;
+    D3D12_DRED_PAGE_FAULT_OUTPUT1 po;
+    FILE *f;
+    if (!g_d3d12.device) return;
+    f = fopen("log/d3d12_dred.log", "a");
+    if (!f) return;
+    if (FAILED(ID3D12Device_QueryInterface(g_d3d12.device, &IID_ID3D12DeviceRemovedExtendedData1, (void **)&d)) || !d) {
+        fprintf(f, "DRED: interface not available (was TD5RE_D3D_DEBUG=1 set at device creation?)\n");
+        fclose(f); return;
+    }
+    ZeroMemory(&bo, sizeof bo);
+    if (SUCCEEDED(ID3D12DeviceRemovedExtendedData1_GetAutoBreadcrumbsOutput1(d, &bo))) {
+        const D3D12_AUTO_BREADCRUMB_NODE1 *n;
+        int ln = 0;
+        fprintf(f, "==== DRED auto-breadcrumbs ====\n");
+        for (n = bo.pHeadAutoBreadcrumbNode; n && ln < 64; n = n->pNext, ln++) {
+            UINT last = n->pLastBreadcrumbValue ? *n->pLastBreadcrumbValue : 0, k, lo, hi;
+            fprintf(f, "list %d '%s' queue '%s': %u ops, %u completed%s\n", ln,
+                    n->pCommandListDebugNameA ? n->pCommandListDebugNameA : "", n->pCommandQueueDebugNameA ?
+                    n->pCommandQueueDebugNameA : "", n->BreadcrumbCount, last,
+                    last < n->BreadcrumbCount ? "  <== INCOMPLETE" : "");
+            if (last >= n->BreadcrumbCount || !n->pCommandHistory) continue;
+            lo = last > 6 ? last - 6 : 0; hi = last + 6 < n->BreadcrumbCount ? last + 6 : n->BreadcrumbCount - 1;
+            for (k = lo; k <= hi; k++)
+                fprintf(f, "   %s op %u: %s (%d)\n", k == last ? ">>" : "  ", k,
+                        dred_op_name((int)n->pCommandHistory[k]), (int)n->pCommandHistory[k]);
+        }
+    } else fprintf(f, "DRED: no breadcrumbs\n");
+    ZeroMemory(&po, sizeof po);
+    if (SUCCEEDED(ID3D12DeviceRemovedExtendedData1_GetPageFaultAllocationOutput1(d, &po))) {
+        const D3D12_DRED_ALLOCATION_NODE1 *a;
+        int k = 0;
+        fprintf(f, "==== DRED page fault: VA 0x%016llX ====\n", (unsigned long long)po.PageFaultVA);
+        for (a = po.pHeadExistingAllocationNode; a && k < 32; a = a->pNext, k++)
+            fprintf(f, "  live:  type 0x%x '%s'\n", (unsigned)a->AllocationType, a->ObjectNameA ? a->ObjectNameA : "");
+        for (a = po.pHeadRecentFreedAllocationNode, k = 0; a && k < 32; a = a->pNext, k++)
+            fprintf(f, "  freed: type 0x%x '%s'\n", (unsigned)a->AllocationType, a->ObjectNameA ? a->ObjectNameA : "");
+    } else fprintf(f, "DRED: no page-fault data\n");
+    ID3D12DeviceRemovedExtendedData1_Release(d);
+    fflush(f); fclose(f);
+}
+
 int Backend_NoteDeviceRemoved(HRESULT hr, const char *where)
 {
     if (FAILED(hr)) {
@@ -1193,6 +1259,7 @@ int Backend_NoteDeviceRemoved(HRESULT hr, const char *where)
          * draw/frame/RTMARK rings cost nothing and are what actually localise it.) */
         HRESULT rr = (g_d3d12.device ? ID3D12Device_GetDeviceRemovedReason(g_d3d12.device) : hr);
         FILE *f;
+        if (!g_backend.device_removed) d3d12_dred_dump();   /* [round F FC] once, at the first removal */
         g_backend.device_removed = 1;
         WRAPPER_LOG("D3D12 DEVICE REMOVED at %s: hr=0x%08lX removed_reason=0x%08lX",
                     where ? where : "?", hr, rr);
@@ -4248,7 +4315,10 @@ void Backend_SetGBufferEnabled(int on)
             if (s_gbuffer_tex->res) d3d12_retire(s_gbuffer_tex->res);
             free(s_gbuffer_tex); s_gbuffer_tex = NULL;
         }
-        if (!s_gbuffer_tex) s_gbuffer_tex = d3d12_tex_create(w, h, DXGI_FORMAT_R8G8B8A8_UNORM, 1);
+        if (!s_gbuffer_tex) {
+            s_gbuffer_tex = d3d12_tex_create(w, h, DXGI_FORMAT_R8G8B8A8_UNORM, 1);
+            if (s_gbuffer_tex && s_gbuffer_tex->res) ID3D12Resource_SetName(s_gbuffer_tex->res, L"TD5 G-buffer");
+        }
         if (!s_gbuffer_tex) { s_gbuffer_enabled = 0; return; }
     }
     /* Clear to 0 for this frame (needs the frame open + RT state; the debug blit
@@ -4274,6 +4344,7 @@ void d3d12_priv_gbuffer_prewarm(void)
     UINT w = (UINT)g_backend.width, h = (UINT)g_backend.height;
     if (!g_d3d12.device || g_backend.device_removed || s_gbuffer_tex || !w || !h) return;
     s_gbuffer_tex = d3d12_tex_create(w, h, DXGI_FORMAT_R8G8B8A8_UNORM, 1);
+    if (s_gbuffer_tex && s_gbuffer_tex->res) ID3D12Resource_SetName(s_gbuffer_tex->res, L"TD5 G-buffer (warmup prewarm)");
 }
 
 /* Debug (TD5RE_RT_GBUF_DEBUG): blit the G-buffer over the frame to verify normals
