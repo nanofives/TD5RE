@@ -34,7 +34,7 @@
 #define LOG_TAG "roam"
 
 #define LM_UPM        430.0
-#define LM_DIR        "re/assets/library"
+#define LM_DIR        "re/assets/library"   /* TD5RE_ROAM_LM_LIB_DIR overrides (a test fixture, a modder's folder) */
 #define LM_CHUNK      128          /* quads per record                         */
 #define LM_PIECES_MAX 64
 #define LM_IDS_MAX    8
@@ -167,6 +167,12 @@ typedef struct {
 } LmEntry;
 
 struct TD5_RoamLmLib { LmEntry *e; int n; uint32_t fnv; int detail; };
+
+static const char *lm_dir(void)
+{
+    const char *d = getenv("TD5RE_ROAM_LM_LIB_DIR");
+    return (d && d[0]) ? d : LM_DIR;
+}
 
 static unsigned int lm_rgb(const cJSON *j, unsigned int def)
 {
@@ -388,7 +394,7 @@ static int lm_entry_parse(const char *dir, const char *txt, LmEntry *e, uint32_t
     s = cJSON_GetStringValue(cJSON_GetObjectItem(root, "mesh"));
     if (s && s[0] && !strchr(s, '/') && !strchr(s, '\\')) {
         char path[512];
-        snprintf(path, sizeof path, LM_DIR "/%s/%s", dir, s);
+        snprintf(path, sizeof path, "%s/%s/%s", lm_dir(), dir, s);
         if (!lm_obj_load(path, e)) TD5_LOG_W(LOG_TAG, "[ROAM LMLIB] %s: mesh %s not loaded, the pieces stand in", e->id, path);
         s = cJSON_GetStringValue(cJSON_GetObjectItem(root, "mesh_fit"));
         e->mesh_fit = s && !strcmp(s, "box");
@@ -408,7 +414,7 @@ TD5_RoamLmLib *td5_roam_lmlib_open(const char *place)
     struct dirent *de;
     int cap = 0, bad = 0;
     if (!td5_roam_lmlib_enabled()) return NULL;
-    d = opendir(LM_DIR);
+    d = opendir(lm_dir());
     if (!d) return NULL;
     L = (TD5_RoamLmLib *)calloc(1, sizeof *L);
     if (!L) { closedir(d); return NULL; }
@@ -422,7 +428,7 @@ TD5_RoamLmLib *td5_roam_lmlib_open(const char *place)
         LmEntry tmp;
         uint32_t h = 2166136261u;
         if (de->d_name[0] == '.' || de->d_name[0] == '_' || strlen(de->d_name) >= 48) continue;
-        snprintf(path, sizeof path, LM_DIR "/%s/LANDMARK.JSON", de->d_name);
+        snprintf(path, sizeof path, "%s/%s/LANDMARK.JSON", lm_dir(), de->d_name);
         f = fopen(path, "rb");
         if (!f) continue;
         fseek(f, 0, SEEK_END); len = ftell(f); fseek(f, 0, SEEK_SET);
@@ -460,8 +466,8 @@ TD5_RoamLmLib *td5_roam_lmlib_open(const char *place)
             if (e->nmq) L->fnv = lm_fnv(L->fnv, e->mq, (size_t)e->nmq * sizeof(LmMQuad));
         }
     }
-    TD5_LOG_I(LOG_TAG, "[ROAM LMLIB] library: %d entr%s from " LM_DIR " (%d skipped), hash %08X, detail %d",
-              L->n, L->n == 1 ? "y" : "ies", bad, L->fnv, L->detail);
+    TD5_LOG_I(LOG_TAG, "[ROAM LMLIB] library: %d entr%s from %s (%d skipped), hash %08X, detail %d",
+              L->n, L->n == 1 ? "y" : "ies", lm_dir(), bad, L->fnv, L->detail);
     return L;
 }
 
@@ -958,8 +964,17 @@ int td5_roam_lmlib_emit(TG_TileCtx *c, const TD5_RoamLmLib *L, int ei, const dou
     if (E->nmq > 0) {                                   /* a drop-in mesh wins over the pieces */
         const double sx = (E->mesh_fit && E->mx1 > E->mx0) ? 2.0 * em.hw / (E->mx1 - E->mx0) : 1.0;
         const double sz = (E->mesh_fit && E->mz1 > E->mz0) ? 2.0 * em.hd / (E->mz1 - E->mz0) : 1.0;
-        st->by_mesh++;
-        for (k = 0; k < E->nmq && ok; k++) {
+        double plx[4], plz[4];
+        int j0;
+        k = 0;
+        for (j0 = 0; j0 < 4; j0++) {            /* the guard: the mesh's fitted plan against the drivable surface */
+            const double lx = ((j0 == 1 || j0 == 2) ? E->mx1 : E->mx0) * sx, lz = (j0 >= 2 ? E->mz1 : E->mz0) * sz;
+            plx[j0] = em.ax + (lx * em.rxu + lz * em.fxu) * LM_UPM;
+            plz[j0] = em.az + (lx * em.rzu + lz * em.fzu) * LM_UPM;
+        }
+        if (roam_ctx_on_road(c, plx, plz, 4)) { st->piece_road++; n_road++; k = E->nmq; }
+        else st->by_mesh++;
+        for (k = (k == E->nmq) ? k : 0; k < E->nmq && ok; k++) {
             const LmMQuad *m = &E->mq[k];
             double X[4], Y[4], Z[4], U[4], V[4];
             int j;

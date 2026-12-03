@@ -71,3 +71,26 @@ touches no building code.
 
 New texture art (library pages need a slot in the roam page zone, follow-up), distance LOD (needs renderer
 support), the YPF refinery and port structures (not in the map data as buildings), and authored fills (feature 2).
+
+## Result (2026-12-03)
+
+| entry | match | mode | before (library off) | after |
+|---|---|---|---|---|
+| museo_la_plata | r1649731 | parts | courtyard ring, red roof | civic stone block, 6-column portico, rounded ends, attic |
+| pasaje_dardo_rocha | w23102951 | parts | 28 m purple glass-grid slab | mansard palace, domed central pavilion, end pavilions |
+| estacion_la_plata | w540088678 | parts | orange 6-storey office block | stone hall, 2 pyramid-capped towers, gabled entrance (hall vault dropped: over a drive) |
+| planetario_observatorio | w576113603 | parts | nothing (green veto) | round drum, silver dome |
+| rdn_casa_de_gobierno | w207204616 | parts | nothing (green veto) | palace, 2 cone turrets, central pyramid tower |
+| rdn_legislatura | w207204614 | parts | nothing (green veto) | domed block, columned portico |
+| rdn_museo_del_muneco | r13928585 | parts | courtyard block | 4 cone turrets, central tower |
+| casa_curutchet | w1175788098 | parts | plain box | white box + brise-soleil band (reads as a box) |
+| catedral, municipalidad, casa_de_gobierno, legislatura, teatro_argentino | ids | none | OSM building:parts (Tier A) | unchanged, byte-identical tiles |
+
+Census (`--RoamBuildScenery=list:` the 11 tiles): matched 13, placed 13, mesh 0, base overrides 8, pieces 24,
+1 piece on a road dropped, hidden inside 2, meshes 16, quads 836, guard_overlaps 0, 0 cap warnings. Tiles hash
+400B2B38 on 3 runs and on the worker thread in reverse order. Fixture `verify/roam/fe_lmlib_fixture` (MODEL.OBJ,
+replace all): placed 1 by mesh, 19 quads. `roam` row: PASS 6197 ticks, final hash 6EF725CB on 3 runs, the same with
+TD5RE_ROAM_LM_LIB=0 and after race-r2-stress-max.
+
+Not in the map data as a building, so not in the library: the YPF refinery, port cranes / grain elevator, the Hipodromo
+grandstand (a PARK_RELATIONS track only). Estadio Unico: drawn by td5_roam_stadium.c (bowl), not a footprint record.

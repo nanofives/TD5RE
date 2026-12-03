@@ -31,6 +31,13 @@ static const TD5_ChangelogLine k_changelog_lines[] = {
 
     { CL_SECTION, "LAST 7 DAYS" },
     { CL_BLANK,   "" },
+    { CL_DATE,    "December 3 (round F)" },
+    { CL_ITEM,    "Free roam: La Plata landmarks get their own models:" },
+    { CL_ITEM,    "  Museo de La Plata (portico, rounded ends), Pasaje" },
+    { CL_ITEM,    "  Dardo Rocha (domed pavilion), Estacion La Plata" },
+    { CL_ITEM,    "  (towers), the Planetario dome, Casa Curutchet and" },
+    { CL_ITEM,    "  the Republica de los Ninos palaces (turrets, dome)." },
+    { CL_BLANK,   "" },
     { CL_DATE,    "December 2 (rounds Y and Z)" },
     { CL_ITEM,    "Options given on the command line (--Key=N)" },
     { CL_ITEM,    "  are for that launch only and no longer end" },
