@@ -49,6 +49,7 @@
 #include "td5_roam_mode.h"   /* [GEO FREE ROAM F2-A] FREE ROAM car-select entry / launch */
 #include "td5_roam_route.h"  /* [F11a] TD5_ROUTE_MAX_WP / TD5_ROUTE_SPRINT */
 #include "td5_replay.h"            /* [round F FB] VIEW REPLAY of a city race */
+#include "td5_roam_race.h"         /* [round F FB] the time-trial verdict under the results */
 #include "td5_roam_handoff.h" /* [F11a] the GEOSPATIAL entry races in the city */
 #include "td5_geo_buildings.h"
 
@@ -11312,6 +11313,11 @@ void frontend_render_race_summary_overlay(float sx, float sy) {
         fe_draw_small_text(SUM_CTR(c_col, buf), y, buf, row_color, sx, sy);
         snprintf(buf, sizeof(buf), "%d.%ds", air_tenths / 10, air_tenths % 10);
         fe_draw_small_text(SUM_CTR(c_air, buf), y, buf, row_color, sx, sy);
+    }
+    if (s_roam_postrace) {   /* [round F FB item 2] a city time trial: the verdict under the table */
+        char ttl[96];
+        if (td5_roam_race_tt_verdict_text(ttl, sizeof ttl))
+            fe_draw_small_text(SUM_CTR(364.0f, ttl), (row0 + (float)n * row_h + 16.0f) * sy, ttl, SELF, sx, sy);
     }
     #undef SUM_CTR
 }

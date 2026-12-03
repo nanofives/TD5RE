@@ -69,3 +69,14 @@ Online leaderboards; several ghosts; ghosts in a race with opponents; migrating 
 2. Traffic and cops in a time trial: OFF and greyed (default) or allowed.
 3. Best keyed by the driven streets (default) or by the pins.
 4. Ghost look: half alpha (default) or a solid, colour-shifted car.
+
+## As built (2026-12-03)
+- RACE TYPE has four values, not three: SPRINT, CIRCUIT, SPRINT TIME TRIAL, CIRCUIT TIME TRIAL (one TIME TRIAL value
+  could not say which shape to time).
+- The ghost is never written into an actor during the sim ticks: the borrowed parked traffic slot gets the ghost
+  pose only inside td5_render_actors_for_view and is restored after it. The first build posed it at the tick and
+  two sim passes that do not ask "parked" saw it (the anti-tunnel depenetration and the slipstream: the player was
+  pushed or drafted); render-only posing closes the whole class instead of patching readers one by one.
+- The ghost picks the first parked slot of the traffic pool at GO (a car from before the race may still be fading).
+- Rows: f-fb-tt-first, f-fb-tt-again, f-fb-tt-circuit, run together in that order (-again reads -first's files).
+- Also in this feature, own commit: the rebase-neutral roam physics (TD5RE_ROAM_REL_BODY).
