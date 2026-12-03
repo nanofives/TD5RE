@@ -101,6 +101,25 @@ ROWS = {
                                  all_env={"TD5RE_TEST_ARREST": "300:1", "TD5RE_TRACE_CAP_QUIT_ON_FINISH": "0"},
                                  cc=1, ends=1, framedump=1, max_wall=75, gfx_full=1,
                                  expect=["wanted_arrest: suspect slot=1", "suspects arrested -> race end"]),
+    # ---- feature 4: PAUSE AND RESUME. A paused round and the resume 3-2-1 freeze the sim (no
+    # tick-hash row), so a paused race must hash exactly like the clean run, and every peer
+    # must log the same NET PAUSE on/off ticks and the same countdown.
+    "ffa-pause-2p":         dict(peers=2, all_env={"TD5RE_NET_TEST_PAUSE": "1:400:500"}, no_ref=1,
+                                 cc=1, expect=["NET PAUSE: on at sim tick", "by slot 1",
+                                               "-> resume countdown", "Resume countdown: GO"]),
+    # two players pause, overlapping, under burst loss; one pause covers the other's resume
+    "ffa-pause-4p":         dict(peers=4, no_ref=1, all_env={"TD5RE_NET_TEST_PAUSE": "2:400:460,0:450:520"},
+                                 cc=1, expect=["NET PAUSE: on", "-> resume countdown", "Resume countdown: GO"]),
+    "ffa-pause-burst20-4p": dict(peers=4, loss=20, burst=4, ref="ffa-pause-4p",
+                                 all_env={"TD5RE_NET_TEST_PAUSE": "2:400:460,0:450:520"},
+                                 cc=1, expect=["NET PAUSE: on", "-> resume countdown", "Resume countdown: GO"]),
+    # the pausing player is killed while holding the pause: the host drops it, the pause
+    # ends, the others get the 3-2-1 and finish the race
+    "ffa-pause-kill-3p":    dict(peers=3, kill=1, kill_after=24, all_env={"TD5RE_NET_TEST_PAUSE": "2:300:99999"},
+                                 cc=1, expect=["NET PAUSE: on", "-> resume countdown"]),
+    # host-only pause: the client's pause request is stripped at the host merge
+    "ffa-pause-hostonly-2p": dict(peers=2, ref="ffa-ls-clean-2p", all_env={"TD5RE_NET_TEST_PAUSE": "1:400:500"},
+                                  host_env={"TD5RE_NET_PAUSE_HOST_ONLY": "1"}, cc=1, expect_none=["NET PAUSE: on"]),
     "ffa-cc-infect-burst20-4p": dict(peers=4, loss=20, burst=4, ref="ffa-cc-infect-4p",
                                  host_env={"TD5RE_NET_FORCE_MODE": "3", "TD5RE_NET_FORCE_COP_WIN": "0", "TD5RE_NET_FORCE_COP_MASK": "1",
                                            "TD5RE_NET_FORCE_INFECT": "1"},
@@ -386,7 +405,7 @@ def names_log(peerdir):
     return out
 
 
-CC_KEYS = ("RANDOM COP assigned", "net cop roles", "COP CHASE RESULT", "wanted_arrest:",
+CC_KEYS = ("NET PAUSE:", "Resume countdown", "RANDOM COP assigned", "net cop roles", "COP CHASE RESULT", "wanted_arrest:",
            "INFECT: slot=", "Cop chase", "TEST ARREST: tick")
 
 
@@ -499,7 +518,7 @@ def run_once(cfg, tag, k, args):
         # kill row: terminate one client mid-race (no DXPDISCONNECT -> host must notice the silence)
         killed = None
         if cfg.get("kill"):
-            time.sleep(args.kill_after)
+            time.sleep(cfg.get("kill_after", args.kill_after))
             victim = procs[peers - 1]
             if victim.poll() is None:
                 victim.terminate()
@@ -635,10 +654,17 @@ def compare(res, cfg, args, ref_rows=None):
         msgs.append("names=%d" % len(nm[0]))
     if cfg.get("cc"):
         base = res["cc"][0]
-        if not base or not any("COP" in x or "Cop" in x for x in base):
+        if cfg.get("expect_none"):
+            for e in cfg["expect_none"]:
+                if any(e in x for x in base):
+                    ok = False
+                    msgs.append("CC: unexpected '%s'" % e)
+        elif not base or not any("COP" in x or "Cop" in x or "PAUSE" in x for x in base):
             ok = False
             msgs.append("CC: host logged no cop-chase decision")
         for j in range(1, peers):
+            if j == res["killed"] or (cfg.get("leave") and j == peers - 1):
+                continue   # a killed / leaving peer stopped logging early
             if res["cc"][j] != base:
                 ok = False
                 diff = next((x for x in range(min(len(base), len(res["cc"][j])))
@@ -717,7 +743,7 @@ def main():
             ref_rows = None
             refname = cfg.get("ref") or REF_OF.get(str(cfg["peers"]))
             imp = any(cfg.get(x, 0) for x in ("loss", "delay", "jitter", "dup", "blackout", "ref"))
-            if imp and refname and not args.no_ref:
+            if imp and refname and not args.no_ref and not cfg.get("no_ref"):
                 if refname not in ref_cache:
                     rr = read_hash_rows(os.path.join(OUT, "net_" + refname, "r0", "p0", "tickhash.csv"))[0]
                     ref_cache[refname] = rr if rr else None

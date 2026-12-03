@@ -585,6 +585,15 @@ static int net_ls_drop_ms(void)
     if (v < 0) v = td5_env_int("TD5RE_NET_DROP_MS", 10000, 2000, 120000);
     return v;
 }
+/* [round F FA item 4] who may pause a net race: everyone (0, default) or only
+ * the host (1). Read on the host only; the merged frame carries the result. */
+static int net_pause_host_only(void)
+{
+    static int v = -1;
+    if (v < 0) v = td5_env_int("TD5RE_NET_PAUSE_HOST_ONLY", 0, 0, 1);
+    return v;
+}
+
 int td5_net_wait_show_ms(void)
 {
     static int v = -1;
@@ -777,7 +786,7 @@ static int net_knob_is_local_only(const char *e)
         "TD5RE_TRACE_CAP_QUIT_ON_FINISH", "TD5RE_SELFTEST_",
         "TD5RE_MODS",   /* + TD5RE_MODS_DIR: a local path; the mods hash covers the content */
         "TD5RE_NET_FORCE_",   /* host-only dev overrides of the replicated race config */
-        "TD5RE_NET_BIND_ADDR",
+        "TD5RE_NET_BIND_ADDR", "TD5RE_NET_PAUSE_HOST_ONLY",
     };
     size_t i;
     for (i = 0; i < sizeof(k_local) / sizeof(k_local[0]); i++)
@@ -4344,6 +4353,11 @@ int td5_net_host_frame_nb(uint32_t *control_bits, float *frame_dt)
         for (i = 0; i < TD5_NET_MAX_PLAYERS; i++)
             out.control_bits[i] = (s_roster[i].active && !(dropped & (1u << i)))
                                       ? s_player_sync_table[i] : 0u;
+        /* [round F FA item 4] TD5RE_NET_PAUSE_HOST_ONLY=1: only the host's pause
+         * request reaches the merged frame (decided here, once, for every peer). */
+        if (net_pause_host_only())
+            for (i = 0; i < TD5_NET_MAX_PLAYERS; i++)
+                if (i != s_local_slot) out.control_bits[i] &= ~(uint32_t)TD5_INPUT_NET_PAUSE;
         out.frame_delta_time = *frame_dt;
         out.sync_sequence    = s_sync_sequence;
         out.dropped_mask     = dropped;
