@@ -462,6 +462,7 @@ typedef struct {
     int seen, launched, finished, fin_tick;
     int launch_tick, launch_prog, fin_prog;
     int stall_run, stalls, stall_ticks;
+    int pw_anchor, pw_live;     /* [integ round Z] progress-watch stall: accumulated-span anchor */
     int spin_run, spin_out, spinning, spins;
     int wall_ticks, ticks;
     int mile_n;
@@ -518,6 +519,16 @@ void td5_ai_line_stats_tick(int slot)
         st->launch_prog = td5_game_get_slot_progress(slot);
     }
     if (!st->launched) return;
+    {   /* [integ round Z] DEV: TD5RE_AI_LINE_TRACE=<slot> logs that slot's speed and track position
+         * every tick (the evidence that a counted stall is a stop and a slow corner is not) */
+        static int s_trace = -2;
+        if (s_trace == -2) s_trace = td5_env_int("TD5RE_AI_LINE_TRACE", -1, -1, TD5_MAX_RACER_SLOTS - 1);
+        if (slot == s_trace)
+            TD5_LOG_I(LOG_TAG, "line_trace: slot=%d tick=%d span=%d acc=%d lspd=%d brk=%d thr=%d",
+                      slot, g_td5.simulation_tick_counter, (int)a->track_span_normalized,
+                      (int)(int16_t)a->track_span_accumulated, (int)a->longitudinal_speed,
+                      (int)a->brake_flag, (int)a->encounter_steering_cmd);
+    }
     {   /* progress milestones: tick at which launch + k*STEP spans was first reached */
         int cov = td5_game_get_slot_progress(slot) - st->launch_prog;
         while (st->mile_n < LINE_MILES && cov >= st->mile_n * LINE_MILE_STEP)
@@ -525,7 +536,38 @@ void td5_ai_line_stats_tick(int slot)
     }
     st->ticks++;
     if (a->track_contact_flag) st->wall_ticks++;
-    /* stall: crawling (< 24 u/t) for 45 ticks after the launch */
+    /* [integ round Z] STALL = the progress watch's definition (round Y, td5_ai_progress_watch_tick):
+     * the car's accumulated span (+0x84) stays within TD5RE_PROGRESS_WATCH_SPANS (2) spans of its
+     * anchor for TD5RE_PROGRESS_WATCH_TICKS (90) ticks = it is not getting anywhere (stopped, wedged,
+     * rocking on a wall). A car braking hard into a corner on a clear road still moves along the
+     * track and is not a stall. The old rule (crawling < 24 u/t for 45 ticks, speed only) counted
+     * exactly that braking: TD5RE_AI_LINE_STALL_SPEED=1 brings it back (A/B). */
+    {
+        static int s_rule = -1, s_pw_ticks, s_pw_spans;
+        if (s_rule < 0) {
+            s_rule     = td5_env_flag_off("TD5RE_AI_LINE_STALL_SPEED");
+            s_pw_ticks = td5_env_int("TD5RE_PROGRESS_WATCH_TICKS", 90, 10, 100000);
+            s_pw_spans = td5_env_int("TD5RE_PROGRESS_WATCH_SPANS", 2, 1, 1000);
+            TD5_LOG_I(LOG_TAG, "line_stats: stall = %s", s_rule ? "< 24 u/t for 45 ticks (old)"
+                      : "progress watch (< TD5RE_PROGRESS_WATCH_SPANS spans in TD5RE_PROGRESS_WATCH_TICKS ticks)");
+        }
+        if (!s_rule) {
+            const int acc = (int)(int16_t)a->track_span_accumulated;
+            int d;
+            if (!st->pw_live) { st->pw_live = 1; st->pw_anchor = acc; st->stall_run = 0; }
+            d = acc - st->pw_anchor; if (d < 0) d = -d;
+            if (d >= s_pw_spans) { st->pw_anchor = acc; st->stall_run = 0; }
+            else if (++st->stall_run == s_pw_ticks) {
+                st->stalls++;
+                TD5_LOG_I(LOG_TAG, "line_stats_stall: slot=%d tick=%d span=%d cov=%d (no 2 spans in %d ticks)",
+                          slot, g_td5.simulation_tick_counter, (int)a->track_span_normalized,
+                          td5_game_get_slot_progress(slot) - st->launch_prog, s_pw_ticks);
+            }
+            if (st->stall_run >= s_pw_ticks) st->stall_ticks++;
+            goto spin_check;
+        }
+    }
+    /* old: crawling (< 24 u/t) for 45 ticks after the launch */
     if (v < 0x1800) {
         if (++st->stall_run == 45) {
             st->stalls++;
@@ -537,6 +579,7 @@ void td5_ai_line_stats_tick(int slot)
     } else {
         st->stall_run = 0;
     }
+spin_check:
     /* spin: velocity more than 0x600 (135 deg) off the heading, at speed, 3 ticks */
     vx = (double)a->linear_velocity_x; vz = (double)a->linear_velocity_z;
     sp2 = sqrt(vx * vx + vz * vz);

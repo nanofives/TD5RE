@@ -334,10 +334,12 @@ typedef struct {
      *   the race's jumps, see yh2r), so 602 lifts that one limit. */
     int z_check;
     /* [round Z ZC 2026-12-02] SMART racing line rows (td5_ai_line.c), SMART AI, line stats forced on:
+     *   STALL (integ round Z): the progress watch's rule, < 2 spans in 90 ticks (td5_ai_line.c); it was
+     *   < 24 u/t for 45 ticks (TD5RE_AI_LINE_STALL_SPEED=1). Planted control: TD5RE_SELFTEST_ZC_PLANT_STOP.
      *   1 zc-smart-line-newcastle : full field, 2 laps, natural finish, the line forced on (Newcastle is
  *                               off its default track list: +1.7% on average with traffic, see
  *                               td5_ai_line.c k_line_tracks_default). PASS = the line was built, slot 0
-     *                               finished, and NO car stalled (< 24 u/t for 45 ticks) or spun (velocity
+     *                               finished, and NO car stalled (< 2 spans in 90 ticks) or spun (velocity
      *                               135 deg off the heading) anywhere, the old DRIVER failure corner
      *                               ("span 744" = lap progress 744 = span ~110, the start area) included.
      *   2 zc-smart-line-tokyo     : slot 0 alone, natural finish. PASS = the line was built and slot 0
@@ -4099,6 +4101,21 @@ void td5_selftest_sim_tick(void)
     if (!sc) return;
     tick = g_td5.simulation_tick_counter;
     st_sim_sample(sc, tick);
+    /* [integ round Z] DEV control of the zc rows' stall measure: TD5RE_SELFTEST_ZC_PLANT_STOP=<slot>
+     * holds that car still (speed and velocity zeroed at the end of every sim tick) for 150 ticks
+     * from race tick 600, a planted real stop: the row must FAIL with a stall. */
+    if (sc->zc_check) {
+        const int ps = td5_env_int("TD5RE_SELFTEST_ZC_PLANT_STOP", -1, -1, TD5_MAX_RACER_SLOTS - 1);
+        const int rel = tick - s_race_start_tick;
+        if (ps >= 0 && rel >= 600 && rel < 750) {
+            TD5_Actor *pa = td5_game_get_actor(ps);
+            if (pa) {
+                pa->longitudinal_speed = 0;
+                pa->linear_velocity_x = 0; pa->linear_velocity_y = 0; pa->linear_velocity_z = 0;
+                if (rel == 600) TD5_LOG_I(LOG_TAG, "zc plant: slot %d held still for 150 ticks from rel 600", ps);
+            }
+        }
+    }
     if (sc->roam > 0 && !s_roam_captured && (st_roam_done() || tick - s_race_start_tick >= s_race_budget))
         st_roam_capture();
     if (!sc->natural_finish &&
