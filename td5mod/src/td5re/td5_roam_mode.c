@@ -48,6 +48,7 @@
 #include "td5_roam_cops.h"      /* [F10] the cop slots end with the session */
 #include "td5_roam_route_ui.h"  /* [F8b] the planner session ends with the roam session */
 #include "td5_roam_handoff.h"   /* [F11a] a frontend route handed to the session ends with it */
+#include "td5_replay.h"         /* [round F FB] the city-race replay recorder ends with the session */
 
 #define LOG_TAG "roam"
 
@@ -293,6 +294,7 @@ void td5_roam_end(void)
 {
     if (s_roam.armed || s_roam.active)
         TD5_LOG_I(LOG_TAG, "roam: session ended (armed=%d active=%d)", s_roam.armed, s_roam.active);
+    if (s_roam.active) td5_replay_roam_session_end();   /* [round F FB] recording / playback stop, the frames stay */
     s_roam.armed = 0;
     s_roam.active = 0;
     s_roam.host_track = -1;

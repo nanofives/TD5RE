@@ -40,6 +40,7 @@
 #include "td5_roam_traffic.h"   /* td5_roam_traffic_pool (the slot layout), td5_roam_signal_group */
 #include "td5_roam_ai.h"        /* td5_roam_ai_count: the racer field when the session re-sets it */
 #include "td5_roam_stream.h"    /* td5_roam_stream_point_missing: a leg into a tile not streamed in yet */
+#include "td5_replay.h"           /* [round F FB] a roam replay answers alpha / glow / siren from the posed frame */
 #include "td5_roam_cops.h"
 #include "td5_roam_handoff.h"     /* [roam QA] TD5_RoamFreePrefs: the FREE ROAM setup's COPS row */
 #include "td5_roam_rules.h"     /* [roam LG] td5_roam_limit_kmh */
@@ -519,6 +520,7 @@ static void rc_world_shift(int32_t sx, int32_t sz)
     for (i = 0; i < C.pool; i++) {
         TD5_Actor *a;
         if (C.cop[i].state != RC_PARKED) continue;
+        if (td5_replay_roam_alpha(C.cop[i].slot) > 0) continue;   /* [round F FB] posed by a replay: on the road, moves with the world */
         a = td5_game_get_actor(C.cop[i].slot);
         if (!a) continue;
         a->world_pos.x -= FP_SCALE(sx); a->world_pos.z -= FP_SCALE(sz);
@@ -559,6 +561,7 @@ int td5_roam_cops_parked(int slot)
 {
     const RcCop *c = rc_cop_of(slot);
     if (!c) return -1;
+    if (td5_replay_roam_playing()) return td5_replay_roam_alpha(slot) <= 0;   /* [round F FB] the posed frame */
     return c->state == RC_PARKED;
 }
 
@@ -566,7 +569,17 @@ int td5_roam_cops_alpha(int slot)
 {
     const RcCop *c = rc_cop_of(slot);
     if (!c) return -1;
+    if (td5_replay_roam_playing()) return td5_replay_roam_alpha(slot);         /* [round F FB] the posed frame */
     return c->state == RC_PARKED ? 0 : c->alpha;
+}
+
+/* [round F FB] 1 = a cop in pursuit on the road (the siren), for the replay recorder */
+int td5_roam_cops_pursuing(int slot)
+{
+    const RcCop *c = rc_cop_of(slot);
+    if (!c) return 0;
+    if (td5_replay_roam_playing()) return td5_replay_roam_siren(slot) > 0;
+    return c->state == RC_PURSUIT && c->alpha > 0;
 }
 
 /* ============================================================ race corridor ======= */
@@ -2369,6 +2382,7 @@ void td5_roam_cops_tick(void)
 int td5_roam_cops_glow(int slot)
 {
     const RcCop *c = rc_cop_of(slot);
+    if (c && td5_replay_roam_playing()) return td5_replay_roam_glow(slot);   /* [round F FB] the posed frame */
     if (!c || (c->state != RC_PURSUIT && c->state != RC_BLOCK) || c->alpha <= 0) return 0;   /* [G1b] block cars: lights on, no siren */
     return RC_GLOW;
 }
@@ -2403,7 +2417,7 @@ int td5_roam_cops_siren_slot(int32_t wx, int32_t wz)
         const RcCop *c = &C.cop[i];
         const TD5_Actor *a;
         double d;
-        if (c->state != RC_PURSUIT || c->alpha <= 0) continue;
+        if (!td5_roam_cops_pursuing(c->slot)) continue;   /* [round F FB] = pursuit + on the road; a replay's posed frame */
         a = td5_game_get_actor(c->slot);
         if (!a) continue;
         d = hypot((double)(a->world_pos.x - wx), (double)(a->world_pos.z - wz));
@@ -2422,7 +2436,7 @@ int td5_roam_cops_siren_slots(int32_t wx, int32_t wz, int max, int *out)
         const RcCop *c = &C.cop[i];
         const TD5_Actor *a;
         double d;
-        if (c->state != RC_PURSUIT || c->alpha <= 0) continue;
+        if (!td5_roam_cops_pursuing(c->slot)) continue;   /* [round F FB] = pursuit + on the road; a replay's posed frame */
         a = td5_game_get_actor(c->slot);
         if (!a) continue;
         d = hypot((double)(a->world_pos.x - wx), (double)(a->world_pos.z - wz));

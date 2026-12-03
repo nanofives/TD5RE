@@ -31,6 +31,12 @@ static const TD5_ChangelogLine k_changelog_lines[] = {
 
     { CL_SECTION, "LAST 7 DAYS" },
     { CL_BLANK,   "" },
+    { CL_DATE,    "December 3 (round F)" },
+    { CL_ITEM,    "VIEW REPLAY works after a city sprint or" },
+    { CL_ITEM,    "  circuit: every racer, traffic car and police" },
+    { CL_ITEM,    "  car as it was, with street cameras along the" },
+    { CL_ITEM,    "  route. The results stay the race's own." },
+    { CL_BLANK,   "" },
     { CL_DATE,    "December 2 (rounds Y and Z)" },
     { CL_ITEM,    "Options given on the command line (--Key=N)" },
     { CL_ITEM,    "  are for that launch only and no longer end" },

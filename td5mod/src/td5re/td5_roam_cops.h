@@ -87,6 +87,7 @@ void td5_roam_cops_tick(void);
 int  td5_roam_cops_parked(int slot);         /* -1 not a cop slot, else 1 parked / 0 live */
 int  td5_roam_cops_alpha(int slot);          /* -1 not a cop slot, else 0..255 */
 int  td5_roam_cops_glow(int slot);           /* light-bar intensity for the slot, 0 = off */
+int  td5_roam_cops_pursuing(int slot);       /* [round F FB] 1 = in pursuit and on the road (the siren); a replay answers from its frame */
 
 /* [G1a] minimap marks: every live (patrol or pursuit) cop, place-frame position. Returns the count written. */
 typedef struct { double px, pz; int pursuing; } TD5_RoamCopMark;
