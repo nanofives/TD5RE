@@ -541,6 +541,16 @@ static uint32_t ls_now(void)
     return t ? t : 1u;   /* 0 stays reserved for "never" */
 }
 
+/* ms from `then` to `now`, never negative. The stamps are written by the
+ * worker thread while the game thread holds an older `now`; an unsigned
+ * now - then then wrapped to ~4294967295 ms and read as "silent for 49 days"
+ * (a 5% loss loopback run dropped its client that way). */
+static uint32_t ls_since(uint32_t now, uint32_t then)
+{
+    int32_t d = (int32_t)(now - then);
+    return d < 0 ? 0u : (uint32_t)d;
+}
+
 /* Knobs (read once; the first read happens in td5_net_init on the game thread). */
 static int net_ls_reliable(void)
 {
@@ -551,7 +561,7 @@ static int net_ls_reliable(void)
 static int net_ls_resend_ms(void)
 {
     static int v = -1;
-    if (v < 0) v = td5_env_int("TD5RE_NET_RESEND_MS", 50, 10, 1000);
+    if (v < 0) v = td5_env_int("TD5RE_NET_RESEND_MS", 25, 10, 1000);
     return v;
 }
 static int net_ls_drop_ms(void)
@@ -635,7 +645,7 @@ void td5_net_log_stats(const char *why)
 /* One completed round: per-round wait for the stats (game thread). */
 static void ls_round_done(void)
 {
-    uint32_t w = s_ls_round_start_ms ? ls_now() - s_ls_round_start_ms : 0;
+    uint32_t w = s_ls_round_start_ms ? ls_since(ls_now(), s_ls_round_start_ms) : 0;
     if (s_ls_stats.rounds == 0) {
         s_ls_stats.first_round_ms = w;
         s_ls_stats.rounds++;
@@ -675,7 +685,7 @@ static void ls_host_apply_drops(void)
     for (i = 0; i < TD5_NET_MAX_PLAYERS; i++) {
         uint32_t bit = 1u << i;
         if (i == s_local_slot || !s_roster[i].active || (dropped & bit)) continue;
-        if (now - (uint32_t)s_ls_heard_ms[i] > (uint32_t)drop_ms) req |= bit;
+        if (ls_since(now, (uint32_t)s_ls_heard_ms[i]) > (uint32_t)drop_ms) req |= bit;
     }
     for (i = 0; i < TD5_NET_MAX_PLAYERS; i++) {
         uint32_t bit = 1u << i;
@@ -683,7 +693,7 @@ static void ls_host_apply_drops(void)
         if (!(req & bit) || (dropped & bit) || i == s_local_slot || !s_roster[i].active) continue;
         TD5_LOG_W(NET_LOG, "lockstep: dropping slot %d (%s) at round %u: %s", i,
                   s_roster[i].name[0] ? s_roster[i].name : "?", (unsigned)s_sync_sequence,
-                  (now - (uint32_t)s_ls_heard_ms[i] > (uint32_t)drop_ms) ? "silent" : "left");
+                  (ls_since(now, (uint32_t)s_ls_heard_ms[i]) > (uint32_t)drop_ms) ? "silent" : "left");
         /* Tell it (it may still be alive behind a long outage) before it stops
          * getting anything from us. */
         if (s_transport_send) s_transport_send(s_roster[i].id, &msg, 4);
@@ -702,7 +712,7 @@ static void ls_worker_service(void)
 
     /* Host: re-send DXPSTART to the clients that have not ACKed it. */
     if (s_is_host && !s_active && s_ls_start_unacked && s_ls_start_len > 0 &&
-        now - s_ls_start_last_ms >= LS_START_RESEND_MS && s_ls_start_resends < LS_START_RESENDS) {
+        ls_since(now, s_ls_start_last_ms) >= LS_START_RESEND_MS && s_ls_start_resends < LS_START_RESENDS) {
         uint32_t m = (uint32_t)s_ls_start_unacked;
         int i;
         for (i = 0; i < TD5_NET_MAX_PLAYERS; i++)
@@ -714,7 +724,7 @@ static void ls_worker_service(void)
     }
     /* Client: re-send ACK_REPLY until START_CONFIRM arrives. */
     if (!s_is_host && s_is_client && !s_active && s_ls_cl_start_acked &&
-        now - s_ls_cl_ack_last_ms >= LS_START_RESEND_MS && s_ls_cl_ack_resends < LS_START_RESENDS) {
+        ls_since(now, s_ls_cl_ack_last_ms) >= LS_START_RESEND_MS && s_ls_cl_ack_resends < LS_START_RESENDS) {
         uint32_t one = TD5_DXPACK_REPLY;
         s_transport_send(0, &one, 4);
         s_ls_cl_ack_last_ms = now;
@@ -722,7 +732,7 @@ static void ls_worker_service(void)
         s_ls_stats.start_resends++;
     }
     /* Heartbeat while lockstep runs. */
-    if (s_active && now - s_ls_hb_last_ms >= LS_HB_MS) {
+    if (s_active && ls_since(now, s_ls_hb_last_ms) >= LS_HB_MS) {
         uint32_t hb[4];
         hb[0] = TD5_DXPHEARTBEAT;
         hb[1] = s_sync_sequence;
@@ -836,7 +846,7 @@ uint32_t td5_net_stall_info(uint32_t *who)
         if (!m) m = 1u;   /* waiting on the host itself (slot 0) */
     }
     if (who) *who = m;
-    return ls_now() - s_ls_round_start_ms;
+    return ls_since(ls_now(), s_ls_round_start_ms);
 }
 
 /* ========================================================================
@@ -1856,6 +1866,23 @@ static int ws2_bind_socket(u_short port)
     }
 
     s_ws2_socket_bound = 1;
+
+    /* [round F FA] Windows reports an ICMP "port unreachable" for an earlier
+     * sendto as WSAECONNRESET on the NEXT recvfrom of a UDP socket. One peer
+     * that quit or crashed therefore made the host flag connection_lost and
+     * abandon the race for everyone (a 3-player loopback run: client killed
+     * -> host and the other client back at the menu). Turn the report off;
+     * liveness (heartbeats + TD5RE_NET_DROP_MS) decides who is gone. */
+    if (net_ls_reliable()) {
+#ifndef SIO_UDP_CONNRESET
+#define SIO_UDP_CONNRESET _WSAIOW(IOC_VENDOR, 12)
+#endif
+        BOOL report = FALSE;
+        DWORD ret_bytes = 0;
+        if (WSAIoctl(s_ws2_socket, SIO_UDP_CONNRESET, &report, sizeof(report),
+                     NULL, 0, &ret_bytes, NULL, NULL) == SOCKET_ERROR)
+            TD5_LOG_W(NET_LOG, "SIO_UDP_CONNRESET off failed: %d", (int)WSAGetLastError());
+    }
     return 1;
 }
 
@@ -2262,6 +2289,9 @@ static int ws2_transport_recv(uint32_t *sender_id, void *buf, int buf_size)
             int err = WSAGetLastError();
             if (err == WSAEWOULDBLOCK) {
                 return 0;
+            }
+            if (err == WSAECONNRESET && net_ls_reliable()) {
+                continue;   /* [round F FA] an old ICMP port-unreachable, not a lost link */
             }
             TD5_LOG_W(NET_LOG, "recvfrom failed: %d", err);
             if (err == WSAECONNRESET) {
@@ -4286,14 +4316,14 @@ int td5_net_client_frame_nb(uint32_t *control_bits, float *frame_dt)
         if (*(volatile uint32_t *)&s_sync_sequence == s_ls_client_frame.sync_sequence) {
             /* Pending. The host gone silent -> give up; else re-send on the timer. */
             if (s_client_last_host_ms &&
-                now - s_client_last_host_ms > (uint32_t)net_ls_drop_ms()) {
+                ls_since(now, s_client_last_host_ms) > (uint32_t)net_ls_drop_ms()) {
                 TD5_LOG_W(NET_LOG, "lockstep: host silent for %u ms at round %u -> connection lost",
-                          (unsigned)(now - s_client_last_host_ms),
+                          (unsigned)ls_since(now, s_client_last_host_ms),
                           (unsigned)s_ls_client_frame.sync_sequence);
                 s_connection_lost = 1;
                 return -1;
             }
-            if (now - s_ls_client_last_send_ms >= (uint32_t)ls_client_rto_ms()) {
+            if (ls_since(now, s_ls_client_last_send_ms) >= (uint32_t)ls_client_rto_ms()) {
                 TD5_NetFrame again = s_ls_client_frame;
                 again.flags |= TD5_NETFRAME_F_RESEND;
                 if (s_transport_send)
@@ -4312,7 +4342,7 @@ int td5_net_client_frame_nb(uint32_t *control_bits, float *frame_dt)
         *frame_dt = s_received_frame_dt;
         s_ls_applied_dropped = (uint32_t)s_ls_rx_dropped;
         if (!s_ls_round_resent && s_ls_stats.rounds > 0 && s_ls_round_start_ms) {
-            int sample = (int)(now - s_ls_round_start_ms);
+            int sample = (int)ls_since(now, s_ls_round_start_ms);
             if (!s_ls_srtt_ms) {
                 s_ls_srtt_ms = sample > 0 ? sample : 1;
                 s_ls_rttvar_ms = sample / 2;

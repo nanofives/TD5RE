@@ -31,7 +31,8 @@ the race (host). Peers with different sim-affecting `TD5RE_*` knobs cannot join 
    that client missed that broadcast, so the host re-sends it from a 64-round history ring (unicast).
    Client accepts only the broadcast for the round it expects; older = duplicate, dropped.
 2. **Client-driven resend.** While a client waits for broadcast R it re-sends its input for R every
-   `TD5RE_NET_RESEND_MS` (default 50 ms, 10..1000). That one timer repairs both directions: a lost
+   RTO = srtt + 4*rttvar of rounds that needed no re-send (Karn), floor `TD5RE_NET_RESEND_MS`
+   (default 25 ms), cap 500 ms. That one timer repairs both directions: a lost
    input is re-sent, a lost broadcast is re-sent by the host when the stale input arrives.
    Redundancy (last K inputs per datagram) adds nothing here: only one round is ever in flight, the
    input for R+1 does not exist before broadcast R arrives. Input delay (pipelining) is out of scope.
@@ -46,11 +47,21 @@ the race (host). Peers with different sim-affecting `TD5RE_*` knobs cannot join 
    deferred until lockstep ends (the roster stays frozen during a race). A mid-race DXPDISCONNECT from
    a client takes the same path. Client: host silent for `TD5RE_NET_DROP_MS` -> existing quit-to-menu.
    `TD5RE_NET_RELIABLE=0` keeps the v2 behaviour for A/B (still speaks v3 on the wire).
-6. **Sim-knob handshake.** JOIN_REQ carries a hash of every `TD5RE_*` environment variable except a
+6. **Sim-knob handshake.** JOIN_REQ carries a hash of every `TD5RE_*` environment variable present
+   AT LAUNCH (snapshot in a constructor before `main`, because the game later `_putenv`s its own
+   TD5RE_ variables from menu / INI choices: render scale, geo place, auto-track sliders) except a
    local-only list (window title, control port, logs/trace/tick-hash files, framedump, RT/D3D12/graphics,
    free-cam, minimap, net harness, test-slot). Host refuses a mismatch with `JOIN_NAK(KNOBS=5)`;
    the client shows "The host runs different TD5RE_ test settings". Both sides log the hashed names.
-7. **Stats.** Per race: rounds, resends, duplicates, stale replies, worst and mean wait per round
+7. **Found while testing, fixed in the same item.** (a) The generation-counted resync barrier, armed
+   by lobby joins, fired on the first race round with 3+ peers and reset clients' round to 0 (a client
+   that had already taken broadcast 0 could take it twice): disabled while a reliable race runs, the
+   START handshake is the barrier. (b) Windows turns an ICMP port-unreachable into WSAECONNRESET on
+   the next `recvfrom`: one client quitting or crashing made the host flag connection lost and end the
+   race for everyone. SIO_UDP_CONNRESET is turned off and 10054 is ignored in reliable mode.
+   (c) Elapsed times across threads use a signed difference (`ls_since`): an unsigned
+   `now - stamp` wrapped to 4294967295 ms when the worker stamped after the game thread read `now`.
+8. **Stats.** Per race: rounds, resends, duplicates, stale replies, worst and mean wait per round
    (`[NETSTAT]` log line at lockstep end), read by the harness.
 
 ## Wire / format changes

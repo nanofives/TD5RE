@@ -86,7 +86,7 @@ retransmission, not redundancy. Code: SECTION "LOCKSTEP RELIABILITY" in `td5_net
   newer ones are never adopted. Round completion on the client is read from state, not from the
   auto-reset event.
 - **Client re-send.** While waiting for broadcast R the client re-sends its input R every RTO:
-  `srtt + 4*rttvar` of rounds that needed no re-send (Karn), floor `TD5RE_NET_RESEND_MS` (50), cap
+  `srtt + 4*rttvar` of rounds that needed no re-send (Karn), floor `TD5RE_NET_RESEND_MS` (25), cap
   500 ms. One timer repairs both directions.
 - **Start handshake.** The host re-sends DXPSTART every 250 ms to clients that have not ACKed; ACKs
   are a per-slot set (duplicates ignored); a client re-sends ACK_REPLY until START_CONFIRM; an ACK
@@ -104,6 +104,9 @@ retransmission, not redundancy. Code: SECTION "LOCKSTEP RELIABILITY" in `td5_net
 - **Sim-knob handshake.** JOIN_REQ carries a hash of the `TD5RE_*` environment as launched (snapshot
   before `main`, so variables the game writes from menus do not count), minus local-only knobs
   (`net_knob_is_local_only`). Mismatch → JOIN_NAK(5) "DIFFERENT TEST SETTINGS".
+- **WSAECONNRESET.** The game socket has SIO_UDP_CONNRESET off and 10054 is ignored: Windows used to
+  report an ICMP port-unreachable (a peer that quit) as a receive error, which ended the race for
+  everyone. Liveness decides who is gone.
 - **Stats.** `[NETSTAT]` in engine.log at lockstep end: rounds, re-sends, duplicates, stale replies,
   worst / mean round wait (round 0 apart: it is the level-load wait), RTO.
 - **Harness.** `verify/net_loopback.py` (host + N clients on 127.0.0.1, per-peer exe folders, an

@@ -66,6 +66,11 @@ ROWS = {
     # one client quits cleanly at half the race (DXPDISCONNECT path) / is killed (silence path)
     "ffa-ls-leave-3p":      dict(peers=3, leave=1),
     "ffa-ls-kill-3p":       dict(peers=3, kill=1),
+    # the client runs a sim knob the host does not: the join must be refused (JOIN_NAK 5), no race
+    # every datagram both ways lost for 3 s mid-race (under the 4 s drop): the race must resume and
+    # still equal the clean run; frames are dumped so the WAITING FOR overlay can be looked at
+    "ffa-ls-blackout3s-2p": dict(peers=2, blackout=(22.0, 3.0), framedump=1),
+    "ffa-ls-knobs-2p":      dict(peers=2, client_env={"TD5RE_ACTOR_ORDER_FAITHFUL": "0"}, refuse=1),
 }
 # The clean run of the same peer count is the reference for the impaired rows.
 REF_OF = {"2": "ffa-ls-clean-2p", "3": None, "4": "ffa-ls-clean-4p"}
@@ -108,15 +113,21 @@ def free_udp_port(start):
 
 
 class Impair:
-    def __init__(self, loss=0.0, burst=0.0, delay=0.0, jitter=0.0, dup=0.0, seed=1):
+    def __init__(self, loss=0.0, burst=0.0, delay=0.0, jitter=0.0, dup=0.0, seed=1, blackout=None):
         self.loss, self.burst, self.delay, self.jitter, self.dup = loss, burst, delay, jitter, dup
+        self.blackout = blackout          # (start s, length s) after the relay starts: lose everything
+        self.t0 = time.time()
         self.rng = random.Random(seed)
         self.bad = {"up": False, "down": False}
 
     def active(self):
-        return self.loss > 0 or self.delay > 0 or self.jitter > 0 or self.dup > 0
+        return self.loss > 0 or self.delay > 0 or self.jitter > 0 or self.dup > 0 or self.blackout
 
     def lost(self, d):
+        if self.blackout:
+            t = time.time() - self.t0
+            if self.blackout[0] <= t < self.blackout[0] + self.blackout[1]:
+                return True
         p = self.loss / 100.0
         if p <= 0:
             return False
@@ -271,7 +282,7 @@ def run_once(cfg, tag, k, args):
     ini_src = os.path.join(WT, "td5re.ini.default")
     base = free_udp_port(37150 + (os.getpid() % 40) * 10)
     host_port = base
-    imp_on = any(cfg.get(x, 0) for x in ("loss", "delay", "jitter", "dup"))
+    imp_on = any(cfg.get(x, 0) for x in ("loss", "delay", "jitter", "dup", "blackout"))
     relays, procs, titles, pdirs = [], [], [], []
     ticks = args.ticks
     t0 = time.time()
@@ -288,7 +299,8 @@ def run_once(cfg, tag, k, args):
             if role == "client" and imp_on:
                 lp = free_udp_port(host_port + 1 + i)
                 imp = Impair(cfg.get("loss", 0), cfg.get("burst", 0), cfg.get("delay", 0),
-                             cfg.get("jitter", 0), cfg.get("dup", 0), seed=args.shim_seed * 100 + i)
+                             cfg.get("jitter", 0), cfg.get("dup", 0), seed=args.shim_seed * 100 + i,
+                             blackout=cfg.get("blackout"))
                 r = Relay(lp, host_port, imp)
                 r.start()
                 relays.append(r)
@@ -300,8 +312,13 @@ def run_once(cfg, tag, k, args):
             argv = [os.path.join(pdirs[i], "td5re.exe"), "--Windowed=1", "--Width=480", "--Height=270",
                     "--SkipIntro=1", "--StartScreen=11", "--GamePort=%d" % port,
                     "--RaceTraceMaxSimTicks=%d" % cap] + GFX + MUTE
-            env = peer_env(i, title, os.path.join(pdirs[i], "tickhash.csv"), args.seed, role, peers,
-                           dict(x.split("=", 1) for x in args.extra if "=" in x))
+            extra = dict(x.split("=", 1) for x in args.extra if "=" in x)
+            if role == "client":
+                extra.update(cfg.get("client_env", {}))
+            if cfg.get("framedump"):
+                extra["TD5RE_FRAMEDUMP"] = os.path.join(pdirs[i], "fd_%05d.png")
+                extra["TD5RE_FRAMEDUMP_EVERY"] = "20"
+            env = peer_env(i, title, os.path.join(pdirs[i], "tickhash.csv"), args.seed, role, peers, extra)
             p = subprocess.Popen(argv, cwd=WT, env=env)
             procs.append(p)
             titles.append(title)
@@ -316,7 +333,7 @@ def run_once(cfg, tag, k, args):
                 victim.terminate()
                 killed = peers - 1
         # wait for the first exit (tick cap), then let the rest finish and close them cleanly
-        deadline = t0 + args.timeout
+        deadline = t0 + (30 if cfg.get("refuse") else args.timeout)
         first_exit = None
         while time.time() < deadline:
             alive = [p.poll() is None for p in procs]
@@ -335,6 +352,13 @@ def run_once(cfg, tag, k, args):
                     time.sleep(0.3)
                 break
             time.sleep(0.5)
+        if cfg.get("refuse"):   # nothing quits by itself: close every window cleanly
+            for j, p in enumerate(procs):
+                if p.poll() is None:
+                    close_window(titles[j])
+            end = time.time() + 20
+            while time.time() < end and any(p.poll() is None for p in procs):
+                time.sleep(0.3)
         for p in procs:   # only the PIDs this run started
             if p.poll() is None:
                 p.kill()
@@ -352,6 +376,13 @@ def run_once(cfg, tag, k, args):
 def compare(res, cfg, args, ref_rows=None):
     """-> (ok, message, rows_of_host)"""
     peers = cfg["peers"]
+    if cfg.get("refuse"):
+        hostlog = " ".join(res["stats"][0])
+        clog = " ".join(res["stats"][1])
+        rows = sum(len(h[0]) for h in res["hashes"])
+        ok = ("Join rejected: sim knob hash" in hostlog) and ("JOIN_NAK: reason=5" in clog) and rows == 0
+        return ok, "host refused=%s client NAK5=%s race rows=%d" % (
+            "Join rejected: sim knob hash" in hostlog, "JOIN_NAK: reason=5" in clog, rows), []
     rows = [h[0] for h in res["hashes"]]
     lens = [len(r) for r in rows]
     msgs = ["rows=%s" % lens]
@@ -359,14 +390,6 @@ def compare(res, cfg, args, ref_rows=None):
     survivors = [j for j in range(peers) if j != res["killed"]]
     if cfg.get("leave"):
         survivors = [j for j in survivors if j != peers - 1]
-    need = args.ticks - 4
-    if cfg.get("leave") or cfg.get("kill"):
-        need = 0
-    for j in survivors:
-        race_rows = [r for r in rows[j] if r[2] == "R"]
-        if len(race_rows) < need:
-            ok = False
-            msgs.append("p%d only %d race ticks (< %d)" % (j, len(race_rows), need))
     # Only LOCKSTEP ticks are compared: one row per completed round ([NETSTAT] rounds=). A peer
     # whose lockstep ended (the host quit, it was dropped) keeps ticking locally through its exit
     # fade with no merged input; those rows are not shared state.
@@ -380,22 +403,36 @@ def compare(res, cfg, args, ref_rows=None):
                     r = int(m.group(1))
         rounds.append(r)
     msgs.append("rounds=%s" % rounds)
+    for j in range(peers):
+        if rounds[j] is not None:
+            rows[j] = rows[j][:rounds[j]]
+    # every survivor (a leaver / killed peer is not one) must finish the race IN lockstep
+    need = args.ticks - 4
+    for j in survivors:
+        race_rows = [r for r in rows[j] if r[2] == "R"]
+        if len(race_rows) < need:
+            ok = False
+            msgs.append("p%d only %d lockstep race ticks (< %d)" % (j, len(race_rows), need))
     host = rows[0]
-    if rounds[0] is not None:
-        host = host[:rounds[0]]
     for j in range(1, peers):
-        other = rows[j][:rounds[j]] if rounds[j] is not None else rows[j]
-        rows[j] = other
+        other = rows[j]
         n = min(len(host), len(other))
         if n == 0:
+            if j == res["killed"]:
+                continue          # killed by the harness: its buffered hash file never reached disk
             ok = False
             msgs.append("p%d no tick-hash rows" % j)
             continue
         for x in range(n):
-            if host[x] != rows[j][x]:
+            if host[x] != other[x]:
                 ok = False
-                msgs.append("p%d DESYNC at row %d: host %s vs %s" % (j, x, host[x], rows[j][x]))
+                msgs.append("p%d DESYNC at row %d: host %s vs %s" % (j, x, host[x], other[x]))
                 break
+    if cfg.get("leave") or cfg.get("kill"):
+        hostlog = " ".join(res["stats"][0])
+        dropped = "lockstep: dropping slot %d" % (peers - 1) in hostlog
+        msgs.append("host dropped p%d=%s" % (peers - 1, dropped))
+        ok = ok and dropped
     if ref_rows is not None:
         n = min(len(host), len(ref_rows))
         same = all(host[x] == ref_rows[x] for x in range(n))
@@ -455,7 +492,7 @@ def main():
             res = run_once(cfg, name, k, args)
             ref_rows = None
             refname = REF_OF.get(str(cfg["peers"]))
-            imp = any(cfg.get(x, 0) for x in ("loss", "delay", "jitter", "dup"))
+            imp = any(cfg.get(x, 0) for x in ("loss", "delay", "jitter", "dup", "blackout"))
             if imp and refname and not args.no_ref:
                 if refname not in ref_cache:
                     rr = read_hash_rows(os.path.join(OUT, "net_" + refname, "r0", "p0", "tickhash.csv"))[0]
@@ -477,7 +514,7 @@ def main():
             for j, sh in enumerate(res["shim"]):
                 print("      shim c%d %s" % (j + 1, sh), flush=True)
             summary.append(line)
-        if args.repeat > 1 and not (cfg.get("kill") or cfg.get("leave")):
+        if args.repeat > 1 and not (cfg.get("kill") or cfg.get("leave") or cfg.get("refuse")):
             same = len(set(finals)) == 1 and len(finals) == args.repeat
             print("   %s: final tick hash over %d runs: %s -> %s" %
                   (name, args.repeat, ",".join(finals), "REPEATS" if same else "DIFFERS"), flush=True)
