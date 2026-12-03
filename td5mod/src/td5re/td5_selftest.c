@@ -348,15 +348,17 @@ typedef struct {
     /* [round Z ZC 2026-12-02] SMART racing line rows (td5_ai_line.c), SMART AI, line stats forced on:
      *   STALL (integ round Z): the progress watch's rule, < 2 spans in 90 ticks (td5_ai_line.c); it was
      *   < 24 u/t for 45 ticks (TD5RE_AI_LINE_STALL_SPEED=1). Planted control: TD5RE_SELFTEST_ZC_PLANT_STOP.
-     *   1 zc-smart-newcastle-shipped : Newcastle forward, full field, 2 laps, the SHIPPED config (the line is
-     *                               off there by k_line_tracks_default). PASS = slot 0 finished, NO car stalled
-     *                               or spun. Control: TD5RE_SELFTEST_ZC1_FORCE_LINE=1 (line forced on) must FAIL
-     *                               (slot 5 hits the right wall at span ~276 under the per-car order: the known
-     *                               issue in docs/plans/ZC_SMART_LINE_EVIDENCE.md).
+     *   1 zc-smart-newcastle-shipped : Newcastle forward, full field, 2 laps, the SHIPPED config. PASS = slot 0
+     *                               finished, NO car stalled or spun. [round F FF item 3] The line is now ON
+     *                               there by k_line_tracks_default (RREF 80000 + PAD_SPEED 1): 0 stalls 0 spins,
+     *                               and the old forced-line control (TD5RE_SELFTEST_ZC1_FORCE_LINE=1), which used
+     *                               to FAIL on the span ~276 wall hit, PASSES. Line-off control:
+     *                               TD5RE_AI_SMART_LINE=0.
      *   2 zc-line-forced-tokyo    : FORCED config (Tokyo is off the list, the row forces the line on): slot 0
      *                               alone, natural finish. PASS = the line was built and slot 0 finished under
      *                               ZC_TOKYO_MAX_TICKS (TD5RE_AI_SMART_LINE=0 is the control, it must FAIL).
-     *   3 zc-smart-line-washington-rev: Washington REVERSE (config 14r, line ON by the list), full field,
+     *   3 zc-smart-line-bern-rev  : Bern REVERSE (config 12r, line ON by the list; was Washington 14r before
+     *                               round F FF), full field,
      *                               natural finish, default knobs. PASS = the line is on, slot 0 finished under
      *                               ZC_WASH_MAX_TICKS, NO car stalled or spun. Controls: TD5RE_AI_SMART_LINE=0
      *                               (line off: misses the tick limit) and the planted stop must FAIL. */
@@ -880,7 +882,7 @@ static const RaceScenario k_races[] = {
       .traffic=0, .opponents=5, .difficulty=1, .checkpoint_timers=0,
       .car_damage=0, .lane_assist=0, .auto_gearbox=1, .mp_mode=-1,
       .natural_finish=1, .depth=ST_DEPTH_RUN_FINISH, .laps_menu=2, .zc_check=1 },
-    { .name="zc-smart-line-washington-rev", .track=14, .car=-1, .reverse=1, .game_type=0, .player_is_ai=1,
+    { .name="zc-smart-line-bern-rev", .track=12, .car=-1, .reverse=1, .game_type=0, .player_is_ai=1,
       .traffic=0, .opponents=5, .difficulty=1, .checkpoint_timers=0,
       .car_damage=0, .lane_assist=0, .auto_gearbox=1, .mp_mode=-1,
       .natural_finish=1, .depth=ST_DEPTH_RUN_FINISH, .zc_check=3 },
@@ -1979,7 +1981,11 @@ static void st_yi_frame(const RaceScenario *sc)
  * 0 stalls 0 spins; line off (TD5RE_AI_SMART_LINE=0) 7316, 1 stall 1 spin. Washington FORWARD (config 14) was
  * the first choice but has a pile-up spot at span 2349-2350 near its end: line on 1 spin + 1 stall (slot 0),
  * line off 6 spins + 5 stalls, so it cannot carry a 0-spin row. */
-#define ZC_WASH_MAX_TICKS 6700
+/* [round F FF item 3] With RREF 80000 + PAD_SPEED 1 Washington reverse fails the ship rule with traffic
+ * (stalls 0>3 over 3 seeds) and is off the list, so the "shipped ON" row moved to Bern REVERSE (config 12r:
+ * -7.4% / -9.1%, stalls 6>0 / 6>0). Measured on this row: line on 8245 ticks 0 stalls 0 spins, line off
+ * (TD5RE_AI_SMART_LINE=0) 9015, 2 stalls 2 spins. */
+#define ZC_WASH_MAX_TICKS 8600
 #define ZC_TOKYO_MAX_TICKS 8200   /* measured 2026-12-02: line on 8019, line off (TD5RE_AI_SMART_LINE=0) 8423 */
 static int st_zc_verdict(const RaceScenario *sc, char *out, size_t cap)
 {
