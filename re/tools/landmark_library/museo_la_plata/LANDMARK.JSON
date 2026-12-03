@@ -1,0 +1,96 @@
+{
+ "format": 1,
+ "place": "la_plata_partido",
+ "id": "museo_la_plata",
+ "title": "Museo de La Plata (Paseo del Bosque)",
+ "match": {
+  "osm": [
+   "r1649731"
+  ],
+  "name": [
+   "Facultad de Ciencias Naturales y Museo - UNLP"
+  ]
+ },
+ "replace": "parts",
+ "base": {
+  "height_m": 14,
+  "roof": "flat",
+  "wall_rgb": "E2D6BE",
+  "civic": 1
+ },
+ "pieces": [
+  {
+   "kind": "box",
+   "at": [
+    0,
+    0
+   ],
+   "y_m": [
+    14,
+    18
+   ],
+   "cap": "flat",
+   "page": "stone",
+   "size": [
+    0.5,
+    0.5
+   ]
+  },
+  {
+   "kind": "cyl",
+   "at": [
+    -0.86,
+    0
+   ],
+   "y_m": [
+    0,
+    14
+   ],
+   "cap": "flat",
+   "sides": 16,
+   "page": "stone",
+   "size": [
+    0.24,
+    0.5
+   ]
+  },
+  {
+   "kind": "cyl",
+   "at": [
+    0.86,
+    0
+   ],
+   "y_m": [
+    0,
+    14
+   ],
+   "cap": "flat",
+   "sides": 16,
+   "page": "stone",
+   "size": [
+    0.24,
+    0.5
+   ]
+  },
+  {
+   "kind": "portico",
+   "at": [
+    0,
+    1
+   ],
+   "y_m": [
+    0,
+    16
+   ],
+   "size_m": [
+    26,
+    6
+   ],
+   "columns": 6,
+   "page": "stone",
+   "align": "front",
+   "cap_m": 4,
+   "detail": true
+  }
+ ]
+}

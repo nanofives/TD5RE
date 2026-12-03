@@ -1,0 +1,20 @@
+{
+ "format": 1,
+ "place": "la_plata_partido",
+ "id": "legislatura_pba",
+ "title": "Palacio de la Legislatura (Plaza San Martin)",
+ "match": {
+  "osm": [
+   "r1646678"
+  ],
+  "name": [
+   "Legislatura de la Provincia de Buenos Aires"
+  ]
+ },
+ "replace": "none",
+ "base": {
+  "civic": 0
+ },
+ "pieces": [],
+ "note": "Tier A wins: 7 OSM building:parts (17 m mansard body, round vault, pyramidal towers). Kept (replace none)."
+}
