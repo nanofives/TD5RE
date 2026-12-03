@@ -1339,7 +1339,7 @@ static void d3d12_wait_idle(void)
  * d3d12_signal pre-increments); the resource is Release()d only once the GPU
  * has passed that value. Drained every frame. This is also the foundation for
  * the Phase 5 recreation-leak fix (everything lands on one list). */
-typedef struct { IUnknown *res; UINT64 fence; } D3D12Retired;
+typedef struct { IUnknown *res; UINT64 fence; UINT64 serial; int by_serial; } D3D12Retired;
 static D3D12Retired *s_retire;
 static int s_retire_count, s_retire_cap;
 
@@ -1357,12 +1357,34 @@ static void d3d12_retire_at(void *res, UINT64 fence)
     }
     s_retire[s_retire_count].res   = (IUnknown *)res;
     s_retire[s_retire_count].fence = fence;
+    s_retire[s_retire_count].serial = 0;
+    s_retire[s_retire_count].by_serial = 0;
     s_retire_count++;
 }
 
-/* Default: retire behind the value the current in-flight frame will signal at
- * its next present (s_fence_val + 1, since d3d12_signal pre-increments). */
-static void d3d12_retire(void *res) { d3d12_retire_at(res, s_fence_val + 1); }
+/* [round F FC] TD5RE_RETIRE_FRAME_FENCE (default 1): d3d12_retire waits for the fence the CURRENT frame's present
+ * signals, not for s_fence_val + 1. A texture-upload flush (d3d12_flush_uploads) signals ++s_fence_val in the middle
+ * of a frame, before the frame's own list is submitted, so "s_fence_val + 1" could be passed by the copy batch alone
+ * and the resource Release()d at the next drain while the frame that still reads it was executing: a resource drawn
+ * (or copied / built from) earlier in the frame and retired later in the same frame. 0 = old rule. */
+static int d3d12_retire_frame_fence(void)
+{
+    static int v = -1;
+    if (v < 0) { const char *e = getenv("TD5RE_RETIRE_FRAME_FENCE"); v = (e && e[0] == '0') ? 0 : 1; }
+    return v;
+}
+
+/* Default: retire behind the frame being recorded (its present's fence; see above), or with the knob at 0 behind
+ * the value the current in-flight frame will signal at its next present (s_fence_val + 1). */
+static void d3d12_retire(void *res)
+{
+    d3d12_retire_at(res, s_fence_val + 1);
+    if (res && g_d3d12.fence && s_retire_count > 0 && s_retire[s_retire_count - 1].res == (IUnknown *)res &&
+        d3d12_retire_frame_fence()) {
+        s_retire[s_retire_count - 1].serial = s_frame_serial;
+        s_retire[s_retire_count - 1].by_serial = 1;
+    }
+}
 
 /* Free everything the GPU has finished with. Call once per frame. */
 static void d3d12_drain_retired(void)
@@ -1372,7 +1394,13 @@ static void d3d12_drain_retired(void)
     if (!g_d3d12.fence || s_retire_count == 0) return;
     done = ID3D12Fence_GetCompletedValue(g_d3d12.fence);
     while (i < s_retire_count) {
-        if (s_retire[i].fence <= done) {
+        UINT64 f = s_retire[i].fence;
+        if (s_retire[i].by_serial) {   /* [round F FC] the retiring frame's own present fence (0 = not presented) */
+            if (s_retire[i].serial >= s_frame_serial) f = ~(UINT64)0;
+            else if (s_frame_serial - s_retire[i].serial > 16u) f = 0;
+            else f = s_serial_fence[s_retire[i].serial % 16u];
+        }
+        if (f <= done) {
             IUnknown_Release(s_retire[i].res);
             s_retire[i] = s_retire[--s_retire_count];   /* swap-remove */
         } else {
