@@ -8,11 +8,12 @@
  * fits TD5RE_RT_BENCH_BUDGET_MS (8.5 ms, about half a 60 fps frame) becomes the LIGHTING tier; neither fits:
  * LOW. Never ULTRA (as the name-based guess before it). About 10 s including the load.
  *
- * WHEN. (1) Once, the first time the main menu is reached on a NEW install (no [Display] AutoPerfChecked at boot:
- * an existing install keeps its tier and has the button), never benchmarked ([Lighting] BenchDone absent),
- * whose LIGHTING tier is still the one the boot auto-select picked, on a GPU with DXR (TD5RE_RT_BENCH_BOOT=0 skips it: the name-based guess stays). (2) Whenever the player presses
- * PERFORMANCE > AUTO-SELECT on a DXR GPU (that row probed the adapter name before). Nothing else starts it: a
- * new GPU, a driver update or a resolution change do not re-run it by surprise.
+ * WHEN. (1) Whenever the player presses PERFORMANCE > AUTO-SELECT on a DXR GPU (that row probed the adapter
+ * name before). (2) Only with TD5RE_RT_BENCH_BOOT=1 (default 0 until Mariano decides): once, the first time the
+ * main menu is reached on a NEW install (no [Display] AutoPerfChecked at boot), never benchmarked ([Lighting]
+ * BenchDone absent), whose LIGHTING tier is still the auto-selected one, on a DXR GPU. By default a new install
+ * keeps the name-based guess. Nothing else starts it: a new GPU, a driver update or a resolution change do not
+ * re-run it by surprise.
  *
  * STORES ([Lighting] in td5re.ini): BenchDone (1 measured, 2 could not finish), BenchTier, BenchMediumMs,
  * BenchHighMs (RT p95), BenchRes (WxH), BenchGpu (adapter name). The LIGHTING tier itself is saved like any
@@ -44,6 +45,9 @@ int  td5_rt_bench_pick(float medium_p95, float high_p95, float budget_ms);
 /* First-boot gate: 1 = run now. */
 int  td5_rt_bench_boot_wanted(int knob_on, int fresh_install, int dxr, int bench_done, int tier_now,
                               int tier_auto, int cli_gfx_override, int selftest, int scripted_boot);
+
+/* TD5RE_RT_BENCH_BOOT, default 0 (the first-boot run is off). */
+int  td5_rt_bench_boot_knob(void);
 
 /* Last result for the PERFORMANCE screen line: 1 = a stored measurement exists. */
 int  td5_rt_bench_last(int *tier, float *medium_p95, float *high_p95);

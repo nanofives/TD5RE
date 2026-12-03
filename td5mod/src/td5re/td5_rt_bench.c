@@ -81,6 +81,9 @@ int td5_rt_bench_boot_wanted(int knob_on, int fresh_install, int dxr, int bench_
 
 int td5_rt_bench_active(void) { return s_rb.state != RB_IDLE; }
 
+/* Conservative default (orchestrator, round F, until Mariano decides): no run by itself on a new install. */
+int td5_rt_bench_boot_knob(void) { return td5_env_int("TD5RE_RT_BENCH_BOOT", 0, 0, 1); }
+
 int td5_rt_bench_last(int *tier, float *medium_p95, float *high_p95)
 {
     char buf[32];
@@ -204,7 +207,7 @@ void td5_rt_bench_menu_tick(void)
         s_rb.scripted = (g_td5.ini.auto_race || g_td5.ini.start_screen >= 0);
     }
     if (!s_rb.boot_checked && g_td5.frontend_screen_index == TD5_SCREEN_MAIN_MENU && !g_td5.frontend_init_pending) {
-        int knob = td5_env_int("TD5RE_RT_BENCH_BOOT", 1, 0, 1);
+        int knob = td5_rt_bench_boot_knob();
         int done = td5_ini_get_int("Lighting", "BenchDone", 0);
         int now = td5_perf_lighting_tier(), aut = td5_perf_detect_lighting_tier();
         int scripted = s_rb.scripted;
@@ -219,7 +222,7 @@ void td5_rt_bench_menu_tick(void)
                                      td5_cli_gfx_overridden(),
                                      td5_selftest_active(), scripted)) {
             TD5_LOG_I(LOG_TAG, "lighting benchmark: first boot on this install, measuring once "
-                      "(TD5RE_RT_BENCH_BOOT=0 keeps the name-based tier)");
+                      "(TD5RE_RT_BENCH_BOOT=1; the default 0 keeps the name-based tier)");
             td5_rt_bench_request(TD5_SCREEN_MAIN_MENU);
         } else {
             TD5_LOG_I(LOG_TAG, "lighting benchmark: not run at boot (knob %d new-install %d dxr %d done %d tier %s auto %s "
