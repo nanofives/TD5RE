@@ -3093,6 +3093,13 @@ void td5_ai_init_race_actor_runtime(void) {
                   s_td6_branch_route_on == 2 ? "branch heading" :
                   s_td6_branch_route_on == 1 ? "branch heading + centre + mouth" : "route table bytes",
                   s_td6_branch_sight_on ? "on" : "off");
+    /* [round F FD] the corridor-exit aim (ai_corr_exit_rb) is part of the SHARED aim, so it is armed for CLASSIC
+     * too, unlike the SMART-only corridor AI (ai_corr_race_init runs inside the SMART init) */
+    s_corr_exit_aim = (td5_trackgen_is_generated_slot(g_td5.track_index) && td5_track_corridor_count() > 0)
+                    ? td5_env_int("TD5RE_AI_CORR_EXIT_AIM", 1, 0, 2) : 0;
+    for (int i = 0; i < TD5_MAX_TOTAL_ACTORS; i++) s_corr_exit_logged[i] = -1;
+    TD5_LOG_I(LOG_TAG, "corr_exit_aim: %d (TD5RE_AI_CORR_EXIT_AIM: 1 both sides, 2 left corridors, 0 off; generated tracks)",
+              s_corr_exit_aim);
     if (td5_ai_mode() != TD5_AI_MODE_CLASSIC) td5_ai_smart_race_init();
     ai_smart_line_race_init();   /* [round Z ZC] after the smart init; clears in CLASSIC */
     td5_ai_line_stats_reset();
@@ -5435,9 +5442,6 @@ static void ai_corr_race_init(void)
              && td5_track_corridor_count() > 0;
     TD5_LOG_I(LOG_TAG, "corridor_ai: %s (corridors=%d)",
               s_corr_on ? "ON" : "off", td5_track_corridor_count());
-    s_corr_exit_aim = td5_env_int("TD5RE_AI_CORR_EXIT_AIM", 1, 0, 2);   /* [round F FD] */
-    for (int i = 0; i < TD5_MAX_TOTAL_ACTORS; i++) s_corr_exit_logged[i] = -1;
-    TD5_LOG_I(LOG_TAG, "corr_exit_aim: TD5RE_AI_CORR_EXIT_AIM=%d (1 both sides, 2 left corridors, 0 off)", s_corr_exit_aim);
 }
 
 /* Per-race: derive a continuous skill from the difficulty tier plus a small,
@@ -5856,12 +5860,12 @@ static int ai_corr_aim_rb(int slot, int raw, int target_span, int rb)
  * span R .. R+6 seen from a corridor span, the aim keeps the car's corridor lane: the point at the same fraction of
  * the corridor's EXIT row (its last span's far row), projected onto the target span's rails. Geometric, so a right
  * corridor (which feeds R's high lanes, the aim already close) gets the same rule. TD5RE_AI_CORR_EXIT_AIM: 1 both
- * sides (default), 2 left corridors only, 0 off. Generated tracks with corridors (s_corr_on). */
+ * sides (default), 2 left corridors only, 0 off. Generated tracks with corridors, every AI model (racer slots). */
 static int ai_corr_exit_rb(int slot, int raw, int target_span, int rb)
 {
     int last = -1, rj = -1, elx, elz, erx, erz, ltx, ltz, rtx, rtz, d;
     double ex, ez, ew, px, pz, tx, tz, tw, v;
-    if (s_corr_exit_aim <= 0 || !ai_corr_slot_on(slot) || raw < 0 || target_span < 0) return rb;
+    if (s_corr_exit_aim <= 0 || slot < 0 || slot >= g_traffic_slot_base || raw < 0 || target_span < 0) return rb;
     if (!td5_track_corridor_side(raw) || td5_track_corridor_side(target_span)) return rb;
     if (s_corr_exit_aim == 2 && td5_track_corridor_side(raw) != 1) return rb;
     if (!td5_track_corridor_exit(raw, &last, &rj, &elx, &elz, &erx, &erz) || rj < 0) return rb;
