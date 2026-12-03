@@ -8908,6 +8908,7 @@ static int frame_run_sim_loop(int net_lockstep, int net_decoupled)
         else {
             td5_roam_race_tick();  /* [GEO FREE ROAM F6-B] sprint progress on the route polyline */
             td5_replay_roam_pose_tick();   /* [round F FB item 1] a city-race replay: frame k of the race (self-gated) */
+            td5_replay_ghost_pose_tick();  /* [round F FB item 2] the time-trial ghost (self-gated; render-only slot) */
         }
 
         /* --- Per-viewport camera update (post-physics) ---

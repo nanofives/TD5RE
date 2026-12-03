@@ -45,6 +45,7 @@
 #include "td5_roam_stream.h"        /* [roam RA] the split-screen census: tiles round each human */
 #include "td5_roam_render.h"        /* [roam RA] ... and each pane's draws */
 #include "td5_replay.h"             /* [round F FB] a View Replay saves no best time */
+#include "td5_roam_tile.h"          /* [round F FB] td5_roam_mkdirs (routes/tt) */
 #include "../../../re/include/td5_actor_struct.h"
 
 #define LOG_TAG "roam"
@@ -132,7 +133,18 @@ static struct {
     TD5_RoamRaceSetup restart_setup;
     /* keys (own edge detection, once per frame) */
     uint8_t  cur[256], prev[256];
+    /* [round F FB item 2] TIME TRIAL */
+    int      tt;
+    uint32_t tt_id;
+    uint32_t tt_verdict_ms;
 } R;
+
+/* [round F FB item 2] the last time trial's outcome: survives the session (results screen) */
+static TD5_RoamTTInfo s_tt;
+#ifndef TD5RE_RELEASE
+static int s_dev_tt_reset;
+void td5_roam_race_dev_tt_reset(int on) { s_dev_tt_reset = on ? 1 : 0; }
+#endif
 
 static int ke(int sc) { return R.cur[sc] && !R.prev[sc]; }
 
@@ -186,9 +198,39 @@ static int rr_all_finished(void)
 static int rr_best_path(char *out, size_t cap, const char *name)
 {
     char rel[96];
+    if (R.tt) {   /* [round F FB] a time trial keeps its best by the streets driven, not by the route's name */
+        snprintf(rel, sizeof rel, "routes/tt/%08X.best", (unsigned)R.tt_id);
+        return td5_geo_source_path(out, cap, td5_roam_route_place(), rel) != NULL;
+    }
     if (!name || !name[0]) return 0;
     snprintf(rel, sizeof rel, "routes/%s.best", name);
     return td5_geo_source_path(out, cap, td5_roam_route_place(), rel) != NULL;
+}
+
+/* [round F FB] routes/tt/<id>.ghost; makes routes/tt when `mk` */
+static int rr_tt_path(char *out, size_t cap, const char *ext, int mk)
+{
+    char rel[96];
+    snprintf(rel, sizeof rel, "routes/tt/%08X.%s", (unsigned)R.tt_id, ext);
+    if (!td5_geo_source_path(out, cap, td5_roam_route_place(), rel)) return 0;
+    if (mk) {
+        char dir[512], *sl;
+        snprintf(dir, sizeof dir, "%s", out);
+        sl = strrchr(dir, '/');
+        if (!sl || strrchr(dir, '\\') > sl) sl = strrchr(dir, '\\');
+        if (sl) { *sl = '\0'; td5_roam_mkdirs(dir); }
+    }
+    return 1;
+}
+
+static uint32_t rr_tt_make_id(uint32_t edge_hash, int circuit, int laps)
+{
+    uint32_t h = 2166136261u;
+    int i;
+    for (i = 0; i < 4; i++) { h ^= (edge_hash >> (8 * i)) & 0xFF; h *= 16777619u; }
+    h ^= (uint32_t)(circuit ? 2 : 1); h *= 16777619u;
+    h ^= (uint32_t)(circuit ? laps : 1); h *= 16777619u;
+    return h;
 }
 
 static void rr_best_load(void)
@@ -233,6 +275,7 @@ static void rr_best_save(const TD5_RoamRaceResult *res, int total_best)
     char path[512];
     FILE *f;
     int i;
+    if (R.tt) { char gp[512]; rr_tt_path(gp, sizeof gp, "best", 1); }   /* [round F FB] makes routes/tt */
     if (!rr_best_path(path, sizeof path, R.name) || !(f = fopen(path, "w"))) {
         TD5_LOG_W(LOG_TAG, "ROAM_RACE: cannot write the best time of '%s'", R.name);
         return;
@@ -492,6 +535,7 @@ int td5_roam_race_start_prefs(void)
     s.opponents = p.opponents > td5_roam_ai_available() ? td5_roam_ai_available() : p.opponents;
     s.traffic = p.traffic;
     s.cops = p.cops;
+    s.time_trial = p.time_trial;   /* [round F FB item 2] */
     return td5_roam_race_start(&s);
 }
 
@@ -591,9 +635,47 @@ int td5_roam_race_start(const TD5_RoamRaceSetup *s)
     if (s) R.setup = *s;
     R.setup.laps = td5_roam_route_type() == TD5_ROUTE_CIRCUIT ? td5_roam_route_laps() : 1;   /* a sprint is one run A -> B */
     if (R.setup.opponents < 0) R.setup.opponents = td5_roam_ai_default_opponents();
+    R.tt = 0;
+    if (R.setup.time_trial) {
+        /* [round F FB item 2] TIME TRIAL: solo against the clock; traffic and cops off unless the knob keeps them */
+        R.setup.time_trial = 1;
+        R.setup.opponents = 0;
+        if (td5_roam_humans() > 1) {
+            TD5_LOG_W(LOG_TAG, "ROAM_RACE: a time trial is one player: %d humans race it as a sprint/circuit", td5_roam_humans());
+            R.setup.time_trial = 0;
+        } else if (!td5_env_int("TD5RE_ROAM_TT_TRAFFIC", 0, 0, 1)) {
+            R.setup.traffic = 0;
+            R.setup.cops = 0;
+        }
+    }
     t0 = td5_plat_time_ms();
     if (!rr_take_route()) return 0;
-    rr_best_load();
+    if (R.setup.time_trial) {
+        char gp[512];
+        R.tt = 1;
+        R.tt_id = rr_tt_make_id(R.hash, R.circuit, R.laps);
+        R.tt_verdict_ms = 0;
+        memset(&s_tt, 0, sizeof s_tt);
+        s_tt.active = 1;
+        s_tt.id = R.tt_id;
+#ifndef TD5RE_RELEASE
+        if (s_dev_tt_reset) {   /* DEV (rows): start from no best */
+            if (rr_tt_path(gp, sizeof gp, "best", 0)) remove(gp);
+            if (rr_tt_path(gp, sizeof gp, "ghost", 0)) remove(gp);
+            s_dev_tt_reset = 0;
+            TD5_LOG_I(LOG_TAG, "ROAM_RACE: TIME TRIAL %08X: DEV reset, its files deleted", (unsigned)R.tt_id);
+        }
+#endif
+        rr_best_load();
+        s_tt.prev_best = R.best_ticks;
+        s_tt.ghost_frames = rr_tt_path(gp, sizeof gp, "ghost", 0) ? td5_replay_ghost_load(gp) : 0;
+        TD5_LOG_I(LOG_TAG, "ROAM_RACE: TIME TRIAL id %08X (edges %08X, %s, %d lap(s)): best %ld ticks, ghost %d frame(s)",
+                  (unsigned)R.tt_id, (unsigned)R.hash, R.circuit ? "circuit" : "sprint", R.laps, R.best_ticks, s_tt.ghost_frames);
+    } else {
+        s_tt.active = 0;
+        td5_replay_ghost_clear();
+        rr_best_load();
+    }
 
     /* barriers for this route, visible and solid (racers only) from the grid on */
     nb = td5_roam_barriers_build(td5_roam_route_result());
@@ -794,11 +876,24 @@ static void rr_finish(int h)
     res->finished = 1;
     res->ticks = R.ticks;
     res->best_ticks = R.best_ticks;
-    res->new_best = R.name[0] && (R.best_ticks <= 0 || R.ticks < R.best_ticks);
+    res->new_best = (R.name[0] || R.tt) && (R.best_ticks <= 0 || R.ticks < R.best_ticks);   /* [round F FB] a TT needs no name */
     res->laps_done = hm->laps_done;
-    res->new_best_lap = R.circuit && R.name[0] && res->best_lap_ticks > 0 && (R.best_lap <= 0 || res->best_lap_ticks < R.best_lap);
+    res->new_best_lap = R.circuit && (R.name[0] || R.tt) && res->best_lap_ticks > 0 && (R.best_lap <= 0 || res->best_lap_ticks < R.best_lap);
     if ((res->new_best || res->new_best_lap) && !td5_replay_roam_playing())   /* [round F FB] never from a replay */
         rr_best_save(res, res->new_best);
+    if (R.tt && h == 0 && !td5_replay_roam_playing()) {   /* [round F FB item 2] the time trial's verdict + ghost */
+        s_tt.ticks = R.ticks;
+        s_tt.delta = s_tt.prev_best > 0 ? R.ticks - s_tt.prev_best : 0;
+        s_tt.verdict = s_tt.prev_best <= 0 ? TD5_TT_FIRST : (R.ticks < s_tt.prev_best ? TD5_TT_NEW_BEST : TD5_TT_SLOWER);
+        R.tt_verdict_ms = td5_plat_time_ms();
+        if (s_tt.verdict != TD5_TT_SLOWER) {
+            char gp[512];
+            if (rr_tt_path(gp, sizeof gp, "ghost", 1)) s_tt.ghost_saved = td5_replay_ghost_save(gp);
+        }
+        TD5_LOG_I(LOG_TAG, "ROAM_RACE: TIME TRIAL %08X: %s, %ld ticks (best before %ld, delta %+ld), ghost saved %d frame(s)",
+                  (unsigned)R.tt_id, s_tt.verdict == TD5_TT_FIRST ? "FIRST TIME SET" : s_tt.verdict == TD5_TT_NEW_BEST ? "NEW BEST"
+                  : "NOT BEATEN", R.ticks, s_tt.prev_best, s_tt.delta, s_tt.ghost_saved);
+    }
     if (R.nh > 1) {
         /* [roam RA] the next human through compares with the best this race just set */
         if (res->new_best) R.best_ticks = res->ticks;
@@ -947,6 +1042,20 @@ static void rr_tick_human(int h, TD5_Actor *a)
 /* [round F FB] GO counter for the whole process (never reset): a replay recording belongs to one GO */
 static int s_go_serial;
 int td5_roam_race_go_serial(void) { return s_go_serial; }
+
+int  td5_roam_race_time_trial(void) { return R.tt && R.state != TD5_RRACE_OFF; }
+void td5_roam_race_tt_info(TD5_RoamTTInfo *out) { if (out) *out = s_tt; }
+
+int td5_roam_race_tt_verdict_text(char *buf, size_t cap)
+{
+    const long d = s_tt.delta < 0 ? -s_tt.delta : s_tt.delta;
+    if (!buf || cap < 2 || !s_tt.active || !s_tt.verdict) return 0;
+    /* no time here: the results table above prints the race time with its own rounding */
+    if (s_tt.verdict == TD5_TT_FIRST) snprintf(buf, cap, "TIME TRIAL: FIRST TIME SET");
+    else if (s_tt.verdict == TD5_TT_NEW_BEST) snprintf(buf, cap, "TIME TRIAL: NEW BEST -%ld.%02ld", d / 30, (d % 30) * 100 / 30);
+    else snprintf(buf, cap, "TIME TRIAL: +%ld.%02ld OFF THE BEST", d / 30, (d % 30) * 100 / 30);
+    return 1;
+}
 
 void td5_roam_race_tick(void)
 {
@@ -1268,6 +1377,35 @@ void td5_roam_race_draw_hud(void)
         }
     }
     /* [round VE] FINISHED draws nothing: the game runs the normal race end (fade, place, results screen) */
+    if (R.tt) {   /* [round F FB item 2] TIME TRIAL: the best before the start, the verdict at the line */
+        char l1[64], l2[64], t[32];
+        const char *a = NULL, *b = NULL;
+        uint32_t col = 0xFFFFE070;
+        if (R.state == TD5_RRACE_COUNTDOWN) {
+            a = "TIME TRIAL";
+            if (s_tt.prev_best > 0) { rr_fmt_time(t, sizeof t, s_tt.prev_best); snprintf(l2, sizeof l2, "BEST %s", t); }
+            else snprintf(l2, sizeof l2, "NO TIME SET");
+            b = l2;
+        } else if (s_tt.verdict && R.tt_verdict_ms && now - R.tt_verdict_ms < 6000u) {
+            const long d = s_tt.delta < 0 ? -s_tt.delta : s_tt.delta;
+            if (s_tt.verdict == TD5_TT_FIRST) { a = "FIRST TIME SET"; }
+            else if (s_tt.verdict == TD5_TT_NEW_BEST) {
+                snprintf(l1, sizeof l1, "NEW BEST  -%ld.%02ld", d / 30, (d % 30) * 100 / 30); a = l1; col = 0xFF50E070;
+            } else {
+                snprintf(l1, sizeof l1, "+%ld.%02ld OFF THE BEST", d / 30, (d % 30) * 100 / 30); a = l1; col = 0xFFFF8060;
+            }
+            rr_fmt_time(t, sizeof t, s_tt.ticks);
+            snprintf(l2, sizeof l2, "TIME %s", t);
+            b = l2;
+        }
+        if (a) {
+            const float w1 = tx_w(a, 30.0f * S), w2 = b ? tx_w(b, 18.0f * S) : 0.0f;
+            const float bw = (w1 > w2 ? w1 : w2) + 40.0f * S, by = H * 0.26f;
+            qb_rect((W - bw) * 0.5f, by, bw, (b ? 70.0f : 44.0f) * S, 0xB0000000);
+            tx_c(W * 0.5f, by + 6.0f * S, a, col, 30.0f * S);
+            if (b) tx_c(W * 0.5f, by + 42.0f * S, b, 0xFFFFFFFF, 18.0f * S);
+        }
+    }
     qb_flush();
     td5_plat_render_set_preset(TD5_PRESET_OPAQUE_LINEAR);
 }

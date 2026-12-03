@@ -1388,6 +1388,29 @@ static int s_draft_init = 0;
 static int s_draft_on   = 1;
 static int s_draft_pct  = 18;
 static int32_t s_draft_boost_q8[TD5_MAX_RACER_SLOTS];
+static int8_t  s_draft_src[TD5_MAX_RACER_SLOTS];   /* [round F FB] the slot giving each racer its draft, -1 none */
+
+/* [round F FB] A traffic slot that is NOT on the road: a despawned dynamic-traffic car (faded out, parked in
+ * place, invisible; strip dynamic traffic and the free-roam pool alike). The same test round Z put in the
+ * CLASSIC peer finder (td5_ai_find_offset_peer, TD5RE_PEER_SKIP_PARKED): td5_ai_traffic_dynamic_parked. The
+ * physics passes that walk every actor without the broadphase's parked gate (the anti-tunnel depenetration,
+ * the slipstream) ask this one helper. TD5RE_PHYS_SKIP_PARKED=0 = old (a hidden car pushes / drafts racers). */
+int td5_physics_slot_hidden(int slot)
+{
+    static int s_on = -1;
+    if (s_on < 0) {
+        s_on = td5_env_flag_on("TD5RE_PHYS_SKIP_PARKED");
+        TD5_LOG_I(LOG_TAG, "physics: TD5RE_PHYS_SKIP_PARKED=%d (despawned traffic %s anti-tunnel and slipstream)",
+                  s_on, s_on ? "is out of" : "takes part in (old)");
+    }
+    return s_on && td5_ai_traffic_dynamic_parked(slot);
+}
+
+int td5_physics_draft_source(int slot)
+{
+    if (slot < 0 || slot >= TD5_MAX_RACER_SLOTS) return -1;
+    return s_draft_src[slot];
+}
 
 static void td5_physics_draft_resolve(void)
 {
@@ -1407,7 +1430,7 @@ void td5_physics_update_draft(void)
 {
     int total, s, o;
     td5_physics_draft_resolve();
-    for (s = 0; s < TD5_MAX_RACER_SLOTS; ++s) s_draft_boost_q8[s] = 0x100;
+    for (s = 0; s < TD5_MAX_RACER_SLOTS; ++s) { s_draft_boost_q8[s] = 0x100; s_draft_src[s] = -1; }
     if (!s_draft_on || s_draft_pct == 0 || !g_actor_table_base) return;
     total = td5_game_get_total_actor_count();
     if (total <= 0) return;
@@ -1423,8 +1446,10 @@ void td5_physics_update_draft(void)
             int32_t fx = sin_fixed12(heading);   /* forward (sin_h, cos_h) */
             int32_t fz = cos_fixed12(heading);
             int32_t best_prox = 0;
+            int best_o = -1;
             for (o = 0; o < total; ++o) {
                 if (o == s) continue;
+                if (td5_physics_slot_hidden(o)) continue;   /* [round F FB] no draft from a car that is not there */
                 TD5_Actor *ot = (TD5_Actor *)(g_actor_table_base + (size_t)o * TD5_ACTOR_STRIDE);
                 int32_t dx = (ot->world_pos.x - me->world_pos.x) >> 8;   /* raw units */
                 int32_t dz = (ot->world_pos.z - me->world_pos.z) >> 8;
@@ -1436,9 +1461,10 @@ void td5_physics_update_draft(void)
                 if (lat > DRAFT_HALF_WIDTH_U) continue;
                 {
                     int32_t prox = DRAFT_RANGE_U - fwd;                  /* closer -> bigger */
-                    if (prox > best_prox) best_prox = prox;
+                    if (prox > best_prox) { best_prox = prox; best_o = o; }
                 }
             }
+            s_draft_src[s] = (int8_t)best_o;
             if (best_prox > 0)
                 s_draft_boost_q8[s] = 0x100 +
                     (int32_t)(((int64_t)peak_extra * best_prox) / (DRAFT_RANGE_U - DRAFT_MIN_U));
