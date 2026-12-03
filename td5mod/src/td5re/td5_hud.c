@@ -5182,6 +5182,46 @@ static void hud_filler_draw_standings(float cl, float ct, float cr, float cb)
     }
 }
 
+/* [round F FA item 3] Network race: a compact positions list (live race order,
+ * each net player by nickname in their car colour, AI as CAR n) at the right edge
+ * of the single pane. Names and colours come from the race identities set at
+ * race start from the DXPSTART config, so every peer shows the same list.
+ * TD5RE_NET_STANDINGS=0 hides it. */
+static int hud_net_standings_on(void)
+{
+    static int v = -1;
+    if (v < 0) v = td5_env_int("TD5RE_NET_STANDINGS", 1, 0, 1);
+    return v;
+}
+
+void td5_hud_draw_net_standings(void)
+{
+    const TD5_HudViewLayout *vl;
+    float L, T, R, B, w, h, row_h, cl, cr, ct, cb;
+    int n = 0, pos;
+    if (!g_td5.network_active || !s_hud_id_active || !hud_net_standings_on()) return;
+    if (g_demo_mode != 0) return;
+    for (pos = 0; pos < g_racer_count && pos < TD5_MAX_RACER_SLOTS; pos++) {
+        int slot = td5_game_get_race_order(pos);
+        if (slot < 0 || slot >= TD5_MAX_RACER_SLOTS) continue;
+        if (td5_game_get_slot_state(slot) == 3) continue;
+        n++;
+    }
+    if (n < 2) return;
+    vl = &s_view_layout[0];
+    L = vl->vp_int_left;  T = vl->vp_int_top;
+    R = vl->vp_int_right; B = vl->vp_int_bottom;
+    w = R - L; h = B - T;
+    if (w < 100.0f || h < 100.0f) return;
+    row_h = h * 0.042f;
+    if (row_h < 10.0f) row_h = 10.0f;
+    cr = R - w * 0.012f;
+    cl = cr - w * 0.19f;
+    ct = T + h * 0.30f;
+    cb = ct + (row_h + 2.0f) * (float)n + (cr - cl) * 0.12f;
+    hud_filler_draw_standings(cl, ct, cr, cb);
+}
+
 /* Fill every grid cell NOT occupied by a player viewport (per the authoritative
  * td5_game_split_cell_is_viewport query, which honours the position screen's cell
  * permutation) with its configured widget. Sets/restores a per-cell hardware clip

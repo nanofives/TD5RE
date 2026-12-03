@@ -51,6 +51,10 @@
 #define RING_ENTRY_COUNT    TD5_NET_RING_BUFFER_SIZE   /* 16 */
 #define RING_PAYLOAD_MAX    0x23C                       /* 572 bytes */
 #define RING_ENTRY_SIZE     0x244                       /* 580 bytes total */
+/** [round F FA, proto v6] Largest datagram the game sends or receives (the
+ *  DXPSTART race config with the six nicknames is 4 + 680 bytes; the ring
+ *  above only queues lobby messages, which stay <= RING_PAYLOAD_MAX). */
+#define NET_MAX_DATAGRAM    1024
 
 /** Per-frame message size on wire */
 #define FRAME_MSG_SIZE      TD5_NET_FRAME_MSG_SIZE      /* 0x80 = 128 bytes */
@@ -335,6 +339,9 @@ typedef struct RosterInfoMsg {
     uint32_t    latency_ms[TD5_NET_MAX_PLAYERS];
     char        names[TD5_NET_MAX_PLAYERS][32];
     uint32_t    host_slot;
+    /* [round F FA item 3, proto v6] each slot's announced TD6 body colour
+     * (CAR_INFO, -1 = none), so every lobby shows every player's colour */
+    int32_t     td6_color[TD5_NET_MAX_PLAYERS];
 } RosterInfoMsg;
 #pragma pack(pop)
 
@@ -509,7 +516,7 @@ static uint32_t         s_ls_round_start_ms;     /* game thread: when the open r
 static TD5_NetFrame     s_ls_client_frame;       /* client: open round's input, for re-sends */
 static uint32_t         s_ls_client_last_send_ms;
 static uint32_t         s_ls_hb_last_ms;         /* worker */
-static uint8_t          s_ls_start_pkt[RING_ENTRY_SIZE];
+static uint8_t          s_ls_start_pkt[NET_MAX_DATAGRAM];
 static int              s_ls_start_len;
 static volatile LONG    s_ls_start_unacked;      /* host: slots that have not ACKed DXPSTART */
 static uint32_t         s_ls_start_last_ms;      /* worker */
@@ -956,7 +963,7 @@ static DWORD WINAPI worker_thread_proc(LPVOID param)
             /* Receive event signaled -- drain all pending messages.
              * +NET_TOKEN_SIZE: a DXPTYPE datagram arrives token-enveloped and is
              * stripped down to <=RING_ENTRY_SIZE in ws2_transport_recv. */
-            uint8_t recv_buf[RING_ENTRY_SIZE + NET_TOKEN_SIZE];
+            uint8_t recv_buf[NET_MAX_DATAGRAM + NET_TOKEN_SIZE];
             uint32_t sender_id = 0;
             int bytes_read;
 
@@ -2451,7 +2458,7 @@ static int ws2_transport_send(uint32_t target_id, const void *data, int size)
     const SOCKADDR_IN *target_addr;
     int sent;
     int i;
-    uint8_t pkt[RING_ENTRY_SIZE + NET_TOKEN_SIZE];
+    uint8_t pkt[NET_MAX_DATAGRAM + NET_TOKEN_SIZE];
     int     pkt_len;
 
     if (s_ws2_socket == INVALID_SOCKET || !data || size <= 0 || !s_ws2_socket_bound) {
@@ -2771,6 +2778,7 @@ static void ws2_broadcast_roster_info(void)
         info.active[i] = s_roster[i].active ? 1u : 0u;
         info.latency_ms[i] = (s_slot_latency[i] >= 0) ? (uint32_t)s_slot_latency[i] : 0u;
         snprintf(info.names[i], sizeof(info.names[i]), "%s", s_roster[i].name);
+        info.td6_color[i] = s_slot_td6_color[i];
     }
     for (i = 0; i < TD5_NET_MAX_PLAYERS; i++) {
         if (i == s_local_slot || !s_roster[i].active || !s_ws2_peer_valid[i]) continue;
@@ -2982,6 +2990,8 @@ static void ws2_handle_game_control(const void *buf, int size, const SOCKADDR_IN
                          (int)sizeof(ri->names[i]) - 1, ri->names[i]);
                 snprintf(s_roster[i].name, sizeof(s_roster[i].name), "%.*s",
                          (int)sizeof(ri->names[i]) - 1, ri->names[i]);
+                if (i != s_local_slot)   /* [round F FA] remote colours for the lobby */
+                    s_slot_td6_color[i] = ri->td6_color[i];
             }
         }
         break;
@@ -4589,6 +4599,9 @@ int td5_net_enumerate_sessions(void)
 void td5_net_set_local_car(int car_index, int paint_index, int td6_color,
                            int td6_color2, int td6_pattern)
 {
+    TD5_LOG_I(NET_LOG, "local car announce: slot %d car %d paint %d color %06X color2 %06X pat %d",
+              s_local_slot, car_index, paint_index, (unsigned)td6_color & 0xFFFFFFu,
+              (unsigned)td6_color2 & 0xFFFFFFu, td6_pattern);
     if (s_local_slot >= 0 && s_local_slot < TD5_NET_MAX_PLAYERS) {
         s_slot_car[s_local_slot]        = car_index;
         s_slot_paint[s_local_slot]      = paint_index;
@@ -4614,6 +4627,29 @@ void td5_net_set_local_car(int car_index, int paint_index, int td6_color,
 }
 
 /** The latest announced TD6 body colour for a slot (-1 = none chosen). */
+/* [round F FA item 3] Race-frozen nickname: the DXPSTART copy while a race
+ * runs (identical on every peer), else the lobby roster. */
+const char *td5_net_get_race_slot_name(int slot)
+{
+    if (slot < 0 || slot >= TD5_NET_MAX_PLAYERS) return "";
+    if (s_race_config_valid && s_race_config.proto_version == (uint32_t)TD5_NET_PROTO_VERSION &&
+        s_race_config.names[slot][0])
+        return s_race_config.names[slot];
+    return td5_net_get_slot_name(slot);
+}
+
+uint32_t td5_net_get_slot_display_rgb(int slot)
+{
+    static const uint32_t k_slot_rgb[TD5_NET_MAX_PLAYERS] = {
+        0xE03030u, 0x3070E0u, 0x30B040u, 0xE0C020u, 0xA040D0u, 0xF08020u
+    };
+    int32_t c;
+    if (slot < 0 || slot >= TD5_NET_MAX_PLAYERS) return 0xB0B0B0u;
+    c = s_active && s_race_config_valid ? s_race_config.td6_color[slot] : s_slot_td6_color[slot];
+    if (c < 0 || (uint32_t)c == 0x00FFFFFFu) return k_slot_rgb[slot];
+    return (uint32_t)c & 0x00FFFFFFu;
+}
+
 int td5_net_get_slot_td6_color(int slot)
 {
     if (slot < 0 || slot >= TD5_NET_MAX_PLAYERS)
@@ -4678,7 +4714,7 @@ int td5_net_get_race_config(TD5_NetRaceConfig *out)
 
 int td5_net_send(TD5_NetMsgType type, const void *data, int size)
 {
-    uint8_t buf[RING_ENTRY_SIZE];
+    uint8_t buf[NET_MAX_DATAGRAM];
     int total_size;
     int i;
 
