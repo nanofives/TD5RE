@@ -141,7 +141,7 @@ def auto(a):
         k, v = kv.split("=", 1)
         env[k] = v
     if getattr(a, "plain", False):   # `launch`: only the given args + windowed, muted, low graphics
-        args = [exe, "--Windowed=1", "--VSync=0", "--LogEnabled=1"] + MUTE + GFX + (a.arg or []) + a.args.split()
+        args = [exe, "--Windowed=1", "--VSync=0", "--LogEnabled=1"] + MUTE + ([] if a.nogfx else GFX) + (a.arg or []) + a.args.split()
     else:
       args = [exe, "--AutoRace=1", "--SkipIntro=1", f"--DefaultTrack={a.track}", f"--DefaultReverse={a.reverse}",
             f"--DefaultOpponents={a.opponents}", f"--Traffic={a.traffic}", "--Cops=0", f"--Difficulty={a.difficulty}",
@@ -283,6 +283,7 @@ def main():
     la.add_argument("--arg", nargs="*")
     la.add_argument("--timeout", type=int, default=600)
     la.add_argument("--args", default="", help='game args as ONE string: --args="--SkipIntro=1 --X=2"')
+    la.add_argument("--nogfx", action="store_true", help="no low-graphics overrides (still muted)")
     la.set_defaults(plain=True)
     t = sp.add_parser("table")
     t.add_argument("--tags", required=True)

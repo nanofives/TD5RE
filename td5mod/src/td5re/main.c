@@ -375,10 +375,13 @@ static void td5_ini_write_int(const char *section, const char *key, int value)
     WritePrivateProfileStringA(section, key, buf, s_ini_path);
 }
 
+static int td5_ini_selftest_blocks(void);
+
 /* Public string write-back (S10: persist the player nickname). */
 void td5_ini_write_str(const char *section, const char *key, const char *value)
 {
     if (!s_ini_path[0]) return;
+    if (td5_ini_selftest_blocks()) return;   /* [integ round Z] see td5_ini_selftest_blocks */
     WritePrivateProfileStringA(section, key, value ? value : "", s_ini_path);
 }
 
@@ -772,10 +775,132 @@ static void td5_auto_perf_preset(void)
     if (force != 2) td5_ini_write_int("Display", "AutoPerfChecked", TD5_AUTOPERF_VERSION);
 }
 
+/* [integ round Z item 3] A --Key=N command-line override applies to THAT launch only. Every override
+ * records its target field, the value it set and the value the field held before (the INI's, or the
+ * built-in default when the key is absent). td5_ini_persist_options writes the INI value for any field
+ * that still holds its CLI value, and the live value once the player changed it in a menu (then the
+ * pin is dropped for the rest of the session). Before this, a test launch with --Lighting=0
+ * --RenderScale=50 that walked through any options commit (or the RT opt-version migration) saved
+ * those values into td5re.ini. TD5RE_CLI_PERSIST=1 restores the old behaviour (A/B). */
+typedef struct { int *target; int cli_value; int ini_value; int live; } TD5_CliPin;
+static TD5_CliPin s_cli_pins[96];
+static int        s_cli_pin_n;
+static int        s_ini_redirected = 0;   /* td5_ini_redirect active (test scratch INI) */
+
+static void td5_cli_pin(int *target, int value)
+{
+    int i;
+    for (i = 0; i < s_cli_pin_n; i++)
+        if (s_cli_pins[i].target == target) { s_cli_pins[i].cli_value = value; return; }
+    if (s_cli_pin_n >= (int)(sizeof s_cli_pins / sizeof s_cli_pins[0])) return;
+    s_cli_pins[s_cli_pin_n].target    = target;
+    s_cli_pins[s_cli_pin_n].ini_value = *target;   /* INI / default: CLI parsing runs after the INI load */
+    s_cli_pins[s_cli_pin_n].cli_value = value;
+    s_cli_pins[s_cli_pin_n].live      = 1;
+    s_cli_pin_n++;
+}
+
+static int td5_cli_persist_old(void)
+{
+    static int s = -1;
+    if (s < 0) s = td5_env_flag_off("TD5RE_CLI_PERSIST");
+    return s;
+}
+
+/* A session-only value set by code (the selftest's audio mute): pinned exactly like a CLI override,
+ * so td5_ini_persist_options never saves it. A field the command line already pinned keeps the INI
+ * value it recorded first. */
+void td5_ini_session_override(int *target, int value)
+{
+    td5_cli_pin(target, value);
+    *target = value;
+}
+
+/* 1 = this field still holds the value the command line gave it (a writer must not save it). */
+int td5_ini_cli_pinned(const int *target)
+{
+    int i;
+    if (td5_cli_persist_old()) return 0;
+    for (i = 0; i < s_cli_pin_n; i++)
+        if (s_cli_pins[i].live && s_cli_pins[i].target == target) {
+            if (*target == s_cli_pins[i].cli_value) return 1;
+            s_cli_pins[i].live = 0;   /* the player changed it: persist from now on */
+            return 0;
+        }
+    return 0;
+}
+
+/* For the selftest's cli-override-not-saved row: the value recorded for a pinned field (1 = found)
+ * and the live INI path. */
+int td5_ini_cli_recorded(const int *target, int *ini_value)
+{
+    int i;
+    for (i = 0; i < s_cli_pin_n; i++)
+        if (s_cli_pins[i].target == target) { if (ini_value) *ini_value = s_cli_pins[i].ini_value; return 1; }
+    return 0;
+}
+const char *td5_ini_path(void) { return s_ini_path; }
+/* Test-only: send every INI write to `path` (a scratch copy) until td5_ini_redirect(NULL). */
+void td5_ini_redirect(const char *path)
+{
+    static char s_saved[MAX_PATH];
+    if (path) {
+        if (!s_saved[0]) snprintf(s_saved, sizeof s_saved, "%s", s_ini_path);
+        snprintf(s_ini_path, MAX_PATH, "%s", path);
+        s_ini_redirected = 1;
+    } else if (s_saved[0]) {
+        snprintf(s_ini_path, MAX_PATH, "%s", s_saved);
+        s_saved[0] = 0;
+        s_ini_redirected = 0;
+    }
+}
+
+static void td5_ini_persist_options_body(void);
+
+/* [integ round Z item 3] A selftest session is itself a command-line launch (--SelfTest=1): its
+ * baseline pins (toughness, deform, cops, ...), the per-row race options and its own window size were
+ * saved into td5re.ini by every option commit its frontend walk made (a fresh INI came out of one smoke
+ * run with Width=640 Height=480, Traffic=0, CarDeform=2 ...). While the selftest drives the session
+ * nothing reaches the live INI; a write redirected to a scratch copy (td5_ini_redirect, the
+ * cli-override-not-saved row) still runs. TD5RE_SELFTEST_SAVES_INI=1 = old. */
+static int td5_ini_selftest_blocks(void)
+{
+    static int s_old = -1, s_logged = 0;
+    if (!td5_selftest_active() || s_ini_redirected) return 0;
+    if (s_old < 0) s_old = td5_env_flag_off("TD5RE_SELFTEST_SAVES_INI");
+    if (s_old) return 0;
+    if (!s_logged) {
+        s_logged = 1;
+        td5_plat_log(TD5_LOG_INFO, "main", "td5re.ini: selftest session, option write-back skipped "
+                     "(TD5RE_SELFTEST_SAVES_INI=0)");
+    }
+    return 1;
+}
+
 void td5_ini_persist_options(void)
 {
+    int i, swapped[96] = {0}, n_swapped = 0;
     if (!s_ini_path[0]) return;
+    if (td5_ini_selftest_blocks()) return;
+    if (!td5_cli_persist_old()) {
+        for (i = 0; i < s_cli_pin_n; i++) {
+            if (td5_ini_cli_pinned(s_cli_pins[i].target)) {
+                *s_cli_pins[i].target = s_cli_pins[i].ini_value;
+                swapped[i] = 1; n_swapped++;
+            }
+        }
+    }
+    td5_ini_persist_options_body();
+    for (i = 0; i < s_cli_pin_n; i++)
+        if (swapped[i]) *s_cli_pins[i].target = s_cli_pins[i].cli_value;
+    if (s_cli_pin_n)
+        td5_plat_log(TD5_LOG_INFO, "main", "td5re.ini persist: %d of %d command-line override(s) kept out "
+                     "(the INI value written instead; TD5RE_CLI_PERSIST=%d)", n_swapped, s_cli_pin_n,
+                     td5_cli_persist_old());
+}
 
+static void td5_ini_persist_options_body(void)
+{
     /* Display */
     td5_ini_write_int("Display", "Fogging",       g_td5.ini.fog_enabled);
     td5_ini_write_int("Display", "SpeedUnits",    g_td5.ini.speed_units);
@@ -809,12 +934,11 @@ void td5_ini_persist_options(void)
     }
 
     /* Audio */
-    /* [integ round Z] the selftest's mute is a session pin, never saved */
-    td5_ini_write_int("Audio", "SFXVolume",    td5_selftest_persist_volume(0, g_td5.ini.sfx_volume));
-    td5_ini_write_int("Audio", "MusicVolume",  td5_selftest_persist_volume(1, g_td5.ini.music_volume));
+    td5_ini_write_int("Audio", "SFXVolume",    g_td5.ini.sfx_volume);
+    td5_ini_write_int("Audio", "MusicVolume",  g_td5.ini.music_volume);
     td5_ini_write_int("Audio", "SFXMode",      g_td5.ini.sfx_mode);
     td5_ini_write_int("Audio", "RadioEnabled", g_td5.ini.radio_enabled);
-    td5_ini_write_int("Audio", "RadioVolume",  td5_selftest_persist_volume(2, g_td5.ini.radio_volume));
+    td5_ini_write_int("Audio", "RadioVolume",  g_td5.ini.radio_volume);
 
     /* Lighting (dynamic light system) */
     td5_ini_write_int("Lighting", "Enabled",    g_td5.ini.lighting_enabled);
@@ -1228,6 +1352,7 @@ static int td5_apply_cli_overrides(const char *cmdline,
         for (i = 0; i < table_n; ++i) {
             if (strlen(table[i].name) == klen &&
                 _strnicmp(key, table[i].name, klen) == 0) {
+                td5_cli_pin(table[i].target, val);   /* [integ round Z] this launch only */
                 *table[i].target = val;
                 dbglog("  CLI override: %s=%d", table[i].name, val);
                 if (cli_key_is_graphics(table[i].name)) s_cli_gfx_override = 1;
@@ -1240,6 +1365,7 @@ static int td5_apply_cli_overrides(const char *cmdline,
             for (i = 0; i < K_LIGHTING_CFG_N; ++i) {
                 if (strlen(k_lighting_cfg[i].cli_name) == klen &&
                     _strnicmp(key, k_lighting_cfg[i].cli_name, klen) == 0) {
+                    td5_cli_pin(k_lighting_cfg[i].target, val);   /* [integ round Z] this launch only */
                     *k_lighting_cfg[i].target = val;
                     dbglog("  CLI override: %s=%d", k_lighting_cfg[i].cli_name, val);
                     /* Every [Lighting] key is a graphics knob. */

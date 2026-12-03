@@ -38,11 +38,6 @@ const char *td5_selftest_row_name(void);
 /* [round Y YK] End of every race sim tick (td5_game.c): the race samples + a tick-budget race end. */
 void td5_selftest_sim_tick(void);
 
-/* [integ round Z] The harness mutes SFX, music and the radio for the session (td5_selftest_boot).
- * td5_ini_persist_options writes this instead of the live value, so the pin never reaches td5re.ini:
- * which 0 = SFXVolume, 1 = MusicVolume, 2 = RadioVolume. Returns `live` when the suite is not on. */
-int td5_selftest_persist_volume(int which, int live);
-
 #else /* TD5RE_RELEASE: whole module compiled out */
 
 #define td5_selftest_boot()      ((void)0)
@@ -51,7 +46,6 @@ int td5_selftest_persist_volume(int which, int live);
 #define td5_selftest_exit_code() 0
 #define td5_selftest_row_name()  "-"
 #define td5_selftest_sim_tick()  ((void)0)
-#define td5_selftest_persist_volume(which, live) (live)
 
 #endif /* TD5RE_RELEASE */
 

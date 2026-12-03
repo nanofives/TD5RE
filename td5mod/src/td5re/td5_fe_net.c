@@ -1344,9 +1344,12 @@ void Screen_CreateSession(void) {
                     g_td5.ini.net_game_port   = s_net_cfg_game_port;
                     g_td5.ini.net_enable_upnp = s_net_cfg_enable_upnp;
                     snprintf(pbuf, sizeof(pbuf), "%d", s_net_cfg_game_port);
-                    td5_ini_write_str("Network", "GamePort", pbuf);
-                    td5_ini_write_str("Network", "EnableUPnP",
-                                      s_net_cfg_enable_upnp ? "1" : "0");
+                    /* [integ round Z] a --GamePort / --EnableUPnP value is for this launch only */
+                    if (!td5_ini_cli_pinned(&g_td5.ini.net_game_port))
+                        td5_ini_write_str("Network", "GamePort", pbuf);
+                    if (!td5_ini_cli_pinned(&g_td5.ini.net_enable_upnp))
+                        td5_ini_write_str("Network", "EnableUPnP",
+                                          s_net_cfg_enable_upnp ? "1" : "0");
                     ok = td5_net_create_session_ex(s_create_session_name,
                                                    frontend_net_player_name(),
                                                    s_lobby_max_players,

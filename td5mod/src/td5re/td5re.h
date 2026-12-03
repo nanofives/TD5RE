@@ -923,6 +923,15 @@ void td5_ini_persist_options(void);
  * persist the player nickname). */
 void td5_ini_write_str(const char *section, const char *key, const char *value);
 
+/* [integ round Z item 3] 1 while `target` (a g_td5.ini field) still holds the value a --Key=N
+ * command-line override gave it this launch: a direct writer must not save it (main.c). */
+int td5_ini_cli_pinned(const int *target);
+/* Same pin for a session-only value set by code (the selftest's audio mute). */
+void td5_ini_session_override(int *target, int value);
+int  td5_ini_cli_recorded(const int *target, int *ini_value);
+const char *td5_ini_path(void);
+void td5_ini_redirect(const char *path);   /* test-only scratch INI (NULL restores) */
+
 /* ========================================================================
  * [PERF PRESETS 2026-09-29] Quality tiers (PERFORMANCE screen + auto-detect)
  *

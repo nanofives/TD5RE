@@ -1,0 +1,17 @@
+# round Z ZI item 3: RACE OPTIONS commit + Quick Race OK (two td5_ini_persist_options calls), race, quit.
+sync menu
+90 log I3 main menu
++10 focus QUICK RACE
++5 key enter press
++120 log I3 quick race
++10 focus RACE OPTIONS
++5 key enter press
++120 log I3 race options
++10 focus OK
++5 key enter press
++120 log I3 race options committed
++10 focus OK
++5 key enter press
+sync race
+120 log I3 in race
++10 quit

@@ -3291,6 +3291,37 @@ static void st_chaos_pad_fold_verdict(void)
     if (r->status == ST_FAIL) s_exit_code = 1;
 }
 
+/* [integ round Z item 3] cli-override-not-saved: a session-only value (the harness mute, pinned like
+ * a --Key=N override) must never reach td5re.ini. Runs the real td5_ini_persist_options() and reads
+ * [Audio] MusicVolume back from the live INI: it must hold the value recorded before the pin, while
+ * the live field keeps the session value. Control: TD5RE_CLI_PERSIST=1 (the file then gets the pin). */
+static void st_cli_not_saved_verdict(void)
+{
+    StepRow *r = st_new_row("cli-override-not-saved", 'D');
+    int rec = -1, found, pinned, live_before, live_after, file_v;
+    char live_ini[MAX_PATH], tmp_ini[MAX_PATH + 32];
+    if (!r) return;
+    found  = td5_ini_cli_recorded(&g_td5.ini.music_volume, &rec);
+    pinned = td5_ini_cli_pinned(&g_td5.ini.music_volume);
+    live_before = g_td5.ini.music_volume;
+    /* persist into a scratch COPY: the race rows changed g_td5.ini fields, which must not reach the
+     * live td5re.ini (the next suite in the same folder would start from them) */
+    snprintf(live_ini, sizeof live_ini, "%s", td5_ini_path());
+    snprintf(tmp_ini, sizeof tmp_ini, "%s.selftest_cli.tmp", live_ini);
+    CopyFileA(live_ini, tmp_ini, FALSE);
+    td5_ini_redirect(tmp_ini);
+    td5_ini_persist_options();
+    td5_ini_redirect(NULL);
+    live_after = g_td5.ini.music_volume;
+    file_v = (int)GetPrivateProfileIntA("Audio", "MusicVolume", -12345, tmp_ini);
+    DeleteFileA(tmp_ini);
+    snprintf(r->note, sizeof(r->note),
+             "MusicVolume: recorded INI %d, session %d (pinned %d), after persist file %d live %d",
+             rec, live_before, pinned, file_v, live_after);
+    r->status = (found && pinned && file_v == rec && live_after == live_before) ? ST_PASS : ST_FAIL;
+    if (r->status == ST_FAIL) s_exit_code = 1;
+}
+
 static void st_saveload_roundtrip_verdict(void)
 {
     static const char *k_temp_path = "log/selftest_cup_roundtrip.ini";
@@ -3403,6 +3434,7 @@ static void st_write_report(void)
     st_i18n_verdict();
     st_chaos_pad_fold_verdict();   /* [CHAOS CO-OP] pad-seat input fold (no pads needed) */
     st_saveload_roundtrip_verdict();
+    st_cli_not_saved_verdict();
     /* net-loopback REMOVED 2026-09-29 on purpose: its INADDR_ANY bind raised the
      * Windows firewall prompt every run. Network is out of selftest scope --
      * do not reintroduce socket-opening checks here. */
@@ -3470,15 +3502,6 @@ static void st_write_report(void)
  * Boot
  * ---------------------------------------------------------------------- */
 
-static int s_vol_saved[3];   /* [integ round Z] the INI volumes before the harness mute */
-static int s_vol_pinned;
-
-int td5_selftest_persist_volume(int which, int live)
-{
-    if (!s_vol_pinned || which < 0 || which > 2) return live;
-    return s_vol_saved[which];
-}
-
 void td5_selftest_boot(void)
 {
     if (!g_td5.ini.selftest_enabled) return;
@@ -3496,13 +3519,9 @@ void td5_selftest_boot(void)
     /* Parallel-session audio hygiene: SFX, music and the internet radio all muted (Mariano 2026-12-02:
      * the radio and the music played under every suite). The INI values are kept for
      * td5_ini_persist_options, so a suite run never saves the mute. */
-    s_vol_saved[0] = g_td5.ini.sfx_volume;
-    s_vol_saved[1] = g_td5.ini.music_volume;
-    s_vol_saved[2] = g_td5.ini.radio_volume;
-    s_vol_pinned = 1;
-    g_td5.ini.sfx_volume     = 0;
-    g_td5.ini.music_volume   = 0;
-    g_td5.ini.radio_volume   = 0;
+    td5_ini_session_override(&g_td5.ini.sfx_volume, 0);
+    td5_ini_session_override(&g_td5.ini.music_volume, 0);
+    td5_ini_session_override(&g_td5.ini.radio_volume, 0);
     g_td5.ini.debug_overlay  = 1;
     g_td5.ini.auto_throttle  = 1;      /* slot-0 synthetic driver */
     g_td5.ini.tutorial_overlay = 0;    /* would block on "press to start" w/ a pad */
