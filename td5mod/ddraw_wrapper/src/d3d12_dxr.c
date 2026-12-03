@@ -998,13 +998,17 @@ static double dxr_now_ms(void)
     return (double)t.QuadPart * 1000.0 / (double)f.QuadPart;
 }
 
+/* [round F FC, Mariano 2026-12-03] OFF by default: the pool exposed a GPU hang (a fixed descriptor slot rewritten
+ * while a recorded list could still read it let a TLAS reach reused BLAS memory). TD5RE_RT_BLAS_POOL=1 turns it on.
+ * Read on every call (cheap) so a selftest row can turn it on for itself; ranges already placed keep their kind. */
 static int dxr_pool_on(void)
 {
-    static int v = -1;
-    if (v < 0) {
-        const char *e = getenv("TD5RE_RT_BLAS_POOL");
-        v = (e && e[0] == '0') ? 0 : 1;
-        dxr_log("BLAS/staging pool: %s (TD5RE_RT_BLAS_POOL)", v ? "ON" : "OFF (one committed resource per mesh)");
+    static int s_last = -1;
+    const char *e = getenv("TD5RE_RT_BLAS_POOL");
+    int v = (e && e[0] == '1') ? 1 : 0;
+    if (v != s_last) {
+        s_last = v;
+        dxr_log("BLAS/staging pool: %s (TD5RE_RT_BLAS_POOL)", v ? "ON" : "OFF (one committed resource per mesh, default)");
     }
     return v;
 }
