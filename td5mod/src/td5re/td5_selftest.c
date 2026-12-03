@@ -333,7 +333,11 @@ typedef struct {
      *                   and, with the BLAS / staging pool on, every BLAS and every mesh upload of the race (load
      *                   included) came from the pool: 0 committed creations. The note: load ms is the report
      *                   column; pool hits, committed creations and their CPU ms, pool chunks / MB, peak local VRAM.
-     *                   TD5RE_RT_BLAS_POOL=0 = the control (one committed resource per BLAS / upload: FAIL). */
+     *                   TD5RE_RT_BLAS_POOL=0 = the control (one committed resource per BLAS / upload: FAIL).
+     *   5 fc5-warm-psos : Moscow at LIGHTING MEDIUM (half-res: the upsample PSOs), 5 s real time. PASS = no pipeline
+     *                   (draw PSO, DXR composite / compute PSO) was built from the first race tick to the end:
+     *                   the loading screen built them all. TD5RE_PSO_PREWARM=0 + TD5RE_RT_COLD_PREWARM=0 = the
+     *                   control (the first frames build them: FAIL). */
     int fc_check;
     /* [round Z ZF 2026-12-02] (0 = none):
      *   601 zf1-td6-timer-off         : Rome, RACE OPTIONS CHECKPOINT TIMERS OFF, full AI field, 20 s. PASS = the
@@ -749,6 +753,9 @@ static const RaceScenario k_races[] = {
       .traffic=0, .opponents=0, .difficulty=0, .checkpoint_timers=0,
       .car_damage=0, .lane_assist=0, .auto_gearbox=1,
       .mp_mode=-1, .rt=1, .ff=1, .roam=11, .depth=ST_DEPTH_ROAM_SOAK, .fc_check=1 },
+    { .name="fc5-warm-psos", .track=0,  .car=-1, .game_type=0, .player_is_ai=1, .traffic=0, .opponents=1,
+      .difficulty=0, .checkpoint_timers=0, .car_damage=0, .lane_assist=0, .auto_gearbox=1, .mp_mode=-1, .rt=1, .ff=1,
+      .depth=ST_DEPTH_RUN_5S, .fc_check=5 },
     { .name="fc3-pool-1", .track=0,  .car=-1, .game_type=0, .player_is_ai=1, .traffic=0, .opponents=1, .difficulty=0,
       .checkpoint_timers=0, .car_damage=0, .lane_assist=0, .auto_gearbox=1, .mp_mode=-1, .rt=1, .ff=1,
       .depth=ST_DEPTH_RUN_5S, .fc_check=3 },
@@ -2205,11 +2212,26 @@ static int st_zc_verdict(const RaceScenario *sc, char *out, size_t cap)
 /* [round F FC] fc rows (RaceScenario.fc_check) */
 static int s_fc_rt_ticks, s_fc_ticks;   /* fc1: race ticks with RT active / all race ticks */
 static unsigned long long s_fc_vram_peak;   /* fc3: peak local VRAM (MB) sampled every 30 race ticks */
+static int      s_fc5_armed, s_fc5_saved[4];   /* fc5: LIGHTING MEDIUM for the row, put back after */
+static void st_fc5_restore(void)
+{
+    if (!s_fc5_armed) return;
+    g_td5.ini.rt_shadow_res = s_fc5_saved[0]; g_td5.ini.rt_reflection_q = s_fc5_saved[1];
+    g_td5.ini.rt_gi_quality = s_fc5_saved[2]; g_td5.ini.rt_shadow_rays = s_fc5_saved[3];
+    s_fc5_armed = 0;
+}
 static void st_fc_arm(const RaceScenario *sc)
 {
     s_fc_rt_ticks = s_fc_ticks = 0;
     s_fc_vram_peak = 0;
     td5_plat_rt_alloc_stats_reset();   /* fc3: this race's load + race only */
+    if (sc->fc_check == 5) {   /* MEDIUM = half-res shadow + reflection: the upsample PSOs are needed */
+        s_fc5_saved[0] = g_td5.ini.rt_shadow_res;  s_fc5_saved[1] = g_td5.ini.rt_reflection_q;
+        s_fc5_saved[2] = g_td5.ini.rt_gi_quality;  s_fc5_saved[3] = g_td5.ini.rt_shadow_rays;
+        g_td5.ini.rt_shadow_res = 0; g_td5.ini.rt_reflection_q = 1; g_td5.ini.rt_gi_quality = 0;
+        g_td5.ini.rt_shadow_rays = 1;
+        s_fc5_armed = 1;
+    }
     if (sc->fc_check == 1) {
         td5_rt_roam_stats_reset();
         td5_roam_rebase_force_tiles(1);    /* a rebase every tile: the instance transforms must follow */
@@ -2224,6 +2246,16 @@ static int st_fc_verdict(const RaceScenario *sc, char *out, size_t cap)
     int fail = 0, actors = td5_game_get_total_actor_count();
     long long vgrow;
     out[0] = 0;
+    if (sc->fc_check == 5) {
+        unsigned pso = 0, mid = 0;
+        td5_plat_pso_since_mark(&pso, &mid);   /* since the end of the loading screen */
+        fail = !(s_fc_ticks > 0 && s_fc_rt_ticks == s_fc_ticks && pso == 0 && mid == 0);
+        snprintf(out, cap, "rt=%d/%d pipelines built after the loading screen %u (mid-frame %u); total %u",
+                 s_fc_rt_ticks, s_fc_ticks, pso, mid, td5_plat_pso_create_count());
+        st_fc5_restore();
+        TD5_LOG_I(LOG_TAG, "fc5 verdict %s: %s", sc->name, out);
+        return fail;
+    }
     if (sc->fc_check == 3) {
         TD5_RTAllocStats a;
         td5_plat_rt_alloc_stats(&a);
@@ -2905,6 +2937,7 @@ static void st_reset_scenario_fields(void)
 {
     st_ff_disarm();                                     /* [round F FF] mods fixture -> real mods/ */
     st_yi_disarm();                                     /* [round Y YI] */
+    st_fc5_restore();                                   /* [round F FC item 5] */
     g_td5.ini.default_car       = s_base.car;
     g_td5.ini.default_game_type = s_base.game_type;
     g_td5.ini.default_reverse   = 0;

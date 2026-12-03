@@ -2307,6 +2307,15 @@ void Backend_RTWarmupBegin(void)
     if (!g_dxr.refl_pso)   g_dxr.refl_pso   = dxr_make_composite_pso(SH_BC(ps_ssr_rt),    SH_LEN(ps_ssr_rt),    3);
     dxr_ensure_p3_srvs();       /* reflection VB/IB/GeoRecord SRVs */
     dxr_ensure_denoise_psos();  /* à-trous compute PSOs (best-effort) */
+    /* [round F FC item 5] the half-res upsample PSOs (LIGHTING MEDIUM's first frame compiled them) and the
+     * G-buffer texture: created here, before the race, like the PSOs above. TD5RE_RT_COLD_PREWARM=0 = old. */
+    {
+        const char *pe = getenv("TD5RE_RT_COLD_PREWARM");
+        if (!(pe && pe[0] == '0')) {
+            dxr_ensure_upsample_psos();
+            d3d12_priv_gbuffer_prewarm();
+        }
+    }
 
     /* Force RT-pipeline DRIVER RESIDENCY now: the first DispatchRays against the
      * state object is where the driver finalizes/pages the RT shaders, a stall

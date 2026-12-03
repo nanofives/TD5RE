@@ -214,8 +214,10 @@ static unsigned s_cur_frame_draws(void);
 static void d3d12_forensic(const char *fmt, ...);
 
 /* Shared with d3d12_dxr.c (its blit/composite/denoise PSOs + RT state object). */
+static unsigned s_dxr_pso_creates;   /* [round F FC item 5] DXR composite / compute PSO creations */
 void d3d12_pso_crumb_set(const char *site, const void *bc, SIZE_T len)
 {
+    s_dxr_pso_creates++;
     UINT32 h = 2166136261u;
     SIZE_T i;
     const unsigned char *b = (const unsigned char *)bc;
@@ -1701,6 +1703,64 @@ static ID3D12PipelineState *d3d12_get_pso(int vs_idx, int ps_id, int blend, int 
     s_pso_cache[s_pso_count].pso = pso;
     s_pso_count++;
     return pso;
+}
+
+/* [round F FC item 5] PSO PREWARM. The draw PSOs are built on first use, often with the frame's command list open
+ * (the MID-FRAME forensic). Warm, that is ~0.3 ms each; on a cold shader cache (first launch after a driver
+ * update) each also pays the DXBC->DXIL conversion and the driver compile, on the first race frames.
+ * Backend_PsoPrewarm builds a list of keys (the race's known set, d3d12_pso_prewarm_keys below, captured with
+ * TD5RE_PSO_KEYS_DUMP) on the loading screen instead: the same descs d3d12_get_pso builds, so nothing new is
+ * created, only earlier. Custom (UI) pixel shader ids are numbered in creation order; one is built only when that
+ * slot holds a shader at prewarm time. */
+#include "d3d12_pso_prewarm_keys.h"   /* static const UINT64 k_pso_prewarm_keys[] */
+
+int Backend_PsoPrewarm(void)
+{
+    int i, n = 0;
+    const char *e = getenv("TD5RE_PSO_PREWARM");
+    if (e && e[0] == '0') return 0;
+    if (!g_d3d12.device || !s_root_sig) return 0;
+    for (i = 0; i < (int)(sizeof k_pso_prewarm_keys / sizeof k_pso_prewarm_keys[0]); i++) {
+        UINT64 k = k_pso_prewarm_keys[i];
+        int vs = (int)(k & 0xF), ps = (int)((k >> 4) & 0x3F), blend = (int)((k >> 10) & 0xF);
+        int ds = (int)((k >> 14) & 0xF), raster = (int)((k >> 18) & 0x3), topo = (int)((k >> 20) & 0x3);
+        int gbuf = (int)((k >> 22) & 0x1), j, have = 0;
+        /* a custom (UI) shader id names the Nth custom shader created this run: prewarm it only when that slot
+         * holds a shader now, so the PSO is built with the same bytecode its draws will use */
+        if (ps >= PS_COUNT && !(ps - PS_COUNT < s_custom_ps_count && s_custom_ps[ps - PS_COUNT])) continue;
+        for (j = 0; j < s_pso_count; j++) if (s_pso_cache[j].key == k) { have = 1; break; }
+        if (have) continue;
+        if (d3d12_get_pso(vs, ps, blend, ds, raster, topo, gbuf)) n++;
+    }
+    return n;
+}
+
+/* Mid-frame PSO builds so far (the fc5 row reads it across a race). */
+unsigned Backend_PsoMidframeCount(void) { return s_pso_midframe; }
+/* Every pipeline built so far: draw PSOs (the cache) + DXR composite / compute PSOs. */
+unsigned Backend_PsoCreateCount(void) { return (unsigned)s_pso_count + s_dxr_pso_creates; }
+/* The race-load mark (end of the loading screen): what was built after it was built during the race. */
+static unsigned s_psomark_c, s_psomark_m;
+void Backend_PsoMark(void) { s_psomark_c = Backend_PsoCreateCount(); s_psomark_m = s_pso_midframe; }
+void Backend_PsoSinceMark(unsigned *creates, unsigned *midframe)
+{
+    if (creates)  *creates  = Backend_PsoCreateCount() - s_psomark_c;
+    if (midframe) *midframe = s_pso_midframe - s_psomark_m;
+}
+
+/* DEV: TD5RE_PSO_KEYS_DUMP=<file> appends every draw-PSO key built this run (sorted by the caller). */
+static void d3d12_pso_keys_dump(void)
+{
+    const char *p = getenv("TD5RE_PSO_KEYS_DUMP");
+    FILE *f;
+    int i;
+    if (!p || !p[0]) return;
+    f = fopen(p, "a");
+    if (!f) return;
+    for (i = 0; i < s_pso_count; i++)
+        if (s_pso_cache[i].key != D3D12_PSO_KEY_DEAD)
+            fprintf(f, "0x%06llXull\n", (unsigned long long)s_pso_cache[i].key);
+    fclose(f);
 }
 
 /* ---- upload ring + const buffers --------------------------------------- */
@@ -3214,6 +3274,33 @@ int Backend_CreateDevice(HWND hwnd, int width, int height, int bpp, int windowed
     if (Backend_D3DDebugEnabled())
         ID3D12Device_QueryInterface(g_d3d12.device, &IID_ID3D12InfoQueue, (void **)&g_d3d12.info_queue);
 
+    /* [round F FC item 5] TD5RE_D3D_SHADER_CACHE_OFF=1 (dev measurement): this PROCESS does not use the driver's
+     * shader caches, so every PSO / state object compiles as on a first launch after a driver update. The
+     * driver's cache on disk is not touched (no CLEAR). Windows only honours it in developer mode; the result
+     * is logged either way, so a measurement knows whether it was cold. */
+    {
+        const char *e = getenv("TD5RE_D3D_SHADER_CACHE_OFF");
+        if (e && e[0] == '1') {
+            ID3D12Device9 *d9 = NULL;
+            HRESULT hc = E_NOINTERFACE;
+            FILE *df;
+            if (SUCCEEDED(ID3D12Device_QueryInterface(g_d3d12.device, &IID_ID3D12Device9, (void **)&d9)) && d9) {
+                hc = ID3D12Device9_ShaderCacheControl(d9,
+                        D3D12_SHADER_CACHE_KIND_FLAG_IMPLICIT_D3D_CACHE_FOR_DRIVER |
+                        D3D12_SHADER_CACHE_KIND_FLAG_IMPLICIT_D3D_CONVERSIONS |
+                        D3D12_SHADER_CACHE_KIND_FLAG_IMPLICIT_DRIVER_MANAGED,
+                        D3D12_SHADER_CACHE_CONTROL_FLAG_DISABLE);
+                ID3D12Device9_Release(d9);
+            }
+            df = fopen("log/d3d12_init.log", "a");
+            if (df) {
+                fprintf(df, "shader cache OFF for this process (TD5RE_D3D_SHADER_CACHE_OFF): hr=0x%08lX %s\n",
+                        (unsigned long)hc, SUCCEEDED(hc) ? "COLD" : "refused (developer mode off?): WARM");
+                fclose(df);
+            }
+        }
+    }
+
     /* DXR capability (ray-traced lighting HIGH). Query OPTIONS5 tier, and only
      * if >= 1.0 QI ID3D12Device5. TD5RE_RT_DISABLE=1 forces caps off entirely.
      * device5 stays NULL on lack of DXR -> every RT entry point no-ops. */
@@ -3382,6 +3469,7 @@ static void d3d12_release_all(int wait_gpu)
 
 void Backend_Shutdown(void)
 {
+    d3d12_pso_keys_dump();   /* [round F FC item 5] DEV capture of the prewarm list */
     d3d12_release_all(1);
 }
 
@@ -4176,6 +4264,16 @@ void Backend_SetGBufferEnabled(int on)
             cpu_handle(s_tex_rtv_heap, s_gbuffer_tex->rtv_slot, s_tex_rtv_size), z, 0, NULL);
     }
     s_gbuffer_enabled = 1;
+}
+
+/* [round F FC item 5] G-buffer created on the loading screen (RT warmup) instead of at the first race frame:
+ * the same d3d12_tex_create at the same size and initial state as Backend_SetGBufferEnabled, which then does its
+ * usual transition to RENDER_TARGET on the first frame. Nothing new is recorded on the command list. */
+void d3d12_priv_gbuffer_prewarm(void)
+{
+    UINT w = (UINT)g_backend.width, h = (UINT)g_backend.height;
+    if (!g_d3d12.device || g_backend.device_removed || s_gbuffer_tex || !w || !h) return;
+    s_gbuffer_tex = d3d12_tex_create(w, h, DXGI_FORMAT_R8G8B8A8_UNORM, 1);
 }
 
 /* Debug (TD5RE_RT_GBUF_DEBUG): blit the G-buffer over the frame to verify normals

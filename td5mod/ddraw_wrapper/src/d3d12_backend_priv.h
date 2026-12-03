@@ -58,6 +58,8 @@ void  d3d12_priv_retire(void *res);
 /* [round F FC item 3] The fence value the current in-flight frame will signal (what d3d12_priv_retire waits
  * for) and the value the GPU has completed. Sub-allocated ranges freed now are reusable once done >= next. */
 void  d3d12_priv_fence(UINT64 *next_signal, UINT64 *completed);
+/* [round F FC item 5] create the G-buffer texture now (loading screen), same desc / state as its first use. */
+void  d3d12_priv_gbuffer_prewarm(void);
 /* Bump-allocate a 256-aligned CB slice from the current frame's upload ring and
  * copy `data` in; returns the GPU VA (0 on overflow / no ring). */
 D3D12_GPU_VIRTUAL_ADDRESS d3d12_priv_ring_cb(const void *data, UINT size);

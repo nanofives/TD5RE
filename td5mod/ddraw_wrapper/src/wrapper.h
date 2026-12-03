@@ -401,6 +401,13 @@ int  Backend_VramInfo(unsigned long long *usage, unsigned long long *budget);
 /* [round F FC item 4] lighting benchmark: open (1) / close (0) a GPU-timing window over the RT passes, and the
  * per-frame RT and whole-frame GPU ms percentiles of the open window (returns the sample count). */
 void Backend_RTBenchWindow(int on);
+/* [round F FC item 5] build the known draw-PSO set now (loading screen); returns how many were built. And the
+ * running count of PSOs built with a frame's command list open. */
+int      Backend_PsoPrewarm(void);
+unsigned Backend_PsoMidframeCount(void);
+unsigned Backend_PsoCreateCount(void);
+void     Backend_PsoMark(void);
+void     Backend_PsoSinceMark(unsigned *creates, unsigned *midframe);
 int  Backend_RTBenchStats(float *rt_p50, float *rt_p95, float *total_p95);
 
 /* [RT lighting P2b] HIGH mode: the deferred shadow/light passes run the RT
