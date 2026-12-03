@@ -1066,6 +1066,10 @@ static const RaceScenario k_races[] = {
     { .name="f-fb-cc-solo",                .track=0,  .car=-1, .game_type=0, .player_is_ai=0,
       .traffic=0, .opponents=0, .difficulty=0, .checkpoint_timers=0, .mp_mode=-1,
       .car_damage=0, .lane_assist=0, .auto_gearbox=1, .ff=1, .roam=6, .depth=ST_DEPTH_ROAM_SPRINT, .ve_check=18, .cc_check=1 },
+    /* the same single-player chase on the 2-lap circuit route (3 AI suspects): a suspect escapes after its laps */
+    { .name="f-fb-cc-circuit",             .track=0,  .car=-1, .game_type=0, .player_is_ai=0,
+      .traffic=0, .opponents=0, .difficulty=0, .checkpoint_timers=0, .mp_mode=-1,
+      .car_damage=0, .lane_assist=0, .auto_gearbox=1, .ff=1, .roam=8, .depth=ST_DEPTH_ROAM_SPRINT, .ve_check=18, .cc_check=1 },
     { .name="f-fb-cc-escape",              .track=0,  .car=-1, .game_type=0, .player_is_ai=0,
       .traffic=0, .opponents=0, .difficulty=0, .checkpoint_timers=0, .mp_mode=-1,
       .car_damage=0, .lane_assist=0, .auto_gearbox=1, .ff=1, .roam=6, .depth=ST_DEPTH_ROAM_SPRINT, .ve_check=18, .cc_check=2 },
@@ -4917,7 +4921,7 @@ static void st_ve_reset(const RaceScenario *sc)
     s_ve.check = sc ? sc->ve_check : 12;
     s_ve.need_rebase = sc && sc->ve_check == 15 && sc->roam == 8;
     s_ve.cc_chk = sc ? sc->cc_check : 0;
-    snprintf(s_ve.tag, sizeof s_ve.tag, "%s", s_ve.check == 18 ? (s_ve.cc_chk == 1 ? "cc_solo" : s_ve.cc_chk == 2 ? "cc_escape"
+    snprintf(s_ve.tag, sizeof s_ve.tag, "%s", s_ve.check == 18 ? (s_ve.cc_chk == 1 ? (sc && sc->roam == 8 ? "cc_circ" : "cc_solo") : s_ve.cc_chk == 2 ? "cc_escape"
              : s_ve.cc_chk == 3 ? "cc_ai" : "cc_infect") : s_ve.check == 16 ? (sc && sc->roam == 8 ? "tt_circ" : "tt_first")
              : s_ve.check == 17 ? "tt_again" : s_ve.check == 15 ? (sc && sc->roam == 12 ? "rep_field" : sc && sc->roam == 18 ? "rep_mp2" : sc && sc->roam == 8 ? "rep_circ" : "rep_solo")
              : sc && sc->roam == 18 ? "mp2" : sc && sc->roam == 6 ? "field"
