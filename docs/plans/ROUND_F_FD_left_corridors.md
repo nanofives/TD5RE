@@ -48,7 +48,11 @@ share them like any generation knob.
 `fd1-left-race`: auto track, full AI field + traffic, natural finish; builds with `TD5RE_TG_NET_LEFT=1`
 unless set. Census: left-corridor entries / exits (racers, traffic), rejoin ticks where the walker's
 sub-lane is 2+ lanes from the lane quad the chassis is in (left; right as control), stalls by place, every
-racer finished. Control: `TD5RE_TRACK_LEFT_CORR_END=0` must fail the rejoin count. Sweep: 20+ seeds with
+racer finished, plus `td5_track_fork_lane_audit` (every lane of every fork / corridor-end span: the lane the
+lane-assist look-ahead and the traffic target step to must start where the lane left ends; the walker
+itself re-walks the quads inside its tick, so its stored lane hides a wrong remap). Control:
+`TD5RE_TRACK_LEFT_CORR_END=0` must fail the lane-jump count. `fd1-left-assist`: the human slot with LANE
+ASSIST spawned on seed 99991's left corridor (raw 1957) drives out through the rejoin. Sweep: 20+ seeds with
 `TD5RE_TG_NET_LEFT=2` (verify/fd_sweep.py): strip + network audits, on-road guard / over-water / coast
 counts vs the right-only build, the row per seed in SMART + line, SMART without the line
 (`TD5RE_AI_SMART_LINE=0`), CLASSIC (`--AIModel=0`). Frames: top-down + along-road at a left fork

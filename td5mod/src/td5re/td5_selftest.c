@@ -1062,6 +1062,14 @@ static const RaceScenario k_races[] = {
     { .name="fd1-left-race",               .track=60, .car=-1, .game_type=0, .player_is_ai=1,
       .traffic=1, .opponents=-1, .difficulty=0, .checkpoint_timers=0, .car_damage=0,
       .lane_assist=0, .auto_gearbox=1, .mp_mode=-1, .natural_finish=1, .depth=ST_DEPTH_RUN_FINISH, .u_check=501 },
+    /* [round F FD item 1] the PLAYER (human slot, LANE ASSIST, auto throttle) on seed 99991 (TD5RE_TG_NET_LEFT=1: left
+     * fork F=639 R=700, corridor 1955..2014) spawns ~24 spans before the fork in grid lane 1 (TD5RE_GRID_MAIN_LANE=0 for
+     * this row, so the grid does not move it into the main band): lane assist holds the low band = the left corridor.
+     * PASS = it entered and left the left corridor, 0 rejoin ticks off its lane, no stall, 60+ spans. Seed-bound.
+     * (A start ON the corridor via the span offset is judged finished at once: corridor raw spans are past the ring.) */
+    { .name="fd1-left-assist",             .track=60, .car=-1, .game_type=0, .player_is_ai=0,
+      .traffic=0, .opponents=0, .difficulty=0, .checkpoint_timers=0, .car_damage=0, .span_offset=600,
+      .lane_assist=1, .auto_gearbox=1, .mp_mode=-1, .depth=ST_DEPTH_RUN_20S, .u_check=502 },
     { .name="za-td6-branch-pelton",        .track=26, .car=-1, .reverse=0, .game_type=0, .player_is_ai=1,
       .traffic=0, .opponents=5, .difficulty=0, .checkpoint_timers=0, .mp_mode=-1,
       .car_damage=0, .lane_assist=0, .auto_gearbox=1, .natural_finish=1, .depth=ST_DEPTH_RUN_FINISH, .u_check=412 },
@@ -1377,6 +1385,7 @@ static void st_yh_reset(void)
 }
 
 static int s_fd1_left_by_us;   /* [round F FD] fd1-left-race set TD5RE_TG_NET_LEFT itself */
+static int s_fd1_grid_by_us;   /* [round F FD] fd1-left-assist set TD5RE_GRID_MAIN_LANE=0 itself */
 /* [round Z ZA] za-td6-branch-*: branch stalls per racer slot */
 #define ZA_STALL_TICKS 90
 static int s_za_best[TD5_MAX_RACER_SLOTS], s_za_best_rel[TD5_MAX_RACER_SLOTS], s_za_in_stall[TD5_MAX_RACER_SLOTS];
@@ -1444,6 +1453,8 @@ static int s_fd1_left_forks, s_fd1_entries, s_fd1_exits, s_fd1_trf_entries, s_fd
 static int s_fd1_stall_left, s_fd1_stall_other, s_fd1_bad[3], s_fd1_out[3], s_fd1_rj_ticks[3];
 static int s_fd1_first_slot, s_fd1_first_span, s_fd1_first_sub, s_fd1_first_lane, s_fd1_finished, s_fd1_racers;
 static unsigned s_fd1_fla[4];   /* td5_track_fork_lane_audit: left steps / jumps, right steps / jumps */
+static int s_fd1_start_cls, s_fd1_p0_acc0, s_fd1_p0_acc;   /* fd1-left-assist: slot 0's start class, progress */
+static int s_fd1_p0_rj_lo, s_fd1_p0_rj_hi;   /* slot 0's lane (geometric) over the rejoin window after a left corridor */
 static void st_fd1_reset(void)
 {
     int i;
@@ -1457,6 +1468,8 @@ static void st_fd1_reset(void)
     s_fd1_first_slot = s_fd1_first_span = s_fd1_first_sub = s_fd1_first_lane = -1;
     s_fd1_finished = 0; s_fd1_racers = 0;
     s_fd1_fla[0] = s_fd1_fla[1] = s_fd1_fla[2] = s_fd1_fla[3] = 0;
+    s_fd1_start_cls = -1; s_fd1_p0_acc0 = s_fd1_p0_acc = 0;
+    s_fd1_p0_rj_lo = 99; s_fd1_p0_rj_hi = -1;
 }
 static void st_fd1_tick(int rel)
 {
@@ -1465,6 +1478,12 @@ static void st_fd1_tick(int rel)
     if (total > TD5_MAX_TOTAL_ACTORS) total = TD5_MAX_TOTAL_ACTORS;
     if (s_fd1_left_forks < 0) { s_fd1_left_forks = td5_track_left_fork_count(); td5_track_fork_lane_audit(s_fd1_fla); }
     s_fd1_racers = nr;
+    if (nr > 0 && td5_game_get_actor(0)) {   /* fd1-left-assist: where slot 0 starts, how far it gets */
+        const TD5_Actor *p0 = td5_game_get_actor(0);
+        if (s_fd1_start_cls < 0) { s_fd1_start_cls = td5_track_corridor_side((int)p0->track_span_raw);
+                                   s_fd1_p0_acc0 = (int)p0->track_span_accumulated; }
+        s_fd1_p0_acc = (int)p0->track_span_accumulated;
+    }
     if (rel < 30) return;   /* the grid: cars settle */
     for (s = 0; s < total; s++) {
         TD5_Actor *a = td5_game_get_actor(s);
@@ -1492,6 +1511,10 @@ static void st_fd1_tick(int rel)
             const int c = s_fd1_after_cls[s];
             s_fd1_after[s]--;
             s_fd1_rj_ticks[c]++;
+            if (s == 0 && c == 1 && ln >= 0) {
+                if (ln < s_fd1_p0_rj_lo) s_fd1_p0_rj_lo = ln;
+                if (ln > s_fd1_p0_rj_hi) s_fd1_p0_rj_hi = ln;
+            }
             if (ln < 0) s_fd1_out[c]++;
             else if (ln - sub >= 2 || sub - ln >= 2) {
                 s_fd1_bad[c]++;
@@ -1530,6 +1553,17 @@ static int st_fd1_verdict(char *un, size_t cap)
              s_fd1_first_slot, s_fd1_first_span, s_fd1_first_sub, s_fd1_first_lane);
     return s_fd1_left_forks <= 0 || s_fd1_fla[1] > 0 || s_fd1_exits < 1 || s_fd1_bad[1] > 0 ||
            s_fd1_stall_left > 0 || s_fd1_finished < s_fd1_racers;
+}
+
+/* fd1-left-assist: the lane-assisted HUMAN car, spawned on the left corridor, drives out through the rejoin */
+static int st_fd1_assist_verdict(char *un, size_t cap)
+{
+    const int gained = s_fd1_p0_acc - s_fd1_p0_acc0;
+    snprintf(un, cap, "lane jumps L %u/%u; L-corr in %d out %d; rejoin lane off L %d/%d; stalls L %d other %d; "
+             "%d spans driven; its lanes on the rejoin %d..%d", s_fd1_fla[1], s_fd1_fla[0], s_fd1_entries, s_fd1_exits,
+             s_fd1_bad[1], s_fd1_rj_ticks[1], s_fd1_stall_left, s_fd1_stall_other, gained, s_fd1_p0_rj_lo, s_fd1_p0_rj_hi);
+    return s_fd1_fla[1] > 0 || s_fd1_entries < 1 || s_fd1_exits < 1 || s_fd1_bad[1] > 0 ||
+           s_fd1_stall_left > 0 || s_fd1_stall_other > 0 || gained < 60;
 }
 
 static int st_za_verdict(char *un, size_t cap)
@@ -2157,6 +2191,7 @@ static void st_reset_scenario_fields(void)
     _putenv("TD5RE_RACE_WAIT_ALL_AI=");             /* [round Z ZF] zf1-td6-timer-budget-* */
     _putenv("TD5RE_ROAM_CIRCUIT_LAPS=");
     if (s_fd1_left_by_us) { _putenv("TD5RE_TG_NET_LEFT="); s_fd1_left_by_us = 0; }   /* [round F FD] */
+    if (s_fd1_grid_by_us) { _putenv("TD5RE_GRID_MAIN_LANE="); s_fd1_grid_by_us = 0; }
     td5_chaos_commit_config(NULL);
     /* [MP DRAG LEAK FIX 2026-10-01] This used to reset mp_mode_config.mode for
      * CHAOS only, so EVERY other mode leaked into the following rows the same way
@@ -2933,6 +2968,9 @@ static void st_apply_scenario(const RaceScenario *sc)
     g_td5.ini.default_reverse = (sc->reverse > 0) ? 1 : 0;
     if (sc->car        >= 0) g_td5.ini.default_car       = sc->car;
     if (sc->traffic    >= 0) g_td5.ini.traffic           = sc->traffic;
+    /* [round F FD] DEV: the fd1 rows' traffic level for an A/B (TD5RE_SELFTEST_FD1_TRAFFIC=0..4) */
+    if ((sc->u_check == 501 || sc->u_check == 502) && getenv("TD5RE_SELFTEST_FD1_TRAFFIC"))
+        g_td5.ini.traffic = td5_env_int("TD5RE_SELFTEST_FD1_TRAFFIC", sc->traffic, 0, 4);
     /* [NEW SUITE] cops + laps are NOT applied per row: rows omit them (=0),
      * which would otherwise force police OFF / 0 laps. Police is a suite
      * constant pinned ON at boot; laps stays at the track's base value. */
@@ -3009,7 +3047,8 @@ static void st_apply_scenario(const RaceScenario *sc)
     st_za_reset();                                   /* [round Z ZA] */
     st_fd1_reset();                                  /* [round F FD] */
     /* [round F FD] fd1-left-race builds the auto track WITH left corridors unless the caller set the knob */
-    if (sc->u_check == 501 && !getenv("TD5RE_TG_NET_LEFT")) { _putenv("TD5RE_TG_NET_LEFT=1"); s_fd1_left_by_us = 1; }
+    if ((sc->u_check == 501 || sc->u_check == 502) && !getenv("TD5RE_TG_NET_LEFT")) { _putenv("TD5RE_TG_NET_LEFT=1"); s_fd1_left_by_us = 1; }
+    if (sc->u_check == 502 && !getenv("TD5RE_GRID_MAIN_LANE")) { _putenv("TD5RE_GRID_MAIN_LANE=0"); s_fd1_grid_by_us = 1; }
     if (sc->u_check == 303) _putenv("TD5RE_TD6_CP_TIMER=0");   /* yh2-rome-finish: TD6 timer off */
     st_zf_reset();                                   /* [round Z ZF] */
     s_inv_air_row = 0;
@@ -4226,7 +4265,7 @@ static void st_sim_sample(const RaceScenario *sc, int tick)
             st_yh_tick(sc->u_check, tick - s_race_start_tick);
         if (sc->u_check == 411 || sc->u_check == 412)                   /* [round Z ZA] */
             st_za_tick(tick - s_race_start_tick);
-        if (sc->u_check == 501)                                         /* [round F FD] */
+        if (sc->u_check == 501 || sc->u_check == 502)                   /* [round F FD] */
             st_fd1_tick(tick - s_race_start_tick);
         if (sc->u_check == 63 && s_ue_shadow_cls == -99 && tick - s_race_start_tick >= 5)
             s_ue_shadow_cls = td5_render_shadow_sun_query(s_ue_shadow, s_ue_sky, &s_ue_sky_cls);
@@ -4528,6 +4567,9 @@ static void st_tick_races(uint32_t now)
                         break;
                     case 501:   /* [round F FD] item 1: left corridors on the auto track */
                         fail = st_fd1_verdict(un, sizeof un);
+                        break;
+                    case 502:   /* [round F FD] item 1: lane-assisted player out of a left corridor */
+                        fail = st_fd1_assist_verdict(un, sizeof un);
                         break;
                     case 63: { /* [round UE] shadows follow the drawn sun (RT off) */
                         const float d = s_ue_shadow[0] * s_ue_sky[0] + s_ue_shadow[1] * s_ue_sky[1] +

@@ -3754,7 +3754,9 @@ int td5_track_laneassist_target(int from_span, int from_sub_lane,
                         "laneassist_fork: from=%d ahead_step=%d fork_span=%d "
                         "next_lanes=%d carried_sub=%d -> side=%s",
                         from_span, k, ssp, nlanes, ssub,
-                        fork_side ? "BRANCH" : "MAIN");
+                        /* [round F FD] a LEFT fork's low band is its corridor */
+                        fork_is_left(ssp) ? (fork_side ? "MAIN (left fork)" : "BRANCH (left fork)")
+                                          : (fork_side ? "BRANCH" : "MAIN"));
                 }
                 break;   /* first fork only */
             }

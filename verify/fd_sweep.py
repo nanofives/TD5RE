@@ -91,7 +91,7 @@ def run_seed(root: str, seed: str, out: str, extra: dict, a, idx: int, total: in
     env.update(extra)
     logd = os.path.join(root, "log")
     os.makedirs(logd, exist_ok=True)
-    for f in ("race.log", "engine.log", "frontend.log", "selftest_report.csv", "selftest_report.md"):
+    for f in ("race.log", "engine.log", "frontend.log", "selftest_report.csv", "selftest_report.md", "tickhash.csv"):
         p = os.path.join(logd, f)
         if os.path.exists(p):
             os.remove(p)
@@ -118,7 +118,7 @@ def run_seed(root: str, seed: str, out: str, extra: dict, a, idx: int, total: in
     dt = time.time() - t0
     dst = os.path.join(out, "%s_%s" % (a.tag, seed))
     os.makedirs(dst, exist_ok=True)
-    for f in ("race.log", "engine.log", "selftest_report.csv", "selftest_report.md"):
+    for f in ("race.log", "engine.log", "selftest_report.csv", "selftest_report.md", "tickhash.csv"):
         q = os.path.join(logd, f)
         if os.path.exists(q):
             shutil.copy(q, os.path.join(dst, f))
@@ -161,15 +161,17 @@ def run_seed(root: str, seed: str, out: str, extra: dict, a, idx: int, total: in
         row["rows"] = " ".join(verdicts) if verdicts else "NO-REPORT"
         notes = re.findall(r"^.*fd\d-[\w-]+: (.*) -> (PASS|FAIL)\s*$", race, re.M)
         row["note"] = notes[-1][0][:300] if notes else ""
-        th = re.findall(r"tick[_ ]hash[^0-9A-Fa-f]*([0-9A-Fa-f]{8,16})", race)
-        row["tick_hash"] = th[-1] if th else "-"
+        thp = os.path.join(dst, "tickhash.csv")
+        th = re.findall(r"^# end race \d+ row=(\S+) ticks=(\d+) final=([0-9A-F]+)",
+                        open(thp, encoding="utf-8", errors="replace").read(), re.M) if os.path.exists(thp) else []
+        row["tick_hash"] = " ".join("%s:%s@%s" % (r, f, t) for r, t, f in th) if th else "-"
     ok = (row["strip_audit"] == 0 and row["net_audit"] == 0 and rc in (0, "0"))
     if a.mode == "race":
         ok = ok and "FAIL" not in row.get("rows", "") and row.get("rows") != "NO-REPORT"
     row["status"] = "PASS" if ok else "FAIL"
-    print("[%d/%d] seed %s %s (rc=%s %ds forks=%d left=%d guard=%d water=%d net=%s strip=%s %s)" % (
+    print("[%d/%d] seed %s %s (rc=%s %ds forks=%d left=%d guard=%d water=%d net=%s strip=%s %s %s)" % (
         idx, total, seed, row["status"], rc, dt, row["forks"], row["left"], row["guard_rej"],
-        row["water_rej"], row["net_audit"], row["strip_audit"], row.get("rows", "")), flush=True)
+        row["water_rej"], row["net_audit"], row["strip_audit"], row.get("rows", ""), row.get("tick_hash", "")), flush=True)
     return row
 
 

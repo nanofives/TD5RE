@@ -31,6 +31,12 @@ static const TD5_ChangelogLine k_changelog_lines[] = {
 
     { CL_SECTION, "LAST 7 DAYS" },
     { CL_BLANK,   "" },
+    { CL_DATE,    "December 3 (round F)" },
+    { CL_ITEM,    "AUTO TRACK, LEFT bypasses (test option): a" },
+    { CL_ITEM,    "  median island where they leave and rejoin," },
+    { CL_ITEM,    "  no roadside trees on them, and lane assist" },
+    { CL_ITEM,    "  and traffic keep your lane at their ends." },
+    { CL_BLANK,   "" },
     { CL_DATE,    "December 2 (rounds Y and Z)" },
     { CL_ITEM,    "Options given on the command line (--Key=N)" },
     { CL_ITEM,    "  are for that launch only and no longer end" },
