@@ -1,0 +1,109 @@
+{
+ "format": 1,
+ "place": "la_plata_partido",
+ "id": "pasaje_dardo_rocha",
+ "title": "Pasaje Dardo Rocha",
+ "match": {
+  "osm": [
+   "w23102951"
+  ],
+  "name": [
+   "Pasaje Dardo Rocha"
+  ]
+ },
+ "replace": "parts",
+ "base": {
+  "height_m": 16,
+  "roof": "mansard",
+  "roof_height_m": 4,
+  "wall_rgb": "EAE2D2",
+  "roof_rgb": "34373C",
+  "civic": 1
+ },
+ "pieces": [
+  {
+   "kind": "box",
+   "at": [
+    0,
+    1
+   ],
+   "y_m": [
+    0,
+    24
+   ],
+   "cap": "mansard",
+   "page": "palace",
+   "cap_m": 6,
+   "cap_page": "slate",
+   "cap_tint": "34373C",
+   "size_m": [
+    26,
+    20
+   ],
+   "align": "front"
+  },
+  {
+   "kind": "cyl",
+   "at": [
+    0,
+    1
+   ],
+   "y_m": [
+    24,
+    36
+   ],
+   "cap": "dome",
+   "sides": 16,
+   "page": "stone",
+   "cap_m": 9,
+   "cap_page": "slate",
+   "cap_tint": "3C4650",
+   "size_m": [
+    12,
+    12
+   ],
+   "align": "front"
+  },
+  {
+   "kind": "box",
+   "at": [
+    -0.9,
+    0.88
+   ],
+   "y_m": [
+    0,
+    22
+   ],
+   "cap": "mansard",
+   "page": "palace",
+   "cap_m": 6,
+   "cap_page": "slate",
+   "cap_tint": "34373C",
+   "size": [
+    0.12,
+    0.3
+   ]
+  },
+  {
+   "kind": "box",
+   "at": [
+    0.9,
+    0.88
+   ],
+   "y_m": [
+    0,
+    22
+   ],
+   "cap": "mansard",
+   "page": "palace",
+   "cap_m": 6,
+   "cap_page": "slate",
+   "cap_tint": "34373C",
+   "size": [
+    0.12,
+    0.3
+   ]
+  }
+ ],
+ "front": "long"
+}

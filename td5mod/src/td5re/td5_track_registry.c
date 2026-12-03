@@ -15,6 +15,7 @@
  */
 #include "td5_track_registry.h"
 #include "td5_platform.h"
+#include "td5_mods.h"   /* [round F FF] tracks shipped by mods */
 #include "deps/cjson/cJSON.h"
 
 #include <stdio.h>
@@ -103,48 +104,38 @@ static float json_float(const cJSON *obj, const char *key, float dflt)
     return dflt;
 }
 
-int td5_track_registry_init(void)
+/* Append one "tracks" array. [round F FF] a later entry with the same slot REPLACES the
+ * earlier one (mods load after the base manifest, in load order: later wins). */
+static void registry_add_tracks(const cJSON *tracks, const char *src)
 {
-    char *text;
-    cJSON *root, *tracks, *item;
-
-    s_track_count = 0;
-    s_slot_max = TD5_CUSTOM_TRACK_SLOT_BASE;
-
-    text = registry_read_file(TD5_CUSTOM_TRACK_MANIFEST);
-    if (!text) {
-        /* No manifest -- perfectly normal; no custom tracks installed. */
-        TD5_LOG_I(LOG_TAG, "track registry: no custom_tracks.json (0 custom tracks)");
-        return 1;
-    }
-
-    root = cJSON_Parse(text);
-    free(text);
-    if (!root) {
-        TD5_LOG_W(LOG_TAG, "track registry: %s failed to parse; ignoring",
-                  TD5_CUSTOM_TRACK_MANIFEST);
-        return 1;   /* non-fatal */
-    }
-
-    tracks = cJSON_GetObjectItemCaseSensitive(root, "tracks");
-    if (cJSON_IsArray(tracks)) {
+    const cJSON *item;
+    if (!cJSON_IsArray(tracks)) return;
+    {
         cJSON_ArrayForEach(item, tracks) {
             const cJSON *name;
             TD5_CustomTrack *t;
-            int slot;
+            int slot, k;
             if (!cJSON_IsObject(item)) continue;
-            if (s_track_count >= TD5_CUSTOM_TRACK_MAX) {
+            slot = json_int(item, "slot", -1);
+            t = NULL;
+            for (k = 0; k < s_track_count; k++)
+                if (s_tracks[k].slot == slot) {
+                    TD5_LOG_I(LOG_TAG, "track registry: slot %d from %s replaces '%s'",
+                              slot, src, s_tracks[k].name);
+                    t = &s_tracks[k];
+                    break;
+                }
+            if (!t && s_track_count >= TD5_CUSTOM_TRACK_MAX) {
                 TD5_LOG_W(LOG_TAG, "track registry: more than %d custom tracks; "
                           "ignoring the rest", TD5_CUSTOM_TRACK_MAX);
                 break;
             }
-            slot = json_int(item, "slot", -1);
             if (slot < TD5_CUSTOM_TRACK_SLOT_BASE) {
                 TD5_LOG_W(LOG_TAG, "track registry: skipping entry with invalid "
                           "slot %d (must be >= %d)", slot, TD5_CUSTOM_TRACK_SLOT_BASE);
                 continue;
             }
-            t = &s_tracks[s_track_count++];
+            if (!t) t = &s_tracks[s_track_count++];
             t->slot       = slot;
             t->level      = json_int(item, "level", -1);
             t->circuit    = json_bool(item, "circuit", 1);
@@ -165,7 +156,46 @@ int td5_track_registry_init(void)
                       t->circuit ? "circuit" : "p2p", t->start_span, t->finish_span);
         }
     }
+}
+
+static void registry_add_file(const char *path)
+{
+    char *text = registry_read_file(path);
+    cJSON *root;
+    if (!text) return;
+    root = cJSON_Parse(text);
+    free(text);
+    if (!root) {
+        TD5_LOG_W(LOG_TAG, "track registry: %s failed to parse; ignoring", path);
+        return;   /* non-fatal */
+    }
+    registry_add_tracks(cJSON_GetObjectItemCaseSensitive(root, "tracks"), path);
     cJSON_Delete(root);
+}
+
+int td5_track_registry_init(void)
+{
+    int i;
+    s_track_count = 0;
+    s_slot_max = TD5_CUSTOM_TRACK_SLOT_BASE;
+
+    /* The BASE manifest is read directly (not through the mod index): every mod's copy
+     * is merged below, in load order, instead of the last one hiding the others. */
+    registry_add_file(TD5_CUSTOM_TRACK_MANIFEST);
+
+    /* [round F FF] mods: their own levels/custom_tracks.json, then their manifest "tracks". */
+    for (i = 0; i < td5_mods_count(); i++) {
+        char path[512];
+        const char *js;
+        if (td5_mods_provider_path(i, "levels/custom_tracks.json", path, sizeof path))
+            registry_add_file(path);
+        js = td5_mods_tracks_json(i);
+        if (js) {
+            cJSON *arr = cJSON_Parse(js);
+            registry_add_tracks(arr, td5_mods_get(i)->id);
+            cJSON_Delete(arr);
+        }
+    }
     TD5_LOG_I(LOG_TAG, "track registry: %d custom track(s) loaded", s_track_count);
     return 1;
 }

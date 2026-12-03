@@ -165,6 +165,16 @@ uint8_t td5_material_id_for_page(int page)
     return id;
 }
 
+/* [round F FC] A caller that KNOWS what a page is (the free-roam renderer: its water page, its asphalt pages)
+ * sets the class directly instead of relying on the texel classifier. Same HIGH-only upgrade path as the
+ * classifier's verdict (td5_material_id_for_page), so LOW is unchanged. Cleared by td5_material_reset_cache. */
+void td5_material_force_page_class(int page, int id)
+{
+    if (page < 0 || page >= MAT_PAGE_MAX) return;
+    if (id == TD5_MAT_WATER)        { s_page_water[page] = 1; s_page_wetroad[page] = 0; }
+    else if (id == TD5_MAT_WETROAD) { s_page_wetroad[page] = 1; s_page_water[page] = 0; }
+}
+
 const TD5_MaterialParams *td5_material_params(int id)
 {
     if (id < 0 || id >= TD5_MAT_COUNT) id = TD5_MAT_DEFAULT;

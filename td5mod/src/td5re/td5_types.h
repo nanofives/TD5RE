@@ -503,7 +503,9 @@ typedef enum TD5_ScreenIndex {
      * ROAM mode (START pin, TIME OF DAY, TRAFFIC, COPS, TERRAIN HEIGHT, CONFIRM), opened by the
      * track selectors' FREE ROAM entry. Behaves as GEO_GENERATOR (frontend_effective_screen). */
     TD5_SCREEN_ROAM_SETUP          = 57,
-    TD5_SCREEN_COUNT               = 58
+    /* [round F FF] Screen_ModsOptions (td5_fe_mods.c): the MODS list (OPTIONS > MODS). */
+    TD5_SCREEN_MODS                = 58,
+    TD5_SCREEN_COUNT               = 59
 } TD5_ScreenIndex;
 
 /* ========================================================================

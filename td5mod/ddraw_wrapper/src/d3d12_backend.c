@@ -873,6 +873,18 @@ static void gstat_vram_sample(void)
     s_vram_samples++;
 }
 
+/* [round F FC] Local-segment VRAM usage / OS budget, on demand (any timestamp mode). 1 = valid. The RT
+ * free-roam feed polls it every ~2 s to bound its own growth (fallback to LOW near the budget). */
+int Backend_VramInfo(unsigned long long *usage, unsigned long long *budget)
+{
+    int before = s_vram_samples;
+    gstat_vram_sample();
+    if (s_vram_samples == before) return 0;
+    if (usage)  *usage  = (unsigned long long)s_vram_usage_last;
+    if (budget) *budget = (unsigned long long)s_vram_budget_last;
+    return 1;
+}
+
 static void gstat_frame(UINT fi, const UINT64 *ts, UINT n)
 {
     /* Per-frame sums (one frame's tags are few; linear search is fine). */
@@ -3100,8 +3112,19 @@ int Backend_CreateDevice(HWND hwnd, int width, int height, int bpp, int windowed
         s_createdev_full_h = full_h;
     }
     if (Backend_D3DDebugEnabled()) {
-        if (SUCCEEDED(D3D12GetDebugInterface(&IID_ID3D12Debug, (void **)&g_d3d12.debug)))
+        if (SUCCEEDED(D3D12GetDebugInterface(&IID_ID3D12Debug, (void **)&g_d3d12.debug))) {
             ID3D12Debug_EnableDebugLayer(g_d3d12.debug);
+        } else {
+            /* [round F FC 2026-12-03] Said nothing before: on a PC without the Graphics Tools optional
+             * feature (no d3d12SDKLayers.dll) TD5RE_D3D_DEBUG=1 ran with NO validation and an empty
+             * log/d3d12_debug.log read as "clean". */
+            FILE *df = fopen("log/d3d12_debug.log", "a");
+            if (df) {
+                fprintf(df, "[init] TD5RE_D3D_DEBUG=1 but the D3D12 debug layer is NOT available "
+                            "(D3D12GetDebugInterface failed: install Windows 'Graphics Tools'): NO validation this run\n");
+                fclose(df);
+            }
+        }
         {
             ID3D12DeviceRemovedExtendedDataSettings *dred = NULL;
             if (SUCCEEDED(D3D12GetDebugInterface(&IID_ID3D12DeviceRemovedExtendedDataSettings, (void **)&dred))) {

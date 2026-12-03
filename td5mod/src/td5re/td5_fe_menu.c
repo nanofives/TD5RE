@@ -1496,7 +1496,9 @@ void Screen_OptionsHub(void) {
         frontend_create_button(SNK_TwoPlayerOptionsButTxt, 120, 217, 0x130, 0x20); /* 3 */
         /* [I18N 2026-07-21] UI-language selector sub-screen. */
         frontend_create_button(TR("LANGUAGE"),             120, 257, 0x130, 0x20); /* 4 */
-        frontend_create_button(SNK_OkButTxt,               216, 377, 0x60,  0x20); /* 5 */
+        /* [round F FF] the MODS list (td5_fe_mods.c). */
+        frontend_create_button(TR("MODS"),                 120, 297, 0x130, 0x20); /* 5 */
+        frontend_create_button(SNK_OkButTxt,               216, 377, 0x60,  0x20); /* 6 */
 
         frontend_begin_timed_animation();
         s_inner_state = 1;
@@ -1528,7 +1530,8 @@ void Screen_OptionsHub(void) {
             case 2: s_return_screen = TD5_SCREEN_DISPLAY_OPTIONS;    s_inner_state = 7; break;
             case 3: s_return_screen = TD5_SCREEN_TWO_PLAYER_OPTIONS; s_inner_state = 7; break;
             case 4: s_return_screen = TD5_SCREEN_LANGUAGE_OPTIONS;   s_inner_state = 7; break;
-            case 5: /* OK -> return to main menu.
+            case 5: s_return_screen = TD5_SCREEN_MODS;               s_inner_state = 7; break;
+            case 6: /* OK -> return to main menu.
                      * PARITY NOTE (audit 2026-05-30): the original 0x0041D890 OK case
                      * commits the option shadows to live globals here (camera =
                      * collisions^1 @0x41dc8e, dynamics @0x41dc82, traffic/cops, and

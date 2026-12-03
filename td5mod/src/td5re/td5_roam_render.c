@@ -186,6 +186,7 @@ typedef struct {
     float           *lamp;                   /* [F4c] lantern positions, RENDER frame (x, y, z), nlamp of them */
     uint32_t        nlamp;
     int32_t          sdx, sdz;               /* [F9b] world shift already applied (bake frame -> world) */
+    uint32_t         rt_serial;              /* [round F FC] install serial: the RT feed's tile identity */
     uint8_t         *aud;                    /* [roam IA] DEV cull audit: last frame's verdict per mesh  */
 } RRTile;
 
@@ -238,6 +239,7 @@ typedef struct {
      * worker bake never races a rebase) and drawn shifted by (draw_dx, draw_dz) world units */
     int32_t   draw_dx, draw_dz;
     long      rebases;
+    uint32_t  rt_serial_clock;               /* [round F FC] next install serial (seeded per session at begin) */
     /* stats */
     uint32_t  st_frames;
     double    st_sum_ms, st_max_ms, st_last_ms;
@@ -1907,6 +1909,7 @@ void td5_roam_render_world_shift(int32_t sx, int32_t sz)
 static int rr_insert(RRTile *rt)
 {
     rr_tile_shift(rt, s_rr.draw_dx - rt->sdx, s_rr.draw_dz - rt->sdz);   /* [F9b] baked in the session frame */
+    rt->rt_serial = ++s_rr.rt_serial_clock;   /* [round F FC] a replaced tile is a new tile to the RT feed */
     td5_roam_render_remove_tile(rt->tx, rt->tz);
     if (s_rr.ntile == s_rr.captile) {
         const int nc = s_rr.captile ? s_rr.captile * 2 : 64;
@@ -1972,6 +1975,40 @@ void   td5_roam_render_free_baked(TD5_RoamBaked *b) { rr_free_tile((RRTile *)b);
 size_t td5_roam_render_baked_bytes(const TD5_RoamBaked *b) { return b ? ((const RRTile *)b)->bytes : 0u; }
 int    td5_roam_render_has_tile(int tx, int tz) { return rr_find(tx, tz) >= 0; }
 
+/* ---- [round F FC] the RT feed (td5_rt.c): read-only views of the resident tiles, main thread only ---- */
+
+int td5_roam_render_rt_count(void) { return s_rr.began ? s_rr.ntile : 0; }
+
+int td5_roam_render_rt_tile(int i, TD5_RoamRTTile *o)
+{
+    const RRTile *rt;
+    if (!o || !s_rr.began || i < 0 || i >= s_rr.ntile) return 0;
+    rt = s_rr.tile[i];
+    o->tx = rt->tx; o->tz = rt->tz;
+    o->serial = rt->rt_serial;
+    o->cx = rt->cx; o->cy = rt->cy; o->cz = rt->cz; o->r = rt->r;
+    o->nmesh = rt->nmesh;
+    o->mesh = (TD5_MeshHeader *const *)rt->mesh;
+    o->nscn = rt->nscn;
+    o->smesh = rt->smesh;
+    return 1;
+}
+
+void td5_roam_render_rt_shift(int32_t *dx, int32_t *dz)
+{
+    if (dx) *dx = s_rr.began ? s_rr.draw_dx : 0;
+    if (dz) *dz = s_rr.began ? s_rr.draw_dz : 0;
+}
+
+void td5_roam_render_rt_pages(int *road, int cls[3], int *ground, int *water)
+{
+    int k;
+    if (road) *road = s_rr.began ? s_rr.page_road : -1;
+    if (cls) for (k = 0; k < 3; k++) cls[k] = (s_rr.began && s_rr.surf_pages) ? s_rr.page_cls[k] : -1;
+    if (ground) *ground = (s_rr.began && s_rr.use_ground) ? s_rr.page_ground : -1;
+    if (water) *water = (s_rr.began && s_rr.water) ? s_rr.page_water : -1;
+}
+
 /* [F4c] The resident street lanterns within r (render-frame float units) of (cx, cz), up to cap, for the
  * light registry. Main thread only (the tile table is the main thread's). */
 int td5_roam_render_lamps(float cx, float cz, float r, float (*out)[3], int cap)
@@ -2026,6 +2063,8 @@ int td5_roam_render_begin(const char *place, const TD5_RoamRenderFrame *frame)
     if (!place || !place[0] || !frame) return 0;
     snprintf(s_rr.place, sizeof s_rr.place, "%s", place);
     s_rr.f = *frame;
+    /* [round F FC] serials of two sessions never meet: the RT feed may still hold the last session's tiles */
+    s_rr.rt_serial_clock = td5_plat_time_ms() << 8;
 
     td5_geo_source_path(json_path, sizeof json_path, place, "roam/ROAMGRID.JSON");
     f = td5_plat_file_open(json_path, "rb");

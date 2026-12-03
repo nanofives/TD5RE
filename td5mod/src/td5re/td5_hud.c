@@ -22,6 +22,7 @@
  */
 
 #include "td5_hud.h"
+#include "td5_mods.h"   /* [round F FF] MODS folder: td5_mods_fopen */
 #include "td5_page_map.h"   /* HUD_WHITE_TEX_PAGE + shared D3D page layout */
 #include "td5_math_util.h"
 #include "td5_platform.h"
@@ -1181,7 +1182,7 @@ void td5_hud_init_font_atlas(void)
                 char tpage_path[128];
                 snprintf(tpage_path, sizeof(tpage_path),
                          "re/assets/static/tpage%d.dat", tpage_slot);
-                FILE *tf = fopen(tpage_path, "rb");
+                FILE *tf = td5_mods_fopen(tpage_path, "rb");   /* [round F FF] */
                 if (tf) {
                     fread(s_font_page_buf, 1, sizeof(s_font_page_buf), tf);
                     fclose(tf);
