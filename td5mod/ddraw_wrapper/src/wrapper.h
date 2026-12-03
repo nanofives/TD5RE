@@ -383,6 +383,8 @@ void Backend_RTSetResolution(int shadow_half, int refl_half);
 void Backend_RTPrewarmAsync(void);
 /* Append the per-tag GPU timing percentiles + VRAM budget/peak to `path`. */
 void Backend_GpuStatsDump(const char *path);
+/* [round F FC] Local VRAM usage + OS budget (bytes) now; 1 = valid. */
+int  Backend_VramInfo(unsigned long long *usage, unsigned long long *budget);
 
 /* [RT lighting P2b] HIGH mode: the deferred shadow/light passes run the RT
  * dispatch + composite instead of the screen-space march. Set per frame by the

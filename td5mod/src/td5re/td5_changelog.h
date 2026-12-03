@@ -31,6 +31,13 @@ static const TD5_ChangelogLine k_changelog_lines[] = {
 
     { CL_SECTION, "LAST 7 DAYS" },
     { CL_BLANK,   "" },
+    { CL_DATE,    "December 3 (round F)" },
+    { CL_ITEM,    "Free roam: LIGHTING MEDIUM / HIGH now ray trace" },
+    { CL_ITEM,    "  the city (shadows, reflections and light" },
+    { CL_ITEM,    "  from the streets and buildings around you)." },
+    { CL_ITEM,    "  It drops back to LOW by itself if the PC" },
+    { CL_ITEM,    "  cannot keep up." },
+    { CL_BLANK,   "" },
     { CL_DATE,    "December 2 (rounds Y and Z)" },
     { CL_ITEM,    "Options given on the command line (--Key=N)" },
     { CL_ITEM,    "  are for that launch only and no longer end" },

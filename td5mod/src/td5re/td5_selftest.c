@@ -316,6 +316,15 @@ typedef struct {
      *                          the note lists the first 10 race frame times (ms).
      *                          TD5RE_RT_WARMUP_TRACE=0 = the control (FAIL). */
     int y_check;
+    /* [round F FC 2026-12-03] ray tracing features (0 = none):
+     *   1 fc1-roam-rt : free roam at LIGHTING HIGH (RT forced on), the 2.4 km traffic tour for 45 s real time
+     *                   (TD5RE_SELFTEST_FC1_SECS), world-origin rebase every tile. PASS = RT stayed active in roam,
+     *                   >= 4 city tiles were fed to the ray tracer, the TLAS held tiles (instances > actors), no BLAS
+     *                   allocation failed, no fallback to LOW, the worst frame's tile feed stayed under the budget
+     *                   (TD5RE_RT_ROAM_FEED_MS_MAX), at least one rebase happened with tiles fed (instance
+     *                   transforms moved), VRAM grew less than 768 MB over the drive.
+     *                   TD5RE_RT_ROAM=0 = the control (roam runs LOW: FAIL). */
+    int fc_check;
     /* [round Z ZF 2026-12-02] (0 = none):
      *   601 zf1-td6-timer-off         : Rome, RACE OPTIONS CHECKPOINT TIMERS OFF, full AI field, 20 s. PASS = the
      *                                   TD6 checkpoint timer is not armed (no countdown digit: g_special_encounter 0),
@@ -720,6 +729,11 @@ static const RaceScenario k_races[] = {
     { .name="yi3-rt-warmup",         .track=2,  .car=-1, .game_type=0, .player_is_ai=1, .traffic=0,
       .opponents=1, .difficulty=0, .checkpoint_timers=0, .car_damage=0, .lane_assist=0, .auto_gearbox=1,
       .mp_mode=-1, .rt=1, .ff=1, .depth=ST_DEPTH_RUN_5S, .y_check=3 },
+    /* [round F FC] see RaceScenario.fc_check. Real time (.ff=1): RT rows never run fast-forwarded. */
+    { .name="fc1-roam-rt",           .track=0,  .car=-1, .game_type=0, .player_is_ai=0,
+      .traffic=0, .opponents=0, .difficulty=0, .checkpoint_timers=0,
+      .car_damage=0, .lane_assist=0, .auto_gearbox=1,
+      .mp_mode=-1, .rt=1, .ff=1, .roam=11, .depth=ST_DEPTH_ROAM_SOAK, .fc_check=1 },
 
     /* [round TA 2026-11-08] item 3: LAPS edited after the race type was picked (the menus' order) is the lap
      * count the race runs. Maui (circuit), previous pick 1 lap, LAPS -> 3, natural finish. Not Newcastle: there the
@@ -1948,6 +1962,41 @@ static int st_zc_verdict(const RaceScenario *sc, char *out, size_t cap)
     snprintf(out, cap, "line=%d slot0_fin=%d finish_tick=%d (max %d) stalls=%d spins=%d",
              line, fin0, t0, ZC_TOKYO_MAX_TICKS, stalls, spins);
     return !(line && fin0 && t0 > 0 && t0 < ZC_TOKYO_MAX_TICKS);
+}
+
+/* [round F FC] fc rows (RaceScenario.fc_check) */
+static int s_fc_rt_ticks, s_fc_ticks;   /* fc1: race ticks with RT active / all race ticks */
+static void st_fc_arm(const RaceScenario *sc)
+{
+    s_fc_rt_ticks = s_fc_ticks = 0;
+    if (sc->fc_check == 1) {
+        td5_rt_roam_stats_reset();
+        td5_roam_rebase_force_tiles(1);    /* a rebase every tile: the instance transforms must follow */
+        td5_roam_drive_set_tour(2400.0, td5_env_int("TD5RE_SELFTEST_FC1_SECS", 45, 10, 3600));
+    }
+}
+
+static int st_fc_verdict(const RaceScenario *sc, char *out, size_t cap)
+{
+    TD5_RTRoamStats r;
+    TD5_RoamRebaseStats rb;
+    int fail = 0, actors = td5_game_get_total_actor_count();
+    long long vgrow;
+    out[0] = 0;
+    if (sc->fc_check != 1) return 0;
+    td5_rt_roam_stats(&r);
+    td5_roam_rebase_stats(&rb);
+    vgrow = (long long)r.vram_peak_mb - (long long)r.vram_first_mb;
+    fail = !(s_fc_ticks > 0 && s_fc_rt_ticks == s_fc_ticks && r.tiles_fed_total >= 4 && r.max_instances > actors && r.fail == 0 && !r.fallback
+             && r.feed_ms_max < 16.0 && rb.count > 0 && vgrow < 768);
+    snprintf(out, cap, "rt=%d/%d fed=%d now=%d/%dch evict=%d inst=%d>%d fail=%d fb=%d feed_ms max %.1f mean %.2f "
+             "rebases=%ld vram %llu->%llu MB pool %u/%u MB skip %d/%d/%d",
+             s_fc_rt_ticks, s_fc_ticks, r.tiles_fed_total, r.tiles_fed_now, r.chunks_now, r.tiles_evicted, r.max_instances,
+             actors, r.fail, r.fallback, r.feed_ms_max, r.feed_frames ? r.feed_ms_sum / r.feed_frames : 0.0,
+             rb.count, r.vram_first_mb, r.vram_peak_mb, r.vb_peak_mb, r.ib_peak_mb,
+             r.skip_ptr, r.skip_bb4, r.skip_blend);
+    TD5_LOG_I(LOG_TAG, "fc1 verdict: %s verts=%u tris=%u fallback_why='%s'", out, r.verts_fed, r.tris_fed, r.fallback_why);
+    return fail;
 }
 
 /* Verdict: 0 = pass, 1 = fail; `out` gets the evidence either way. */
@@ -4080,6 +4129,10 @@ static void st_sim_sample(const RaceScenario *sc, int tick)
 {
     st_inv_sample();                    /* [NEW SUITE] per-tick damage check */
     if (sc->z_check == 601 || sc->z_check == 602) st_zf_tick();   /* [round Z ZF] */
+    /* [round F FC] fc1: one forced world-origin rebase at a fixed race tick (deterministic), on top of the
+     * every-tile threshold, so the tiles already fed to the ray tracer must follow the shift */
+    if (sc->fc_check == 1 && tick - s_race_start_tick == 300) td5_roam_rebase_force();
+    if (sc->fc_check) { s_fc_ticks++; s_fc_rt_ticks += td5_rt_active() ? 1 : 0; }   /* render-only query */
     /* [round Y YI] yi2: tyre smoke at the rear wheels every other tick. [round Z ZF] Moved here from the
      * per-frame block: the spawn calls rand() (smoke lifetime, 0x0042a290), so once per rendered frame made
      * the row's sim state depend on the frame rate; per sim tick it is deterministic. */
@@ -4201,6 +4254,7 @@ static void st_tick_races(uint32_t now)
         if (sc->ve_check) st_ve_reset(sc);           /* [round VE] */
         if (sc->human_drive > 0) st_drive_arm(sc);   /* [R1026 K] after apply: it forces auto_throttle OFF */
         if (sc->roam > 0) st_roam_arm(sc);           /* [roam F2-D] after apply: auto_throttle OFF + roam session */
+        if (sc->fc_check) st_fc_arm(sc);             /* [round F FC] after the roam arm (tour + rebase knobs) */
         if (sc->laps_menu > 0 && !sc->roam)          /* [round TA] t3-laps-shipped laps a circuit: the AI drives it */
             g_td5.ini.auto_throttle = 0;
         if (sc->police > 0) {                        /* [round H HH] slot 0 a human; the police test drives */
@@ -4476,6 +4530,13 @@ static void st_tick_races(uint32_t now)
                     char zn[150];
                     if (st_zc_verdict(sc, zn, sizeof zn)) status = ST_FAIL;
                     int w = snprintf(note, sizeof(note), "%s%.110s", status == ST_FAIL ? "zc FAIL: " : "", zn);
+                    (void)w;   /* return used: a long note is cut, never a warning */
+                }
+                /* [round F FC] fc rows */
+                if (sc->fc_check && status < ST_FAIL) {
+                    char fn[200];
+                    if (st_fc_verdict(sc, fn, sizeof fn)) status = ST_FAIL;
+                    int w = snprintf(note, sizeof(note), "%s%.110s", status == ST_FAIL ? "fc FAIL: " : "", fn);
                     (void)w;   /* return used: a long note is cut, never a warning */
                 }
                 /* [round Y YI] y-rows */

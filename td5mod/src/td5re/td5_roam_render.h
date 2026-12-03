@@ -126,4 +126,25 @@ int td5_roam_render_water_census_dev_test(void);
 /* [F9b] World-origin rebase: draw every tile shifted by a further (sx, sz) world units (td5_roam_rebase.c). */
 void td5_roam_render_world_shift(int32_t sx, int32_t sz);
 
+/* ---- [round F FC] RT feed (td5_rt.c feeds the resident tiles to the ray tracer) ----------------------------
+ * Main thread only, between frames (the tile table is the main thread's). The pointers stay valid while the
+ * tile is resident; a dropped tile is retired for 3 ticks, so the feed reads a tile only in the frame it got it.
+ * Every mesh's vertex v lies at v + origin / 256 in the CURRENT render frame (road / ground meshes: origin 0
+ * plus the rebase shift; scenery: tile-local vertices, origin = the tile origin). A rebase moves every resident
+ * tile by the same shift (td5_roam_render_rt_shift), so a BLAS built in a tile-local frame needs only its
+ * instance translation moved. serial: a new value each install (a replaced tile is a new tile). */
+struct TD5_MeshHeader;
+typedef struct {
+    int tx, tz;
+    uint32_t serial;
+    float cx, cy, cz, r;                              /* whole-tile sphere, current render frame */
+    int nmesh;  struct TD5_MeshHeader *const *mesh;   /* road / junction / ground / skirt / water meshes */
+    uint32_t nscn; const struct TD5_MeshHeader *smesh;/* scenery runtime headers, contiguous */
+} TD5_RoamRTTile;
+int  td5_roam_render_rt_count(void);
+int  td5_roam_render_rt_tile(int i, TD5_RoamRTTile *out);
+void td5_roam_render_rt_shift(int32_t *dx, int32_t *dz);
+/* the session's pages: road (single page), the 3 surface-class road pages (-1 unused), ground, water (-1 none) */
+void td5_roam_render_rt_pages(int *road, int cls[3], int *ground, int *water);
+
 #endif /* TD5_ROAM_RENDER_H */
