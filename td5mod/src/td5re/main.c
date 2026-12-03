@@ -771,6 +771,8 @@ void td5_perf_auto_select(int live)
  * Re-tiers once an install still sitting on the shipped HIGH/HIGH defaults. */
 #define TD5_AUTOPERF_VERSION 3
 void td5_ini_persist_options(void);
+static int s_rt_migration_persist;   /* [round F FA] deferred RT-migration save (see WinMain) */
+
 static void td5_auto_perf_preset(void)
 {
     int force = td5_env_int("TD5RE_AUTO_PERF", 1, 0, 2);
@@ -1716,7 +1718,12 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
         g_td5.ini.rt_sun_probe      = 1;
         g_td5.ini.rt_light_quality  = 1;
         g_td5.ini.rt_opt_version    = RT_OPT_VERSION_CURRENT;
-        td5_ini_persist_options();   /* stick the safe values so it fires once */
+        /* [round F FA] Persist AFTER the whole INI is loaded (below, before the
+         * "td5re.ini loaded" log): persisting here wrote every option read LATER in
+         * this function as 0, so a fresh td5re.ini (no RtOptVersion yet: every new
+         * install) lost its car colours (TD6PaintColor/2 -> 0, black cars) and the
+         * other late-read options on its first boot. */
+        s_rt_migration_persist = 1;
         dbglog("[Lighting] RT options reset to TDR-safe defaults (opt version -> %d)",
                RT_OPT_VERSION_CURRENT);
     }
@@ -2303,6 +2310,10 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
         wrapper_set_enabled(g_td5.ini.log_enabled && g_td5.ini.log_wrapper);
     }
 
+    if (s_rt_migration_persist) {
+        td5_ini_persist_options();   /* [round F FA] the RT migration's save, now with every option loaded */
+        s_rt_migration_persist = 0;
+    }
     dbglog("=== td5re.ini loaded from: %s ===", s_ini_path);
     dbglog("  [Display] Width=%d Height=%d Windowed=%d", width, height, windowed);
     dbglog("  [Display] Fogging=%d SpeedUnits=%d CameraDamping=%d",
