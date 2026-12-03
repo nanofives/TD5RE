@@ -33,6 +33,7 @@ td5_roam_furniture.c
 td5_roam_rails.c
 td5_roam_plaza.c
 td5_roam_stadium.c
+td5_roam_landmark.c
 td5_roam_cut.c
 td5_roam_shops.c
 td5_roam_muni.c
@@ -94,6 +95,7 @@ td5_fe_menu.c
 td5_fe_mp_setup.c
 td5_fe_carstats.c
 td5_fe_devscreens.c
+td5_fe_mods.c
 td5_fe_chaos.c
 td5_fe_geo.c
 td5_font.c
@@ -107,6 +109,9 @@ td5_input.c
 td5_asset.c
 td5_assetsrc.c
 td5_carbalance.c
+td5_mods.c
+td5_script.c
+td5_lua_vendor.c
 td5_customcar.c
 td5_horns.c
 deps/cjson/cJSON.c

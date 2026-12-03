@@ -9,6 +9,7 @@
 #include <windows.h>
 
 #include "td5_game.h"
+#include "td5_mods.h"   /* [round F FF] MODS folder: td5_mods_fopen */
 #include "td5_track.h"
 #include "td5_rt.h"
 #include "td5_track_registry.h"
@@ -76,6 +77,7 @@
 #include "td5_control.h"     /* live-control MCP transport (dev builds) */
 #include "td5_msvc_rand.h"   /* [round Y YK] rand state for the tick hash + the DEV draw audit */
 #include "td5_font.h"        /* loading-screen phase status line (TTF glyph cache) */
+#include "td5_script.h"      /* [round F FF item 2] mod scripting: race lifecycle + per-tick events */
 
 /* [PER-PLAYER TRAFFIC CAP 2026-07-21] The render/per-slot arrays are sized by
  * TD5_ACTOR_MAX_TOTAL_SLOTS (re/include/td5_actor_struct.h) while the actor pool
@@ -1340,7 +1342,7 @@ static const SSW_NavStep k_ssw_hiscore[]    = { { TD5_SCREEN_MAIN_MENU, 5 } };
 static const SSW_NavStep k_ssw_mp_lobby[]   = { { TD5_SCREEN_MAIN_MENU, 2 } };
 static const SSW_NavStep k_ssw_changelog[]  = { { TD5_SCREEN_MAIN_MENU, 7 } };
 /* Options hub rows, as actually created by Screen_OptionsHub:
- *   0=Control 1=Sound 2=Graphics 3=Multiplayer 4=Language 5=OK
+ *   0=Control 1=Sound 2=Graphics 3=Multiplayer 4=Language 5=Mods 6=OK  ([round F FF] row 5)
  *
  * [STARTSCREEN OFF-BY-ONE FIX 2026-09-08] These four routes were all one row
  * too high. [CONSOLIDATION 2026-07-21] retired GAME OPTIONS (then hub row 0)
@@ -1359,6 +1361,8 @@ static const SSW_NavStep k_ssw_disp_opts[]  = { { TD5_SCREEN_MAIN_MENU, 4 },
                                                 { TD5_SCREEN_OPTIONS_HUB, 2 } };
 static const SSW_NavStep k_ssw_2p_opts[]    = { { TD5_SCREEN_MAIN_MENU, 4 },
                                                 { TD5_SCREEN_OPTIONS_HUB, 3 } };
+static const SSW_NavStep k_ssw_mods[]       = { { TD5_SCREEN_MAIN_MENU, 4 },     /* [round F FF] */
+                                                { TD5_SCREEN_OPTIONS_HUB, 5 } };
 /* [LOW-END PERF 2026-09-12] PERFORMANCE sub-screen: hub row 2 = GRAPHICS OPTIONS,
  * then Display row 6 = the "PERFORMANCE ->" nav row (rows: 0 Display Mode, 1 VSync,
  * 2 Fogging, 3 Speed Readout, 4 Show FPS, 5 Camera Damping, 6 PERFORMANCE, 7 OK;
@@ -1444,6 +1448,7 @@ static const SSW_NavStep *startscreen_route(int target, int *out_len)
     case TD5_SCREEN_LIGHTING_OPTIONS:    SSW_ROUTE(k_ssw_light_opts); /* [round UA] */
     case TD5_SCREEN_PERFORMANCE_CUSTOM: SSW_ROUTE(k_ssw_perf_custom); /* [PERF PRESETS] */
     case TD5_SCREEN_TWO_PLAYER_OPTIONS: SSW_ROUTE(k_ssw_2p_opts);
+    case TD5_SCREEN_MODS:               SSW_ROUTE(k_ssw_mods);      /* [round F FF] */
     case TD5_SCREEN_CAR_SELECTION:      SSW_ROUTE(k_ssw_car_sel);
     case TD5_SCREEN_HIGH_SCORE:         SSW_ROUTE(k_ssw_hiscore);
     case TD5_SCREEN_MP_LOBBY:           SSW_ROUTE(k_ssw_mp_lobby);
@@ -5541,7 +5546,7 @@ static void init_race_viewports_and_hud(void)
             char probe[256];
             snprintf(probe, sizeof(probe),
                      "re/assets/levels/level%03d/BACKSKY.png", level_num);
-            FILE *bf = fopen(probe, "rb");
+            FILE *bf = td5_mods_fopen(probe, "rb");   /* [round F FF] */
             if (bf) { fclose(bf); sky_name = "BACKSKY"; }
         }
         snprintf(sky_path, sizeof(sky_path),
@@ -6130,6 +6135,7 @@ int td5_game_init_race_session(void) {
 
     reset_race_countdown();
     td5_game_tickhash_race_begin();   /* [round Y YK] DEV per-tick state hash (TD5RE_TICK_HASH) */
+    td5_script_race_begin();          /* [round F FF item 2] mod scripts: a fresh sandboxed state per mod */
 
     /* Seed camera position from the spawned player actor.
      * sim_time_accumulator starts at 0 so no sim ticks fire for the first
@@ -8879,6 +8885,9 @@ static int frame_run_sim_loop(int net_lockstep, int net_decoupled)
              * advance_pending_finish_state, which runs per RENDERED frame.
              * No-op outside CHAOS CO-OP. */
             td5_chaos_tick();
+            /* [round F FF item 2] MOD SCRIPTING: race events + timers at the sim cadence,
+             * after the per-car update and race order. No-op without a live script. */
+            td5_script_tick();
         }
 
         /* --- Consume one tick --- */
@@ -9991,6 +10000,7 @@ static void tick_race_countdown(void)
 void td5_game_release_race_resources(void) {
     TD5_LOG_I(LOG_TAG, "Releasing race resources");
     td5_game_tickhash_race_end();     /* [round Y YK] DEV per-tick state hash: the race's final line */
+    td5_script_race_end();            /* [round F FF item 2] close the race's script states */
     td5_rand_audit_dump("race end");  /* [round Y YK] DEV rand audit (TD5RE_RAND_AUDIT=1) */
     td5_rand_set_phase(0);
 
@@ -13200,6 +13210,25 @@ int td5_game_get_slot_state(int slot) {
     if (slot < 0 || slot >= TD5_MAX_RACER_SLOTS) return 3;  /* disabled */
     return (int)s_slot_state[slot].state;
 }
+
+/* [round F FF item 2] MOD SCRIPTING seam (td5_race_state.h). */
+uint32_t td5_game_script_race_seed(void) { return (uint32_t)s_saved_race_seed; }
+
+void td5_game_script_add_time(int slot, int ticks)
+{
+    ActorRaceMetric *m;
+    if (slot < 0 || slot >= TD5_MAX_RACER_SLOTS) return;
+    m = &s_metrics[slot];
+    if (m->timer_ticks == 0x7FFF) return;           /* timers off for this race */
+    {
+        int v = (int)m->timer_ticks + ticks;
+        if (v < 1) v = 1;
+        if (v > 0x7FFE) v = 0x7FFE;
+        m->timer_ticks = (int16_t)v;
+    }
+}
+
+void td5_game_script_end_race(void) { td5_game_force_finish_race(); }
 /* [NO-OPPONENT SLOTS 2026-09-12] Single authority for "this racer slot holds
  * NO racer" (empty grid slot): a racer-range slot (< g_traffic_slot_base) whose
  * lifecycle state is 3 (no player, no AI). Every per-slot subsystem that must

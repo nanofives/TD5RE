@@ -168,7 +168,7 @@ landmark). Each tier below is tried in order and the first that applies wins:
 | tier | source of the geometry | when it applies | status |
 |---|---|---|---|
 | **A. OSM 3D** | the outline plus its parts, extruded with their own heights, roof shapes, roof colours | the landmark owns parts, or carries `height`/`levels`/`roof:shape` (`tg_geo_landmark_real`) | DONE; round 1014 added clusters, adoption and the kind palette |
-| **B. dedicated model** | an authored mesh from a landmark library, fitted to the footprint | a `wikidata` / `name` match exists in the library | NOT BUILT (section 4) |
+| **B. dedicated model** | an authored mesh from a landmark library, fitted to the footprint | a `wikidata` / `name` match exists in the library | DONE in free roam, round F FE (`td5_roam_landmark.c`, docs/plans/ROUND_F_FE_landmark_library.md): parametric pieces or a drop-in MODEL.OBJ |
 | **C. shipped set piece** | one of the 24 Moscow pieces that FITS INSIDE the footprint (`tg_prefab_fit`, biggest that fits, salted by way id), minus the parked ones | landmark has no 3D tags | DONE (round 1009 phase 5); the pool is the weak point: Moscow buildings, unnamed |
 | **D. generic extrusion** | the real footprint at an estimated height with a facade page | nothing else fitted | DONE |
 

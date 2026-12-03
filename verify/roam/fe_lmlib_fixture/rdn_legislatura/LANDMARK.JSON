@@ -1,0 +1,17 @@
+{
+ "format": 1,
+ "id": "rdn_legislatura",
+ "place": "la_plata_partido",
+ "title": "FIXTURE: hand-made mesh drop-in test (a stepped pyramid)",
+ "note": "Test fixture for round F FE: proves MODEL.OBJ replaces the pieces (TD5RE_ROAM_LM_LIB_DIR=verify/roam/fe_lmlib_fixture). Not shipped.",
+ "match": {
+  "osm": [
+   "w207204614"
+  ]
+ },
+ "replace": "all",
+ "front": "long",
+ "mesh": "MODEL.OBJ",
+ "mesh_fit": "box",
+ "pieces": []
+}

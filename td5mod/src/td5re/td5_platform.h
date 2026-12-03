@@ -1031,6 +1031,20 @@ void td5_plat_rt_warmup_trace(void);
 /* [round UA] Append the backend's GPU per-pass timing summary (TD5RE_RT_TIMESTAMPS=2)
  * and the VRAM budget/peak to `path`. No-op when nothing was collected. */
 void td5_plat_gpu_stats_dump(const char *path);
+/* [round F FC] local VRAM usage + OS budget in bytes; 1 = valid */
+int  td5_plat_vram_info(unsigned long long *usage, unsigned long long *budget);
+/* [round F FC item 3] mirror of BackendRTAllocStats (BLAS / staging pools) */
+typedef struct {
+    unsigned blas_commit, stage_commit;      /* committed-resource creations (one per BLAS / per upload) */
+    unsigned blas_pool, stage_pool;          /* placements served by the arenas instead                  */
+    unsigned blas_chunks, stage_chunks;      /* arena chunks created (lifetime of the device)             */
+    unsigned blas_pool_mb, stage_pool_mb;    /* arena sizes                                               */
+    unsigned blas_live_mb;                   /* BLAS bytes in use in the arena                            */
+    double   blas_commit_ms, stage_commit_ms;/* CPU ms in those creations                                 */
+    double   pool_ms, chunk_ms;              /* CPU ms placing in the arenas / creating chunks            */
+} TD5_RTAllocStats;
+void td5_plat_rt_alloc_stats(TD5_RTAllocStats *out);
+void td5_plat_rt_alloc_stats_reset(void);
 
 /** Upload a texture page to the GPU. Returns 0 on failure. */
 int td5_plat_render_upload_texture(int page_index, const void *pixels, int width, int height, int format);

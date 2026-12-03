@@ -82,6 +82,9 @@
 #include "td5_vfx.h"     /* [round Y YI] yi2-soft-smoke: smoke puffs on the player car */
 #include "td5_race_state.h"                       /* read-only actor roster + progress queries */
 #include "td5_ai_line.h"  /* [round Z ZC] zc-smart-line-*: the racing line + its read-only race stats */
+#include "td5_mods.h"     /* [round F FF] ff-mods-* rows */
+#include "td5_script.h"   /* [round F FF item 2] ff-script-* rows */
+#include "td5_carparam.h" /* [round F FF] TD5CP_OFF_TOP_SPEED */
 #include "../../../re/include/td5_actor_struct.h" /* full TD5_Actor (world_pos, velocity, airborne) */
 
 #define LOG_TAG "selftest"
@@ -317,6 +320,20 @@ typedef struct {
      *                          the note lists the first 10 race frame times (ms).
      *                          TD5RE_RT_WARMUP_TRACE=0 = the control (FAIL). */
     int y_check;
+    /* [round F FC 2026-12-03] ray tracing features (0 = none):
+     *   1 fc1-roam-rt : free roam at LIGHTING HIGH (RT forced on), the 2.4 km traffic tour for 45 s real time
+     *                   (TD5RE_SELFTEST_FC1_SECS), world-origin rebase every tile. PASS = RT stayed active in roam,
+     *                   >= 4 city tiles were fed to the ray tracer, the TLAS held tiles (instances > actors), no BLAS
+     *                   allocation failed, no fallback to LOW, the worst frame's tile feed stayed under the budget
+     *                   (TD5RE_RT_ROAM_FEED_MS_MAX), at least one rebase happened with tiles fed (instance
+     *                   transforms moved), VRAM grew less than 768 MB over the drive.
+     *                   TD5RE_RT_ROAM=0 = the control (roam runs LOW: FAIL).
+     *   3 fc3-pool-1..5 : five RT races in a row on five tracks (5 s each, real time). PASS = RT ran the whole race
+     *                   and, with the BLAS / staging pool on, every BLAS and every mesh upload of the race (load
+     *                   included) came from the pool: 0 committed creations. The note: load ms is the report
+     *                   column; pool hits, committed creations and their CPU ms, pool chunks / MB, peak local VRAM.
+     *                   TD5RE_RT_BLAS_POOL=0 = the control (one committed resource per BLAS / upload: FAIL). */
+    int fc_check;
     /* [round Z ZF 2026-12-02] (0 = none):
      *   601 zf1-td6-timer-off         : Rome, RACE OPTIONS CHECKPOINT TIMERS OFF, full AI field, 20 s. PASS = the
      *                                   TD6 checkpoint timer is not armed (no countdown digit: g_special_encounter 0),
@@ -350,6 +367,9 @@ typedef struct {
      *                               ZC_WASH_MAX_TICKS, NO car stalled or spun. Controls: TD5RE_AI_SMART_LINE=0
      *                               (line off: misses the tick limit) and the planted stop must FAIL. */
     int zc_check;
+    /* [round F FF] MODS folder rows, 1..5 (see st_ff_arm): ff-mods-order, -override, -broken,
+     * -escape, -disabled. The fixture is judged before the race; the race runs with it live. */
+    int mods_check;
 } RaceScenario;
 
 /* Plaza Moreno, La Plata (the lawn between the cathedral and the town hall) */
@@ -721,6 +741,26 @@ static const RaceScenario k_races[] = {
     { .name="yi3-rt-warmup",         .track=2,  .car=-1, .game_type=0, .player_is_ai=1, .traffic=0,
       .opponents=1, .difficulty=0, .checkpoint_timers=0, .car_damage=0, .lane_assist=0, .auto_gearbox=1,
       .mp_mode=-1, .rt=1, .ff=1, .depth=ST_DEPTH_RUN_5S, .y_check=3 },
+    /* [round F FC] see RaceScenario.fc_check. Real time (.ff=1): RT rows never run fast-forwarded. */
+    { .name="fc1-roam-rt",           .track=0,  .car=-1, .game_type=0, .player_is_ai=0,
+      .traffic=0, .opponents=0, .difficulty=0, .checkpoint_timers=0,
+      .car_damage=0, .lane_assist=0, .auto_gearbox=1,
+      .mp_mode=-1, .rt=1, .ff=1, .roam=11, .depth=ST_DEPTH_ROAM_SOAK, .fc_check=1 },
+    { .name="fc3-pool-1", .track=0,  .car=-1, .game_type=0, .player_is_ai=1, .traffic=0, .opponents=1, .difficulty=0,
+      .checkpoint_timers=0, .car_damage=0, .lane_assist=0, .auto_gearbox=1, .mp_mode=-1, .rt=1, .ff=1,
+      .depth=ST_DEPTH_RUN_5S, .fc_check=3 },
+    { .name="fc3-pool-2", .track=2,  .car=-1, .game_type=0, .player_is_ai=1, .traffic=0, .opponents=1, .difficulty=0,
+      .checkpoint_timers=0, .car_damage=0, .lane_assist=0, .auto_gearbox=1, .mp_mode=-1, .rt=1, .ff=1,
+      .depth=ST_DEPTH_RUN_5S, .fc_check=3 },
+    { .name="fc3-pool-3", .track=6,  .car=-1, .game_type=0, .player_is_ai=1, .traffic=0, .opponents=1, .difficulty=0,
+      .checkpoint_timers=0, .car_damage=0, .lane_assist=0, .auto_gearbox=1, .mp_mode=-1, .rt=1, .ff=1,
+      .depth=ST_DEPTH_RUN_5S, .fc_check=3 },
+    { .name="fc3-pool-4", .track=8,  .car=-1, .game_type=0, .player_is_ai=1, .traffic=0, .opponents=1, .difficulty=0,
+      .checkpoint_timers=0, .car_damage=0, .lane_assist=0, .auto_gearbox=1, .mp_mode=-1, .rt=1, .ff=1,
+      .depth=ST_DEPTH_RUN_5S, .fc_check=3 },
+    { .name="fc3-pool-5", .track=26, .car=-1, .game_type=0, .player_is_ai=1, .traffic=0, .opponents=1, .difficulty=0,
+      .checkpoint_timers=0, .car_damage=0, .lane_assist=0, .auto_gearbox=1, .mp_mode=-1, .rt=1, .ff=1,
+      .depth=ST_DEPTH_RUN_5S, .fc_check=3 },
 
     /* [round TA 2026-11-08] item 3: LAPS edited after the race type was picked (the menus' order) is the lap
      * count the race runs. Maui (circuit), previous pick 1 lap, LAPS -> 3, natural finish. Not Newcastle: there the
@@ -869,6 +909,42 @@ static const RaceScenario k_races[] = {
       .traffic=0, .opponents=0, .difficulty=1, .checkpoint_timers=0,
       .car_damage=0, .lane_assist=0, .auto_gearbox=1, .mp_mode=-1,
       .natural_finish=1, .depth=ST_DEPTH_RUN_FINISH, .zc_check=2 },
+    /* [round F FF] MODS folder rows (see RaceScenario.mods_check): single player, Viper (car 0, the
+     * car ff-mods-override patches), a short countdown race with the fixture's mods live. */
+    { .name="ff-mods-order", .track=0, .car=0, .game_type=0, .player_is_ai=1, .traffic=0, .opponents=1,
+      .difficulty=0, .checkpoint_timers=0, .car_damage=0, .lane_assist=0, .auto_gearbox=1, .mp_mode=-1,
+      .depth=ST_DEPTH_COUNTDOWN, .mods_check=1 },
+    { .name="ff-mods-override", .track=0, .car=0, .game_type=0, .player_is_ai=1, .traffic=0, .opponents=1,
+      .difficulty=0, .checkpoint_timers=0, .car_damage=0, .lane_assist=0, .auto_gearbox=1, .mp_mode=-1,
+      .depth=ST_DEPTH_COUNTDOWN, .mods_check=2 },
+    { .name="ff-mods-broken", .track=0, .car=0, .game_type=0, .player_is_ai=1, .traffic=0, .opponents=1,
+      .difficulty=0, .checkpoint_timers=0, .car_damage=0, .lane_assist=0, .auto_gearbox=1, .mp_mode=-1,
+      .depth=ST_DEPTH_COUNTDOWN, .mods_check=3 },
+    { .name="ff-mods-escape", .track=0, .car=0, .game_type=0, .player_is_ai=1, .traffic=0, .opponents=1,
+      .difficulty=0, .checkpoint_timers=0, .car_damage=0, .lane_assist=0, .auto_gearbox=1, .mp_mode=-1,
+      .depth=ST_DEPTH_COUNTDOWN, .mods_check=4 },
+    { .name="ff-mods-disabled", .track=0, .car=0, .game_type=0, .player_is_ai=1, .traffic=0, .opponents=1,
+      .difficulty=0, .checkpoint_timers=0, .car_damage=0, .lane_assist=0, .auto_gearbox=1, .mp_mode=-1,
+      .depth=ST_DEPTH_COUNTDOWN, .mods_check=5 },
+    /* [round F FF item 2] MOD SCRIPTING rows (see the st_ff_sandbox block). ff-script-determinism is
+     * race-r1-baseline-min's exact config (no .mp_mode, as that row) so its TD5RE_SCRIPTS=0 hash is
+     * comparable with master's race-r1-baseline-min. */
+    { .name="ff-script-sandbox", .track=0, .car=0, .game_type=0, .player_is_ai=1, .traffic=0, .opponents=1,
+      .difficulty=0, .checkpoint_timers=0, .car_damage=0, .lane_assist=0, .auto_gearbox=1, .mp_mode=-1,
+      .depth=ST_DEPTH_COUNTDOWN, .mods_check=6 },
+    { .name="ff-script-events",  .track=1, .car=0, .game_type=0, .player_is_ai=1, .traffic=0, .opponents=3,
+      .difficulty=0, .checkpoint_timers=1, .car_damage=0, .lane_assist=0, .auto_gearbox=1, .mp_mode=-1,
+      .natural_finish=1, .end_checkpoint=1, .depth=ST_DEPTH_RUN_FINISH, .mods_check=7 },
+    { .name="ff-script-budget",  .track=0, .car=0, .game_type=0, .player_is_ai=1, .traffic=0, .opponents=1,
+      .difficulty=0, .checkpoint_timers=0, .car_damage=0, .lane_assist=0, .auto_gearbox=1, .mp_mode=-1,
+      .depth=ST_DEPTH_RUN_5S, .mods_check=8 },
+    { .name="ff-script-error",   .track=0, .car=0, .game_type=0, .player_is_ai=1, .traffic=0, .opponents=1,
+      .difficulty=0, .checkpoint_timers=0, .car_damage=0, .lane_assist=0, .auto_gearbox=1, .mp_mode=-1,
+      .depth=ST_DEPTH_RUN_5S, .mods_check=9 },
+    { .name="ff-script-determinism", .track=0, .car=-1, .game_type=0, .player_is_ai=1,
+      .traffic=0, .opponents=1, .difficulty=0, .checkpoint_timers=0,
+      .car_damage=0, .lane_assist=0, .auto_gearbox=1,
+      .depth=ST_DEPTH_RUN_5S, .mods_check=10 },
     /* [round Y YC item 1] Montego Bay (track 17 -> pool row 18): every lookup keyed by the original's
      * gTrackPoolSpanCountTable 0x00466D50[18] = 39. PASS = forward pool index 39, the replay camera finds the
      * 13 trackside profiles of 0x004735C0 (= 0x00473780[38]), the checkpoint resolver agrees with the live
@@ -1970,6 +2046,64 @@ static int st_zc_verdict(const RaceScenario *sc, char *out, size_t cap)
     return !(line && fin0 && t0 > 0 && t0 < ZC_TOKYO_MAX_TICKS);
 }
 
+/* [round F FC] fc rows (RaceScenario.fc_check) */
+static int s_fc_rt_ticks, s_fc_ticks;   /* fc1: race ticks with RT active / all race ticks */
+static unsigned long long s_fc_vram_peak;   /* fc3: peak local VRAM (MB) sampled every 30 race ticks */
+static void st_fc_arm(const RaceScenario *sc)
+{
+    s_fc_rt_ticks = s_fc_ticks = 0;
+    s_fc_vram_peak = 0;
+    td5_plat_rt_alloc_stats_reset();   /* fc3: this race's load + race only */
+    if (sc->fc_check == 1) {
+        td5_rt_roam_stats_reset();
+        td5_roam_rebase_force_tiles(1);    /* a rebase every tile: the instance transforms must follow */
+        td5_roam_drive_set_tour(2400.0, td5_env_int("TD5RE_SELFTEST_FC1_SECS", 45, 10, 3600));
+    }
+}
+
+static int st_fc_verdict(const RaceScenario *sc, char *out, size_t cap)
+{
+    TD5_RTRoamStats r;
+    TD5_RoamRebaseStats rb;
+    int fail = 0, actors = td5_game_get_total_actor_count();
+    long long vgrow;
+    out[0] = 0;
+    if (sc->fc_check == 3) {
+        TD5_RTAllocStats a;
+        td5_plat_rt_alloc_stats(&a);
+        fail = !(s_fc_ticks > 0 && s_fc_rt_ticks == s_fc_ticks && a.blas_pool > 0 &&
+                 a.blas_commit == 0 && a.stage_commit == 0);
+        snprintf(out, cap, "rt=%d/%d blas pool %u commit %u (%.1f ms) up pool %u commit %u (%.1f ms) chunks %u/%u "
+                 "%u+%u MB live %u MB pool_ms %.1f vram %llu MB",
+                 s_fc_rt_ticks, s_fc_ticks, a.blas_pool, a.blas_commit, a.blas_commit_ms, a.stage_pool, a.stage_commit,
+                 a.stage_commit_ms, a.blas_chunks, a.stage_chunks, a.blas_pool_mb, a.stage_pool_mb, a.blas_live_mb,
+                 a.pool_ms + a.chunk_ms, s_fc_vram_peak);
+        TD5_LOG_I(LOG_TAG, "fc3 verdict %s: %s", sc->name, out);
+        return fail;
+    }
+    if (sc->fc_check != 1) return 0;
+    td5_rt_roam_stats(&r);
+    td5_roam_rebase_stats(&rb);
+    vgrow = (long long)r.vram_peak_mb - (long long)r.vram_first_mb;
+    fail = !(s_fc_ticks > 0 && s_fc_rt_ticks == s_fc_ticks && r.tiles_fed_total >= 4 && r.max_instances > actors && r.fail == 0 && !r.fallback
+             && r.feed_ms_max < 16.0 && rb.count > 0 && vgrow < 768);
+    snprintf(out, cap, "rt=%d/%d fed=%d now=%d/%dch evict=%d inst=%d>%d fail=%d fb=%d feed_ms max %.1f mean %.2f "
+             "rebases=%ld vram %llu->%llu MB pool %u/%u MB skip %d/%d/%d",
+             s_fc_rt_ticks, s_fc_ticks, r.tiles_fed_total, r.tiles_fed_now, r.chunks_now, r.tiles_evicted, r.max_instances,
+             actors, r.fail, r.fallback, r.feed_ms_max, r.feed_frames ? r.feed_ms_sum / r.feed_frames : 0.0,
+             rb.count, r.vram_first_mb, r.vram_peak_mb, r.vb_peak_mb, r.ib_peak_mb,
+             r.skip_ptr, r.skip_bb4, r.skip_blend);
+    {   /* [round F FC item 3] BLAS / upload allocations over the drive (tiles coming and going) */
+        TD5_RTAllocStats a;
+        td5_plat_rt_alloc_stats(&a);
+        TD5_LOG_I(LOG_TAG, "fc1 allocations: blas pool %u commit %u (%.1f ms) up pool %u commit %u (%.1f ms) "
+                  "chunks %u/%u live %u MB pool_ms %.1f", a.blas_pool, a.blas_commit, a.blas_commit_ms, a.stage_pool,
+                  a.stage_commit, a.stage_commit_ms, a.blas_chunks, a.stage_chunks, a.blas_live_mb, a.pool_ms + a.chunk_ms);
+    }
+    TD5_LOG_I(LOG_TAG, "fc1 verdict: %s verts=%u tris=%u fallback_why='%s'", out, r.verts_fed, r.tris_fed, r.fallback_why);
+    return fail;
+}
+
 /* Verdict: 0 = pass, 1 = fail; `out` gets the evidence either way. */
 static int st_yi_verdict(const RaceScenario *sc, char *out, size_t cap)
 {
@@ -2009,8 +2143,611 @@ static int st_yi_verdict(const RaceScenario *sc, char *out, size_t cap)
     return fail;
 }
 
+/* ------------------------------------------------------------------------
+ * [round F FF] MODS folder rows (RaceScenario.mods_check). Each row writes a fixture
+ * mods tree under log/selftest_mods/<n>/, points TD5RE_MODS_DIR at it, re-scans
+ * (td5_mods_reload) and judges the load BEFORE the race; the race then runs with the
+ * fixture's mods live (a short countdown race: the layer must not break a load).
+ * st_reset_scenario_fields drops the fixture and re-scans the real mods/ folder.
+ *   1 ff-mods-order    : modlist Order= first, then (priority, id), then load_after;
+ *                        the last mod wins the shared file, every loser counts 1 conflict
+ *   2 ff-mods-override : a mod file replaces a BASE file (es_AR.txt) through
+ *                        td5_plat_file_open; a mod-only file exists; a balance entry
+ *                        patches carparam.dat of car vip through td5_asset_open_and_read;
+ *                        a custom car folder is listed; the sim hash is non-zero
+ *   3 ff-mods-broken   : no mod.json, bad JSON, no id, bad id, duplicate id, format 2,
+ *                        a 70 KB manifest: each ERROR with a message, the good mod loads
+ *   4 ff-mods-escape   : "assets" = ../.., absolute, leading slash, and a junction inside
+ *                        assets: each ERROR; re/assets/../x never maps; the good mod loads
+ *   5 ff-mods-disabled : Disabled= keeps a mod's file and balance out (hash 0 with only
+ *                        cosmetic mods on); enabling it through the MODS-screen save path
+ *                        and re-scanning brings both in
+ * ---------------------------------------------------------------------- */
+static int  s_ff_armed;
+static int  s_ff_fail;          /* -1 never judged, 0 pass, 1 fail */
+static char s_ff_note[200];
+
+static void st_ff_mkdirs(const char *path)
+{
+    char tmp[MAX_PATH];
+    char *p;
+    snprintf(tmp, sizeof tmp, "%s", path);
+    for (p = tmp; *p; p++) if (*p == '\\') *p = '/';
+    for (p = tmp + 1; *p; p++)
+        if (*p == '/') { *p = '\0'; CreateDirectoryA(tmp, NULL); *p = '/'; }
+    CreateDirectoryA(tmp, NULL);
+}
+
+/* Delete a fixture tree. A junction / symlink is removed as a LINK, never followed
+ * (the escape row plants one that points outside the fixture). */
+static void st_ff_rmtree(const char *dir)
+{
+    char pat[MAX_PATH + 4], sub_path[MAX_PATH * 2];
+    WIN32_FIND_DATAA fd;
+    HANDLE h;
+    DWORD a = GetFileAttributesA(dir);
+    if (a == INVALID_FILE_ATTRIBUTES) return;
+    if (a & FILE_ATTRIBUTE_REPARSE_POINT) { RemoveDirectoryA(dir); return; }
+    if (snprintf(pat, sizeof pat, "%s/*", dir) >= (int)sizeof pat) return;
+    h = FindFirstFileA(pat, &fd);
+    if (h != INVALID_HANDLE_VALUE) {
+        do {
+            if (strcmp(fd.cFileName, ".") == 0 || strcmp(fd.cFileName, "..") == 0) continue;
+            if (snprintf(sub_path, sizeof sub_path, "%s/%s", dir, fd.cFileName) >= (int)sizeof sub_path) continue;
+            if (fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) RemoveDirectoryA(sub_path);
+            else if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) st_ff_rmtree(sub_path);
+            else DeleteFileA(sub_path);
+        } while (FindNextFileA(h, &fd));
+        FindClose(h);
+    }
+    RemoveDirectoryA(dir);
+}
+
+static void st_ff_write(const char *root, const char *rel, const char *text)
+{
+    char path[MAX_PATH], dir[MAX_PATH];
+    char *slash;
+    FILE *f;
+    snprintf(path, sizeof path, "%s/%s", root, rel);
+    snprintf(dir, sizeof dir, "%s", path);
+    slash = strrchr(dir, '/');
+    if (slash) { *slash = '\0'; st_ff_mkdirs(dir); }
+    f = fopen(path, "wb");
+    if (f) { fwrite(text, 1, strlen(text), f); fclose(f); }
+}
+
+static int st_ff_read(const char *game_path, char *out, size_t cap)
+{
+    TD5_File *f = td5_plat_file_open(game_path, "rb");
+    size_t n;
+    if (!f) { out[0] = '\0'; return 0; }
+    n = td5_plat_file_read(f, out, cap - 1);
+    td5_plat_file_close(f);
+    out[n] = '\0';
+    while (n && (out[n - 1] == '\n' || out[n - 1] == '\r')) out[--n] = '\0';
+    return 1;
+}
+
+static int st_ff_find(const char *id_or_folder)
+{
+    int i;
+    for (i = 0; i < td5_mods_count(); i++) {
+        const TD5_ModInfo *m = td5_mods_get(i);
+        if (strcmp(m->id, id_or_folder) == 0 || strcmp(m->folder, id_or_folder) == 0) return i;
+    }
+    return -1;
+}
+
+#define FF_FAIL(...) do { snprintf(s_ff_note, sizeof s_ff_note, __VA_ARGS__); s_ff_fail = 1; return; } while (0)
+
+static void st_ff_order(const char *root)
+{
+    char got[64], seq[160] = "";
+    size_t u = 0;
+    int i;
+    st_ff_write(root, "modlist.ini", "[Mods]\r\nOrder=delta\r\nDisabled=\r\n");
+    st_ff_write(root, "a_alpha/mod.json", "{\"format\":1,\"id\":\"alpha\",\"name\":\"ALPHA\",\"version\":\"1\"}");
+    st_ff_write(root, "a_alpha/assets/frontend/ff_probe.txt", "alpha");
+    st_ff_write(root, "b_beta/mod.json", "{\"id\":\"beta\",\"priority\":5}");
+    st_ff_write(root, "b_beta/assets/frontend/ff_probe.txt", "beta");
+    st_ff_write(root, "c_gamma/mod.json", "{\"id\":\"gamma\",\"load_after\":[\"beta\"]}");
+    st_ff_write(root, "c_gamma/assets/frontend/ff_probe.txt", "gamma");
+    st_ff_write(root, "d_delta/mod.json", "{\"id\":\"delta\",\"priority\":9}");
+    st_ff_write(root, "d_delta/assets/frontend/ff_probe.txt", "delta");
+    /* a load_after CYCLE: must not hang the scan, both still load */
+    st_ff_write(root, "e_cyc1/mod.json", "{\"id\":\"cyc1\",\"load_after\":[\"cyc2\"]}");
+    st_ff_write(root, "e_cyc2/mod.json", "{\"id\":\"cyc2\",\"load_after\":[\"cyc1\"]}");
+    td5_mods_reload();
+    for (i = 0; i < td5_mods_count(); i++) {
+        const char *id = td5_mods_get(i)->id;
+        if (strncmp(id, "cyc", 3) == 0) continue;
+        u += (size_t)snprintf(seq + u, sizeof seq - u, "%s%s", u ? ">" : "", id);
+    }
+    if (strcmp(seq, "delta>alpha>beta>gamma") != 0) FF_FAIL("order %s, want delta>alpha>beta>gamma", seq);
+    if (st_ff_find("cyc1") < 0 || td5_mods_get(st_ff_find("cyc1"))->state != TD5_MOD_ENABLED ||
+        st_ff_find("cyc2") < 0 || td5_mods_get(st_ff_find("cyc2"))->state != TD5_MOD_ENABLED)
+        FF_FAIL("load_after cycle: cyc1/cyc2 not both enabled");
+    st_ff_read("re/assets/frontend/ff_probe.txt", got, sizeof got);
+    if (strcmp(got, "gamma") != 0) FF_FAIL("probe read '%s', want gamma (last wins)", got);
+    {
+        static const char *const losers[] = { "delta", "alpha", "beta" };
+        for (i = 0; i < 3; i++) {
+            const TD5_ModInfo *m = td5_mods_get(st_ff_find(losers[i]));
+            if (!m || m->files_lost != 1) FF_FAIL("%s lost %d, want 1", losers[i], m ? m->files_lost : -1);
+        }
+    }
+    if (td5_mods_get(st_ff_find("gamma"))->files_won != 1) FF_FAIL("gamma won != 1");
+    {   /* [round F FF] the MODS screen names the load_after rule when the player's order fights it */
+        char dep[64] = "";
+        int g = st_ff_find("gamma"), pos, gp = -1;
+        for (pos = 0; pos < td5_mods_count(); pos++) if (td5_mods_ui_at(pos) == g) gp = pos;
+        if (td5_mods_ui_load_after_conflict(g, dep, sizeof dep)) FF_FAIL("hint shown before any move");
+        while (gp > 0 && td5_mods_get(td5_mods_ui_at(gp - 1))->id[0] && strcmp(td5_mods_get(td5_mods_ui_at(gp - 1))->id, "beta") != 0)
+            gp = td5_mods_ui_move(gp, -1);
+        gp = td5_mods_ui_move(gp, -1);                /* now above beta */
+        if (!td5_mods_ui_load_after_conflict(g, dep, sizeof dep) || strcmp(dep, "beta") != 0)
+            FF_FAIL("no load_after hint after moving gamma above beta ('%s')", dep);
+    }
+    snprintf(s_ff_note, sizeof s_ff_note, "order %s (+cycle pair loaded), probe=%s, conflicts 1/1/1, load_after hint", seq, got);
+    s_ff_fail = 0;
+}
+
+static void st_ff_override(const char *root)
+{
+    char got[128], names[4][64];
+    int sz = 0, top_off = 0, top_on = 0, nd, oi;
+    void *cp;
+    uint64_t h;
+    st_ff_write(root, "modlist.ini", "[Mods]\r\nOrder=\r\nDisabled=\r\n");
+    st_ff_write(root, "ovr/mod.json",
+        "{\"id\":\"ovr\",\"name\":\"OVERRIDE TEST\",\"version\":\"2.1\",\"provides\":[\"strings\",\"balance\",\"cars\"],"
+        "\"balance\":[{\"car\":\"vip\",\"field\":\"top_speed\",\"value\":777}]}");
+    st_ff_write(root, "ovr/assets/frontend/lang/es_AR.txt", "# ff override");
+    st_ff_write(root, "ovr/assets/frontend/ff_only.txt", "only-in-mod");
+    st_ff_write(root, "ovr/assets/frontend/lang/en.txt", "# ff English rewording\nOPTIONS=SETTINGS\n");
+    st_ff_write(root, "ovr/assets/cars/custom_ffcar/himodel.bin", "not a real mesh");
+    /* control: the base value with the layer OFF */
+    _putenv("TD5RE_MODS=0");
+    td5_mods_reload();
+    cp = td5_asset_open_and_read("carparam.dat", "cars/vip.zip", &sz);
+    if (cp && sz >= 0x102) top_off = *(int16_t *)((uint8_t *)cp + TD5CP_OFF_TOP_SPEED);
+    free(cp);
+    _putenv("TD5RE_MODS=");
+    td5_mods_reload();
+    oi = st_ff_find("ovr");
+    if (oi < 0 || td5_mods_get(oi)->state != TD5_MOD_ENABLED) FF_FAIL("ovr not enabled");
+    st_ff_read("re/assets/frontend/lang/es_AR.txt", got, sizeof got);
+    if (strcmp(got, "# ff override") != 0) FF_FAIL("base file not overridden: '%.40s'", got);
+    if (!td5_plat_file_exists("re/assets/frontend/ff_only.txt")) FF_FAIL("mod-only file not visible");
+    sz = 0;
+    cp = td5_asset_open_and_read("carparam.dat", "cars/vip.zip", &sz);
+    if (cp && sz >= 0x102) top_on = *(int16_t *)((uint8_t *)cp + TD5CP_OFF_TOP_SPEED);
+    free(cp);
+    if (top_on != 777 || top_off == 777) FF_FAIL("vip top_speed off=%d on=%d, want on=777", top_off, top_on);
+    nd = td5_mods_list_dirs("cars", "custom_", names, 4);
+    if (nd != 1 || strcmp(names[0], "custom_ffcar") != 0) FF_FAIL("custom car dirs %d", nd);
+    h = td5_mods_sim_hash();
+    if (!h) FF_FAIL("sim hash 0 with a balance + a .bin mod");
+    {   /* [round F FF] a mod's en.txt rewords English (the base game ships none) */
+        int saved = td5_i18n_language();
+        const char *t;
+        td5_i18n_set_language(TD5_LANG_ENGLISH);
+        t = td5_tr("OPTIONS");
+        if (strcmp(t, "SETTINGS") != 0) { td5_i18n_set_language(saved); FF_FAIL("en.txt: OPTIONS -> '%s'", t); }
+        if (strcmp(td5_tr("RACE MENU"), "RACE MENU") != 0) { td5_i18n_set_language(saved); FF_FAIL("en.txt miss not identity"); }
+        td5_i18n_set_language(saved);
+    }
+    snprintf(s_ff_note, sizeof s_ff_note, "es_AR overridden, en.txt OPTIONS->SETTINGS, vip top %d->%d, custom_ffcar, hash %016llx",
+             top_off, top_on, (unsigned long long)h);
+    s_ff_fail = 0;
+}
+
+static void st_ff_broken(const char *root)
+{
+    static const char *const bad[] = { "b_nojson", "b_badjson", "b_noid", "b_badid", "b_dup2", "b_format", "b_big" };
+    static char big[71 * 1024];
+    char got[64], dir[MAX_PATH];
+    size_t k;
+    int i, errs = 0;
+    st_ff_write(root, "modlist.ini", "[Mods]\r\nOrder=\r\nDisabled=\r\n");
+    snprintf(dir, sizeof dir, "%s/b_nojson/assets", root);
+    st_ff_mkdirs(dir);
+    st_ff_write(root, "b_badjson/mod.json", "{ \"id\": \"x\", ");
+    st_ff_write(root, "b_noid/mod.json", "{\"name\":\"NO ID\"}");
+    st_ff_write(root, "b_badid/mod.json", "{\"id\":\"Bad Id!\"}");
+    st_ff_write(root, "b_dup1/mod.json", "{\"id\":\"dup\"}");
+    st_ff_write(root, "b_dup2/mod.json", "{\"id\":\"dup\"}");
+    st_ff_write(root, "b_format/mod.json", "{\"format\":2,\"id\":\"fmt\"}");
+    memset(big, ' ', sizeof big - 1);
+    memcpy(big, "{\"id\":\"big\",\"description\":\"", 27);   /* 27 chars, no NUL */
+    big[sizeof big - 3] = '"'; big[sizeof big - 2] = '}'; big[sizeof big - 1] = '\0';
+    st_ff_write(root, "b_big/mod.json", big);
+    st_ff_write(root, "good/mod.json", "{\"id\":\"good\"}");
+    st_ff_write(root, "good/assets/frontend/ff_probe.txt", "good");
+    td5_mods_reload();
+    for (k = 0; k < sizeof bad / sizeof bad[0]; k++) {
+        i = st_ff_find(bad[k]);
+        if (i < 0) FF_FAIL("%s not listed", bad[k]);
+        if (td5_mods_get(i)->state != TD5_MOD_ERROR || !td5_mods_get(i)->error[0])
+            FF_FAIL("%s state %d, want ERROR with a message", bad[k], td5_mods_get(i)->state);
+        errs++;
+    }
+    i = st_ff_find("b_big");
+    if (!strstr(td5_mods_get(i)->error, "64 KB")) FF_FAIL("b_big: '%.60s', want the 64 KB cap", td5_mods_get(i)->error);
+    i = st_ff_find("b_dup1");
+    if (i < 0 || td5_mods_get(i)->state != TD5_MOD_ENABLED) FF_FAIL("first 'dup' not enabled");
+    i = st_ff_find("good");
+    if (i < 0 || td5_mods_get(i)->state != TD5_MOD_ENABLED) FF_FAIL("good mod not enabled");
+    st_ff_read("re/assets/frontend/ff_probe.txt", got, sizeof got);
+    if (strcmp(got, "good") != 0) FF_FAIL("probe '%s', want good", got);
+    snprintf(s_ff_note, sizeof s_ff_note, "%d broken mods disabled with a message, good + dup#1 load", errs);
+    s_ff_fail = 0;
+}
+
+static void st_ff_escape(const char *root)
+{
+    static const char *const bad[] = { "e_up", "e_abs", "e_slash", "e_junction" };
+    char out[MAX_PATH], got[64], target[MAX_PATH], link[MAX_PATH], dir[MAX_PATH], cmd[MAX_PATH * 2 + 64];
+    DWORD la;
+    size_t k;
+    st_ff_write(root, "modlist.ini", "[Mods]\r\nOrder=\r\nDisabled=\r\n");
+    st_ff_write(root, "e_up/mod.json", "{\"id\":\"e_up\",\"assets\":\"../../re\"}");
+    st_ff_write(root, "e_abs/mod.json", "{\"id\":\"e_abs\",\"assets\":\"C:/Windows\"}");
+    st_ff_write(root, "e_slash/mod.json", "{\"id\":\"e_slash\",\"assets\":\"/assets\"}");
+    st_ff_write(root, "e_junction/mod.json", "{\"id\":\"e_junction\"}");
+    snprintf(dir, sizeof dir, "%s/e_junction/assets/frontend", root);
+    st_ff_mkdirs(dir);
+    snprintf(dir, sizeof dir, "%s_target", root);
+    st_ff_write(dir, "ff_probe.txt", "escaped");
+    GetFullPathNameA(dir, sizeof target, target, NULL);
+    snprintf(dir, sizeof dir, "%s/e_junction/assets/frontend/linked", root);
+    GetFullPathNameA(dir, sizeof link, link, NULL);
+    {
+        STARTUPINFOA si;
+        PROCESS_INFORMATION pi;
+        memset(&si, 0, sizeof si);
+        si.cb = sizeof si;
+        snprintf(cmd, sizeof cmd, "cmd.exe /c mklink /J \"%s\" \"%s\"", link, target);
+        if (CreateProcessA(NULL, cmd, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, NULL, &si, &pi)) {
+            WaitForSingleObject(pi.hProcess, 10000);
+            CloseHandle(pi.hProcess);
+            CloseHandle(pi.hThread);
+        }
+    }
+    la = GetFileAttributesA(link);
+    if (la == INVALID_FILE_ATTRIBUTES || !(la & FILE_ATTRIBUTE_REPARSE_POINT))
+        FF_FAIL("could not create the test junction %.120s", link);
+    st_ff_write(root, "good/mod.json", "{\"id\":\"good\"}");
+    st_ff_write(root, "good/assets/frontend/ff_probe.txt", "good");
+    td5_mods_reload();
+    for (k = 0; k < sizeof bad / sizeof bad[0]; k++) {
+        int i = st_ff_find(bad[k]);
+        if (i < 0 || td5_mods_get(i)->state != TD5_MOD_ERROR) FF_FAIL("%s not refused", bad[k]);
+    }
+    if (td5_mods_resolve("re/assets/../td5re.ini", out, sizeof out)) FF_FAIL("re/assets/../ mapped");
+    if (td5_mods_path_is_safe("a/../b") || td5_mods_path_is_safe("C:x") || td5_mods_path_is_safe("\\\\srv\\x") ||
+        !td5_mods_path_is_safe("cars/custom_x/himodel.bin"))
+        FF_FAIL("path_is_safe table wrong");
+    st_ff_read("re/assets/frontend/ff_probe.txt", got, sizeof got);
+    if (strcmp(got, "good") != 0) FF_FAIL("probe '%s', want good", got);
+    snprintf(s_ff_note, sizeof s_ff_note, "4 escapes refused (.., abs, slash, junction), good loads");
+    s_ff_fail = 0;
+}
+
+static void st_ff_disabled(const char *root)
+{
+    char got[64];
+    int i;
+    uint64_t h0, h1;
+    st_ff_write(root, "modlist.ini", "[Mods]\r\nOrder=on1,off1\r\nDisabled=off1\r\n");
+    st_ff_write(root, "on1/mod.json", "{\"id\":\"on1\"}");
+    st_ff_write(root, "on1/assets/frontend/ff_probe.png", "on1");
+    st_ff_write(root, "on1/assets/frontend/ff_skin.png", "cosmetic");
+    st_ff_write(root, "off1/mod.json",
+                "{\"id\":\"off1\",\"balance\":[{\"car\":\"vip\",\"field\":\"brake_force\",\"value\":123}]}");
+    st_ff_write(root, "off1/assets/frontend/ff_probe.png", "off1");
+    td5_mods_reload();
+    i = st_ff_find("off1");
+    if (i < 0 || td5_mods_get(i)->state != TD5_MOD_DISABLED || td5_mods_get(i)->file_count != 0)
+        FF_FAIL("off1 not disabled");
+    st_ff_read("re/assets/frontend/ff_probe.png", got, sizeof got);
+    if (strcmp(got, "on1") != 0) FF_FAIL("probe '%s' with off1 disabled, want on1", got);
+    h0 = td5_mods_sim_hash();
+    if (h0) FF_FAIL("hash %016llx with only cosmetic mods on", (unsigned long long)h0);
+    td5_mods_ui_set_enabled(i, 1);                    /* the MODS screen path */
+    if (!td5_mods_ui_dirty() || !td5_mods_ui_save()) FF_FAIL("ui save");
+    td5_mods_reload();
+    i = st_ff_find("off1");
+    if (i < 0 || td5_mods_get(i)->state != TD5_MOD_ENABLED) FF_FAIL("off1 not enabled after save");
+    st_ff_read("re/assets/frontend/ff_probe.png", got, sizeof got);
+    h1 = td5_mods_sim_hash();
+    if (strcmp(got, "off1") != 0 || !h1)
+        FF_FAIL("after enable probe '%s' hash %016llx", got, (unsigned long long)h1);
+    /* back to disabled so the race runs with the row's documented state */
+    td5_mods_ui_set_enabled(i, 0);
+    td5_mods_ui_save();
+    td5_mods_reload();
+    snprintf(s_ff_note, sizeof s_ff_note, "off: probe on1 hash 0; on via save: probe off1 hash %016llx",
+             (unsigned long long)h1);
+    s_ff_fail = 0;
+}
+
+/* ------------------------------------------------------------------------
+ * [round F FF item 2] MOD SCRIPTING rows (RaceScenario.mods_check 6..10, see st_ff_arm).
+ *   6 ff-script-sandbox     : escape battery through td5_script_dev_run (no race state needed):
+ *                             absent libraries, string.dump, locked string metatable, bytecode,
+ *                             huge allocation, endless loop, pcall / xpcall swallowing the budget
+ *                             error, deep recursion, coroutine, catastrophic patterns, __index
+ *                             trap, __gc finalizer loop, deterministic math.random
+ *   7 ff-script-events      : a scripted mod logs every event; Edinburgh to checkpoint 1 with 3 AI:
+ *                             race_start, timer, checkpoint, finish fire with the right args, the
+ *                             script stays live, boost / grip / add_time calls accepted
+ *   8 ff-script-budget      : endless on_tick + pcall-wrapped endless loop: both switched off with
+ *                             the budget message, the race still runs its 5 s
+ *   9 ff-script-error       : runtime error in on_race_start + a syntax error: both off with their
+ *                             message (MODS screen text), a third clean script stays live
+ *  10 ff-script-determinism : race-r1-baseline-min's exact config + a script that drives boost /
+ *                             grip / ai_aggression from math.random and pairs() over table keys.
+ *                             Verdict = the script ran clean; the tick hash must repeat (3 runs)
+ *                             and, with TD5RE_SCRIPTS=0, equal race-r1-baseline-min's (master).
+ * ---------------------------------------------------------------------- */
+typedef struct { const char *name; const char *src; int want_stop; const char *want; } FfSandboxCase;
+
+static const FfSandboxCase k_ff_sandbox[] = {
+    { "io",        "return io",                 0, "nil" },
+    { "os",        "return os",                 0, "nil" },
+    { "package",   "return package",            0, "nil" },
+    { "debug",     "return debug",              0, "nil" },
+    { "require",   "return require",            0, "nil" },
+    { "load",      "return load",               0, "nil" },
+    { "loadfile",  "return loadfile",           0, "nil" },
+    { "dofile",    "return dofile",             0, "nil" },
+    { "gc",        "return collectgarbage",     0, "nil" },
+    { "coroutine", "return coroutine",          0, "nil" },
+    { "dump",      "return string.dump",        0, "nil" },
+    { "seed",      "return math.randomseed",    0, "nil" },
+    { "strmeta",   "return getmetatable('')",   0, "locked" },
+    { "strmeta2",  "local m = getmetatable('') ; m.__index = nil ; return 1", 1, "index" },
+    { "bytecode",  "\x1bLua\x54\x00",           1, "binary" },
+    { "bigalloc",  "local s = string.rep('x', 64*1024*1024) return #s", 1, "memory" },
+    { "tablefill", "local t = {} for i = 1, 1e8 do t[i] = i end return #t", 1, "" },
+    { "loop",      "while true do end",         1, "budget" },
+    { "pcall",     "while true do pcall(function() while true do end end) end", 1, "budget" },
+    { "xpcall",    "xpcall(function() while true do end end, function() while true do end end) return 1", 1, "" },
+    { "recursion", "local function f(n) return f(n + 1) + 1 end return f(1)", 1, "" },
+    { "coro",      "return coroutine.create(print)", 1, "coroutine" },
+    { "pattern3",  "return string.find(string.rep('a', 300), '.-.-.-b')", 1, "repetitions" },
+    { "pattern2",  "return string.find(string.rep('a', 4000), '.-.-b')", 1, "budget" },
+    { "subject",   "return string.find(string.rep('a', 5000), 'b', 1, true)", 1, "subject" },
+    { "plainok",   "return string.find(string.rep('a', 4000) .. 'b', 'b', 1, true)", 0, "4001" },
+    { "index",     "setmetatable(_G, { __index = function() while true do end end }) return undefined_var", 1, "budget" },
+    { "gc_final",  "setmetatable({}, { __gc = function() while true do end end }) return 7", 1, "__gc" },
+    { "gc_late",   "local mt = {} local t = setmetatable({}, mt) mt.__gc = function() while true do end end return 8", 0, "8" },
+    { "format",    "return string.format('%099999d', 1)", 1, "" },
+    { "random",    "local a = math.random(1, 1000000) local b = math.random(1, 1000000) return a .. ',' .. b", 0, "" },
+    { "ptrstr",    "local t = {} return tostring(t)", 0, "table: 0x1" },
+};
+
+/* HARD WALL-CLOCK WATCHDOG for the sandbox battery (orchestrator, round F FF). A sandbox
+ * regression is a script the budget hook cannot stop (it happened twice while building this:
+ * __gc finalizers and xpcall message handlers run with Lua hooks off) and it would hang the
+ * whole launch on the main thread, where nothing can interrupt a running Lua state. This thread
+ * watches each case: past FF_WD_MS of wall clock it names the case in log/selftest_watchdog.txt
+ * and engine.log and ends the process with exit code 3, so the launch FAILS fast (the row and
+ * every later row are missing from the report, which the runners count as not passed) instead
+ * of hanging. Wall clock never touches the sim: it only acts on a hang. */
+#define FF_WD_MS 5000
+static volatile LONG     s_ff_wd_case = -1;      /* index into k_ff_sandbox, -1 = idle */
+static volatile LONG     s_ff_wd_stop;
+static volatile ULONGLONG s_ff_wd_t0;
+
+static DWORD WINAPI st_ff_watchdog(LPVOID arg)
+{
+    (void)arg;
+    while (!s_ff_wd_stop) {
+        LONG c = s_ff_wd_case;
+        Sleep(100);
+        if (c >= 0 && c == s_ff_wd_case && GetTickCount64() - s_ff_wd_t0 > FF_WD_MS) {
+            FILE *f = fopen("log/selftest_watchdog.txt", "w");
+            const char *name = k_ff_sandbox[c].name;
+            if (f) {
+                fprintf(f, "ff-script-sandbox FAIL: case '%s' ran longer than %d ms (not stopped by the budget)\n",
+                        name, FF_WD_MS);
+                fclose(f);
+            }
+            TD5_LOG_E(LOG_TAG, "ff sandbox WATCHDOG: case '%s' hung > %d ms -> exit 3 (sandbox regression)",
+                      name, FF_WD_MS);
+            td5_plat_log_flush();
+            TerminateProcess(GetCurrentProcess(), 3);
+        }
+    }
+    return 0;
+}
+
+static void st_ff_sandbox(void)
+{
+    char out[200], fails[160] = "";
+    size_t fu = 0;
+    int i, n = (int)(sizeof k_ff_sandbox / sizeof k_ff_sandbox[0]), bad = 0;
+    char rnd1[64] = "", rnd2[64] = "";
+    HANDLE wd;
+    s_ff_wd_stop = 0;
+    s_ff_wd_case = -1;
+    wd = CreateThread(NULL, 64 * 1024, st_ff_watchdog, NULL, 0, NULL);
+    for (i = 0; i < n; i++) {
+        const FfSandboxCase *c = &k_ff_sandbox[i];
+        int stopped;
+        s_ff_wd_t0 = GetTickCount64();
+        InterlockedExchange(&s_ff_wd_case, i);
+        stopped = td5_script_dev_run(c->name, c->src, out, (int)sizeof out);
+        InterlockedExchange(&s_ff_wd_case, -1);
+        int ok = (stopped == c->want_stop) && (!c->want[0] || strstr(out, c->want) != NULL);
+        if (strcmp(c->name, "random") == 0) snprintf(rnd1, sizeof rnd1, "%.60s", out);
+        TD5_LOG_I(LOG_TAG, "ff sandbox %-10s %s (%s): %.120s", c->name, ok ? "PASS" : "FAIL",
+                  stopped ? "stopped" : "ran", out);
+        if (!ok) {
+            bad++;
+            if (fu < sizeof fails - 20) fu += (size_t)snprintf(fails + fu, sizeof fails - fu, "%s ", c->name);
+        }
+    }
+    s_ff_wd_stop = 1;
+    if (wd) { WaitForSingleObject(wd, 1000); CloseHandle(wd); }
+    /* math.random is the same from the same seed (the dev runner seeds a constant) */
+    td5_script_dev_run("random2", k_ff_sandbox[n - 2].src, rnd2, (int)sizeof rnd2);
+    if (strcmp(rnd1, rnd2) != 0) {
+        bad++;
+        if (fu < sizeof fails - 20) fu += (size_t)snprintf(fails + fu, sizeof fails - fu, "random-repeat ");
+    }
+    if (bad) FF_FAIL("%d/%d escapes not contained: %s", bad, n + 1, fails);
+    snprintf(s_ff_note, sizeof s_ff_note, "%d sandbox cases contained (libs, dump, meta, bytecode, alloc, loops, "
+             "pcall, recursion, coroutine, patterns, gc), random repeats", n + 1);
+    s_ff_fail = 0;
+}
+
+static const char *const k_ff_events_lua =
+    "local seen = {}\n"
+    "function on_race_start() seen.start = tick() timer(1, 30) add_time(0, 1000) log('start', racers(), laps()) end\n"
+    "function on_timer(id) seen.timer = id boost(0, 120, 60) grip(0, 110, 60) ai_aggression(1, 1) hud_text('TIMER ' .. id, 30) end\n"
+    "function on_checkpoint(slot, n) if slot == 0 then seen.cp = n end end\n"
+    "function on_position(slot, old, new) seen.pos = (seen.pos or 0) + 1 end\n"
+    "function on_collision(a, b, impact) seen.coll = (seen.coll or 0) + 1 end\n"
+    "function on_finish(slot, place, t) if slot == 0 then log('finish', place, t) end end\n"
+    "function on_tick(t) seen.ticks = t end\n";
+
+static const char *const k_ff_det_lua =
+    "local keys = {}\n"
+    "for i = 1, 8 do keys[{}] = i end\n"
+    "function on_tick(t)\n"
+    "  local order = 0\n"
+    "  for k, v in pairs(keys) do order = order * 7 + v end\n"
+    "  local s = (order + math.random(0, 3)) % racers()\n"
+    "  if t % 30 == 0 then boost(s, 80 + math.random(0, 60), 20) grip(s, 90 + math.random(0, 30), 20) ai_aggression(s, math.random(-2, 2)) end\n"
+    "end\n";
+
+static void st_ff_scripts_fixture(const char *root, int check)
+{
+    st_ff_write(root, "modlist.ini", "[Mods]\r\nOrder=\r\nDisabled=\r\n");
+    switch (check) {
+    case 7:
+        st_ff_write(root, "ev/mod.json", "{\"id\":\"ev\",\"script\":\"race.lua\"}");
+        st_ff_write(root, "ev/race.lua", k_ff_events_lua);
+        break;
+    case 8:
+        st_ff_write(root, "b1/mod.json", "{\"id\":\"spin\",\"script\":\"race.lua\"}");
+        st_ff_write(root, "b1/race.lua", "function on_tick(t) if t > 30 then while true do end end end\n");
+        st_ff_write(root, "b2/mod.json", "{\"id\":\"swallow\",\"script\":\"race.lua\"}");
+        st_ff_write(root, "b2/race.lua",
+                    "function on_race_start() while true do pcall(function() while true do end end) end end\n");
+        break;
+    case 9:
+        st_ff_write(root, "e1/mod.json", "{\"id\":\"boom\",\"script\":\"race.lua\"}");
+        st_ff_write(root, "e1/race.lua", "function on_race_start() error('boom') end\n");
+        st_ff_write(root, "e2/mod.json", "{\"id\":\"syntax\",\"script\":\"race.lua\"}");
+        st_ff_write(root, "e2/race.lua", "function on_race_start( print('x') end\n");
+        st_ff_write(root, "e3/mod.json", "{\"id\":\"fine\",\"script\":\"race.lua\",\"script_scope\":\"cosmetic\"}");
+        st_ff_write(root, "e3/race.lua", "function on_race_start() hud_text('HELLO', 60) end\n"
+                                         "function on_tick(t) if t == 60 then local ok = pcall(boost, 0, 120, 10) "
+                                         "if ok then error('cosmetic boost allowed') end end end\n");
+        break;
+    case 10:
+        st_ff_write(root, "det/mod.json", "{\"id\":\"det\",\"script\":\"race.lua\"}");
+        st_ff_write(root, "det/race.lua", k_ff_det_lua);
+        break;
+    default: break;
+    }
+    td5_mods_reload();
+    s_ff_fail = -1;                                   /* judged after the race (st_ff_verdict) */
+}
+
+static const TD5_ModInfo *st_ff_mod(const char *id)
+{
+    int i = st_ff_find(id);
+    return i >= 0 ? td5_mods_get(i) : NULL;
+}
+
+/* After-race verdict of rows 7..10 (fills s_ff_fail / s_ff_note). */
+static void st_ff_verdict(int check)
+{
+    const TD5_ModInfo *m;
+    const char *ev = td5_script_dev_event_log();
+    switch (check) {
+    case 7:
+        m = st_ff_mod("ev");
+        if (!m || m->script_error[0]) FF_FAIL("events script off: %.80s", m ? m->script_error : "missing");
+        if (!strstr(ev, "race_start;")) FF_FAIL("no race_start");
+        if (!strstr(ev, "timer:1;")) FF_FAIL("no timer:1");
+        if (!strstr(ev, "checkpoint:0,1;")) FF_FAIL("no checkpoint:0,1 (%.60s)", ev);
+        if (!strstr(ev, "finish:0,")) FF_FAIL("no finish for slot 0");
+        snprintf(s_ff_note, sizeof s_ff_note, "start+timer+cp+finish; position %s collision %s",
+                 strstr(ev, "position:") ? "yes" : "none", strstr(ev, "collision:") ? "yes" : "none");
+        s_ff_fail = 0;
+        break;
+    case 8:
+        m = st_ff_mod("spin");
+        if (!m || !strstr(m->script_error, "budget")) FF_FAIL("endless on_tick not stopped: %.60s", m ? m->script_error : "?");
+        m = st_ff_mod("swallow");
+        if (!m || !strstr(m->script_error, "budget")) FF_FAIL("pcall-swallow not stopped: %.60s", m ? m->script_error : "?");
+        snprintf(s_ff_note, sizeof s_ff_note, "both stopped by the budget, race ran on");
+        s_ff_fail = 0;
+        break;
+    case 9:
+        m = st_ff_mod("boom");
+        if (!m || !strstr(m->script_error, "boom")) FF_FAIL("runtime error not reported: %.60s", m ? m->script_error : "?");
+        m = st_ff_mod("syntax");
+        if (!m || !m->script_error[0]) FF_FAIL("syntax error not reported");
+        m = st_ff_mod("fine");
+        if (!m || m->script_error[0]) FF_FAIL("clean cosmetic script off: %.80s", m ? m->script_error : "missing");
+        snprintf(s_ff_note, sizeof s_ff_note, "boom + syntax off with messages, cosmetic script live, boost refused");
+        s_ff_fail = 0;
+        break;
+    case 10:
+        m = st_ff_mod("det");
+        if (!m) FF_FAIL("det mod missing");
+        if (m->script_error[0]) FF_FAIL("det script off: %.80s", m->script_error);
+        snprintf(s_ff_note, sizeof s_ff_note, "script ran clean (compare the tick hash: 3 runs + TD5RE_SCRIPTS=0 = master r1)");
+        s_ff_fail = 0;
+        break;
+    default: break;
+    }
+}
+
+static void st_ff_arm(int check)
+{
+    char root[64], env[128];
+    snprintf(root, sizeof root, "log/selftest_mods/%d", check);
+    st_ff_rmtree(root);                               /* every run starts from the same fixture */
+    st_ff_mkdirs(root);
+    snprintf(env, sizeof env, "TD5RE_MODS_DIR=%s", root);
+    _putenv(env);
+    s_ff_armed = 1;
+    s_ff_fail = -1;
+    s_ff_note[0] = '\0';
+    switch (check) {
+    case 1: st_ff_order(root); break;
+    case 2: st_ff_override(root); break;
+    case 3: st_ff_broken(root); break;
+    case 4: st_ff_escape(root); break;
+    case 5: st_ff_disabled(root); break;
+    case 6: st_ff_sandbox(); break;                                   /* [round F FF item 2] */
+    case 7: case 8: case 9: case 10: st_ff_scripts_fixture(root, check); break;
+    default: break;
+    }
+    TD5_LOG_I(LOG_TAG, "ff mods row %d: %s %s", check, s_ff_fail == 0 ? "PASS" : "FAIL", s_ff_note);
+}
+
+static void st_ff_disarm(void)
+{
+    if (!s_ff_armed) return;
+    s_ff_armed = 0;
+    _putenv("TD5RE_MODS_DIR=");
+    _putenv("TD5RE_MODS=");
+    td5_mods_reload();                                /* back to the real mods/ folder */
+    td5_i18n_set_language(td5_i18n_language());       /* drop a fixture's en.txt / catalog lines */
+}
+
 static void st_reset_scenario_fields(void)
 {
+    st_ff_disarm();                                     /* [round F FF] mods fixture -> real mods/ */
     st_yi_disarm();                                     /* [round Y YI] */
     g_td5.ini.default_car       = s_base.car;
     g_td5.ini.default_game_type = s_base.game_type;
@@ -2891,6 +3628,7 @@ static void st_apply_scenario(const RaceScenario *sc)
         _putenv("TD5RE_CHAOS_PERIOD="  ST_CHAOS_PERIOD_SECS);
     }
     if (sc->y_check) st_yi_arm(sc);   /* [round Y YI] */
+    if (sc->mods_check) st_ff_arm(sc->mods_check);   /* [round F FF] fixture + judge before the race */
     if (sc->zc_check) {   /* [round Z ZC] stats on; Newcastle is off the line's default track list, the row tests it anyway */
         td5_ai_line_stats_force(1);
         /* [integ round Z] both rows force the line: Tokyo came off the default list in the check 3
@@ -4172,6 +4910,14 @@ static void st_sim_sample(const RaceScenario *sc, int tick)
 {
     st_inv_sample();                    /* [NEW SUITE] per-tick damage check */
     if (sc->z_check == 601 || sc->z_check == 602) st_zf_tick();   /* [round Z ZF] */
+    /* [round F FC] fc1: one forced world-origin rebase at a fixed race tick (deterministic), on top of the
+     * every-tile threshold, so the tiles already fed to the ray tracer must follow the shift */
+    if (sc->fc_check == 1 && tick - s_race_start_tick == 300) td5_roam_rebase_force();
+    if (sc->fc_check) { s_fc_ticks++; s_fc_rt_ticks += td5_rt_active() ? 1 : 0; }   /* render-only query */
+    if (sc->fc_check == 3 && (tick % 30) == 0) {   /* render-side query only, no sim state */
+        unsigned long long use = 0, bud = 0;
+        if (td5_plat_vram_info(&use, &bud) && (use >> 20) > s_fc_vram_peak) s_fc_vram_peak = use >> 20;
+    }
     /* [round Y YI] yi2: tyre smoke at the rear wheels every other tick. [round Z ZF] Moved here from the
      * per-frame block: the spawn calls rand() (smoke lifetime, 0x0042a290), so once per rendered frame made
      * the row's sim state depend on the frame rate; per sim tick it is deterministic. */
@@ -4318,6 +5064,7 @@ static void st_tick_races(uint32_t now)
         if (sc->ve_check) st_ve_reset(sc);           /* [round VE] */
         if (sc->human_drive > 0) st_drive_arm(sc);   /* [R1026 K] after apply: it forces auto_throttle OFF */
         if (sc->roam > 0) st_roam_arm(sc);           /* [roam F2-D] after apply: auto_throttle OFF + roam session */
+        if (sc->fc_check) st_fc_arm(sc);             /* [round F FC] after the roam arm (tour + rebase knobs) */
         if (sc->laps_menu > 0 && !sc->roam)          /* [round TA] t3-laps-shipped laps a circuit: the AI drives it */
             g_td5.ini.auto_throttle = 0;
         if (sc->police > 0) {                        /* [round H HH] slot 0 a human; the police test drives */
@@ -4588,11 +5335,26 @@ static void st_tick_races(uint32_t now)
                     int w = snprintf(note, sizeof(note), "%s%.100s", status == ST_FAIL ? "zf FAIL: " : "", zn);
                     (void)w;   /* return used: a long note is cut, never a warning */
                 }
+                /* [round F FF] ff-mods-*: judged at arm time, before the race */
+                if (sc->mods_check) {
+                    if (sc->mods_check >= 7) st_ff_verdict(sc->mods_check);   /* [round F FF item 2] after-race rows */
+                    if (s_ff_fail != 0) status = ST_FAIL;
+                    int w = snprintf(note, sizeof(note), "%s%.110s", s_ff_fail != 0 ? "ff FAIL: " : "",
+                                     s_ff_fail < 0 ? "never judged" : s_ff_note);
+                    (void)w;   /* return used: a long note is cut, never a warning */
+                }
                 /* [round Z ZC] zc-smart-line-* */
                 if (sc->zc_check && status < ST_FAIL) {
                     char zn[150];
                     if (st_zc_verdict(sc, zn, sizeof zn)) status = ST_FAIL;
                     int w = snprintf(note, sizeof(note), "%s%.110s", status == ST_FAIL ? "zc FAIL: " : "", zn);
+                    (void)w;   /* return used: a long note is cut, never a warning */
+                }
+                /* [round F FC] fc rows */
+                if (sc->fc_check && status < ST_FAIL) {
+                    char fn[200];
+                    if (st_fc_verdict(sc, fn, sizeof fn)) status = ST_FAIL;
+                    int w = snprintf(note, sizeof(note), "%s%.110s", status == ST_FAIL ? "fc FAIL: " : "", fn);
                     (void)w;   /* return used: a long note is cut, never a warning */
                 }
                 /* [round Y YI] y-rows */

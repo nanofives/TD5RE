@@ -59,6 +59,7 @@
 #include "td5_roam_route.h"  /* GEO FREE ROAM route planner (F5-A): dev test hook */
 #include "td5_roam_barrier.h" /* GEO FREE ROAM route barriers (F6-A): dev census hook */
 #include "td5_roam_gcensus.h" /* GEO FREE ROAM planner graph vs road surface census (G2): dev hook */
+#include "td5_mods.h"          /* [round F FF] MODS folder: boot scan before the first asset read */
 
 /* Wrapper backend types and functions */
 #include "../../ddraw_wrapper/src/wrapper.h"
@@ -2107,6 +2108,11 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
      * and the AutoRace path (after INI + CLI so it wins over both). Compiled out of RELEASE. */
     td5_roam_dev_cli(lpCmdLine);
 #endif
+
+    /* [round F FF] MODS folder: scan mods/ and build the override index once INI + CLI
+     * have settled and BEFORE the first game-data read (the i18n catalog just below, the
+     * module table later). A broken mod is disabled with a message, never fatal. */
+    td5_mods_init();
 
     /* [I18N] Load the UI-language catalog once INI + CLI have settled. A
      * missing/bad catalog falls back to English (and resets the knob so the

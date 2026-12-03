@@ -22,6 +22,7 @@
 
 #include "td5_platform.h"   /* TD5_LOG_* */
 #include "td5_i18n.h"
+#include "td5_mods.h"       /* [round F FF] catalogs shipped by mods merge per key */
 
 #define LOG_TAG "frontend"
 
@@ -39,7 +40,7 @@ typedef struct {
 } I18nLang;
 
 static const I18nLang k_languages[TD5_LANG_COUNT] = {
-    { TD5_LANG_ENGLISH, NULL,        "ENGLISH" },
+    { TD5_LANG_ENGLISH, "en.txt",    "ENGLISH" },   /* [round F FF] optional: mods may reword English */
     { TD5_LANG_ES_AR,   "es_AR.txt", "ESPA\xD1OL (AR)" },
 };
 
@@ -48,6 +49,8 @@ static const I18nLang k_languages[TD5_LANG_COUNT] = {
 static int       s_language = TD5_LANG_ENGLISH;
 static unsigned  s_generation = 0;
 static char     *s_arena = NULL;          /* interned key+value storage */
+static char     *s_mod_arenas[64];        /* [round F FF] one per mod catalog merged on top */
+static int       s_mod_arena_n = 0;
 static I18nEntry s_table[I18N_HASH_N];
 static int       s_entry_count = 0;
 
@@ -193,33 +196,71 @@ static void i18n_free_catalog(void)
 {
     free(s_arena);
     s_arena = NULL;
+    while (s_mod_arena_n > 0) free(s_mod_arenas[--s_mod_arena_n]);
     memset(s_table, 0, sizeof(s_table));
     s_entry_count = 0;
 }
 
-static int i18n_load_catalog(const char *file)
+static char *i18n_read_whole(const char *path)
+{
+    FILE *f = fopen(path, "rb");
+    if (!f) return NULL;
+    fseek(f, 0, SEEK_END);
+    long n = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    if (n <= 0) { fclose(f); return NULL; }
+    char *buf = (char *)malloc((size_t)n + 1);
+    if (!buf) { fclose(f); return NULL; }
+    if (fread(buf, 1, (size_t)n, f) != (size_t)n) { fclose(f); free(buf); return NULL; }
+    fclose(f);
+    buf[n] = '\0';
+    return buf;
+}
+
+static void i18n_parse_into_table(char *buf, const char *path);
+
+/* base_required = 0 (English): the base game ships no en.txt, so a missing base file is
+ * normal and only the mods' en.txt lines (if any) are loaded. */
+static int i18n_load_catalog_ex(const char *file, int base_required)
 {
     char path[260];
     snprintf(path, sizeof(path), LANG_DIR "%s", file);
 
-    FILE *f = fopen(path, "rb");
-    if (!f) {
+    /* The base catalog is read directly; mod copies merge on top below, per key. */
+    char *buf = i18n_read_whole(path);
+    if (!buf && base_required) {
         TD5_LOG_W(LOG_TAG, "i18n: catalog not found: %s", path);
         return 0;
     }
-    fseek(f, 0, SEEK_END);
-    long n = ftell(f);
-    fseek(f, 0, SEEK_SET);
-    if (n <= 0) { fclose(f); return 0; }
-    char *buf = (char *)malloc((size_t)n + 1);
-    if (!buf) { fclose(f); return 0; }
-    if (fread(buf, 1, (size_t)n, f) != (size_t)n) { fclose(f); free(buf); return 0; }
-    fclose(f);
-    buf[n] = '\0';
 
     i18n_free_catalog();
-    s_arena = buf;   /* keys/values are parsed in place and point into it */
+    if (buf) {
+        s_arena = buf;   /* keys/values are parsed in place and point into it */
+        i18n_parse_into_table(buf, path);
+    }
 
+    /* [round F FF] every enabled mod that ships frontend/lang/<file>, in load order:
+     * its entries add to or replace the base ones (a later mod wins a key). */
+    {
+        char rel[96], mpath[512];
+        int i;
+        snprintf(rel, sizeof rel, "frontend/lang/%s", file);
+        for (i = 0; i < td5_mods_count() && s_mod_arena_n < 64; i++) {
+            char *mbuf;
+            if (!td5_mods_provider_path(i, rel, mpath, sizeof mpath)) continue;
+            mbuf = i18n_read_whole(mpath);
+            if (!mbuf) continue;
+            s_mod_arenas[s_mod_arena_n++] = mbuf;
+            i18n_parse_into_table(mbuf, mpath);
+        }
+    }
+    return s_entry_count > 0;
+}
+
+static int i18n_load_catalog(const char *file) { return i18n_load_catalog_ex(file, 1); }
+
+static void i18n_parse_into_table(char *buf, const char *path)
+{
     int dropped = 0, empty = 0;
     char *line = buf;
     while (line && *line) {
@@ -250,7 +291,6 @@ static int i18n_load_catalog(const char *file)
 
     TD5_LOG_I(LOG_TAG, "i18n: loaded %s (%d entries, %d untranslated, %d dropped)",
               path, s_entry_count, empty, dropped);
-    return s_entry_count > 0;
 }
 
 /* ---- miss logging (dev diagnosis: the coverage report is a selftest screen
@@ -280,7 +320,9 @@ static void i18n_note_miss(const char *en)
 
 const char *td5_tr(const char *en)
 {
-    if (s_language == TD5_LANG_ENGLISH || !en || !en[0])
+    /* English with no en.txt line loaded (the unmodded game): the input pointer itself, so the
+     * default build is byte-identical. [round F FF] A mod's en.txt rewords English keys. */
+    if (!en || !en[0] || (s_language == TD5_LANG_ENGLISH && s_entry_count == 0))
         return en;
     uint32_t idx = i18n_hash(en) & (I18N_HASH_N - 1);
     while (s_table[idx].key) {
@@ -289,7 +331,7 @@ const char *td5_tr(const char *en)
         idx = (idx + 1) & (I18N_HASH_N - 1);
     }
 #ifndef TD5RE_RELEASE
-    i18n_note_miss(en);
+    if (s_language != TD5_LANG_ENGLISH) i18n_note_miss(en);
 #endif
     return en;
 }
@@ -301,6 +343,9 @@ int td5_i18n_set_language(int lang)
 
     if (lang == TD5_LANG_ENGLISH) {
         i18n_free_catalog();
+        i18n_load_catalog_ex(k_languages[lang].file, 0);   /* [round F FF] optional en.txt (mods) */
+        if (s_entry_count > 0)
+            TD5_LOG_I(LOG_TAG, "i18n: English rewordings loaded (%d entries)", s_entry_count);
         s_language = TD5_LANG_ENGLISH;
         s_generation++;
         return 1;
