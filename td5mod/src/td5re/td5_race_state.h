@@ -98,6 +98,13 @@ int     td5_game_get_minimap_checkpoint_count(void);
 int  td5_game_drag_field_size(void);
 int  td5_game_drag_length_repeats(void);
 
+/* --- [round F FF item 2] MOD SCRIPTING (td5_script.c) --------------------------
+ * The race seed (scripts' random generator), and the two race-changing calls a script may
+ * make. Both are clamped by the caller and logged. */
+uint32_t td5_game_script_race_seed(void);
+void     td5_game_script_add_time(int slot, int ticks);   /* checkpoint-timer races only */
+void     td5_game_script_end_race(void);                   /* = pause menu END RACE NOW */
+
 /* --- Traffic queries (read-only) ----------------------------------------- */
 int  td5_game_get_traffic_variant(int traffic_index);
 

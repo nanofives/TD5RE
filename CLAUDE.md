@@ -214,6 +214,7 @@ small file instead of a fan-out over ~145k LOC:
 | Auto track: side streets, back streets, loops, bypass corridors, NETWORK.JSON | `td5_tg_network.c` (mouth table; audit `re/tools/tg_network_audit.py`) |
 | Asset loading (zips, TGA, levels, cars) | `td5_asset.c` (+ `td5_assetsrc.c` pack-on-load) |
 | Mods folder (mods/, load order, MODS screen, netplay mod hash) | `td5_mods.c` + `td5_fe_mods.c` (docs/MODDING.md) |
+| Mod scripts (sandboxed Lua 5.4: events, API, budgets) | `td5_script.c` (+ `td5_lua_vendor.c`, `deps/lua/`; docs/MODDING.md "Scripts") |
 | Sound / music / internet radio | `td5_sound.c` / `td5_music.c` / `td5_radio.c` |
 | "Is this behavior a bug?" | `EXPECTED_BEHAVIOR.md` |
 | "What did the ORIGINAL do?" | grep `re/ghidra_export/` (see RE section below) |
@@ -340,6 +341,8 @@ comment — regenerate after adding/splitting modules with
 | `td5_assetsrc.c` | Editable-source "pack-on-load" asset layer. |
 | `td5_carbalance.c` | tracked per-car carparam corrections (PORT-ONLY). |
 | `td5_mods.c` | the MODS folder: drop-in mods with a manifest and a load order (PORT-ONLY). |
+| `td5_script.c` | MOD SCRIPTING: sandboxed Lua 5.4 per mod, run at sim ticks (PORT-ONLY). |
+| `td5_lua_vendor.c` | (vendored third-party) Lua 5.4.7 compiled as ONE translation unit |
 | `td5_customcar.c` | drop-in custom-car discovery (see td5_customcar.h). |
 | `td5_horns.c` | selectable car-horn catalogue (see td5_horns.h). |
 | `cJSON.c` | (vendored third-party) |

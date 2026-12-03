@@ -40,7 +40,7 @@ typedef struct {
 } I18nLang;
 
 static const I18nLang k_languages[TD5_LANG_COUNT] = {
-    { TD5_LANG_ENGLISH, NULL,        "ENGLISH" },
+    { TD5_LANG_ENGLISH, "en.txt",    "ENGLISH" },   /* [round F FF] optional: mods may reword English */
     { TD5_LANG_ES_AR,   "es_AR.txt", "ESPA\xD1OL (AR)" },
 };
 
@@ -219,21 +219,25 @@ static char *i18n_read_whole(const char *path)
 
 static void i18n_parse_into_table(char *buf, const char *path);
 
-static int i18n_load_catalog(const char *file)
+/* base_required = 0 (English): the base game ships no en.txt, so a missing base file is
+ * normal and only the mods' en.txt lines (if any) are loaded. */
+static int i18n_load_catalog_ex(const char *file, int base_required)
 {
     char path[260];
     snprintf(path, sizeof(path), LANG_DIR "%s", file);
 
     /* The base catalog is read directly; mod copies merge on top below, per key. */
     char *buf = i18n_read_whole(path);
-    if (!buf) {
+    if (!buf && base_required) {
         TD5_LOG_W(LOG_TAG, "i18n: catalog not found: %s", path);
         return 0;
     }
 
     i18n_free_catalog();
-    s_arena = buf;   /* keys/values are parsed in place and point into it */
-    i18n_parse_into_table(buf, path);
+    if (buf) {
+        s_arena = buf;   /* keys/values are parsed in place and point into it */
+        i18n_parse_into_table(buf, path);
+    }
 
     /* [round F FF] every enabled mod that ships frontend/lang/<file>, in load order:
      * its entries add to or replace the base ones (a later mod wins a key). */
@@ -252,6 +256,8 @@ static int i18n_load_catalog(const char *file)
     }
     return s_entry_count > 0;
 }
+
+static int i18n_load_catalog(const char *file) { return i18n_load_catalog_ex(file, 1); }
 
 static void i18n_parse_into_table(char *buf, const char *path)
 {
@@ -314,7 +320,9 @@ static void i18n_note_miss(const char *en)
 
 const char *td5_tr(const char *en)
 {
-    if (s_language == TD5_LANG_ENGLISH || !en || !en[0])
+    /* English with no en.txt line loaded (the unmodded game): the input pointer itself, so the
+     * default build is byte-identical. [round F FF] A mod's en.txt rewords English keys. */
+    if (!en || !en[0] || (s_language == TD5_LANG_ENGLISH && s_entry_count == 0))
         return en;
     uint32_t idx = i18n_hash(en) & (I18N_HASH_N - 1);
     while (s_table[idx].key) {
@@ -323,7 +331,7 @@ const char *td5_tr(const char *en)
         idx = (idx + 1) & (I18N_HASH_N - 1);
     }
 #ifndef TD5RE_RELEASE
-    i18n_note_miss(en);
+    if (s_language != TD5_LANG_ENGLISH) i18n_note_miss(en);
 #endif
     return en;
 }
@@ -335,6 +343,9 @@ int td5_i18n_set_language(int lang)
 
     if (lang == TD5_LANG_ENGLISH) {
         i18n_free_catalog();
+        i18n_load_catalog_ex(k_languages[lang].file, 0);   /* [round F FF] optional en.txt (mods) */
+        if (s_entry_count > 0)
+            TD5_LOG_I(LOG_TAG, "i18n: English rewordings loaded (%d entries)", s_entry_count);
         s_language = TD5_LANG_ENGLISH;
         s_generation++;
         return 1;

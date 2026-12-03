@@ -1,0 +1,10 @@
+{
+  "format": 1,
+  "id": "catchup_boost",
+  "name": "CATCH-UP BOOST",
+  "version": "1.0",
+  "author": "TD5RE",
+  "description": "A player in 4th place or worse gets a short boost each lap.",
+  "provides": ["script"],
+  "script": "race.lua"
+}
