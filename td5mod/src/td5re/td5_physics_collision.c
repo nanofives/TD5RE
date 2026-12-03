@@ -3807,6 +3807,7 @@ void td5_physics_resolve_vehicle_contacts(void)
                 TD5_Actor *a = (TD5_Actor *)(g_actor_table_base + (size_t)i * TD5_ACTOR_STRIDE);
                 if (!a->car_definition_ptr) continue;
                 if (td5_game_slot_is_empty_racer(i)) continue;   /* [NO-OPP] empty grid slot */
+                if (td5_physics_slot_hidden(i)) continue;        /* [round F FB] despawned traffic is not there */
 
                 /* Script-controlled vehicles (crash takeovers, AI script VM)
                  * own their own position -- leave them alone, the same set the
@@ -3823,6 +3824,7 @@ void td5_physics_resolve_vehicle_contacts(void)
                     TD5_Actor *b = (TD5_Actor *)(g_actor_table_base + (size_t)j * TD5_ACTOR_STRIDE);
                     if (!b->car_definition_ptr) continue;
                     if (td5_game_slot_is_empty_racer(j)) continue;   /* [NO-OPP] empty grid slot */
+                    if (td5_physics_slot_hidden(j)) continue;        /* [round F FB] despawned traffic */
 
                     int b_scripted = (b->vehicle_mode != 0) ||
                                      (b->wheel_contact_bitmask >= 0x0F);

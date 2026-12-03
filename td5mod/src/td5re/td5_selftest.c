@@ -293,6 +293,11 @@ typedef struct {
      * (same hash + length) up to GO. Frontend frames of the table and the menu. Needs TD5RE_D3D12_CAPTURE=1
      * for the frames (the verdict does not). */
     int ve_check;
+    /* [round F FB] 1 = a despawned (parked, invisible) traffic car planted in the racer's path: race ticks 30..89
+     * 1500 raw units straight ahead of slot 0 (inside the slipstream cone), ticks 100..139 on top of slot 0 (an
+     * anti-tunnel overlap). PASS when it never gave slot 0 a draft and was never moved sideways (X/Z) by a depenetration.
+     * TD5RE_PHYS_SKIP_PARKED=0 is the control (it must FAIL). */
+    int fb_check;
     /* [round X item 12] strip surface overrides (ApplyTrackStripAttributeOverrides 0x0042FB40):
      *   1 = a list applies: the load's report names list `strip_list` and the FNV-1a of byte +0x01 over
      *       the strip's own span count is `strip_fnv_on` (scratchpad x12_check_a.py, from the exe + the
@@ -1048,6 +1053,11 @@ static const RaceScenario k_races[] = {
     { .name="f-fb-tt-circuit",             .track=0,  .car=-1, .game_type=0, .player_is_ai=0,
       .traffic=0, .opponents=0, .difficulty=0, .checkpoint_timers=0, .mp_mode=-1,
       .car_damage=0, .lane_assist=0, .auto_gearbox=1, .ff=1, .roam=8, .depth=ST_DEPTH_ROAM_SPRINT, .ve_check=16 },
+    /* [round F FB] a hidden parked traffic car in the racer's path neither pushes it nor gives it a slipstream
+     * (Moscow, AI-driven player, traffic on, dynamic spawner). Full suite only. */
+    { .name="f-fb-parked-hidden",          .track=0,  .car=-1, .game_type=0, .player_is_ai=1,
+      .traffic=4, .opponents=0, .difficulty=0, .checkpoint_timers=0, .mp_mode=-1,
+      .car_damage=0, .lane_assist=0, .auto_gearbox=1, .depth=ST_DEPTH_RUN_5S, .fb_check=1 },
     /* a 2-lap circuit with 3 AI, the world origin rebased at every tile (as the cops rows): frames in many origins */
     { .name="f-fb-roam-replay-circuit",    .track=0,  .car=-1, .game_type=0, .player_is_ai=0,
       .traffic=0, .opponents=0, .difficulty=0, .checkpoint_timers=0, .mp_mode=-1,
@@ -5222,6 +5232,74 @@ static void st_fb_forced_rebase(void)
     }
 }
 
+/* [round F FB] f-fb-parked-hidden: the planted car and what it did (td5_selftest_sim_tick, end of every race tick) */
+static struct {
+    int     slot;                 /* the traffic slot planted, -1 = none found */
+    int     a_valid, b_valid;     /* window ticks where the slot stayed parked through the tick */
+    int     draft_hits;           /* ticks slot 0's slipstream came from the planted car */
+    int     push_hits;            /* ticks the planted car was moved by a pass (a depenetration) */
+    int     unparked;             /* ticks the spawner had taken the slot back */
+    int32_t px, py, pz;           /* where it was put at the end of the last tick */
+    int     planted;
+} s_fbp;
+
+static void st_fb_park_tick(const RaceScenario *sc, int rel)
+{
+    TD5_Actor *pl, *pk;
+    static int s_start = -1;
+    if (!sc || sc->fb_check != 1) return;
+    if (s_start != s_race_start_tick) { s_start = s_race_start_tick; memset(&s_fbp, 0, sizeof s_fbp); s_fbp.slot = -1; }
+    if (rel <= 0) return;
+    pl = td5_game_get_actor(0);
+    if (s_fbp.slot < 0) {   /* the last traffic slot of the field */
+        int s = td5_game_get_total_actor_count() - 1;
+        if (s >= TD5_MAX_TOTAL_ACTORS) s = TD5_MAX_TOTAL_ACTORS - 1;
+        for (; s >= g_traffic_slot_base; s--) {
+            TD5_Actor *a = td5_game_get_actor(s);
+            if (a && a->car_definition_ptr) { s_fbp.slot = s; break; }
+        }
+        if (s_fbp.slot < 0) return;
+        TD5_LOG_I(LOG_TAG, "f-fb-parked: planting traffic slot %d", s_fbp.slot);
+    }
+    pk = td5_game_get_actor(s_fbp.slot);
+    if (!pl || !pk) return;
+    /* 1. judge the tick that just ran with last tick's plant */
+    if (s_fbp.planted) {
+        const int still = td5_ai_traffic_dynamic_parked(s_fbp.slot);
+        if (!still) s_fbp.unparked++;
+        else if (rel <= 90) {
+            s_fbp.a_valid++;
+            if (td5_physics_draft_source(0) == s_fbp.slot) s_fbp.draft_hits++;
+        } else {
+            s_fbp.b_valid++;
+            /* a push is horizontal: Y is the ground settle the parked car gets anyway */
+            if (pk->world_pos.x != s_fbp.px || pk->world_pos.z != s_fbp.pz) {
+                if (s_fbp.push_hits++ < 3)
+                    TD5_LOG_I(LOG_TAG, "f-fb-parked: planted car moved by (%d, %d, %d) (24.8) at rel %d",
+                              (int)(pk->world_pos.x - s_fbp.px), (int)(pk->world_pos.y - s_fbp.py),
+                              (int)(pk->world_pos.z - s_fbp.pz), rel);
+            }
+        }
+        s_fbp.planted = 0;
+    }
+    /* 2. plant for the next tick: parked + invisible (as the spawner leaves a despawned car), in the path */
+    if ((rel >= 30 && rel < 90) || (rel >= 100 && rel < 140)) {
+        const int h = (pl->euler_accum.yaw >> 8) & 0xFFF;
+        const int32_t ahead = rel < 90 ? 1500 : 0;   /* raw units: inside the draft cone / right on top */
+        td5_ai_traffic_replay_force(s_fbp.slot, 0);
+        pk->world_pos.x = pl->world_pos.x + (int32_t)lround(sin(h * (6.283185307179586 / 4096.0)) * ahead) * 256;
+        pk->world_pos.z = pl->world_pos.z + (int32_t)lround(cos(h * (6.283185307179586 / 4096.0)) * ahead) * 256;
+        pk->world_pos.y = pl->world_pos.y;
+        pk->euler_accum = pl->euler_accum;
+        pk->rotation_matrix = pl->rotation_matrix;
+        pk->linear_velocity_x = pk->linear_velocity_y = pk->linear_velocity_z = 0;
+        pk->vehicle_mode = 0;              /* not a scripted car: the anti-tunnel pass would skip it anyway */
+        pk->wheel_contact_bitmask = 0;
+        s_fbp.px = pk->world_pos.x; s_fbp.py = pk->world_pos.y; s_fbp.pz = pk->world_pos.z;
+        s_fbp.planted = 1;
+    }
+}
+
 void td5_selftest_sim_tick(void)
 {
     const RaceScenario *sc;
@@ -5233,6 +5311,7 @@ void td5_selftest_sim_tick(void)
     if (!sc) return;
     tick = g_td5.simulation_tick_counter;
     st_sim_sample(sc, tick);
+    st_fb_park_tick(sc, tick - s_race_start_tick);   /* [round F FB] */
     /* [integ round Z] DEV control of the zc rows' stall measure: TD5RE_SELFTEST_ZC_PLANT_STOP=<slot>
      * holds that car still (speed and velocity zeroed at the end of every sim tick) for 150 ticks
      * from race tick 600, a planted real stop: the row must FAIL with a stall. */
@@ -5401,6 +5480,16 @@ static void st_tick_races(uint32_t now)
                     snprintf(note, sizeof(note), "%s", s_ve.note);
                 }
                 /* [round UB] u-row verdicts */
+                if (sc->fb_check == 1) {   /* [round F FB] f-fb-parked-hidden */
+                    const int ok = s_fbp.slot >= 0 && s_fbp.a_valid >= 30 && s_fbp.b_valid >= 20 &&
+                                   s_fbp.draft_hits == 0 && s_fbp.push_hits == 0;
+                    char fn[120];
+                    snprintf(fn, sizeof fn, "slot %d draft %d/%d push %d/%d unparked %d (%s)", s_fbp.slot, s_fbp.draft_hits,
+                             s_fbp.a_valid, s_fbp.push_hits, s_fbp.b_valid, s_fbp.unparked, ok ? "hidden car inert" : "BAD");
+                    TD5_LOG_I(LOG_TAG, "f-fb-parked: %s", fn);
+                    if (!ok && status < ST_FAIL) status = ST_FAIL;
+                    snprintf(note, sizeof note, "%s", fn);
+                }
                 if (sc->u_check && status < ST_FAIL) {
                     char un[220];
                     int fail = 0;
