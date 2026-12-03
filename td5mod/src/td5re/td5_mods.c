@@ -1139,6 +1139,23 @@ int td5_mods_ui_dirty(void)
     return 0;
 }
 
+int td5_mods_ui_load_after_conflict(int mod_index, char *dep_out, size_t dep_n)
+{
+    int pos_self = -1, k, p;
+    if (mod_index < 0 || mod_index >= s_mod_count) return 0;
+    for (p = 0; p < s_mod_count; p++) if (s_ui_order[p] == mod_index) pos_self = p;
+    for (k = 0; k < s_mods[mod_index].n_after; k++) {
+        int d = find_mod_by_id(s_mods[mod_index].after[k]);
+        if (d < 0 || d == mod_index) continue;
+        for (p = pos_self + 1; p < s_mod_count; p++)
+            if (s_ui_order[p] == d) {
+                if (dep_out && dep_n) copy_str(dep_out, dep_n, s_mods[d].info.id);
+                return 1;
+            }
+    }
+    return 0;
+}
+
 int td5_mods_ui_save(void)
 {
     char order[2048] = "", disabled[2048] = "", ini[MAX_PATH + 16];

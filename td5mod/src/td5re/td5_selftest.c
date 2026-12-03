@@ -2214,7 +2214,18 @@ static void st_ff_order(const char *root)
         }
     }
     if (td5_mods_get(st_ff_find("gamma"))->files_won != 1) FF_FAIL("gamma won != 1");
-    snprintf(s_ff_note, sizeof s_ff_note, "order %s (+cycle pair loaded), probe=%s, conflicts 1/1/1", seq, got);
+    {   /* [round F FF] the MODS screen names the load_after rule when the player's order fights it */
+        char dep[64] = "";
+        int g = st_ff_find("gamma"), pos, gp = -1;
+        for (pos = 0; pos < td5_mods_count(); pos++) if (td5_mods_ui_at(pos) == g) gp = pos;
+        if (td5_mods_ui_load_after_conflict(g, dep, sizeof dep)) FF_FAIL("hint shown before any move");
+        while (gp > 0 && td5_mods_get(td5_mods_ui_at(gp - 1))->id[0] && strcmp(td5_mods_get(td5_mods_ui_at(gp - 1))->id, "beta") != 0)
+            gp = td5_mods_ui_move(gp, -1);
+        gp = td5_mods_ui_move(gp, -1);                /* now above beta */
+        if (!td5_mods_ui_load_after_conflict(g, dep, sizeof dep) || strcmp(dep, "beta") != 0)
+            FF_FAIL("no load_after hint after moving gamma above beta ('%s')", dep);
+    }
+    snprintf(s_ff_note, sizeof s_ff_note, "order %s (+cycle pair loaded), probe=%s, conflicts 1/1/1, load_after hint", seq, got);
     s_ff_fail = 0;
 }
 

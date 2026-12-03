@@ -122,6 +122,9 @@ int  td5_mods_ui_at(int pos);
 void td5_mods_ui_set_enabled(int mod_index, int on);
 int  td5_mods_ui_move(int pos, int delta);   /* returns the new position */
 int  td5_mods_ui_dirty(void);                /* 1 = differs from what is loaded */
+/* 1 when mod `mod_index` sits ABOVE (earlier than) a mod its manifest load_after names, in the
+ * screen's order: the rule wins at the next start, so the screen says so. dep_out = that id. */
+int  td5_mods_ui_load_after_conflict(int mod_index, char *dep_out, size_t dep_n);
 int  td5_mods_ui_save(void);                 /* writes mods/modlist.ini; 1 on success */
 
 /* Test hook (selftest rows): is a relative manifest path safe? 1 = yes. */

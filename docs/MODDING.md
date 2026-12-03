@@ -113,7 +113,8 @@ is switched off for the rest of the session; the race goes on and the MODS scree
 
 1. Mods listed in `modlist.ini` `Order=` come first, in that order (the MODS screen writes it).
 2. New mods follow, sorted by `priority`, then by `id`.
-3. `load_after` moves a mod after the ids it names, even when the MODS screen put it earlier.
+3. `load_after` moves a mod after the ids it names, even when the MODS screen put it earlier
+   (the screen then says "STILL LOADS AFTER (ITS LOAD_AFTER RULE): <id>").
    Hints that form a cycle are logged and those mods keep their place.
 
 The LAST mod in the order wins a file, and every mod wins over the base game. Each conflict is
@@ -124,7 +125,8 @@ Three files merge instead of replacing:
 - `levels/custom_tracks.json` and the manifest `tracks`: every mod's tracks are added; a later
   entry with the same `slot` replaces the earlier one.
 - `frontend/lang/<language>.txt`: each line adds or replaces one string. Ship only the lines you
-  change. English strings cannot be changed.
+  change. `frontend/lang/en.txt` rewords the English text (`OPTIONS=SETTINGS`); the game itself
+  ships no en.txt, so without a mod English is unchanged.
 - `balance`: every enabled mod's entries apply in load order, after the game's own corrections.
 
 ## Safety rules

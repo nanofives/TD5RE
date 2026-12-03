@@ -122,8 +122,18 @@ void frontend_render_mods_overlay(float sx, float sy)
         }
     }
 
-    fe_draw_small_text(FE_MENU_BTN_X * sx, (MODS_INFO_Y + 52) * sy,
-                       TR("ENTER: ON/OFF   LEFT/RIGHT: LOAD ORDER (LOWER WINS)"), 0xFFC0C0C0u, sx, sy);
+    {   /* [round F FF] the mod's own load_after rule beats the order set here: say which one */
+        char dep[64];
+        int sel = (s_selected_button >= 0 && s_selected_button < s_mods_rows)
+                  ? td5_mods_ui_at(s_mods_page * MODS_ROWS + s_selected_button) : -1;
+        if (sel >= 0 && td5_mods_ui_load_after_conflict(sel, dep, sizeof dep)) {
+            snprintf(line, sizeof line, "%s %s", TR("STILL LOADS AFTER (ITS LOAD_AFTER RULE):"), dep);
+            fe_draw_small_text(FE_MENU_BTN_X * sx, (MODS_INFO_Y + 52) * sy, line, 0xFFFFD060u, sx, sy);
+        } else {
+            fe_draw_small_text(FE_MENU_BTN_X * sx, (MODS_INFO_Y + 52) * sy,
+                               TR("ENTER: ON/OFF   LEFT/RIGHT: LOAD ORDER (LOWER WINS)"), 0xFFC0C0C0u, sx, sy);
+        }
+    }
     if (td5_mods_ui_dirty())
         fe_draw_small_text(FE_MENU_BTN_X * sx, 444.0f * sy, TR("CHANGES APPLY ON THE NEXT START"),
                            0xFFE3D708u, sx, sy);
