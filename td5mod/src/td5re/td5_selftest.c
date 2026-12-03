@@ -4477,6 +4477,12 @@ void td5_selftest_boot(void)
     td5_ini_session_override(&g_td5.ini.sfx_volume, 0);
     td5_ini_session_override(&g_td5.ini.music_volume, 0);
     td5_ini_session_override(&g_td5.ini.radio_volume, 0);
+    /* [round F FA] No outbound connection either (standing "no network in tests"):
+     * the radio is not even initialised (a muted radio no longer connects anyway),
+     * and the free-roam / geo map tile client starts no worker (cache only). Session
+     * values: nothing is written to td5re.ini. */
+    td5_ini_session_override(&g_td5.ini.radio_enabled, 0);
+    _putenv("TD5RE_GEO_TILES_OFFLINE=1");
     g_td5.ini.debug_overlay  = 1;
     g_td5.ini.auto_throttle  = 1;      /* slot-0 synthetic driver */
     g_td5.ini.tutorial_overlay = 0;    /* would block on "press to start" w/ a pad */
