@@ -2805,6 +2805,20 @@ static void init_race_modes_and_seed(void)
              * gating off this lands per work-package (TT/cup/cop-chase); here we
              * only propagate the replicated choice. */
             g_td5.mp_mode_config = ncfg_l.mode_config;
+            /* [round F FA item 3] Every net player's name + car colour for the HUD
+             * (positions list), from the DXPSTART copy: the same on every peer. */
+            {
+                int k;
+                td5_hud_clear_player_identities();
+                for (k = 0; k < TD5_NET_MAX_PLAYERS; k++) {
+                    if (!td5_net_is_slot_active(k)) continue;
+                    td5_hud_set_player_identity(k, td5_net_get_race_slot_name(k),
+                                                td5_net_get_slot_display_rgb(k));
+                    TD5_LOG_I(LOG_TAG, "NET NAMES: slot %d name='%s' rgb=%06X", k,
+                              td5_net_get_race_slot_name(k),
+                              (unsigned)td5_net_get_slot_display_rgb(k));
+                }
+            }
             /* [NET GAME MODES 2026-07-04] Net COP CHASE: cops are drawn from the
              * human players (an AI cop would need a slot beyond the net field, and
              * multiplayer cop chase is human-vs-human anyway). Force a random
@@ -9659,6 +9673,7 @@ static void frame_render(void)
     td5_hud_draw_disconnect_overlays();
     td5_hud_draw_net_pause_overlay();
     td5_hud_draw_net_wait_overlay();   /* [round F FA] stalled round / dropped player */
+    td5_hud_draw_net_standings();      /* [round F FA item 3] names + colours */
 
     /* [PAUSE RENDER CACHE 2026-09-29] This is the last frame before the pause
      * menu goes up (or the first frame of a pause) -- bake the queued HUD glyphs

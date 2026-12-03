@@ -291,6 +291,34 @@ def read_hash_rows(path):
 PEERS = os.path.join(OUT, "net_peers")
 
 
+PEER_COLORS = [0xE03030, 0x2060E0, 0x30B040, 0xE0C020, 0xA040D0, 0xF08020]
+
+
+def write_peer_ini(pdir, ini_src, i):
+    """td5re.ini for peer i: its own nickname (Peer<i>) and car colour, so names and
+    colours are distinguishable on every machine (feature 3)."""
+    with open(ini_src, "r", encoding="utf-8", errors="replace") as f:
+        lines = f.read().splitlines()
+    out, sect = [], ""
+    for ln in lines:
+        st = ln.strip()
+        if st.startswith("[") and st.endswith("]"):
+            sect = st
+        key = st.split("=", 1)[0].strip().lower() if "=" in st else ""
+        if sect == "[Network]" and key == "nickname":
+            continue
+        if sect == "[CarSelection]" and key == "td6paintcolor":
+            continue
+        out.append(ln)
+        if st == "[Network]":
+            out.append("Nickname=Peer%d" % i)
+        if st == "[CarSelection]":
+            out.append("TD6PaintColor=%d" % PEER_COLORS[i % len(PEER_COLORS)])
+    crlf = chr(13) + chr(10)
+    with open(os.path.join(pdir, "td5re.ini"), "w", encoding="utf-8", newline="") as f:
+        f.write(crlf.join(out) + crlf)
+
+
 def prepare_peer_dir(pdir, exe_src, ini_src):
     """Reset a fixed peer folder for a new run. Returns an error text, or "" on success."""
     os.makedirs(pdir, exist_ok=True)
@@ -343,6 +371,19 @@ def stale_processes(rdir):
             if key in os.path.normcase(cmd):
                 pids.append(pid.strip())
     return pids
+
+
+def names_log(peerdir):
+    """feature 3: the race names + colours every peer logs at InitRace (NET NAMES)."""
+    out = []
+    try:
+        with open(os.path.join(peerdir, "log", "race.log"), "r", encoding="utf-8", errors="replace") as f:
+            for ln in f:
+                if "NET NAMES:" in ln:
+                    out.append(ln.strip()[ln.strip().find("NET NAMES:"):])
+    except FileNotFoundError:
+        pass
+    return out
 
 
 CC_KEYS = ("RANDOM COP assigned", "net cop roles", "COP CHASE RESULT", "wanted_arrest:",
@@ -413,6 +454,7 @@ def run_once(cfg, tag, k, args):
             prep = prepare_peer_dir(pdir, exe_src, ini_src)
             if prep:
                 return dict(verdict="STALE-FOLDER", detail=prep)
+            write_peer_ini(pdir, ini_src, i)
             if i == 0:
                 for mname in cfg.get("host_mods", []):
                     shutil.copytree(os.path.join(WT, "docs", "examples", "mods", mname),
@@ -504,7 +546,8 @@ def run_once(cfg, tag, k, args):
     stats = [netstat(d) for d in pdirs]
     shim = [dict(r.st) for r in relays]
     cc = [cclog(d) for d in pdirs]
-    return dict(rdir=rdir, hashes=hashes, stats=stats, shim=shim, wall=wall, killed=killed, cc=cc)
+    nm = [names_log(d) for d in pdirs]
+    return dict(names=nm, rdir=rdir, hashes=hashes, stats=stats, shim=shim, wall=wall, killed=killed, cc=cc)
 
 
 def compare(res, cfg, args, ref_rows=None):
@@ -573,6 +616,23 @@ def compare(res, cfg, args, ref_rows=None):
                 ok = False
                 msgs.append("p%d DESYNC at row %d: host %s vs %s" % (j, x, host[x], other[x]))
                 break
+    # feature 3: every peer logs the same race names + colours, naming every player
+    nm = res.get("names", [])
+    if nm and nm[0]:
+        want = set("Peer%d" % j for j in range(peers))
+        got = set()
+        for x in nm[0]:
+            m = re.search(r"name='([^']*)'", x)
+            if m:
+                got.add(m.group(1))
+        if not want <= got:
+            ok = False
+            msgs.append("NAMES: host race names %s, want %s" % (sorted(got), sorted(want)))
+        for j in range(1, peers):
+            if nm[j] and nm[j] != nm[0]:
+                ok = False
+                msgs.append("NAMES MISMATCH p%d" % j)
+        msgs.append("names=%d" % len(nm[0]))
     if cfg.get("cc"):
         base = res["cc"][0]
         if not base or not any("COP" in x or "Cop" in x for x in base):
