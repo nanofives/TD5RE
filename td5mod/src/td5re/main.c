@@ -330,6 +330,20 @@ static int td5_ini_int(const char *section, const char *key, int fallback)
     return GetPrivateProfileIntA(section, key, fallback, s_ini_path);
 }
 
+/* [round F FC item 4] public readers for the lighting benchmark's stored result (td5_rt_bench.c) */
+int td5_ini_get_int(const char *section, const char *key, int fallback)
+{
+    return s_ini_path[0] ? (int)GetPrivateProfileIntA(section, key, fallback, s_ini_path) : fallback;
+}
+int td5_ini_get_str(const char *section, const char *key, const char *fallback, char *out, size_t out_n)
+{
+    DWORD n;
+    if (!out || !out_n) return 0;
+    if (!s_ini_path[0]) { snprintf(out, out_n, "%s", fallback ? fallback : ""); return 0; }
+    n = GetPrivateProfileStringA(section, key, fallback ? fallback : "", out, (DWORD)out_n, s_ini_path);
+    return n > 0;
+}
+
 static float td5_ini_float(const char *section, const char *key, float fallback)
 {
     char buf[32];
@@ -395,6 +409,11 @@ void td5_ini_write_str(const char *section, const char *key, const char *value)
  * wins; the tier is simply deferred to the next normal launch.
  * Declared HERE, above td5_auto_perf_preset, because that is the reader. */
 static int s_cli_gfx_override = 0;
+int td5_cli_gfx_overridden(void) { return s_cli_gfx_override; }   /* [round F FC item 4] */
+/* [round F FC item 4] 1 = this launch found no [Display] AutoPerfChecked: a new install (set below by
+ * td5_auto_perf_preset). The lighting benchmark runs by itself only then. */
+static int s_perf_fresh_install = 0;
+int td5_perf_fresh_install(void) { return s_perf_fresh_install; }
 
 /* ========================================================================
  * [PERF PRESETS 2026-09-29] Quality-tier tables — see the contract in td5re.h.
@@ -602,6 +621,14 @@ static void perf_probe_hw(unsigned *vendor, unsigned *vram_mb, int *dxr, int *co
     if (name && name_cap > 0) snprintf(name, (size_t)name_cap, "%s", s_name);
 }
 
+/* [round F FC item 4] the adapter name the probe read (stored with the lighting benchmark result) */
+const char *td5_perf_adapter_name(void)
+{
+    static char s_name[128];
+    perf_probe_hw(NULL, NULL, NULL, NULL, NULL, s_name, sizeof s_name);
+    return s_name;
+}
+
 int td5_perf_detect_graphics_tier(void)
 {
     unsigned vendor = 0, vram = 0; int cores = 0, ok = 0;
@@ -757,6 +784,7 @@ static void td5_auto_perf_preset(void)
         return;
     }
     checked = td5_ini_int("Display", "AutoPerfChecked", 0);
+    if (checked == 0) s_perf_fresh_install = 1;   /* [round F FC item 4] the lighting benchmark's first-boot gate */
     if (force != 2 && checked >= TD5_AUTOPERF_VERSION) return;
     if (force != 2 && checked > 0) {
         /* Upgrade path: only re-tier a machine still sitting on the shipped
@@ -784,6 +812,12 @@ static void td5_auto_perf_preset(void)
  * --RenderScale=50 that walked through any options commit (or the RT opt-version migration) saved
  * those values into td5re.ini. TD5RE_CLI_PERSIST=1 restores the old behaviour (A/B). */
 typedef struct { int *target; int cli_value; int ini_value; int live; } TD5_CliPin;
+/* [round F FC] --Width / --Height are WinMain locals, not g_td5.ini fields, and the persist writes the LIVE
+ * window size, so they escaped the pin table: a test launch with --Width=1280 saved 1280 into td5re.ini.
+ * Recorded at parse: the INI's own value (0 = key absent) and, once the window exists, the size the launch
+ * opened at. The persist writes the INI value back while the window still has that size; a window the
+ * player resized is the player's choice and is saved. */
+static int s_cli_w_given, s_cli_h_given, s_cli_w_ini, s_cli_h_ini, s_cli_w_boot, s_cli_h_boot;
 static TD5_CliPin s_cli_pins[96];
 static int        s_cli_pin_n;
 static int        s_ini_redirected = 0;   /* td5_ini_redirect active (test scratch INI) */
@@ -841,6 +875,8 @@ int td5_ini_cli_recorded(const int *target, int *ini_value)
     return 0;
 }
 const char *td5_ini_path(void) { return s_ini_path; }
+/* [round F FC] for cli-override-not-saved: 1 = --Width was given; its INI value (0 = absent) */
+int td5_ini_cli_width(int *ini_width) { if (ini_width) *ini_width = s_cli_w_ini; return s_cli_w_given; }
 /* Test-only: send every INI write to `path` (a scratch copy) until td5_ini_redirect(NULL). */
 void td5_ini_redirect(const char *path)
 {
@@ -916,8 +952,15 @@ static void td5_ini_persist_options_body(void)
     td5_ini_write_int("Display", "WindowMode",    g_td5.ini.window_mode);
     td5_ini_write_int("Display", "VSync",         g_td5.ini.vsync);
     td5_ini_write_int("Display", "ShowFps",       g_td5.ini.show_fps);
-    td5_ini_write_int("Display", "Width",         g_td5.ini.disp_width);
-    td5_ini_write_int("Display", "Height",        g_td5.ini.disp_height);
+    {   /* [round F FC] a --Width / --Height override is for this launch only (see s_cli_w_given) */
+        int w = g_td5.ini.disp_width, h = g_td5.ini.disp_height, keep_w = 0, keep_h = 0;
+        const int unchanged = (w == s_cli_w_boot && h == s_cli_h_boot);   /* the player did not resize */
+        if (!td5_cli_persist_old() && unchanged) { keep_w = s_cli_w_given; keep_h = s_cli_h_given; }
+        if (!keep_w) td5_ini_write_int("Display", "Width", w);
+        else if (s_cli_w_ini > 0) td5_ini_write_int("Display", "Width", s_cli_w_ini);
+        if (!keep_h) td5_ini_write_int("Display", "Height", h);
+        else if (s_cli_h_ini > 0) td5_ini_write_int("Display", "Height", s_cli_h_ini);
+    }
     /* [LOW-END PERF 2026-09-12] Performance options (PERFORMANCE sub-screen). */
     td5_ini_write_int("Display", "RenderScale",     g_td5.ini.render_scale);
     td5_ini_write_int("Display", "FoliageAA",       g_td5.ini.foliage_aa);
@@ -1292,12 +1335,14 @@ static int td5_apply_cli_overrides(const char *cmdline,
         /* Special cases — Width/Height/Windowed are WinMain locals. */
         if (klen == 5 && _strnicmp(key, "Width", 5) == 0) {
             *pwidth = val;
+            s_cli_w_given = 1; s_cli_w_ini = td5_ini_int("Display", "Width", 0);   /* [round F FC] */
             dbglog("  CLI override: Width=%d", val);
             n_applied++;
             continue;
         }
         if (klen == 6 && _strnicmp(key, "Height", 6) == 0) {
             *pheight = val;
+            s_cli_h_given = 1; s_cli_h_ini = td5_ini_int("Display", "Height", 0);   /* [round F FC] */
             dbglog("  CLI override: Height=%d", val);
             n_applied++;
             continue;
@@ -2296,6 +2341,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
      * before any in-menu change still writes real [Display] Width/Height. */
     g_td5.ini.disp_width  = width;
     g_td5.ini.disp_height = height;
+    s_cli_w_boot = width; s_cli_h_boot = height;   /* [round F FC] the size this launch opened at */
 
     /* Set Windows timer resolution to 1ms so Sleep() and GetTickCount()
      * are accurate. Without this, Sleep(16) may sleep ~30ms (15.6ms default). */

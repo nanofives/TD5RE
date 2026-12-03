@@ -670,6 +670,13 @@ static double           s_rtts_gap_ms;    /* GPU idle gap before this frame (-1 
 /* Defined with the fence helpers further down; the forced drain below needs it. */
 static void d3d12_wait_value(UINT64 v);
 
+/* [round F FC item 4] The lighting benchmark (td5_rt_bench.c) turns the per-pass summary (mode 2) on for its
+ * measuring window when the env did not, and back off after; s_rtts_env keeps the env's own mode. */
+static int s_rtts_env = -1;
+static int    s_bench_on;
+static float *s_bench_rt, *s_bench_tot;
+static int    s_bench_n;
+#define BENCH_MAX 4096
 static int rtts_enabled(void)
 {
     if (s_rtts_on < 0) {
@@ -678,6 +685,7 @@ static int rtts_enabled(void)
          * explicit Backend_RTStamp() boundaries, aggregated per tag for
          * Backend_GpuStatsDump (TD5RE_FRAMESTATS writes it). */
         s_rtts_on = (e && e[0] == '1') ? 1 : (e && e[0] == '2') ? 2 : 0;
+        s_rtts_env = s_rtts_on;
     }
     return s_rtts_on;
 }
@@ -873,6 +881,56 @@ static void gstat_vram_sample(void)
     s_vram_samples++;
 }
 
+/* [round F FC item 4] Lighting benchmark window. on = 1: per-pass GPU stamps on (mode 2, the existing
+ * TD5RE_RT_TIMESTAMPS=2 path: same query heap, same readback, no new state), sample list cleared; on = 0:
+ * stamps back to the env's mode. Samples are per rendered frame, read when the frame's slot comes round
+ * (two frames late), so a caller discards the frames straight after a settings change by reopening. */
+void Backend_RTBenchWindow(int on)
+{
+    UINT i;
+    (void)rtts_enabled();               /* latch the env mode first */
+    if (on) {
+        if (!s_bench_rt) {
+            s_bench_rt  = (float *)calloc(BENCH_MAX, sizeof(float));
+            s_bench_tot = (float *)calloc(BENCH_MAX, sizeof(float));
+        }
+        s_bench_n = 0;
+        if (s_rtts_on != 2) {
+            for (i = 0; i < D3D12_FRAME_COUNT; i++) s_rtts_pending[i] = 0;   /* no stale slot from an older mode */
+            s_rtts_on = 2;
+        }
+        s_bench_on = (s_bench_rt && s_bench_tot) ? 1 : 0;
+    } else {
+        s_bench_on = 0;
+        if (s_rtts_on != s_rtts_env) {
+            for (i = 0; i < D3D12_FRAME_COUNT; i++) s_rtts_pending[i] = 0;
+            s_rtts_on = s_rtts_env < 0 ? 0 : s_rtts_env;
+        }
+    }
+}
+
+static int bench_cmpf(const void *a, const void *b)
+{ float x = *(const float *)a, y = *(const float *)b; return (x > y) - (x < y); }
+
+/* Percentiles of the window so far. Returns the sample count (0 = none: outputs untouched). */
+int Backend_RTBenchStats(float *rt_p50, float *rt_p95, float *total_p95)
+{
+    float *t;
+    int n = s_bench_n;
+    if (n <= 0 || !s_bench_rt) return 0;
+    t = (float *)malloc((size_t)n * sizeof(float));
+    if (!t) return 0;
+    memcpy(t, s_bench_rt, (size_t)n * sizeof(float));
+    qsort(t, (size_t)n, sizeof(float), bench_cmpf);
+    if (rt_p50) *rt_p50 = t[(int)(0.50 * (n - 1) + 0.5)];
+    if (rt_p95) *rt_p95 = t[(int)(0.95 * (n - 1) + 0.5)];
+    memcpy(t, s_bench_tot, (size_t)n * sizeof(float));
+    qsort(t, (size_t)n, sizeof(float), bench_cmpf);
+    if (total_p95) *total_p95 = t[(int)(0.95 * (n - 1) + 0.5)];
+    free(t);
+    return n;
+}
+
 /* [round F FC] Local-segment VRAM usage / OS budget, on demand (any timestamp mode). 1 = valid. The RT
  * free-roam feed polls it every ~2 s to bound its own growth (fallback to LOW near the budget). */
 int Backend_VramInfo(unsigned long long *usage, unsigned long long *budget)
@@ -902,6 +960,11 @@ static void gstat_frame(UINT fi, const UINT64 *ts, UINT n)
     }
     acc[na].tag = "*total"; acc[na].ms = (double)(ts[n - 1] - ts[0]) * inv; na++;
     acc[na].tag = "*rt";    acc[na].ms = rt; na++;
+    if (s_bench_on && s_bench_rt && s_bench_n < BENCH_MAX) {   /* [round F FC item 4] */
+        s_bench_rt[s_bench_n]  = (float)rt;
+        s_bench_tot[s_bench_n] = (float)((double)(ts[n - 1] - ts[0]) * inv);
+        s_bench_n++;
+    }
     for (j = 0; j < na; j++) {
         GStat *g = gstat_get(acc[j].tag);
         if (g && g->n < GSTAT_FRAMES) g->ms[g->n++] = (float)acc[j].ms;
