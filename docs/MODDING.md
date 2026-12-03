@@ -59,11 +59,62 @@ Balance fields: `top_speed`, `drive_torque`, `brake_force`, `aero`, `collision_m
 higher is lighter), `lateral_slip`, `front_weight`, `rear_weight`, `drivetrain` (1 RWD, 2 FWD,
 3 AWD), `vehicle_inertia`.
 
+## Scripts (Lua)
+
+A mod can run a Lua 5.4 script during races. Name it in `mod.json`:
+
+```json
+{ "id": "my_mod", "script": "race.lua", "script_scope": "race" }
+```
+
+`script_scope` is `race` (default: the script may change the race) or `cosmetic` (it may only
+read the race and draw text; the race-changing calls are refused). A `race` script counts in the
+multiplayer mod check; a `cosmetic` one does not. Examples: `docs/examples/mods/catchup_boost`
+(race) and `docs/examples/mods/final_lap_banner` (cosmetic).
+
+Every race the file runs once in a fresh state, then the game calls the functions it defines.
+Events run at the game's 30 Hz simulation ticks, in mod load order, then car order:
+
+| Function | When |
+|---|---|
+| `on_race_start()` | at GO |
+| `on_lap(slot, lap)` | a car starts lap 2, 3, ... of a circuit race |
+| `on_checkpoint(slot, n)` | a car passes checkpoint n of a point-to-point race |
+| `on_position(slot, old, new)` | a car's place changes (1 = first) |
+| `on_finish(slot, place, ticks)` | a car finishes |
+| `on_collision(a, b, impact)` | car a hits car b (b >= 6 is traffic, impact = force), or a wall (b = -1, impact = km/h) |
+| `on_input(slot, action, pressed)` | a human presses or releases `horn`, `handbrake`, `gear_up`, `gear_down` |
+| `on_timer(id)` | a timer set with `timer(id, ticks)` runs out |
+| `on_tick(t)` | every 6 ticks (t = ticks since GO) |
+
+Read: `tick()`, `laps()` (0 on point-to-point), `track()`, `reverse()`, `game_type()`, `racers()`,
+`player([screen])`, and per car slot: `place`, `lap`, `speed` (km/h), `span`, `is_player`, `is_ai`,
+`car` (car number), `finished`.
+
+Change the race (`race` scope only, clamped, written to the log):
+- `boost(slot, pct, ticks)`: drive force 50..150 % for up to 300 ticks (10 s)
+- `grip(slot, pct, ticks)`: tyre grip 50..150 % for up to 300 ticks
+- `ai_aggression(slot, level)`: -2..2, how hard an AI car pushes
+- `add_time(slot, ms)`: checkpoint-timer races, -30 000..30 000 ms
+- `end_race()`: same as END RACE NOW in the pause menu
+
+Any scope: `timer(id, ticks)`, `hud_text(text [, ticks])`, `log(...)` / `print(...)` (to
+`log/engine.log`, 40 lines per race), `math.random` (the same numbers on every PC in a race).
+
+What a script cannot do: open files, use the network, read the clock, load code (`load`,
+`require`, `dofile` and bytecode are gone), use `io`, `os`, `debug`, `coroutine`, `collectgarbage`,
+`string.dump`, or `__gc` metamethods. Limits: 2 MB of memory per mod, 20 000 Lua instructions per
+event tick (200 000 for the first run of the file), pattern functions on strings up to 4096 bytes
+with at most 2 repetitions (`*`, `+`, `-`, `?`). A script that breaks a limit or raises an error
+is switched off for the rest of the session; the race goes on and the MODS screen shows why.
+`TD5RE_SCRIPTS=0` starts the game with every script off.
+
 ## Load order and conflicts
 
 1. Mods listed in `modlist.ini` `Order=` come first, in that order (the MODS screen writes it).
 2. New mods follow, sorted by `priority`, then by `id`.
-3. `load_after` moves a mod after the ids it names, even when the MODS screen put it earlier.
+3. `load_after` moves a mod after the ids it names, even when the MODS screen put it earlier
+   (the screen then says "STILL LOADS AFTER (ITS LOAD_AFTER RULE): <id>").
    Hints that form a cycle are logged and those mods keep their place.
 
 The LAST mod in the order wins a file, and every mod wins over the base game. Each conflict is
@@ -74,7 +125,8 @@ Three files merge instead of replacing:
 - `levels/custom_tracks.json` and the manifest `tracks`: every mod's tracks are added; a later
   entry with the same `slot` replaces the earlier one.
 - `frontend/lang/<language>.txt`: each line adds or replaces one string. Ship only the lines you
-  change. English strings cannot be changed.
+  change. `frontend/lang/en.txt` rewords the English text (`OPTIONS=SETTINGS`); the game itself
+  ships no en.txt, so without a mod English is unchanged.
 - `balance`: every enabled mod's entries apply in load order, after the game's own corrections.
 
 ## Safety rules
@@ -84,7 +136,7 @@ still starts.
 - No path may leave the mod folder: no `..`, no drive letter, no leading slash, no `:`.
 - No links or junctions anywhere inside a mod.
 - Limits: `mod.json` 64 KB, 4096 files, 512 MB per mod, 64 MB per file, 64 mods.
-- A mod cannot run code, open other files or use the network.
+- A mod script runs sandboxed (see Scripts above): no files, no network, no clock.
 
 ## Multiplayer
 

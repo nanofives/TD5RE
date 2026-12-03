@@ -39,6 +39,7 @@
 /* Include the full actor struct for field-level access.
  * The build system must add TD5RE/re/include to the include path (-I). */
 #include "../../../re/include/td5_actor_struct.h"
+#include "td5_script.h"   /* [round F FF item 2] mod script effects / events */
 
 #include <string.h>  /* memset, memcpy */
 #include <math.h>    /* cos, sin */
@@ -2213,6 +2214,7 @@ static void apply_collision_response(TD5_Actor *penetrator, TD5_Actor *target,
     /* --- 10. Impact magnitude and damage effects --- */
     int64_t impact_signed = (int64_t)(mass_A + mass_B) * impulse;
     int32_t impact_mag = (int32_t)(impact_signed < 0 ? -impact_signed : impact_signed);
+    td5_script_note_collision((int)A->slot_index, (int)B->slot_index, impact_mag);   /* [round F FF item 2] on_collision */
 
     /* [CAR DAMAGE 2026-06-28] Drive each car's health down + deform its body at
      * the struck region. No-op when [Game] CarDamage=0 (faithful sim unchanged).

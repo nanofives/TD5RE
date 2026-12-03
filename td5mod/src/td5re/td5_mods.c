@@ -35,6 +35,7 @@
 #define MOD_AFTER_MAX        8
 #define MOD_BALANCE_MAX      128
 #define MOD_REL_MAX          200
+#define MOD_SCRIPT_MAX       (256 * 1024)
 
 typedef struct {
     char    code[48];
@@ -50,6 +51,8 @@ typedef struct {
     int         n_after;
     ModBalance *balance;
     char       *tracks_json;             /* "[...]" or NULL */
+    char       *script_src;              /* [round F FF item 2] Lua source, NUL-terminated, or NULL */
+    int         script_len;
     /* walk result, before it goes into the index */
     char      **files;                   /* lowercase rel paths */
     int64_t    *sizes;
@@ -76,6 +79,7 @@ static int      s_idx_cap = 0, s_idx_n = 0;
 static int      s_hash_done = 0;
 static uint64_t s_hash = 0;
 static int      s_ui_order[TD5_MODS_MAX];
+static unsigned s_generation;           /* [round F FF item 2] +1 per scan (td5_script.c resets on change) */
 
 /* ======================================================================== */
 /* small helpers                                                            */
@@ -177,6 +181,7 @@ static void mod_free(Mod *m)
     free(m->sizes);
     free(m->balance);
     free(m->tracks_json);
+    free(m->script_src);
     memset(m, 0, sizeof *m);
 }
 
@@ -370,6 +375,45 @@ static void parse_manifest(Mod *m, const char *dir)
             cnt++;
         }
         m->info.balance_count = cnt;
+    }
+
+    /* [round F FF item 2] "script": a Lua file inside the mod folder (td5_script.c runs it per
+     * race); "script_scope": "race" (default, may change the race, counts in the netplay hash)
+     * or "cosmetic" (presentation calls only; the race-changing calls are refused). */
+    it = cJSON_GetObjectItemCaseSensitive(root, "script");
+    if (it) {
+        char spath[MAX_PATH + 80];
+        DWORD sattr;
+        long sn = 0;
+        int sbig = 0;
+        const cJSON *sc = cJSON_GetObjectItemCaseSensitive(root, "script_scope");
+        if (!cJSON_IsString(it) || !td5_mods_path_is_safe(it->valuestring)) {
+            mod_fail(m, "unsafe \"script\" path (no .., no drive, no leading slash): %s",
+                     cJSON_IsString(it) ? it->valuestring : "?");
+            goto done;
+        }
+        if (sc && (!cJSON_IsString(sc) ||
+                   (strcmp(sc->valuestring, "race") != 0 && strcmp(sc->valuestring, "cosmetic") != 0))) {
+            mod_fail(m, "\"script_scope\" must be \"race\" or \"cosmetic\"", NULL);
+            goto done;
+        }
+        m->info.script_cosmetic = (sc && strcmp(sc->valuestring, "cosmetic") == 0);
+        if (snprintf(spath, sizeof spath, "%s/%s", dir, it->valuestring) >= (int)sizeof spath) {
+            mod_fail(m, "script path too long", NULL);
+            goto done;
+        }
+        sattr = GetFileAttributesA(spath);
+        if (sattr != INVALID_FILE_ATTRIBUTES && (sattr & FILE_ATTRIBUTE_REPARSE_POINT)) {
+            mod_fail(m, "the script is a link (refused): %s", it->valuestring);
+            goto done;
+        }
+        m->script_src = read_small_file(spath, MOD_SCRIPT_MAX, &sn, &sbig);
+        if (!m->script_src) {
+            mod_fail(m, sbig ? "script larger than 256 KB: %s" : "script file missing: %s", it->valuestring);
+            goto done;
+        }
+        m->script_len = (int)sn;
+        m->info.has_script = 1;
     }
 
     it = cJSON_GetObjectItemCaseSensitive(root, "tracks");
@@ -761,6 +805,7 @@ int td5_mods_init(void)
     int n;
     AcquireSRWLockExclusive(&s_lock);
     clear_all();
+    s_generation++;
     s_on = td5_env_flag_on("TD5RE_MODS");             /* default ON */
     if (!s_on) {
         TD5_LOG_I(LOG_TAG, "mods: layer OFF (TD5RE_MODS=0)");
@@ -785,6 +830,7 @@ void td5_mods_shutdown(void)
 }
 
 int td5_mods_active(void)          { return s_on && s_enabled_count > 0; }
+unsigned td5_mods_generation(void) { return s_generation; }
 const char *td5_mods_root(void)    { return s_root; }
 int td5_mods_count(void)           { return s_mod_count; }
 
@@ -935,6 +981,20 @@ void td5_mods_apply_balance(const char *code, uint8_t *bytes, int size)
     }
 }
 
+const char *td5_mods_script_source(int i, int *len)
+{
+    if (len) *len = 0;
+    if (!s_on || i < 0 || i >= s_mod_count || s_mods[i].info.state != TD5_MOD_ENABLED) return NULL;
+    if (len) *len = s_mods[i].script_len;
+    return s_mods[i].script_src;
+}
+
+void td5_mods_set_script_error(int i, const char *msg)
+{
+    if (i < 0 || i >= s_mod_count) return;
+    copy_str(s_mods[i].info.script_error, sizeof s_mods[i].info.script_error, msg ? msg : "error");
+}
+
 const char *td5_mods_tracks_json(int i)
 {
     if (!s_on || i < 0 || i >= s_mod_count || s_mods[i].info.state != TD5_MOD_ENABLED) return NULL;
@@ -987,6 +1047,7 @@ uint64_t td5_mods_sim_hash(void)
         int k, sim = 0;
         if (m->info.state != TD5_MOD_ENABLED) continue;
         for (k = 0; k < n && !sim; k++) sim = (list[k]->winner == i);
+        if (m->script_src && !m->info.script_cosmetic) sim = 1;   /* [round F FF item 2] */
         if (!sim && !m->info.balance_count && !m->info.track_count) continue;
         any = 1;
         h = fnv64_str(h, m->info.id);
@@ -997,6 +1058,8 @@ uint64_t td5_mods_sim_hash(void)
             h = fnv64_bytes(h, &m->balance[k].value, sizeof(int32_t));
         }
         if (m->tracks_json) h = fnv64_str(h, m->tracks_json);
+        if (m->script_src && !m->info.script_cosmetic)
+            h = fnv64_bytes(h, m->script_src, (size_t)m->script_len);
     }
     for (i = 0; i < n; i++) {                         /* bytes of every sim-affecting file */
         const Mod *m = &s_mods[list[i]->winner];
@@ -1072,6 +1135,23 @@ int td5_mods_ui_dirty(void)
         const TD5_ModInfo *m = &s_mods[i].info;
         if (s_ui_order[i] != i) return 1;
         if (m->state != TD5_MOD_ERROR && m->next_enabled != (m->state == TD5_MOD_ENABLED)) return 1;
+    }
+    return 0;
+}
+
+int td5_mods_ui_load_after_conflict(int mod_index, char *dep_out, size_t dep_n)
+{
+    int pos_self = -1, k, p;
+    if (mod_index < 0 || mod_index >= s_mod_count) return 0;
+    for (p = 0; p < s_mod_count; p++) if (s_ui_order[p] == mod_index) pos_self = p;
+    for (k = 0; k < s_mods[mod_index].n_after; k++) {
+        int d = find_mod_by_id(s_mods[mod_index].after[k]);
+        if (d < 0 || d == mod_index) continue;
+        for (p = pos_self + 1; p < s_mod_count; p++)
+            if (s_ui_order[p] == d) {
+                if (dep_out && dep_n) copy_str(dep_out, dep_n, s_mods[d].info.id);
+                return 1;
+            }
     }
     return 0;
 }

@@ -77,6 +77,7 @@
 #include "td5_control.h"     /* live-control MCP transport (dev builds) */
 #include "td5_msvc_rand.h"   /* [round Y YK] rand state for the tick hash + the DEV draw audit */
 #include "td5_font.h"        /* loading-screen phase status line (TTF glyph cache) */
+#include "td5_script.h"      /* [round F FF item 2] mod scripting: race lifecycle + per-tick events */
 
 /* [PER-PLAYER TRAFFIC CAP 2026-07-21] The render/per-slot arrays are sized by
  * TD5_ACTOR_MAX_TOTAL_SLOTS (re/include/td5_actor_struct.h) while the actor pool
@@ -6127,6 +6128,7 @@ int td5_game_init_race_session(void) {
 
     reset_race_countdown();
     td5_game_tickhash_race_begin();   /* [round Y YK] DEV per-tick state hash (TD5RE_TICK_HASH) */
+    td5_script_race_begin();          /* [round F FF item 2] mod scripts: a fresh sandboxed state per mod */
 
     /* Seed camera position from the spawned player actor.
      * sim_time_accumulator starts at 0 so no sim ticks fire for the first
@@ -8864,6 +8866,9 @@ static int frame_run_sim_loop(int net_lockstep, int net_decoupled)
              * advance_pending_finish_state, which runs per RENDERED frame.
              * No-op outside CHAOS CO-OP. */
             td5_chaos_tick();
+            /* [round F FF item 2] MOD SCRIPTING: race events + timers at the sim cadence,
+             * after the per-car update and race order. No-op without a live script. */
+            td5_script_tick();
         }
 
         /* --- Consume one tick --- */
@@ -9974,6 +9979,7 @@ static void tick_race_countdown(void)
 void td5_game_release_race_resources(void) {
     TD5_LOG_I(LOG_TAG, "Releasing race resources");
     td5_game_tickhash_race_end();     /* [round Y YK] DEV per-tick state hash: the race's final line */
+    td5_script_race_end();            /* [round F FF item 2] close the race's script states */
     td5_rand_audit_dump("race end");  /* [round Y YK] DEV rand audit (TD5RE_RAND_AUDIT=1) */
     td5_rand_set_phase(0);
 
@@ -13183,6 +13189,25 @@ int td5_game_get_slot_state(int slot) {
     if (slot < 0 || slot >= TD5_MAX_RACER_SLOTS) return 3;  /* disabled */
     return (int)s_slot_state[slot].state;
 }
+
+/* [round F FF item 2] MOD SCRIPTING seam (td5_race_state.h). */
+uint32_t td5_game_script_race_seed(void) { return (uint32_t)s_saved_race_seed; }
+
+void td5_game_script_add_time(int slot, int ticks)
+{
+    ActorRaceMetric *m;
+    if (slot < 0 || slot >= TD5_MAX_RACER_SLOTS) return;
+    m = &s_metrics[slot];
+    if (m->timer_ticks == 0x7FFF) return;           /* timers off for this race */
+    {
+        int v = (int)m->timer_ticks + ticks;
+        if (v < 1) v = 1;
+        if (v > 0x7FFE) v = 0x7FFE;
+        m->timer_ticks = (int16_t)v;
+    }
+}
+
+void td5_game_script_end_race(void) { td5_game_force_finish_race(); }
 /* [NO-OPPONENT SLOTS 2026-09-12] Single authority for "this racer slot holds
  * NO racer" (empty grid slot): a racer-range slot (< g_traffic_slot_base) whose
  * lifecycle state is 3 (no player, no AI). Every per-slot subsystem that must

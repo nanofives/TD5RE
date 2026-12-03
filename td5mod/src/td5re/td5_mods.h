@@ -54,6 +54,9 @@ typedef struct {
     char first_conflict[96];         /* "<rel> -> <winner id>" for the screen */
     int  balance_count;
     int  track_count;
+    int  has_script;                 /* [round F FF item 2] manifest "script" loaded */
+    int  script_cosmetic;            /* "script_scope": "cosmetic" */
+    char script_error[160];          /* set when td5_script.c switched the script off */
 } TD5_ModInfo;
 
 /* Boot scan (after INI + CLI, before any asset read). Never fails: a broken mod is
@@ -62,6 +65,9 @@ int  td5_mods_init(void);
 /* Drop everything and scan again (selftest rows; main thread, no race running). */
 int  td5_mods_reload(void);
 void td5_mods_shutdown(void);
+
+/* +1 every scan (boot, td5_mods_reload): per-mod state kept elsewhere is stale on change. */
+unsigned td5_mods_generation(void);
 
 /* 1 when the layer is on and at least one mod is enabled. */
 int  td5_mods_active(void);
@@ -92,6 +98,13 @@ int  td5_mods_list_dirs(const char *rel_dir, const char *prefix,
  * image of car `code` (the zip basename, e.g. "vip" or "custom_gt"). */
 void td5_mods_apply_balance(const char *code, uint8_t *bytes, int size);
 
+/* [round F FF item 2] Lua source of mod i (manifest "script"), NUL-terminated, or NULL when
+ * the mod is not enabled or has no script. Read once at boot (cap 256 KB). */
+const char *td5_mods_script_source(int i, int *len);
+
+/* td5_script.c: the mod's script was switched off for this session (shown on the MODS screen). */
+void td5_mods_set_script_error(int i, const char *msg);
+
 /* Manifest "tracks" array of mod i as JSON text ("[...]"), or NULL. */
 const char *td5_mods_tracks_json(int i);
 
@@ -109,6 +122,9 @@ int  td5_mods_ui_at(int pos);
 void td5_mods_ui_set_enabled(int mod_index, int on);
 int  td5_mods_ui_move(int pos, int delta);   /* returns the new position */
 int  td5_mods_ui_dirty(void);                /* 1 = differs from what is loaded */
+/* 1 when mod `mod_index` sits ABOVE (earlier than) a mod its manifest load_after names, in the
+ * screen's order: the rule wins at the next start, so the screen says so. dep_out = that id. */
+int  td5_mods_ui_load_after_conflict(int mod_index, char *dep_out, size_t dep_n);
 int  td5_mods_ui_save(void);                 /* writes mods/modlist.ini; 1 on success */
 
 /* Test hook (selftest rows): is a relative manifest path safe? 1 = yes. */

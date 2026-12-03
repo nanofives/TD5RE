@@ -91,10 +91,27 @@ static int tg_prefab_fills_on(void) { return td5_env_flag_on("TD5RE_TG_PREFAB_FI
  * and the plate is dropped (TD5RE_ROAM_SETPIECE_GROUND=1 keeps both as shipped); the strip path never asks. Rebuilt
  * face by face, every command keeping its tris-before-quads order. */
 #define TG_PF_GROUND_EPS 172.0f     /* 0.4 m at 430 units/m */
+#define TG_PF_TERRAIN_H  645.0f     /* 1.5 m: a sloped face of a plate page this low is plate */
 static int tg_prefab_drop_ground(float *v, unsigned int *lgt, unsigned short *cmd, int *nv_io, int *ncmd_io, float level)
 {
     const float vmin = level - TG_PF_GROUND_EPS;
     int c, ncmd = *ncmd_io, rd = 0, wr = 0, nc = 0, dropped = 0;
+    unsigned char terrain[256];
+    /* the TERRAIN pages: those the plate itself uses. A non-vertical face on one of them up to TG_PF_TERRAIN_H over the
+     * level is the same plate, sloped (lm03's bank: page 14/15 faces rising 1.26 m) */
+    memset(terrain, 0, sizeof terrain);
+    for (c = 0; c < ncmd; c++) {
+        const int nt = cmd[c * 3 + 1], nq = cmd[c * 3 + 2];
+        int f;
+        for (f = 0; f < nt + nq; f++) {
+            const int n = f < nt ? 3 : 4;
+            int k, ground = 1;
+            for (k = 0; k < n && ground; k++) if (v[(rd + k) * 5 + 1] > level + TG_PF_GROUND_EPS) ground = 0;
+            if (ground) terrain[cmd[c * 3 + 0] & 0xFF] = 1;
+            rd += n;
+        }
+    }
+    rd = 0;
     for (c = 0; c < ncmd; c++) {
         const int nt = cmd[c * 3 + 1], nq = cmd[c * 3 + 2];
         int kt = 0, kq = 0, f;
@@ -104,6 +121,16 @@ static int tg_prefab_drop_ground(float *v, unsigned int *lgt, unsigned short *cm
             for (k = 0; k < n && ground; k++) {
                 const float y = v[(rd + k) * 5 + 1];
                 if (y > level + TG_PF_GROUND_EPS) ground = 0;
+            }
+            if (!ground && terrain[cmd[c * 3 + 0] & 0xFF]) {
+                const float *a = &v[rd * 5], *b = &v[(rd + 1) * 5], *q = &v[(rd + 2) * 5];
+                const float ux = b[0] - a[0], uy = b[1] - a[1], uz = b[2] - a[2];
+                const float wx = q[0] - a[0], wy = q[1] - a[1], wz = q[2] - a[2];
+                const float nx = uy * wz - uz * wy, ny = uz * wx - ux * wz, nz = ux * wy - uy * wx;
+                const float L = sqrtf(nx * nx + ny * ny + nz * nz);
+                int low = 1;
+                for (k = 0; k < n && low; k++) if (v[(rd + k) * 5 + 1] > level + TG_PF_TERRAIN_H) low = 0;
+                if (low && L > 1e-6f && fabsf(ny) > 0.2f * L) ground = 1;     /* not a wall: the plate, sloped */
             }
             if (ground) dropped++;
             else {

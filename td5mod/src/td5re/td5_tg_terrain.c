@@ -129,7 +129,11 @@ int tg_tree_page_is_half(int page)
 double tg_flora_gap_clear(const TG_NodeList *nl, int si, double side,
                                  double gap)
 {
-    if (side > 0.0) return gap;
+    /* [round F FD item 1] the LEFT side used to return here unconditionally (corridors were right-only), so a
+     * verge tree on a LEFT corridor's side was planted on the corridor and the on-road guard then rejected it
+     * (seed 1015, every bypass left: 41 rejected tree billboards). A left side beside a left fork is now cleared
+     * like the right one. TD5RE_TG_LEFT_FLORA=0 = the old right-only clearing. */
+    if (side > 0.0 && !(tg_fork_side_at(si) > 0 && td5_env_flag_on("TD5RE_TG_LEFT_FLORA"))) return gap;
     /* Default ON (2026-08-26); TD5RE_AUTOTRACK_FLORA_CLEAR=0 restores the old
      * placement, i.e. trees standing on the branch. */
     if (!td5_env_flag_on("TD5RE_AUTOTRACK_FLORA_CLEAR")) return gap;
