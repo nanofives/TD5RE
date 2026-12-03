@@ -1,7 +1,8 @@
 # TD5RE Netplay Architecture
 
-> Status (2026-12-02): the body below is current on kick (round Z ZD item 3c). "No retransmit" is
-> still true.
+> Status (2026-12-03): round F FA item 1 added the reliability layer (protocol v3, §4b). Where the
+> older text below says "no retransmit" or "20 s timeout", §4b is what runs by default;
+> `TD5RE_NET_RELIABLE=0` restores the v2 behaviour for A/B.
 
 Source-port replacement for the original game's DirectPlay 4A layer (DXPlay in M2DX.dll). Implementation: `td5mod/src/td5re/td5_net.c` (+`td5_net.h`), UPnP in `td5_upnp.c`, lobby/browse UI in `td5_fe_net.c`, lockstep consumption in `td5_game.c`. The model is **input lockstep with NO correction**: only per-frame input bitmasks + the host's frame dt cross the wire; every machine runs the full simulation and must stay bit-identical. The port's wire format is **not** interoperable with original `TD5_d3d.exe` peers (`td5_fe_net.c` ~line 789 `[ARCH-DIVERGENCE: DXPTYPE]`).
 
@@ -41,6 +42,11 @@ First uint32 of every non-magic datagram is the type (`TD5_NetMsgType`, `td5_typ
 | 10 | DXPRESYNCREQ | 4 B | Host→clients, resync barrier phase 1. |
 | 11 | DXPRESYNC | 4 B | Client→host, phase 2. |
 | 12 | DXPRESYNCACK | 4 B | Host→clients, phase 3; both sides reset `sync_sequence=0`. |
+| 13 | DXPHEARTBEAT | 16 B: type, round, wait_mask, 0 | v3. Worker thread, every 250 ms while lockstep is active: client→host, host→every live client (wait_mask = slots the host still lacks input from). |
+
+v3 `TD5_NetFrame`: `sync_sequence` is the ROUND in both directions; `dropped_mask` (host→all) and
+`flags` (`TD5_NETFRAME_F_RESEND`) take 8 of the 92 reserved bytes (still 128 B).
+`DiscoveryMsg.sim_knob_hash` is appended after `proto_version` (JOIN_NAK reason 5 on a mismatch).
 
 **Magic control channel** (`DiscoveryMsg`/`PingMsg`/`RosterInfoMsg`, `#pragma pack(1)`): QUERY(1), ANNOUNCE(2: session name, player/max counts, game_type, sealed, game_port, has_password), JOIN_REQ(3: player name in the `session_name` field + password), JOIN_ACK(4: assigned_slot, assigned_id), JOIN_NAK(5: reason 1=full 2=password), PING(6)/PONG(7: token = host send-time ms; RTT clamped 5000), ROSTER_INFO(8: per-slot active/latency/name[32] + host_slot), CAR_INFO(9, S31: client-to-host slot/car/paint announce, re-sent on every lobby entry incl. the CHANGE CAR return). Host sends PING + ROSTER_INFO every 1000 ms **in the lobby only** (`td5_net_tick`, gated `!s_active`).
 
@@ -68,6 +74,47 @@ Once per **render frame** (not per 30 Hz tick), `td5_game_run_race_frame` calls 
 **RNG seed (S31, 2026-06-10): exchanged.** The host's `TD5_NetRaceConfig.rng_seed` rides the DXPSTART payload; InitRace step 0 seeds from it on every machine (takes precedence over the trace fixed seed), and the race schedule re-seeds before the AI car fill. Verified by a 2-instance loopback run: 600 sim ticks, pose/motion/track/progress CSVs byte-identical across host and client.
 
 **Resync barrier** (generation-counted 3-phase, types 10→11→12): `s_sync_generation` increments on topology events (join accept, RESYNCREQ received). `run_resync_barrier_host` loops: send REQ to each client, wait `sync` event for all RESYNCs, send RESYNCACK to each, decrement generation; client mirror in `run_resync_barrier_client`; both reset `sync_sequence=0`. The frame handlers run the barrier before and re-check after their waits. Host migration: a client promoted via DXPROSTER switches to the host barrier/frame path mid-call.
+
+## 4b. Reliability layer (protocol v3, round F FA, default on)
+
+One round is ever in flight (input R+1 is sampled only after merged frame R arrived), so the repair is
+retransmission, not redundancy. Code: SECTION "LOCKSTEP RELIABILITY" in `td5_net.c`.
+
+- **Round numbers.** The host takes a client input only for the round it collects; an input for an
+  older round means the client missed that broadcast, and the host re-sends it from a 64-round history
+  (unicast). A client takes only the broadcast for the round it expects; older copies are duplicates,
+  newer ones are never adopted. Round completion on the client is read from state, not from the
+  auto-reset event.
+- **Client re-send.** While waiting for broadcast R the client re-sends its input R every RTO:
+  `srtt + 4*rttvar` of rounds that needed no re-send (Karn), floor `TD5RE_NET_RESEND_MS` (25), cap
+  500 ms. One timer repairs both directions.
+- **Start handshake.** The host re-sends DXPSTART every 250 ms to clients that have not ACKed; ACKs
+  are a per-slot set (duplicates ignored); a client re-sends ACK_REPLY until START_CONFIRM; an ACK
+  after the start gets CONFIRM again; a CONFIRM after the start is ignored (it used to reset a running
+  client's round to 0). The generation-counted resync barrier is disabled while a reliable race runs.
+- **Liveness and drops.** Any datagram (heartbeats included, so a peer loading its level is alive)
+  stamps the sender. Host: a client silent for `TD5RE_NET_DROP_MS` (10000), or one that sends
+  DXPDISCONNECT mid-race, is dropped as a lockstep event: its bits are 0 from the round the host
+  decides, on every peer (`dropped_mask` in the merged frame), the host sends it DXPDISCONNECT and
+  stops sending to it, and removes it from the roster only after the race (the roster is sim state).
+  Client: host silent for `TD5RE_NET_DROP_MS` → connection lost → the quit-to-menu fade.
+- **UI.** A round waiting longer than `TD5RE_NET_WAIT_SHOW_MS` (1000) shows WAITING FOR <name>
+  (`td5_hud_draw_net_wait_overlay`); ESC then leaves the race. A dropped slot shows "<name> LEFT THE
+  RACE" for 5 s.
+- **Sim-knob handshake.** JOIN_REQ carries a hash of the `TD5RE_*` environment as launched (snapshot
+  before `main`, so variables the game writes from menus do not count), minus local-only knobs
+  (`net_knob_is_local_only`). Mismatch → JOIN_NAK(5) "DIFFERENT TEST SETTINGS".
+- **Mods handshake (v4).** JOIN_REQ also carries `td5_mods_sim_hash()` (0 = no race-affecting mod;
+  cosmetic files do not count). Mismatch → JOIN_NAK(6) with the host's `td5_mods_sim_summary()` in
+  `session_name`; the client shows "DIFFERENT MODS (HOST: id@version,...)".
+- **WSAECONNRESET.** The game socket has SIO_UDP_CONNRESET off and 10054 is ignored: Windows used to
+  report an ICMP port-unreachable (a peer that quit) as a receive error, which ended the race for
+  everyone. Liveness decides who is gone.
+- **Stats.** `[NETSTAT]` in engine.log at lockstep end: rounds, re-sends, duplicates, stale replies,
+  worst / mean round wait (round 0 apart: it is the level-load wait), RTO.
+- **Harness.** `verify/net_loopback.py` (host + N clients on 127.0.0.1, per-peer exe folders, an
+  impairing UDP relay per client, `TD5RE_NET_TEST_INPUT=1` scripted input by round, tick-hash compare
+  between peers and against the clean run).
 
 ## 5. Failure modes
 

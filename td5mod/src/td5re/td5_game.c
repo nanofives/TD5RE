@@ -6752,6 +6752,34 @@ static int net_render_decouple_enabled(void) {
     return on;
 }
 
+#ifndef TD5RE_RELEASE
+/* [round F FA] DEV: TD5RE_NET_TEST_INPUT=1 replaces this machine's net-slot
+ * input with a fixed function of (lockstep round, slot), so a loopback run
+ * repeats tick for tick whatever the timing, loss or jitter
+ * (verify/net_loopback.py compares the tick hashes of every peer and run). */
+static int net_test_input_on(void)
+{
+    static int v = -1;
+    if (v < 0) {
+        v = td5_env_int("TD5RE_NET_TEST_INPUT", 0, 0, 1);
+        if (v) TD5_LOG_I(LOG_TAG, "net: TD5RE_NET_TEST_INPUT=1, scripted input by round");
+    }
+    return v;
+}
+static uint32_t net_test_input_bits(uint32_t round, int slot)
+{
+    uint32_t b = (uint32_t)TD5_INPUT_THROTTLE;
+    uint32_t steer = (round + (uint32_t)slot * 37u) % 180u;
+    if (steer < 30u)                      b |= (uint32_t)TD5_INPUT_STEER_LEFT;
+    else if (steer >= 90u && steer < 120u) b |= (uint32_t)TD5_INPUT_STEER_RIGHT;
+    if ((round + (uint32_t)slot * 11u) % 400u >= 380u) {
+        b &= ~(uint32_t)TD5_INPUT_THROTTLE;
+        b |= (uint32_t)TD5_INPUT_BRAKE;
+    }
+    return b;
+}
+#endif
+
 /* apply_dt_correction: 1 = legacy once-per-frame call (the client adopts the
  * host's dt so its per-frame tick COUNT matches the host's). 0 = per-tick
  * decoupled call (one round == one tick, so the handshake already matches tick
@@ -6773,6 +6801,10 @@ static int td5_game_net_sync_frame(int apply_dt_correction) {
     for (i = 0; i < TD5_NET_MAX_PLAYERS; i++)
         bits[i] = 0;
     bits[local] = td5_input_get_control_bits(0);
+#ifndef TD5RE_RELEASE
+    if (net_test_input_on())
+        bits[local] = net_test_input_bits(td5_net_current_round(), local);
+#endif
 
     /* [S31 PAUSE SYNC] Hold the NET_PAUSE bit while the local pause menu is
      * open. The sim freeze keys on the MERGED bit (any slot) so every machine
@@ -6921,6 +6953,10 @@ static int td5_game_net_try_sync(void) {
     td5_input_poll_race_session();
     for (i = 0; i < TD5_NET_MAX_PLAYERS; i++) bits[i] = 0;
     bits[local] = td5_input_get_control_bits(0);
+#ifndef TD5RE_RELEASE
+    if (net_test_input_on())
+        bits[local] = net_test_input_bits(td5_net_current_round(), local);
+#endif
     if (s_pause_menu_active)
         bits[local] |= (uint32_t)TD5_INPUT_NET_PAUSE;
 
@@ -6968,8 +7004,28 @@ static int td5_game_net_try_sync(void) {
 
     r = td5_net_is_host() ? td5_net_host_frame_nb(bits, &dt)
                           : td5_net_client_frame_nb(bits, &dt);
-    if (r == 0)
+    if (r == 0) {
+        /* [round F FA] A round that waits long enough shows WAITING FOR
+         * <name> (td5_hud_draw_net_wait_overlay); from then on ESC leaves the
+         * race the same way a lost connection does. The pause menu cannot
+         * open here: the sim tick that would read ESC never starts. */
+        static int s_stall_esc_prev = 1;
+        uint32_t who = 0;
+        uint32_t stall = td5_net_stall_info(&who);
+        int esc = td5_plat_input_key_pressed(0x01);
+        if (stall >= (uint32_t)td5_net_wait_show_ms() && esc && !s_stall_esc_prev &&
+            !s_pause_exit_pending) {
+            TD5_Actor *pl = td5_game_local_player_actor();
+            TD5_LOG_W(LOG_TAG, "net: player left a stalled race (waited %u ms on 0x%X) -> menu",
+                      (unsigned)stall, (unsigned)who);
+            s_pause_menu_active = 0;
+            s_pause_exit_pending = 1;
+            s_finish_position_display = pl ? (int)pl->race_position + 1 : 1;
+            td5_game_begin_fade_out(0);
+        }
+        s_stall_esc_prev = esc;
         return 0;   /* round not ready -> render interpolated, retry next frame */
+    }
     if (r < 0) {
         /* Lockstep failed -> run the quit-to-menu fade (clone of the blocking
          * path's failure handling). */
@@ -9533,6 +9589,7 @@ static void frame_render(void)
      * unless a controller is currently missing). Drawn on top of the HUD. */
     td5_hud_draw_disconnect_overlays();
     td5_hud_draw_net_pause_overlay();
+    td5_hud_draw_net_wait_overlay();   /* [round F FA] stalled round / dropped player */
 
     /* [PAUSE RENDER CACHE 2026-09-29] This is the last frame before the pause
      * menu goes up (or the first frame of a pause) -- bake the queued HUD glyphs
