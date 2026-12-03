@@ -134,6 +134,12 @@ void tg_s3d_free(TG_S3dMesh *m);
 /* One shipped set piece written into blk, no census counter (td5_tg_prefab.c). */
 int tg_prefab_write_piece(TG_Buf *blk, int pf, double ox, double oy, double oz,
                           double ca, double sa);
+/* [round F FE] 1 = the piece may stand in the free-roam city (passes the parking audit, fills included) */
+int tg_prefab_city_ok(int pf);
+/* [round F FE] tg_prefab_write_piece for a park: the piece's own flat ground plate is left out
+ * (TD5RE_ROAM_SETPIECE_GROUND=1 keeps it) */
+int tg_prefab_write_piece_park(TG_Buf *blk, int pf, double ox, double oy, double oz,
+                               double ca, double sa);
 
 /* OSM describes this landmark in 3D (height, levels, roof shape or parts). */
 int tg_geo_landmark_is_real(const TD5_GeoBuilding *b);

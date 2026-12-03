@@ -264,6 +264,7 @@ comment — regenerate after adding/splitting modules with
 | `td5_roam_plaza.c` | GEO FREE ROAM: PLAZA FURNITURE AND MONUMENTS of one tile (PORT-ONLY, roam LD). |
 | `td5_roam_stadium.c` | GEO FREE ROAM: STADIUMS and SPORTS PITCHES of one tile (PORT-ONLY, roam PB). |
 | `td5_roam_landmark.c` | GEO FREE ROAM: the LANDMARK LIBRARY (Tier B, PORT-ONLY, round F FE). |
+| `td5_roam_setpiece.c` | GEO FREE ROAM: the shipped SET PIECES in the city's parks (PORT-ONLY, round F FE feature 3). |
 | `td5_roam_cut.c` | GEO FREE ROAM: CUTTINGS, the walls of a road that runs under the ground (PORT-ONLY, roam NC). |
 | `td5_roam_shops.c` | GEO FREE ROAM: shopfronts and the ground-floor identity of a footprint |
 | `td5_roam_muni.c` | GEO FREE ROAM: the MUNICIPAL LINE of a block (PORT-ONLY, roam NA). See td5_roam_muni.h. |

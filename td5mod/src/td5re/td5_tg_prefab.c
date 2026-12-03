@@ -85,9 +85,64 @@ static int s_pf_plaza_refused;
  * TD5RE_TG_PREFAB_FILLS=0 drops them. */
 static int tg_prefab_fills_on(void) { return td5_env_flag_on("TD5RE_TG_PREFAB_FILLS"); }
 
+/* [round F FE feature 3] the piece's own GROUND PLATE: every face lying within TG_PF_GROUND_EPS of its ground level
+ * (k_pfcity_ground, re/tools/tg_prefab_fill.py ground_level: the L23 terrain / plaza plate it was lifted with, darker
+ * than a roam lawn) or under it. A piece standing in a park is lowered by that level so the plate meets the lawn,
+ * and the plate is dropped (TD5RE_ROAM_SETPIECE_GROUND=1 keeps both as shipped); the strip path never asks. Rebuilt
+ * face by face, every command keeping its tris-before-quads order. */
+#define TG_PF_GROUND_EPS 172.0f     /* 0.4 m at 430 units/m */
+static int tg_prefab_drop_ground(float *v, unsigned int *lgt, unsigned short *cmd, int *nv_io, int *ncmd_io, float level)
+{
+    const float vmin = level - TG_PF_GROUND_EPS;
+    int c, ncmd = *ncmd_io, rd = 0, wr = 0, nc = 0, dropped = 0;
+    for (c = 0; c < ncmd; c++) {
+        const int nt = cmd[c * 3 + 1], nq = cmd[c * 3 + 2];
+        int kt = 0, kq = 0, f;
+        for (f = 0; f < nt + nq; f++) {
+            const int n = f < nt ? 3 : 4;
+            int k, ground = 1;
+            for (k = 0; k < n && ground; k++) {
+                const float y = v[(rd + k) * 5 + 1];
+                if (y > level + TG_PF_GROUND_EPS) ground = 0;
+            }
+            if (ground) dropped++;
+            else {
+                if (wr != rd) {
+                    memmove(&v[wr * 5], &v[rd * 5], (size_t)n * 5 * sizeof(float));
+                    memmove(&lgt[wr], &lgt[rd], (size_t)n * sizeof(unsigned int));
+                }
+                wr += n;
+                if (f < nt) kt++; else kq++;
+            }
+            rd += n;
+        }
+        if (kt + kq > 0) {
+            cmd[nc * 3 + 0] = cmd[c * 3 + 0];
+            cmd[nc * 3 + 1] = (unsigned short)kt;
+            cmd[nc * 3 + 2] = (unsigned short)kq;
+            nc++;
+        }
+    }
+    (void)vmin;
+    *nv_io = wr;
+    *ncmd_io = nc;
+    return dropped;
+}
+
+static int tg_prefab_write_ex(TG_Buf *blk, const TG_PrefabDef *d, int pf,
+                              double ox, double oy, double oz,
+                              double ca, double sa, int drop_ground);
+
 static int tg_prefab_write(TG_Buf *blk, const TG_PrefabDef *d, int pf,
                            double ox, double oy, double oz,
                            double ca, double sa)
+{
+    return tg_prefab_write_ex(blk, d, pf, ox, oy, oz, ca, sa, 0);
+}
+
+static int tg_prefab_write_ex(TG_Buf *blk, const TG_PrefabDef *d, int pf,
+                              double ox, double oy, double oz,
+                              double ca, double sa, int drop_ground)
 {
     /* Big enough for the largest prefab (lm00, 975 verts) plus the most
      * closing quads any one piece takes (lm15, 8 -> 32 verts) plus its authored
@@ -104,13 +159,13 @@ static int tg_prefab_write(TG_Buf *blk, const TG_PrefabDef *d, int pf,
         fn = (int)k_pffill[pf][1];
     }
     if (pf < 0 || pf >= TD5_TG_PREFAB_N
-        || (!td5_env_flag_on("TD5RE_TG_PREFAB_CLOSE") && fn <= 0))
+        || (!td5_env_flag_on("TD5RE_TG_PREFAB_CLOSE") && fn <= 0 && !drop_ground))
         return tg_write_prefab_mesh(blk, d->v, d->l, d->nv, d->c, d->ncmd,
                                     TD5_TG_PAGE_LM_BASE, ox, oy, oz, ca, sa);
 
     first = (int)k_pfclose[pf][0];
     nq    = td5_env_flag_on("TD5RE_TG_PREFAB_CLOSE") ? (int)k_pfclose[pf][1] : 0;
-    if ((nq <= 0 && fn <= 0)
+    if ((nq <= 0 && fn <= 0 && !drop_ground)
         || d->nv + nq * 4 + fn * 4 > (int)(sizeof(lgt) / sizeof(lgt[0]))
         || d->ncmd + nq + fn > (int)(sizeof(cmd) / sizeof(cmd[0]) / 3))
         return tg_write_prefab_mesh(blk, d->v, d->l, d->nv, d->c, d->ncmd,
@@ -149,6 +204,8 @@ static int tg_prefab_write(TG_Buf *blk, const TG_PrefabDef *d, int pf,
         nv += n;
         ncmd++;
     }
+    if (drop_ground) tg_prefab_drop_ground(v, lgt, cmd, &nv, &ncmd, k_pfcity_ground[pf]);
+    if (nv <= 0 || ncmd <= 0) return 1;
     return tg_write_prefab_mesh(blk, v, lgt, nv, cmd, ncmd,
                                 TD5_TG_PAGE_LM_BASE, ox, oy, oz, ca, sa);
 }
@@ -356,11 +413,34 @@ int tg_prefab_write_at(TG_Buf *blk, int pf, double ox, double oy, double oz,
 }
 
 /* [roam F4a] the same write with no counter: safe on the roam stream worker */
+/* [round F FE feature 3] the FREE ROAM city pool: a piece that passes the parking audit (GEO_LANDMARKS.md 6.1)
+ * with what the generator stamps -- one usable today, or one the authored fills close (k_pffill). The strip's
+ * parking tables stay as they are, so the synthetic track does not move. */
+int tg_prefab_city_ok(int pf)
+{
+    if (pf < 0 || pf >= TD5_TG_PREFAB_N) return 0;
+    /* standing ALONE in a park needs more than a closed shell: a facade sheet or a block that floated on an L23
+     * building reads as broken in the open (round F FE frames: lm10, lm04, lm15); TD5RE_ROAM_SETPIECE_STANDALONE=0
+     * drops this test */
+    if (td5_env_flag_on("TD5RE_ROAM_SETPIECE_STANDALONE") && !k_pfcity_ok[pf]) return 0;
+    if (tg_prefab_usable(pf)) return 1;
+    return k_pffill[pf][1] > 0 && tg_prefab_fills_on() && !k_pfclose_exclude[pf];
+}
+
 int tg_prefab_write_piece(TG_Buf *blk, int pf, double ox, double oy, double oz,
                           double ca, double sa)
 {
     if (!blk || pf < 0 || pf >= TD5_TG_PREFAB_N) return 1;
     return tg_prefab_write(blk, &k_tg_prefabs[pf], pf, ox, oy, oz, ca, sa);
+}
+
+int tg_prefab_write_piece_park(TG_Buf *blk, int pf, double ox, double oy, double oz,
+                               double ca, double sa)
+{
+    if (!blk || pf < 0 || pf >= TD5_TG_PREFAB_N) return 1;
+    const int drop = !td5_env_flag_off("TD5RE_ROAM_SETPIECE_GROUND");
+    /* lowered by its ground level: the plate meets the lawn, the foundations go under it */
+    return tg_prefab_write_ex(blk, &k_tg_prefabs[pf], pf, ox, drop ? oy - (double)k_pfcity_ground[pf] : oy, oz, ca, sa, drop);
 }
 
 /* Drain every placement recorded for span si into this entry's mesh buffer.

@@ -1115,6 +1115,10 @@ struct TG_TileCtx {
     struct ScLawnCover *lcov;            /* [roam QB] the plaza lawns of the 3x3 that draw (SECTION plazas)  */
     int      nlcov, lcov_self, lawn_dedup;
     double   dg_drop;
+    /* [round F FE] the set pieces this tile stamped in its parks (td5_roam_setpiece.c): footprints + pad, 4 corners
+     * x then z, tile-local; the plaza trees of the same park keep off them */
+    double   sp_rect[16][8];
+    int      nsp;
     /* [G5] every pavement slab / island quad this tile emitted (x y z per corner, tile-local), so a footpath
      * laid after the pavement stands on top of one it crosses */
     double  *pvq;
@@ -1170,6 +1174,7 @@ struct TG_TileCtx {
 
 static int st_push_pos(TG_TileCtx *c, double x, double z, double r);   /* [roam LA] SECTION trees */
 static int st_push_ring(TG_TileCtx *c, const double *rx, const double *rz, int n);   /* [roam PD] SECTION trees */
+static int sc_sp_in_quad(const double *x, const double *z, double px, double pz, double pad);   /* [round F FE] SECTION plazas */
 static int st_push_plaza_cand(TG_TileCtx *c, double x, double y, double z, double hw, double th, int var);   /* [integ L] */
 
 static int sc_grow(void **p, int *cap, int need, size_t elem)
@@ -3968,6 +3973,11 @@ static int sc_emit_trees(TG_TileCtx *c, const TD5_GeoArea *a, const double *rx, 
                     int ok;
                     if (!td5_geob_point_in_ring(rx, rz, n, gx, gz)) continue;
                     if (!sc_in_reach(c, gx, gz)) continue;
+                    {   /* [round F FE] not under a set piece the park hosts */
+                        int q, under = 0;
+                        for (q = 0; q < c->nsp && !under; q++) under = sc_sp_in_quad(c->sp_rect[q], c->sp_rect[q] + 4, gx, gz, 0.0);
+                        if (under) { if (pass == 1) c->st.setp.tree_skip++; continue; }
+                    }
                     if (sc_canopy_m(c, gx, gz) >= 0) {
                         int ddx, ddz, best = 0;
                         for (ddz = -1; ddz <= 1; ddz++)
@@ -4064,9 +4074,85 @@ static int sc_lcov_build(TG_TileCtx *c, const ScArea *ar, int nar, int *map)
     return 1;
 }
 
-static int sc_emit_plazas(TG_TileCtx *c, const ScArea *ar, int nar)
+/* [round F FE] is a set piece footprint (4 corners, tile-local) blocked by a mapped footway / path of the 3x3 or a
+ * plaza furniture item? (td5_roam_setpiece.c asks for every candidate spot) */
+typedef struct { TD5_RoamScnSource *s; TG_TileCtx *c; ScCache **fc; int nfc; ScCache **bc; int nbc; } ScSpU;
+
+static int sc_sp_in_quad(const double *x, const double *z, double px, double pz, double pad)
+{
+    int k, pos = 0, neg = 0;
+    for (k = 0; k < 4; k++) {
+        const int k2 = (k + 1) % 4;
+        const double ex = x[k2] - x[k], ez = z[k2] - z[k], L = hypot(ex, ez);
+        const double c = (ex * (pz - z[k]) - ez * (px - x[k])) / (L > 1e-9 ? L : 1.0);
+        if (c > pad) pos = 1; else if (c < -pad) neg = 1;
+        else {   /* within pad of the edge line: inside the padded quad when also within the edge's span */
+            const double t = L > 1e-9 ? ((px - x[k]) * ex + (pz - z[k]) * ez) / (L * L) : 0.0;
+            if (t >= 0.0 && t <= 1.0) return 1;
+        }
+    }
+    return !(pos && neg);
+}
+
+static int sc_sp_blocked(void *uv, const double *x, const double *z)
+{
+    const ScSpU *u = (const ScSpU *)uv;
+    const TG_TileCtx *c = u->c;
+    const double ox = (double)c->org_x, oz = (double)c->org_z;
+    double x0 = x[0], x1 = x[0], z0 = z[0], z1 = z[0], mx = 0.0, mz = 0.0, r = 0.0;
+    int k, l, j;
+    for (k = 0; k < 4; k++) {
+        if (x[k] < x0) x0 = x[k];
+        if (x[k] > x1) x1 = x[k];
+        if (z[k] < z0) z0 = z[k];
+        if (z[k] > z1) z1 = z[k];
+        mx += 0.25 * x[k]; mz += 0.25 * z[k];
+    }
+    for (k = 0; k < 4; k++) { const double d = hypot(x[k] - mx, z[k] - mz); if (d > r) r = d; }
+    if (u->s->plaza && td5_roam_plaza_item_near(u->s->plaza, mx + ox, mz + oz, r + 3.0 * SC_UPM)) return 1;
+    for (l = 0; l < u->nbc; l++) {          /* a real footprint of the 3x3 (the building pass runs after the plazas) */
+        const ScCache *bcc = u->bc[l];
+        for (j = 0; j < bcc->n; j++) {
+            const TD5_GeoBuilding *b = &bcc->b[j];
+            const double *bx = &bcc->px[b->first], *bz = &bcc->pz[b->first];
+            const double cx = b->cx - ox, cz = b->cz - oz;
+            int q;
+            if (b->n < 3 || hypot(cx - mx, cz - mz) > b->radius + r) continue;
+            for (k = 0; k < 4; k++) if (td5_geob_point_in_ring(bx, bz, b->n, x[k] + ox, z[k] + oz)) return 1;
+            if (td5_geob_point_in_ring(bx, bz, b->n, mx + ox, mz + oz)) return 1;
+            for (q = 0; q < b->n; q++) if (sc_sp_in_quad(x, z, bx[q] - ox, bz[q] - oz, 0.0)) return 1;
+        }
+    }
+    for (l = 0; l < u->nfc; l++) {
+        const ScCache *fc = u->fc[l];
+        for (j = 0; j < fc->n; j++) {
+            const ScFoot *f = &fc->f[j];
+            const double hw = 0.5 * (f->width_m > 0.0 ? f->width_m : 1.6) * SC_UPM;
+            int q;
+            if (f->maxx - ox < x0 - hw || f->minx - ox > x1 + hw || f->maxz - oz < z0 - hw || f->minz - oz > z1 + hw) continue;
+            for (q = 0; q + 1 < f->count; q++) {
+                const double ax = fc->px[f->first + q] - ox, az = fc->pz[f->first + q] - oz;
+                const double bx = fc->px[f->first + q + 1] - ox, bz = fc->pz[f->first + q + 1] - oz;
+                const double L = hypot(bx - ax, bz - az);
+                const int ns = 1 + (int)(L / (1.5 * SC_UPM));
+                int t;
+                for (t = 0; t <= ns; t++) {
+                    const double px = ax + (bx - ax) * t / ns, pz = az + (bz - az) * t / ns;
+                    if (sc_sp_in_quad(x, z, px, pz, hw)) return 1;
+                }
+            }
+        }
+    }
+    return 0;
+}
+
+static int sc_emit_plazas(TD5_RoamScnSource *s, TG_TileCtx *c, const ScArea *ar, int nar, ScCache **fc, int nfc,
+                          ScCache **bc, int nbc)
 {
     int i, k, *lmap = NULL;
+    ScSpU spu;
+    c->nsp = 0;
+    spu.s = s; spu.c = c; spu.fc = fc; spu.nfc = nfc; spu.bc = bc; spu.nbc = nbc;
     if (!td5_env_flag_on("TD5RE_GEO_PLAZAS")) return 1;
     c->lcov_self = -1;
     if (c->lawn_dedup && c->lawn_dg) {   /* [roam QB] */
@@ -4100,6 +4186,20 @@ static int sc_emit_plazas(TG_TileCtx *c, const ScArea *ar, int nar)
         }
         if ((c->sport_on & 1) && ar[i].spt == TD5_RPS_STADIUM) { c->st.sp_tree_skip++; continue; }   /* [roam PB] */
         if ((c->sport_on & 2) && (ar[i].srf & SC_SRF_PITCH)) { c->st.sp_tree_skip++; continue; }
+        /* [round F FE] a set piece in a PARK, not in a designed square: a park whose outline holds a mapped statue /
+         * monument / memorial / fountain (La Plata's plazas, Plaza Moreno first) is left as it is */
+        if (a->kind == TD5_GEOA_KIND_PARK && td5_roam_setpiece_enabled() && c->nsp < 16 &&
+            !(s->plaza && td5_roam_plaza_monument_in(s->plaza, ar[i].px, ar[i].pz, n) && (c->st.setp.square++, 1))) {
+            const int no = a->n_outer ? a->n_outer : n;
+            const double m2 = fabs(td5_geob_ring_area(rx, rz, no)) / (SC_UPM * SC_UPM);
+            const int r = td5_roam_setpiece_area(c, ar[i].id, m2, rx, rz, n, sc_sp_blocked, &spu, &c->st.setp,
+                                                 c->sp_rect[c->nsp]);
+            if (r < 0) { free(lmap); free(c->lcov); c->lcov = NULL; return 0; }
+            if (r > 0) {
+                if (!st_push_ring(c, c->sp_rect[c->nsp], c->sp_rect[c->nsp] + 4, 4)) { free(lmap); return 0; }   /* street + lot trees */
+                c->nsp++;
+            }
+        }
         {
             int xs[TD5_ROAM_SCN_NSB];
             sc_xc_snap(c, xs);
@@ -10173,7 +10273,7 @@ TD5_RoamScenery *td5_roam_scn_build(TD5_RoamScnSource *s, const RoamTile *self, 
     }
     t1 = td5_plat_time_ms();
     c->st.ms_src = t1 - t0;
-    if (td5_env_int("TD5RE_ROAM_SCN_PLAZAS", 1, 0, 1) && !sc_emit_plazas(c, ar, nar)) goto out;
+    if (td5_env_int("TD5RE_ROAM_SCN_PLAZAS", 1, 0, 1) && !sc_emit_plazas(s, c, ar, nar, fc, nfc, bc, nbc)) goto out;
     if (td5_env_int("TD5RE_ROAM_SCN_BUILDINGS", 1, 0, 1) && !sc_emit_buildings(s, c, bc, nbc, ar, nar)) goto out;
     if (!sc_emit_pavement(s, c, bc, nbc, ar, nar)) goto out;            /* [F4b] */
     if (!sc_shops_deferred(s, c)) goto out;                             /* [roam PE] after the infill */
@@ -10791,6 +10891,29 @@ int td5_roam_scn_dev_cli(const char *cmdline)
                  "/ street %d / entry %d | guard_overlaps %d | tiles hash %08X (TD5RE_ROAM_LM_LIB=%d)",
                  L.matched, L.placed, L.by_mesh, L.base_override, L.pieces, L.piece_road, L.detail_drop, L.cap_warn, L.hidden,
                  L.meshes, L.quads, L.facing_plaza, L.facing_road, L.facing_fixed, guard, hall, td5_roam_lmlib_enabled());
+        TD5_LOG_I(LOG_TAG, "%s", ln);
+        if (f) fprintf(f, "# %s\n", ln);
+        fprintf(stderr, "%s\n", ln);
+    }
+    {   /* [round F FE feature 3] the set pieces in the parks */
+        char ln[900], bp[400];
+        TD5_RoamSetpieceStats P;
+        int q, w = 0;
+        memset(&P, 0, sizeof P);
+        for (q = 0; q < j.n; q++) {
+            const TD5_RoamSetpieceStats *r = &j.rows[q].setp;
+            int k;
+            if (!j.ok[q]) continue;
+            P.parks += r->parks; P.eligible += r->eligible; P.gated += r->gated; P.no_fit += r->no_fit;
+            P.placed += r->placed; P.tree_skip += r->tree_skip; P.square += r->square;
+            for (k = 0; k < 32; k++) P.by_piece[k] += r->by_piece[k];
+        }
+        bp[0] = '\0';
+        for (q = 0; q < 32 && q < TD5_TG_PREFAB_N; q++)
+            if (P.by_piece[q] && w < (int)sizeof bp - 24) w += snprintf(bp + w, sizeof bp - (size_t)w, " %s x%d", tg_prefab_name(q), P.by_piece[q]);
+        snprintf(ln, sizeof ln, "roam set pieces [round F FE]: designed squares left out %d, parks %d, >= 1200 m2 %d, gated in %d, "
+                 "no spot %d, placed %d (%s ), plaza trees left out under them %d (TD5RE_ROAM_SETPIECES=%d)", P.square, P.parks,
+                 P.eligible, P.gated, P.no_fit, P.placed, bp, P.tree_skip, td5_roam_setpiece_enabled());
         TD5_LOG_I(LOG_TAG, "%s", ln);
         if (f) fprintf(f, "# %s\n", ln);
         fprintf(stderr, "%s\n", ln);
