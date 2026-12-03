@@ -70,7 +70,11 @@ ROWS = {
     # every datagram both ways lost for 3 s mid-race (under the 4 s drop): the race must resume and
     # still equal the clean run; frames are dumped so the WAITING FOR overlay can be looked at
     "ffa-ls-blackout3s-2p": dict(peers=2, blackout=(22.0, 3.0), framedump=1),
-    "ffa-ls-knobs-2p":      dict(peers=2, client_env={"TD5RE_ACTOR_ORDER_FAITHFUL": "0"}, refuse=1),
+    "ffa-ls-knobs-2p":      dict(peers=2, client_env={"TD5RE_ACTOR_ORDER_FAITHFUL": "0"}, refuse=5),
+    # the host runs a race-affecting mod (car + tuning) the client lacks: refused (JOIN_NAK 6)
+    "ffa-ls-mods-sim-2p":   dict(peers=2, host_mods=["example_car_pack"], refuse=6),
+    # only a cosmetic mod differs (hub textures): the join goes through, the race matches the clean run
+    "ffa-ls-mods-cos-2p":   dict(peers=2, host_mods=["viper_gold_hubs"], ref="ffa-ls-clean-2p"),
 }
 # The clean run of the same peer count is the reference for the impaired rows.
 REF_OF = {"2": "ffa-ls-clean-2p", "3": None, "4": "ffa-ls-clean-4p"}
@@ -258,7 +262,7 @@ def netstat(peerdir):
         with open(os.path.join(peerdir, "log", "engine.log"), "r", encoding="utf-8", errors="replace") as f:
             for ln in f:
                 if "[NETSTAT]" in ln or "lockstep: dropping" in ln or "connection lost" in ln \
-                        or "Join rejected" in ln or "JOIN_NAK" in ln or "sim knob hash" in ln:
+                        or "Join rejected" in ln or "JOIN_NAK" in ln or "sim knob hash" in ln                         or "mods:" in ln:
                     out.append(ln.strip())
     except FileNotFoundError:
         pass
@@ -292,6 +296,11 @@ def run_once(cfg, tag, k, args):
             os.makedirs(pdir)
             shutil.copy2(exe_src, os.path.join(pdir, "td5re.exe"))
             shutil.copy2(ini_src, os.path.join(pdir, "td5re.ini.default"))
+            os.makedirs(os.path.join(pdir, "mods"))   # each peer's own (empty) mods folder
+            if i == 0:
+                for mname in cfg.get("host_mods", []):
+                    shutil.copytree(os.path.join(WT, "docs", "examples", "mods", mname),
+                                    os.path.join(pdir, "mods", mname))
             pdirs.append(pdir)
         for i in range(peers):
             role = "host" if i == 0 else "client"
@@ -377,12 +386,14 @@ def compare(res, cfg, args, ref_rows=None):
     """-> (ok, message, rows_of_host)"""
     peers = cfg["peers"]
     if cfg.get("refuse"):
+        code = cfg["refuse"]
+        want = {5: "Join rejected: sim knob hash", 6: "Join rejected: mods hash"}[code]
         hostlog = " ".join(res["stats"][0])
         clog = " ".join(res["stats"][1])
         rows = sum(len(h[0]) for h in res["hashes"])
-        ok = ("Join rejected: sim knob hash" in hostlog) and ("JOIN_NAK: reason=5" in clog) and rows == 0
-        return ok, "host refused=%s client NAK5=%s race rows=%d" % (
-            "Join rejected: sim knob hash" in hostlog, "JOIN_NAK: reason=5" in clog, rows), []
+        nak = "JOIN_NAK: reason=%d" % code
+        ok = (want in hostlog) and (nak in clog) and rows == 0
+        return ok, "host refused=%s client NAK%d=%s race rows=%d" % (want in hostlog, code, nak in clog, rows), []
     rows = [h[0] for h in res["hashes"]]
     lens = [len(r) for r in rows]
     msgs = ["rows=%s" % lens]
@@ -491,8 +502,8 @@ def main():
             n += 1
             res = run_once(cfg, name, k, args)
             ref_rows = None
-            refname = REF_OF.get(str(cfg["peers"]))
-            imp = any(cfg.get(x, 0) for x in ("loss", "delay", "jitter", "dup", "blackout"))
+            refname = cfg.get("ref") or REF_OF.get(str(cfg["peers"]))
+            imp = any(cfg.get(x, 0) for x in ("loss", "delay", "jitter", "dup", "blackout", "ref"))
             if imp and refname and not args.no_ref:
                 if refname not in ref_cache:
                     rr = read_hash_rows(os.path.join(OUT, "net_" + refname, "r0", "p0", "tickhash.csv"))[0]

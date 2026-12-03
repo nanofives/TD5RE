@@ -104,6 +104,9 @@ retransmission, not redundancy. Code: SECTION "LOCKSTEP RELIABILITY" in `td5_net
 - **Sim-knob handshake.** JOIN_REQ carries a hash of the `TD5RE_*` environment as launched (snapshot
   before `main`, so variables the game writes from menus do not count), minus local-only knobs
   (`net_knob_is_local_only`). Mismatch → JOIN_NAK(5) "DIFFERENT TEST SETTINGS".
+- **Mods handshake (v4).** JOIN_REQ also carries `td5_mods_sim_hash()` (0 = no race-affecting mod;
+  cosmetic files do not count). Mismatch → JOIN_NAK(6) with the host's `td5_mods_sim_summary()` in
+  `session_name`; the client shows "DIFFERENT MODS (HOST: id@version,...)".
 - **WSAECONNRESET.** The game socket has SIO_UDP_CONNRESET off and 10054 is ignored: Windows used to
   report an ICMP port-unreachable (a peer that quit) as a receive error, which ended the race for
   everyone. Liveness decides who is gone.

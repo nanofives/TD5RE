@@ -87,6 +87,19 @@ static void frontend_net_build_join_fail(int nak) {
     case 3:  why = TR("DIFFERENT GAME VERSION"); break;
     /* [round F FA] same build, different sim-affecting TD5RE_* test knobs */
     case 5:  why = TR("DIFFERENT TEST SETTINGS"); break;
+    /* [round F FA] race-affecting mods differ: name the host's mods when they fit */
+    case 6: {
+        static char mods_why[120];
+        const char *det = td5_net_get_join_nak_detail();
+        if (det && det[0] && strcmp(det, "NONE") != 0)
+            snprintf(mods_why, sizeof mods_why, TR("DIFFERENT MODS (HOST: %s)"), det);
+        else if (det && strcmp(det, "NONE") == 0)
+            snprintf(mods_why, sizeof mods_why, "%s", TR("DIFFERENT MODS (HOST: NONE)"));
+        else
+            snprintf(mods_why, sizeof mods_why, "%s", TR("DIFFERENT MODS"));
+        why = mods_why;
+        break;
+    }
     default: why = TR("HOST UNREACHABLE (NO RESPONSE)"); break;
     }
     snprintf(s_net_join_fail_msg, sizeof(s_net_join_fail_msg),

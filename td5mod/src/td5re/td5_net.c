@@ -18,6 +18,7 @@
 #include "td5_platform.h"
 #include "td5_upnp.h"
 #include "td5_track_registry.h"   /* custom-track identity for the net track check */
+#include "td5_mods.h"             /* [round F FA] td5_mods_sim_hash in the join handshake */
 
 #include <string.h>
 #include <stdlib.h>
@@ -94,6 +95,7 @@
 #define WS2_NAK_VERSION      3   /* peer speaks a different TD5_NET_PROTO_VERSION */
 #define WS2_NAK_TRACK        4   /* host's track resolves to something else here  */
 #define WS2_NAK_KNOBS        5   /* [round F FA] different sim-affecting TD5RE_* knobs */
+#define WS2_NAK_MODS         6   /* [round F FA] different race-affecting mods (td5_mods_sim_hash) */
 
 /* Worker thread event indices for WaitForMultipleObjects */
 #define EVT_RECEIVE         0
@@ -289,6 +291,10 @@ typedef struct DiscoveryMsg {
      * TD5RE_* knobs (net_sim_knob_hash). Appended after proto_version, so a
      * v1/v2 peer's shorter packet still parses up to its version field. */
     uint32_t    sim_knob_hash;
+    /* [round F FA, proto v4] JOIN_REQ: td5_mods_sim_hash() of the joiner (0 = no
+     * race-affecting mod). JOIN_NAK(MODS): the host's td5_mods_sim_summary() rides
+     * in session_name so the refused player sees which mods the host runs. */
+    uint64_t    mods_hash;
 } DiscoveryMsg;
 /* Wire size of a v0 (pre-versioning) DiscoveryMsg -- everything before the
  * proto_version field. Receivers accept >= this and infer version 0. */
@@ -395,7 +401,8 @@ static void             ws2_handle_join_request(const SOCKADDR_IN *from_addr,
                                                 uint32_t peer_knob_hash);
 static void             ws2_accept_join(const SOCKADDR_IN *from_addr, const char *name,
                                         const char *password, SOCKET reply_socket,
-                                        uint32_t peer_proto_version, uint32_t peer_knob_hash);
+                                        uint32_t peer_proto_version, uint32_t peer_knob_hash,
+                                        uint64_t peer_mods_hash);
 static void             ws2_handle_game_control(const void *buf, int size,
                                                 const SOCKADDR_IN *from_addr);
 static int              ws2_send_join_request(const char *player_name);
@@ -511,6 +518,7 @@ static volatile LONG    s_ls_cl_start_acked;     /* client: ACKed a DXPSTART, wa
 static uint32_t         s_ls_cl_ack_last_ms;     /* worker */
 static int              s_ls_cl_ack_resends;     /* worker */
 static uint32_t         s_sim_knob_hash;         /* net_sim_knob_hash() at init */
+static char             s_join_nak_detail[64];   /* client: host's mod list on a MODS refusal */
 static int              s_sim_knob_count;
 
 typedef struct LsStats {
@@ -760,6 +768,7 @@ static int net_knob_is_local_only(const char *e)
         "TD5RE_NET_WAIT_SHOW_MS", "TD5RE_RAND_AUDIT", "TD5RE_TG_REPORTS", "TD5RE_R14_GENPROF",
         "TD5RE_CLI_PERSIST", "TD5RE_HITCH", "TD5RE_PROFILE", "TD5RE_ALLOC_LOG", "TD5RE_LOG",
         "TD5RE_TRACE_CAP_QUIT_ON_FINISH", "TD5RE_SELFTEST_",
+        "TD5RE_MODS",   /* + TD5RE_MODS_DIR: a local path; the mods hash covers the content */
     };
     size_t i;
     for (i = 0; i < sizeof(k_local) / sizeof(k_local[0]); i++)
@@ -2551,7 +2560,8 @@ static void ws2_send_join_nak(const SOCKADDR_IN *from_addr, int reason)
  */
 static void ws2_accept_join(const SOCKADDR_IN *from_addr, const char *name,
                             const char *password, SOCKET reply_socket,
-                            uint32_t peer_proto_version, uint32_t peer_knob_hash)
+                            uint32_t peer_proto_version, uint32_t peer_knob_hash,
+                            uint64_t peer_mods_hash)
 {
     int slot = -1, active_count = 0;
     int i;
@@ -2569,6 +2579,29 @@ static void ws2_accept_join(const SOCKADDR_IN *from_addr, const char *name,
                   "(the TD5RE_ knob lists are in each side's net log)",
                   (unsigned)peer_knob_hash, (unsigned)s_sim_knob_hash);
         ws2_send_join_nak(from_addr, WS2_NAK_KNOBS);
+        return;
+    }
+    /* [round F FA] Race-affecting mods (car tuning, tracks, any non-cosmetic
+     * file) must match too; a cosmetic-only difference hashes to the same value.
+     * The refusal carries the host's mod list so the player knows what to get. */
+    if (peer_proto_version == (uint32_t)TD5_NET_PROTO_VERSION &&
+        peer_mods_hash != td5_mods_sim_hash()) {
+        DiscoveryMsg nak;
+        char summary[160];
+        if (!td5_mods_sim_summary(summary, sizeof summary)) summary[0] = 0;
+        TD5_LOG_W(NET_LOG, "Join rejected: mods hash %016llX, ours %016llX (ours: %s)",
+                  (unsigned long long)peer_mods_hash, (unsigned long long)td5_mods_sim_hash(),
+                  summary[0] ? summary : "no race-affecting mod");
+        memset(&nak, 0, sizeof(nak));
+        nak.magic = WS2_DISCOVERY_MAGIC;
+        nak.disc_type = WS2_DISC_JOIN_NAK;
+        nak.nak_reason = WS2_NAK_MODS;
+        nak.proto_version = (uint32_t)TD5_NET_PROTO_VERSION;
+        snprintf(nak.session_name, sizeof nak.session_name, "%s",
+                 summary[0] ? summary : "NONE");
+        if (s_ws2_socket != INVALID_SOCKET)
+            sendto(s_ws2_socket, (const char *)&nak, sizeof(nak), 0,
+                   (const struct sockaddr *)from_addr, (int)sizeof(*from_addr));
         return;
     }
 
@@ -2667,7 +2700,7 @@ static void ws2_handle_join_request(const SOCKADDR_IN *from_addr,
                                     uint32_t peer_knob_hash)
 {
     ws2_accept_join(from_addr, NULL, NULL, s_ws2_disc_socket, peer_proto_version,
-                    peer_knob_hash);
+                    peer_knob_hash, 0u);   /* legacy discovery path: no v4 client uses it */
 }
 
 /** Host: broadcast per-slot names + latency so clients can render the roster. */
@@ -2783,10 +2816,11 @@ static void ws2_handle_game_control(const void *buf, int size, const SOCKADDR_IN
             const DiscoveryMsg *dm = (const DiscoveryMsg *)buf;
             char name[64], pw[32];
             uint32_t ver = (size >= WS2_DISCOVERY_MSG_VER_SIZE) ? dm->proto_version : 0u;
-            uint32_t kh  = (size >= (int)sizeof(DiscoveryMsg)) ? dm->sim_knob_hash : 0u;
+            uint32_t kh  = (size >= (int)offsetof(DiscoveryMsg, mods_hash)) ? dm->sim_knob_hash : 0u;
+            uint64_t mh  = (size >= (int)sizeof(DiscoveryMsg)) ? dm->mods_hash : 0u;
             strncpy(name, dm->session_name, sizeof(name) - 1); name[sizeof(name) - 1] = '\0';
             strncpy(pw, dm->password, sizeof(pw) - 1);         pw[sizeof(pw) - 1] = '\0';
-            ws2_accept_join(from_addr, name, pw, s_ws2_socket, ver, kh);
+            ws2_accept_join(from_addr, name, pw, s_ws2_socket, ver, kh, mh);
         }
         break;
 
@@ -2819,6 +2853,10 @@ static void ws2_handle_game_control(const void *buf, int size, const SOCKADDR_IN
         if (!s_is_host && size >= WS2_DISCOVERY_MSG_V0_SIZE) {
             const DiscoveryMsg *dm = (const DiscoveryMsg *)buf;
             s_join_nak_reason = (int)dm->nak_reason;
+            /* [round F FA] MODS refusal: the host's mod list rides in session_name */
+            snprintf(s_join_nak_detail, sizeof s_join_nak_detail, "%.*s",
+                     (int)sizeof(dm->session_name) - 1,
+                     (s_join_nak_reason == WS2_NAK_MODS) ? dm->session_name : "");
             s_join_pending = 0;
             TD5_LOG_W(NET_LOG, "JOIN_NAK: reason=%d (host proto v%u, ours v%d)",
                       s_join_nak_reason,
@@ -2924,6 +2962,7 @@ static int ws2_send_join_request(const char *player_name)
     req.disc_type = WS2_DISC_JOIN_REQ;
     req.proto_version = (uint32_t)TD5_NET_PROTO_VERSION;
     req.sim_knob_hash = s_sim_knob_hash;   /* [round F FA] */
+    req.mods_hash = td5_mods_sim_hash();   /* [round F FA, v4] */
     if (player_name && player_name[0])
         strncpy(req.session_name, player_name, sizeof(req.session_name) - 1);
     strncpy(req.password, s_join_password, sizeof(req.password) - 1);
@@ -3865,6 +3904,11 @@ void td5_net_set_join_password(const char *password)
     } else {
         s_join_password[0] = '\0';
     }
+}
+
+const char *td5_net_get_join_nak_detail(void)
+{
+    return s_join_nak_detail;
 }
 
 int td5_net_get_join_nak_reason(void)

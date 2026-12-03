@@ -65,8 +65,11 @@ int  td5_net_get_max_players(void);
 void td5_net_set_join_password(const char *password);
 /* Last join rejection reason: 0=none, 1=session full, 2=wrong/again password,
  * 3=protocol version mismatch (peer runs a different td5re build),
- * 5=[round F FA] different sim-affecting TD5RE_* test knobs. */
+ * 5=[round F FA] different sim-affecting TD5RE_* test knobs,
+ * 6=[round F FA] different race-affecting mods (detail: the host's mod list). */
 int  td5_net_get_join_nak_reason(void);
+/* [round F FA] Reason 6 (MODS): the host's "id@version,..." list, else "". */
+const char *td5_net_get_join_nak_detail(void);
 const char *td5_net_get_slot_name(int slot);    /* "" if empty */
 int  td5_net_get_slot_latency_ms(int slot);     /* -1 = unknown (e.g. self/host) */
 
@@ -125,8 +128,10 @@ int  td5_net_get_enum_session_info(int index, int *player_count, int *max_player
  *        round number in BOTH directions (client inputs too), plus
  *        .dropped_mask / .flags; new DXPHEARTBEAT (type 13); the DXPSTART /
  *        ACK_REPLY / START_CONFIRM handshake is retransmitted; DiscoveryMsg
- *        gains .sim_knob_hash (JOIN_NAK reason 5 on a mismatch). */
-#define TD5_NET_PROTO_VERSION 3
+ *        gains .sim_knob_hash (JOIN_NAK reason 5 on a mismatch).
+ *   4 -- [round F FA] DiscoveryMsg.mods_hash (td5_mods_sim_hash) in JOIN_REQ;
+ *        JOIN_NAK reason 6 (MODS) carries the host's mod list in session_name. */
+#define TD5_NET_PROTO_VERSION 4
 
 /* --- [round F FA] lockstep reliability (TD5RE-only) ----------------------
  * The lockstep round the next exchange is for (host: the round it collects;
