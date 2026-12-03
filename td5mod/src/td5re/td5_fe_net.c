@@ -85,6 +85,8 @@ static void frontend_net_build_join_fail(int nak) {
     /* [NET PROTO PHASE 0 2026-08-19] Name the real cause -- a build mismatch
      * used to present as a generic timeout, or (worse) as a mid-race desync. */
     case 3:  why = TR("DIFFERENT GAME VERSION"); break;
+    /* [round F FA] same build, different sim-affecting TD5RE_* test knobs */
+    case 5:  why = TR("DIFFERENT TEST SETTINGS"); break;
     default: why = TR("HOST UNREACHABLE (NO RESPONSE)"); break;
     }
     snprintf(s_net_join_fail_msg, sizeof(s_net_join_fail_msg),
@@ -872,6 +874,7 @@ void Screen_DirectConnect(void) {
         } else if (td5_net_get_join_nak_reason() == 2) {  /* host needs a password */
             s_inner_state = 7;                            /* prompt + retry */
         } else if (td5_net_get_join_nak_reason() == 1 ||  /* session full */
+                   td5_net_get_join_nak_reason() >= 3 ||  /* [round F FA] version / knobs */
                    td5_net_is_connection_lost() ||
                    (td5_plat_time_ms() - s_net_join_wait_start) > 8000) {
             /* [ITEM 5] Show WHY before bouncing out: full vs no-response. The
@@ -1101,6 +1104,7 @@ void Screen_SessionPicker(void) {
         } else if (td5_net_get_join_nak_reason() == 2) {  /* host needs a password */
             s_inner_state = 8;                            /* prompt + retry */
         } else if (td5_net_get_join_nak_reason() == 1 ||  /* session full */
+                   td5_net_get_join_nak_reason() >= 3 ||  /* [round F FA] version / knobs */
                    td5_net_is_connection_lost() ||
                    (td5_plat_time_ms() - s_net_join_wait_start) > 8000) {
             int nak = td5_net_get_join_nak_reason();
@@ -1708,8 +1712,10 @@ void Screen_NetworkLobby(void) {
         {
             static int s_dev_autostart_done = 0;
             const char *as = getenv("TD5RE_NET_AUTOSTART");
+            /* [round F FA] a number >= 2 waits for that many players (4-peer loopback) */
+            int as_need = (as && as[0] >= '2' && as[0] <= '6') ? (as[0] - '0') : 2;
             if (!s_dev_autostart_done && as && as[0] &&   /* empty = unset */
-                frontend_net_is_host() && td5_net_get_player_count() >= 2) {
+                frontend_net_is_host() && td5_net_get_player_count() >= as_need) {
                 s_dev_autostart_done = 1;
                 TD5_LOG_I(LOG_TAG, "NetworkLobby: dev autostart (players=%d)",
                           td5_net_get_player_count());
@@ -2084,6 +2090,14 @@ void Screen_NetworkLobby(void) {
                 memset(&cfg, 0, sizeof(cfg));
                 cfg.rng_seed          = (uint32_t)td5_plat_time_ms() ^
                                         ((uint32_t)rand() << 16);
+#ifndef TD5RE_RELEASE
+                /* [round F FA] DEV: TD5RE_RACE_SEED pins the net race seed too
+                 * (the AI car fill re-seeds from it), so loopback runs repeat. */
+                {
+                    const char *rs = getenv("TD5RE_RACE_SEED");
+                    if (rs && rs[0]) cfg.rng_seed = (uint32_t)strtoul(rs, NULL, 0);
+                }
+#endif
                 cfg.track_index       = s_selected_track;
                 cfg.reverse_direction = s_track_direction;
                 /* [NET PROTO PHASE 0 2026-08-19] Stamp the protocol version and
