@@ -21,6 +21,7 @@
 #include "td5_carparam.h"
 #include "td5_config.h"
 #include "td5_platform.h"
+#include "td5_mods.h"   /* [round F FF] mod balance tables */
 
 #define LOG_TAG "asset"
 
@@ -186,6 +187,25 @@ static int cb_car_code(const char *zip_path, char out[4])
     return 1;
 }
 
+/* [round F FF] the zip basename ("cars/custom_gt.zip" -> "custom_gt") keys mod entries. */
+static void cb_apply_mods(const char *zip_path, uint8_t *bytes, int size)
+{
+    char code[48];
+    const char *base, *p, *dot;
+    size_t n;
+    if (!zip_path || !td5_mods_active()) return;
+    base = zip_path;
+    for (p = zip_path; *p; p++)
+        if (*p == '/' || *p == '\\') base = p + 1;
+    dot = strchr(base, '.');
+    n = dot ? (size_t)(dot - base) : strlen(base);
+    if (n == 0 || n >= sizeof code) return;
+    for (size_t i = 0; i < n; i++)
+        code[i] = (base[i] >= 'A' && base[i] <= 'Z') ? (char)(base[i] - 'A' + 'a') : base[i];
+    code[n] = '\0';
+    td5_mods_apply_balance(code, bytes, size);
+}
+
 void td5_carbalance_apply(const char *entry_name, const char *zip_path,
                           void *data, int size)
 {
@@ -195,8 +215,13 @@ void td5_carbalance_apply(const char *entry_name, const char *zip_path,
 
     if (!bytes || size < TD5CB_CARPARAM_SIZE) return;
     if (!cb_ends_with_ci(entry_name, "carparam.dat")) return;
-    if (!td5_env_flag_on("TD5RE_CAR_BALANCE")) return;   /* default ON */
-    if (!cb_car_code(zip_path, code)) return;
+    /* [round F FF] mod "balance" tables apply AFTER the tracked corrections, in mod load
+     * order, to any car code (custom_* included). TD5RE_CAR_BALANCE gates only the
+     * tracked table below. */
+    if (!td5_env_flag_on("TD5RE_CAR_BALANCE") || !cb_car_code(zip_path, code)) {
+        cb_apply_mods(zip_path, bytes, size);
+        return;
+    }
 
     for (i = 0; i < TD5CB_OVERRIDE_COUNT; i++) {
         const TD5_CarOverride *o = &k_overrides[i];
@@ -209,4 +234,5 @@ void td5_carbalance_apply(const char *entry_name, const char *zip_path,
         TD5_LOG_I(LOG_TAG, "carbalance: %s off=0x%X %d -> %d (%s)",
                   code, (unsigned)o->offset, (int)old, (int)o->value, o->reason);
     }
+    cb_apply_mods(zip_path, bytes, size);
 }
