@@ -531,6 +531,43 @@ static void tg_net_bypass_plan(const TG_NodeList *nl, int nspans)
         mag[0] = mouth; mag[L] = mouth;
         for (k = 1; k <= L; k++)  if (mag[k] > mag[k - 1] + rate) mag[k] = mag[k - 1] + rate;
         for (k = L - 1; k >= 0; k--) if (mag[k] > mag[k + 1] + rate) mag[k] = mag[k + 1] + rate;
+        /* [round F FD item 1] ROUND THE BOW. The rate limit alone turns a short, world-capped bow into a V: up at
+         * TD5_TG_BRANCH_RATE, straight back down, a kink of twice the rate in ONE span at the apex, which adds to or
+         * subtracts from the main road's own bend depending on the side. Measured on 32-span SLIP bypasses (seeds
+         * 1035 / 1054 / 1058): apex radius 1294 on the left build against ~3580 on the right, and the AI stalls there
+         * (k 10-17); a notch where the world clearance dips makes the same kink upside down (120-span bypasses).
+         * Erode (min over 5 nodes) then average (5 nodes), twice, kept at or under the planned value (so the world
+         * clearance holds), mouths pinned: peaks and notches both get round. TD5RE_TG_BYPASS_SMOOTH: 1 = LEFT bypasses
+         * (default: no reference byte moves, left corridors are opt-in), 2 = both sides, 0 = off. */
+        {
+            const int sm = td5_env_int("TD5RE_TG_BYPASS_SMOOTH", 1, 0, 2);
+            if (sm == 2 || (sm == 1 && fs > 0.0)) {
+                static double ero[TD5_TG_BYPASS_MAXK], tmp[TD5_TG_BYPASS_MAXK];
+                int pass;
+                for (pass = 0; pass < 2; pass++) {
+                    for (k = 0; k <= L; k++) {           /* erode: a notch widens, a peak drops */
+                        int j;
+                        double m = mag[k];
+                        for (j = k - 2; j <= k + 2; j++) {
+                            const int jj = j < 0 ? 0 : (j > L ? L : j);
+                            if (mag[jj] < m) m = mag[jj];
+                        }
+                        ero[k] = m;
+                    }
+                    for (k = 0; k <= L; k++) {           /* then average: both get round */
+                        int j, c = 0;
+                        double acc = 0.0;
+                        for (j = k - 2; j <= k + 2; j++) {
+                            const int jj = j < 0 ? 0 : (j > L ? L : j);
+                            acc += ero[jj]; c++;
+                        }
+                        tmp[k] = acc / (double)c;
+                    }
+                    for (k = 1; k < L; k++) if (tmp[k] < mag[k]) mag[k] = tmp[k];
+                }
+                mag[0] = mouth; mag[L] = mouth;
+            }
+        }
         for (k = 0; k <= L; k++) if (mag[k] - mouth > bowmax) bowmax = mag[k] - mouth;
         if (bowmax < 2500.0) continue;                        /* nothing gained */
 

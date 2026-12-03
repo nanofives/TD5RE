@@ -851,6 +851,7 @@ static int32_t ai_sin_fixed12(int32_t angle) {
 /* [R1016 K] corridor-aware AI on for this race (see ai_corr_race_init). */
 static int s_corr_on = 0;
 static int s_corr_exit_aim = -1;                          /* [round F FD] TD5RE_AI_CORR_EXIT_AIM */
+static int s_left_fork_early = 1;                         /* [round F FD] TD5RE_AI_LEFT_FORK_EARLY */
 static int16_t s_corr_exit_logged[TD5_MAX_TOTAL_ACTORS];  /* [round F FD] last corridor end logged per slot */
 /* [round Z ZA] SMART lane brain on a branch span (span_raw past the ring): size the
  * road frame by the BRANCH span the car is on, not the parallel MAIN span (norm).
@@ -5442,6 +5443,8 @@ static void ai_corr_race_init(void)
              && td5_track_corridor_count() > 0;
     TD5_LOG_I(LOG_TAG, "corridor_ai: %s (corridors=%d)",
               s_corr_on ? "ON" : "off", td5_track_corridor_count());
+    s_left_fork_early = td5_env_int("TD5RE_AI_LEFT_FORK_EARLY", 1, 0, 1);   /* [round F FD] */
+    TD5_LOG_I(LOG_TAG, "left_fork_early: %d (TD5RE_AI_LEFT_FORK_EARLY)", s_left_fork_early);
 }
 
 /* Per-race: derive a continuous skill from the difficulty tier plus a small,
@@ -6326,6 +6329,13 @@ static void td5_ai_smart_branch(int slot) {
      * 5->7 so even low-skill / fast cars have runway to reach the outer sub-lanes
      * before the at-crossing route test (td5_track.c cases 8/11). */
     int look = 7 + (int)(skill * 8.0f); /* 7..15 spans — react early enough to lane-change before the fork */
+    /* [round F FD item 1] A LEFT fork is seen twice as far ahead. The field rides right of centre (route byte 160,
+     * u 0.62): taking a right corridor means moving out to the 0.86 anchor (+0.24 of the road), taking a LEFT one
+     * means crossing to 0.14 (-0.48), twice the distance in the same 7..15-span ramp. Measured (seed 1035, left fork
+     * 467): the crossing became a swerve, 64 degrees of heading in 9 spans at 350 u/tick, and the car spun in the
+     * corridor's first spans. Right forks keep `look`. TD5RE_AI_LEFT_FORK_EARLY=0 = the old single horizon. */
+    const int look_base = look;
+    int look_scan = (s_left_fork_early > 0 && !g_td5.reverse_direction) ? look * 2 : look;
 
     /* [R1016 K] A corridor-aware racer keeps its pull ON the fork span too
      * (d = 0): scanning from d = 1 dropped the pull on the very span whose
@@ -6341,9 +6351,10 @@ static void td5_ai_smart_branch(int slot) {
     int ps_scan[SMART_PATH_MAX];
     if (cm) {
         if (look > SMART_PATH_MAX - 1) look = SMART_PATH_MAX - 1;
-        smart_build_path(slot, span, span_count, look + 1, ps_scan);
+        if (look_scan > SMART_PATH_MAX - 1) look_scan = SMART_PATH_MAX - 1;
+        smart_build_path(slot, span, span_count, look_scan + 1, ps_scan);
     }
-    for (int d = cm ? 0 : 1; d <= look; d++) {
+    for (int d = cm ? 0 : 1; d <= look_scan; d++) {
         int s = span + d;
         if (cm) s = ps_scan[d];
         if (cm && d == 0) {   /* [ROUND 1018 L] inside a block loop's departure mouth: the fork is still D */
@@ -6367,6 +6378,8 @@ static void td5_ai_smart_branch(int slot) {
         } else if (stype != 8 && stype != 11) {
             continue;
         }
+        /* [round F FD] past the normal horizon only a LEFT fork counts (see look_scan) */
+        if (d > look_base && !(stype == 8 && td5_track_fork_is_left(s))) continue;
         /* [ROUND 1029 X] a loop whose departure mouth is SHARED with a loop on the other side: decide the pair as
          * one three-way choice (once), then this scan stands on the loop the car takes. A cop on a chase keeps
          * its own per-fork rule below. */
@@ -6575,7 +6588,8 @@ static void td5_ai_smart_branch(int slot) {
          * tracks. Now: ~0.6 strength the moment the fork is detected, ramping to
          * full at the fork, so the lane brain begins the slide several spans out.
          * The u-space rate limit downstream still keeps the physical move gentle. */
-        double proximity = (double)(look - d + 1) / (double)look; /* ~1/look far -> 1 at fork */
+        const int look_eff = (look_scan > look_base && stype == 8 && td5_track_fork_is_left(s)) ? look_scan : look_base;
+        double proximity = (double)(look_eff - d + 1) / (double)look_eff; /* ~1/look far -> 1 at fork */
         double strength = 0.6 + 0.4 * proximity;                  /* 0.6 far -> 1.0 at fork */
         if (strength > 1.0) strength = 1.0;
         g_smart_branch_pull[slot] = pref * strength;
