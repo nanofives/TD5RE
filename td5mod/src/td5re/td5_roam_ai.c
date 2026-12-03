@@ -31,6 +31,7 @@
 #include "td5_roam_ai.h"
 #include "td5_roam_traffic.h"
 #include "td5_roam_physics.h"     /* [F8c] DEV impact ring: the provider side table */
+#include "td5_race_state.h"       /* [round F FB] cop chase roles (td5_game_cop_chase_is_suspect) */
 #include "../../../re/include/td5_actor_struct.h"
 
 #define LOG_TAG "roam"
@@ -84,6 +85,10 @@ typedef struct {
     /* persona */
     float  skill, aggr, cons, line_bias;
     int    car_index;
+    /* [round F FB item 3] city cop chase */
+    int    cop;                                  /* COP MODE: chases the free suspects instead of racing        */
+    int    held;                                 /* busted suspect / cop in its head start: brake, no driving    */
+    int    cop_tgt;                              /* slot it aims at this tick, -1 none                           */
 } RaCar;
 
 static struct {
@@ -108,6 +113,7 @@ static struct {
      * players (g_td5.mp_ai_player_mask) driven by this driver from A.car[A.n .. A.n + A.npilot - 1] */
     int     nh; double hpx[TD5_ROAM_MAX_HUMANS], hpz[TD5_ROAM_MAX_HUMANS]; int hyaw[TD5_ROAM_MAX_HUMANS], hspot[TD5_ROAM_MAX_HUMANS];
     int     npilot;
+    double  cop_pace;                            /* [round F FB] COP MODE pace factor on the speed profile */
     int     nfin;
     /* standings */
     TD5_RoamStanding st[TD5_LEGACY_RACE_SLOTS]; int nst; int player_rank;
@@ -591,6 +597,7 @@ void td5_roam_ai_session_init(void)
     A.on = 0; A.n = 0; A.nst = 0; A.player_rank = 0; A.npilot = 0; A.nh = 1;
     A.circ = 0; A.circ_req = 0; A.laps = 0;
     A.loaded = 0;
+    A.cop_pace = td5_env_int("TD5RE_ROAM_COPCHASE_AI_PACE", 115, 80, 200) / 100.0;   /* [round F FB] */
     if (!td5_roam_active()) return;
     {
         /* the cars the race init loaded = the racer slots it spawned past the player */
@@ -1302,6 +1309,29 @@ static int ra_lead_human(void)
     return best;
 }
 
+/* [round F FB item 3] the free suspect a cop aims at: nearest ahead along the route (behind it by at most 10 m),
+ * within 120 m; td5_roam_race_cc_free tells which suspects are still free. -1 = none. */
+static int ra_cop_target(const RaCar *c, double x, double z, double *tx, double *tz)
+{
+    int j, best = -1, total = td5_game_get_total_actor_count();
+    double bd = 1e300;
+    if (total > TD5_LEGACY_RACE_SLOTS) total = TD5_LEGACY_RACE_SLOTS;
+    for (j = 0; j < total; j++) {
+        const TD5_Actor *b;
+        double bx, bz, d, f;
+        int i0;
+        if (j == c->slot || !td5_game_cop_chase_is_suspect(j) || !td5_roam_race_cc_free(j)) continue;
+        b = td5_game_get_actor(j);
+        if (!b || !ra_place_of(b, &bx, &bz)) continue;
+        i0 = ra_path_index(c->s);
+        f = ((bx - x) * A.tx[i0] + (bz - z) * A.tz[i0]) / RA_M;   /* + = ahead along the route */
+        d = hypot(bx - x, bz - z) / RA_M;
+        if (f < -10.0 || d > 120.0) continue;
+        if (d < bd) { bd = d; best = j; *tx = bx; *tz = bz; }
+    }
+    return best;
+}
+
 static void ra_drive(RaCar *c, int hold)
 {
     TD5_Actor *a = td5_game_get_actor(c->slot);
@@ -1368,9 +1398,10 @@ static void ra_drive(RaCar *c, int hold)
             else rb = 1.0 - A.rb_trim * (176.0 / 256.0) * ra_clamp(-gap / A.rb_ahead_m, 0.0, 1.0);
         }
     }
-    vt *= rb;
+    if (c->cop) vt = A.pv[ra_path_index(c->s + (v * 0.25 > 2.0 ? v * 0.25 : 2.0))] * A.cop_pace;   /* [round F FB] no band */
+    else vt *= rb;
     idx = ra_path_index(c->s);
-    cap = ra_racecraft(c, x, z, v, idx);
+    cap = c->cop ? 1e9 : ra_racecraft(c, x, z, v, idx);   /* [round F FB] a cop does not yield to suspects */
     if (cap < vt) vt = cap;
     if (c->finished) {
         /* run-out: stop at this car's spot past the line */
@@ -1410,6 +1441,24 @@ static void ra_drive(RaCar *c, int hold)
 
     /* ---- steering: pure pursuit to the aim point ---- */
     ra_path_point(c->s + L, c->off, &ax, &az, NULL);
+    if (c->cop) {
+        /* [round F FB item 3] COP MODE: the nearest free suspect ahead along the route within 120 m; under 25 m the
+         * aim is the suspect itself (a ram), else the route point beside it (the lane it holds) */
+        double tx2, tz2;
+        const int t = ra_cop_target(c, x, z, &tx2, &tz2);
+        c->cop_tgt = t;
+        if (t >= 0) {
+            const double d = hypot(tx2 - x, tz2 - z) / RA_M;
+            if (d < 25.0) { ax = tx2; az = tz2; }
+            else {
+                double px2, pz2, lat2;
+                int di2 = c->di;
+                ra_path_proj(tx2, tz2, &di2, &lat2);
+                ra_path_point(c->s + L, lat2, &px2, &pz2, NULL);
+                ax = px2; az = pz2;
+            }
+        }
+    }
     dx = ax - x; dz = az - z; dl = sqrt(dx * dx + dz * dz) / RA_M;
     herr = ra_ang12(ra_angle_of(dx, dz) - heading);
     alpha = (double)herr * (2.0 * RA_PI / 4096.0);
@@ -1508,8 +1557,48 @@ void td5_roam_ai_tick(void)
     for (k = 0; k < A.n + A.npilot; k++) {
         RaCar *c = &A.car[k];
         if (!c->live) continue;
-        ra_drive(c, !(rs == TD5_RRACE_RACING || rs == TD5_RRACE_FINISHED));
+        ra_drive(c, c->held || !(rs == TD5_RRACE_RACING || rs == TD5_RRACE_FINISHED));   /* [round F FB] held */
     }
+}
+
+/* ============================================================ [round F FB item 3] cop chase === */
+
+static RaCar *ra_car_of_slot(int slot)
+{
+    int k;
+    for (k = 0; k < A.n + A.npilot; k++) if (A.car[k].live && A.car[k].slot == slot) return &A.car[k];
+    return NULL;
+}
+
+int td5_roam_ai_set_cop(int slot, int on)
+{
+    RaCar *c = ra_car_of_slot(slot);
+    if (!c) return 0;
+    if (c->cop != (on ? 1 : 0))
+        TD5_LOG_I(LOG_TAG, "ROAM_AI: slot %d COP MODE %s (pace x%.2f)", slot, on ? "on" : "off", A.cop_pace);
+    c->cop = on ? 1 : 0;
+    c->cop_tgt = -1;
+    return 1;
+}
+
+int td5_roam_ai_set_held(int slot, int on)
+{
+    RaCar *c = ra_car_of_slot(slot);
+    if (!c) return 0;
+    c->held = on ? 1 : 0;
+    return 1;
+}
+
+int td5_roam_ai_is_cop(int slot)
+{
+    const RaCar *c = ra_car_of_slot(slot);
+    return c && c->cop;
+}
+
+int td5_roam_ai_cop_target(int slot)
+{
+    const RaCar *c = ra_car_of_slot(slot);
+    return c && c->cop ? c->cop_tgt : -1;
 }
 
 /* ============================================================ progress ========= */

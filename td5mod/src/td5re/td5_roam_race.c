@@ -46,6 +46,7 @@
 #include "td5_roam_render.h"        /* [roam RA] ... and each pane's draws */
 #include "td5_replay.h"             /* [round F FB] a View Replay saves no best time */
 #include "td5_roam_tile.h"          /* [round F FB] td5_roam_mkdirs (routes/tt) */
+#include "td5_ai.h"                 /* [round F FB] g_wanted_damage_state (city cop chase) */
 #include "../../../re/include/td5_actor_struct.h"
 
 #define LOG_TAG "roam"
@@ -133,11 +134,22 @@ static struct {
     TD5_RoamRaceSetup restart_setup;
     /* keys (own edge detection, once per frame) */
     uint8_t  cur[256], prev[256];
+    /* [round F FB item 3] COP CHASE */
+    int      cc, cc_mp, cc_go;
+    uint8_t  cc_state[TD5_LEGACY_RACE_SLOTS];   /* TD5_CC_* per racer slot */
+    int      cc_far[TD5_LEGACY_RACE_SLOTS];     /* ticks a free suspect has been far from every cop */
+    long     cc_head, cc_max;                   /* cops' head-start ticks, the time cap (ticks) */
+    double   cc_esc_m;                          /* distance escape (m), 0 = the FINISH only */
     /* [round F FB item 2] TIME TRIAL */
     int      tt;
     uint32_t tt_id;
     uint32_t tt_verdict_ms;
 } R;
+
+#ifndef TD5RE_RELEASE
+static int s_dev_cc[2] = { -1, -1 };   /* [round F FB] DEV: head start (s), escape distance (m) for the cc rows */
+void td5_roam_race_dev_cc_params(int head_s, int esc_m) { s_dev_cc[0] = head_s; s_dev_cc[1] = esc_m; }
+#endif
 
 /* [round F FB item 2] the last time trial's outcome: survives the session (results screen) */
 static TD5_RoamTTInfo s_tt;
@@ -410,6 +422,7 @@ void td5_roam_race_abandon(void)
             R.hm[h].res.ticks = R.ticks;
         }
     }
+    if (R.cc) { td5_game_roam_cop_chase(0, 0); R.cc = 0; }   /* [round F FB] free roam again */
     rr_to_off("abandoned");
 }
 
@@ -536,6 +549,7 @@ int td5_roam_race_start_prefs(void)
     s.traffic = p.traffic;
     s.cops = p.cops;
     s.time_trial = p.time_trial;   /* [round F FB item 2] */
+    s.cop_chase = p.cop_chase;     /* [round F FB item 3] */
     return td5_roam_race_start(&s);
 }
 
@@ -623,6 +637,118 @@ static void rr_place_on_grid(void)
     }
 }
 
+/* ============================================================ [round F FB item 3] COP CHASE === */
+
+/* racer slots in this race: the humans, then the AI cars (contiguous) */
+static int rr_cc_field(void)
+{
+    int n = R.nh + td5_roam_ai_count();
+    return n > TD5_LEGACY_RACE_SLOTS ? TD5_LEGACY_RACE_SLOTS : n;
+}
+
+int td5_roam_race_cop_chase(void) { return R.cc; }
+
+int td5_roam_race_cc_state(int slot)
+{
+    if (!R.cc || slot < 0 || slot >= rr_cc_field() || !td5_game_cop_chase_is_suspect(slot)) return -1;
+    return R.cc_state[slot];
+}
+
+int td5_roam_race_cc_free(int slot)
+{
+    return R.cc && R.state >= TD5_RRACE_COUNTDOWN && td5_roam_race_cc_state(slot) == TD5_CC_FREE;
+}
+
+static void rr_cc_start(void)
+{
+    int s, k = 0, ncop = 0;
+    const int n = rr_cc_field();
+    const double yr = (double)R.start_yaw * (2.0 * RR_PI / 4096.0);
+    td5_game_roam_cop_chase(1, R.cc_mp);
+    /* cops behind the grid: the grid's depth (8 m a car) + 15 m, then 6 m a cop, alternating sides */
+    for (s = 0; s < n; s++) if (td5_game_cop_chase_is_cop(s)) ncop++;
+    for (s = 0; s < n; s++) {
+        TD5_Actor *a;
+        double back, side;
+        if (!td5_game_cop_chase_is_cop(s) || !(a = td5_game_get_actor(s))) continue;
+        back = (8.0 * (double)(n - ncop) + 15.0 + 6.0 * (double)(k / 2)) * RR_M;
+        side = ((k & 1) ? 2.0 : -2.0) * RR_M * (ncop > 1 ? 1.0 : 0.0);
+        td5_roam_place_actor(s, a, (int32_t)floor((double)R.start_px - sin(yr) * back + cos(yr) * side + 0.5),
+                             (int32_t)floor((double)R.start_pz - cos(yr) * back - sin(yr) * side + 0.5), R.start_yaw);
+        if (td5_roam_ai_set_cop(s, 1)) td5_roam_ai_set_held(s, 1);   /* an AI cop (or a test player): COP MODE, held */
+        k++;
+    }
+    TD5_LOG_I(LOG_TAG, "ROAM_RACE: COP CHASE %s: %d racer(s), %d cop(s) behind the grid, head start %ld ticks, "
+              "escape %.0f m (6 s), cap %ld ticks", R.cc_mp ? "(split screen)" : "(single player)", n, ncop, R.cc_head,
+              R.cc_esc_m, R.cc_max);
+}
+
+static const char *rr_cc_name(int st)
+{
+    return st == TD5_CC_BUSTED ? "BUSTED" : st == TD5_CC_FINISH ? "ESCAPED (finish)" : st == TD5_CC_LOST ? "ESCAPED (lost the cops)"
+         : st == TD5_CC_TIMEOUT ? "ESCAPED (time)" : "FREE";
+}
+
+static void rr_cc_set(int s, int st)
+{
+    R.cc_state[s] = (uint8_t)st;
+    TD5_LOG_I(LOG_TAG, "ROAM_RACE: COP CHASE slot %d %s at %ld ticks", s, rr_cc_name(st), R.ticks);
+    if (st == TD5_CC_BUSTED) {
+        td5_roam_ai_set_held(s, 1);             /* an AI suspect stops where it was caught */
+        if (s < R.nh && !R.hm[s].finished) {    /* a human suspect: its run is over (it brakes like at the line) */
+            R.hm[s].finished = 1;
+            R.hm[s].fin_t = 0;
+            R.hm[s].res.ticks = R.ticks;
+        }
+    }
+}
+
+static void rr_cc_tick(void)
+{
+    int s, c, free_n = 0, suspects = 0;
+    const int n = rr_cc_field();
+    if (!R.cc_go && R.ticks >= R.cc_head) {   /* the head start is over: the cops go (once) */
+        R.cc_go = 1;
+        for (s = 0; s < n; s++) if (td5_game_cop_chase_is_cop(s)) td5_roam_ai_set_held(s, 0);
+    }
+    for (s = 0; s < n; s++) {
+        const TD5_Actor *a;
+        if (!td5_game_cop_chase_is_suspect(s)) continue;
+        suspects++;
+        if (R.cc_state[s] != TD5_CC_FREE) continue;
+        if (g_wanted_damage_state[s] <= 0) { rr_cc_set(s, TD5_CC_BUSTED); continue; }
+        if ((s < R.nh && R.hm[s].finished) || (s >= R.nh && td5_roam_ai_slot_finished(s))) { rr_cc_set(s, TD5_CC_FINISH); continue; }
+        a = td5_game_get_actor(s);
+        if (R.cc_esc_m > 0.0 && a && R.ticks >= R.cc_head) {
+            double best = 1e300;
+            for (c = 0; c < n; c++) {
+                const TD5_Actor *b;
+                if (!td5_game_cop_chase_is_cop(c) || !(b = td5_game_get_actor(c))) continue;
+                {
+                    const double dx = (double)(a->world_pos.x - b->world_pos.x) / 256.0, dz = (double)(a->world_pos.z - b->world_pos.z) / 256.0;
+                    const double d = sqrt(dx * dx + dz * dz) / RR_M;
+                    if (d < best) best = d;
+                }
+            }
+            R.cc_far[s] = best > R.cc_esc_m ? R.cc_far[s] + 1 : 0;
+            if (R.cc_far[s] >= 6 * TD5_RRACE_TICK_HZ) { rr_cc_set(s, TD5_CC_LOST); continue; }
+        }
+        free_n++;
+    }
+    if (free_n > 0 && R.ticks >= R.cc_max)
+        for (s = 0; s < n; s++) if (td5_roam_race_cc_free(s) && td5_game_cop_chase_is_suspect(s)) { rr_cc_set(s, TD5_CC_TIMEOUT); free_n--; }
+    if (free_n == 0) {
+        int h;
+        /* no suspect left free (busted / escaped / INFECTed into cops): the chase is over; every human is "through" so
+         * the normal city race end runs (results with wanted mode still on: CHASE RESULTS) */
+        for (h = 0; h < R.nh; h++) if (!R.hm[h].finished) { R.hm[h].finished = 1; R.hm[h].fin_t = 0; R.hm[h].res.ticks = R.ticks; }
+        R.state = TD5_RRACE_FINISHED;
+        td5_roam_race_wall_end();
+        td5_roam_barriers_set_visible(0);
+        TD5_LOG_I(LOG_TAG, "ROAM_RACE: COP CHASE over at %ld ticks (%d suspect(s) at the start of the tick)", R.ticks, suspects);
+    }
+}
+
 int td5_roam_race_start(const TD5_RoamRaceSetup *s)
 {
     int nb = 0, h;
@@ -635,6 +761,30 @@ int td5_roam_race_start(const TD5_RoamRaceSetup *s)
     if (s) R.setup = *s;
     R.setup.laps = td5_roam_route_type() == TD5_ROUTE_CIRCUIT ? td5_roam_route_laps() : 1;   /* a sprint is one run A -> B */
     if (R.setup.opponents < 0) R.setup.opponents = td5_roam_ai_default_opponents();
+    R.cc = 0;
+    if ((R.setup.cop_chase || td5_roam_lobby_cop_chase()) && td5_env_int("TD5RE_ROAM_COPCHASE", 1, 0, 1)) {
+        /* [round F FB item 3] COP CHASE: single player = the player is the cop and the opponents the suspects (at
+         * least one); split screen = the lobby's roles. The chase's cops are the cops: no ambient police. */
+        R.cc = 1;
+        R.cc_mp = td5_roam_lobby_cop_chase();
+        R.setup.cop_chase = 1;
+        R.setup.time_trial = 0;
+        R.setup.cops = 0;
+        if (!R.cc_mp && R.setup.opponents < 1) R.setup.opponents = 1;
+        if (R.setup.opponents > td5_roam_ai_available()) R.setup.opponents = td5_roam_ai_available();
+        R.cc_head = (long)td5_env_int("TD5RE_ROAM_COPCHASE_HEADSTART_S", 3, 0, 600) * TD5_RRACE_TICK_HZ;
+        R.cc_max = (long)td5_env_int("TD5RE_ROAM_COPCHASE_MAX_S", 300, 10, 3600) * TD5_RRACE_TICK_HZ;
+        R.cc_esc_m = (double)td5_env_int("TD5RE_ROAM_COPCHASE_ESCAPE_M", 320, 0, 5000);
+#ifndef TD5RE_RELEASE
+        if (s_dev_cc[0] >= 0) R.cc_head = (long)s_dev_cc[0] * TD5_RRACE_TICK_HZ;   /* DEV: the cc rows */
+        if (s_dev_cc[1] >= 0) R.cc_esc_m = (double)s_dev_cc[1];
+#endif
+        memset(R.cc_state, 0, sizeof R.cc_state);
+        R.cc_go = 0;
+        memset(R.cc_far, 0, sizeof R.cc_far);
+    } else if (td5_game_is_wanted_mode()) {
+        td5_game_roam_cop_chase(0, 0);   /* the last race of this session was a chase */
+    }
     R.tt = 0;
     if (R.setup.time_trial) {
         /* [round F FB item 2] TIME TRIAL: solo against the clock; traffic and cops off unless the knob keeps them */
@@ -717,6 +867,7 @@ int td5_roam_race_start(const TD5_RoamRaceSetup *s)
                                R.setup.opponents) > 0 || R.nh > 1)
         rr_place_on_grid();          /* the humans' drawn spots */
     rr_field_snapshot();
+    if (R.cc) rr_cc_start();   /* [round F FB item 3] roles, police cars, cops behind the grid, held */
     t_grid = td5_plat_time_ms();
     R.state = TD5_RRACE_COUNTDOWN;
     R.req_countdown = 1; R.cd_armed = 0; R.rearm = 0;
@@ -776,6 +927,9 @@ uint32_t td5_roam_race_filter_bits(int slot, uint32_t bits)
 {
     RrHuman *hm = rr_human(slot);
     if (!hm || R.state == TD5_RRACE_OFF || !td5_roam_active()) return bits;
+    if (R.cc && td5_game_cop_chase_is_cop(slot) && R.state <= TD5_RRACE_RACING &&
+        (R.state < TD5_RRACE_RACING || R.ticks < R.cc_head))
+        return rr_pedals(bits, 0, 1);   /* [round F FB] the suspects' head start: the cops wait */
 #ifndef TD5RE_RELEASE
     if (slot == 0 && R.state == TD5_RRACE_RACING && R.ticks >= 150 && R.ticks < 330 && td5_env_int("TD5RE_ROAM_HF_WRONG", 0, 0, 1))
         return (uint32_t)TD5_INPUT_THROTTLE;
@@ -879,7 +1033,7 @@ static void rr_finish(int h)
     res->new_best = (R.name[0] || R.tt) && (R.best_ticks <= 0 || R.ticks < R.best_ticks);   /* [round F FB] a TT needs no name */
     res->laps_done = hm->laps_done;
     res->new_best_lap = R.circuit && (R.name[0] || R.tt) && res->best_lap_ticks > 0 && (R.best_lap <= 0 || res->best_lap_ticks < R.best_lap);
-    if ((res->new_best || res->new_best_lap) && !td5_replay_roam_playing())   /* [round F FB] never from a replay */
+    if ((res->new_best || res->new_best_lap) && !td5_replay_roam_playing() && !R.cc)   /* [round F FB] never from a replay or a chase */
         rr_best_save(res, res->new_best);
     if (R.tt && h == 0 && !td5_replay_roam_playing()) {   /* [round F FB item 2] the time trial's verdict + ghost */
         s_tt.ticks = R.ticks;
@@ -899,7 +1053,7 @@ static void rr_finish(int h)
         if (res->new_best) R.best_ticks = res->ticks;
         if (res->new_best_lap) R.best_lap = res->best_lap_ticks;
     }
-    if (rr_all_finished()) {
+    if (rr_all_finished() && !R.cc) {   /* [round F FB] a cop chase ends on its own rule (rr_cc_tick) */
         R.state = TD5_RRACE_FINISHED;
         if (td5_roam_ai_racing()) {
             R.bar_hold = 1;              /* [F7] opponents still run: their barriers stay */
@@ -1121,8 +1275,10 @@ void td5_roam_race_tick(void)
     for (h = 0; h < R.nh; h++) {
         TD5_Actor *ha = td5_game_get_actor(h);
         if (R.hm[h].finished) { R.hm[h].fin_t++; continue; }   /* [roam RA] through: its run-out, the others race on */
+        if (R.cc && td5_game_cop_chase_is_cop(h)) continue;     /* [round F FB] a cop has no line to cross */
         if (ha) rr_tick_human(h, ha);
     }
+    if (R.cc) rr_cc_tick();   /* [round F FB item 3] arrests, escapes, the end */
     /* [F7] opponents' progress + positions, the humans' finishes (this tick) included */
     rr_ai_progress(R.clock, 1);
     rr_field_snapshot();
