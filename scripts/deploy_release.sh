@@ -26,7 +26,7 @@ SSH_CMD="ssh -i $SSH_KEY $SSH_OPTS"
 # td5re.exe + td5re.ini.default: the DEV build, published so a LAN machine can run
 # the affordances RELEASE compiles out (trace knobs, F12 overlay, selftest, control
 # socket). The LIVE td5re.ini is deliberately NOT here — per-machine state.
-META_FILES=(td5re_release.exe td5re_release.ini td5re_update.ps1 update.bat pending_to_test.csv td5re.exe td5re.ini.default manifest.json)
+META_FILES=(td5re_release.exe td5re_release.ini td5re_update.ps1 update.bat pending_to_test.csv td5re.exe td5re.ini.default THIRD_PARTY_NOTICES manifest.json)
 
 # Pre-flight: confirm the server answers over SSH BEFORE the expensive manifest hash
 # (SHA-256 over ~600 MB of re/assets). Exit 2 (distinct from a real failure) so

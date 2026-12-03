@@ -106,13 +106,18 @@ void frontend_render_mods_overlay(float sx, float sy)
                 snprintf(line, sizeof line, "%s: %s  %s: %d", TR("PROVIDES"),
                          m->provides[0] ? m->provides : "-", TR("FILES"), m->file_count);
                 fe_draw_small_text(FE_MENU_BTN_X * sx, (MODS_INFO_Y + 16) * sy, line, 0xFFC0C0C0u, sx, sy);
-                if (m->files_lost > 0)
+                uint32_t col3 = 0xFFC0C0C0u;
+                if (m->script_error[0]) {          /* [round F FF item 2] script switched off */
+                    snprintf(line, sizeof line, "%s: %s", TR("SCRIPT OFF"), m->script_error);
+                    col3 = 0xFFFF7070u;
+                } else if (m->files_lost > 0) {
                     snprintf(line, sizeof line, "%s %d: %s", TR("OVERRIDDEN BY A LATER MOD"),
                              m->files_lost, m->first_conflict);
-                else
+                    col3 = 0xFFFFD060u;
+                } else {
                     snprintf(line, sizeof line, "%s", m->description);
-                fe_draw_small_text(FE_MENU_BTN_X * sx, (MODS_INFO_Y + 32) * sy, line,
-                                   m->files_lost > 0 ? 0xFFFFD060u : 0xFFC0C0C0u, sx, sy);
+                }
+                fe_draw_small_text(FE_MENU_BTN_X * sx, (MODS_INFO_Y + 32) * sy, line, col3, sx, sy);
             }
         }
     }

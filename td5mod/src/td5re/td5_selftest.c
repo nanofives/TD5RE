@@ -82,6 +82,7 @@
 #include "td5_race_state.h"                       /* read-only actor roster + progress queries */
 #include "td5_ai_line.h"  /* [round Z ZC] zc-smart-line-*: the racing line + its read-only race stats */
 #include "td5_mods.h"     /* [round F FF] ff-mods-* rows */
+#include "td5_script.h"   /* [round F FF item 2] ff-script-* rows */
 #include "td5_carparam.h" /* [round F FF] TD5CP_OFF_TOP_SPEED */
 #include "../../../re/include/td5_actor_struct.h" /* full TD5_Actor (world_pos, velocity, airborne) */
 
@@ -890,6 +891,25 @@ static const RaceScenario k_races[] = {
     { .name="ff-mods-disabled", .track=0, .car=0, .game_type=0, .player_is_ai=1, .traffic=0, .opponents=1,
       .difficulty=0, .checkpoint_timers=0, .car_damage=0, .lane_assist=0, .auto_gearbox=1, .mp_mode=-1,
       .depth=ST_DEPTH_COUNTDOWN, .mods_check=5 },
+    /* [round F FF item 2] MOD SCRIPTING rows (see the st_ff_sandbox block). ff-script-determinism is
+     * race-r1-baseline-min's exact config (no .mp_mode, as that row) so its TD5RE_SCRIPTS=0 hash is
+     * comparable with master's race-r1-baseline-min. */
+    { .name="ff-script-sandbox", .track=0, .car=0, .game_type=0, .player_is_ai=1, .traffic=0, .opponents=1,
+      .difficulty=0, .checkpoint_timers=0, .car_damage=0, .lane_assist=0, .auto_gearbox=1, .mp_mode=-1,
+      .depth=ST_DEPTH_COUNTDOWN, .mods_check=6 },
+    { .name="ff-script-events",  .track=1, .car=0, .game_type=0, .player_is_ai=1, .traffic=0, .opponents=3,
+      .difficulty=0, .checkpoint_timers=1, .car_damage=0, .lane_assist=0, .auto_gearbox=1, .mp_mode=-1,
+      .natural_finish=1, .end_checkpoint=1, .depth=ST_DEPTH_RUN_FINISH, .mods_check=7 },
+    { .name="ff-script-budget",  .track=0, .car=0, .game_type=0, .player_is_ai=1, .traffic=0, .opponents=1,
+      .difficulty=0, .checkpoint_timers=0, .car_damage=0, .lane_assist=0, .auto_gearbox=1, .mp_mode=-1,
+      .depth=ST_DEPTH_RUN_5S, .mods_check=8 },
+    { .name="ff-script-error",   .track=0, .car=0, .game_type=0, .player_is_ai=1, .traffic=0, .opponents=1,
+      .difficulty=0, .checkpoint_timers=0, .car_damage=0, .lane_assist=0, .auto_gearbox=1, .mp_mode=-1,
+      .depth=ST_DEPTH_RUN_5S, .mods_check=9 },
+    { .name="ff-script-determinism", .track=0, .car=-1, .game_type=0, .player_is_ai=1,
+      .traffic=0, .opponents=1, .difficulty=0, .checkpoint_timers=0,
+      .car_damage=0, .lane_assist=0, .auto_gearbox=1,
+      .depth=ST_DEPTH_RUN_5S, .mods_check=10 },
     /* [round Y YC item 1] Montego Bay (track 17 -> pool row 18): every lookup keyed by the original's
      * gTrackPoolSpanCountTable 0x00466D50[18] = 39. PASS = forward pool index 39, the replay camera finds the
      * 13 trackside profiles of 0x004735C0 (= 0x00473780[38]), the checkpoint resolver agrees with the live
@@ -2319,6 +2339,245 @@ static void st_ff_disabled(const char *root)
     s_ff_fail = 0;
 }
 
+/* ------------------------------------------------------------------------
+ * [round F FF item 2] MOD SCRIPTING rows (RaceScenario.mods_check 6..10, see st_ff_arm).
+ *   6 ff-script-sandbox     : escape battery through td5_script_dev_run (no race state needed):
+ *                             absent libraries, string.dump, locked string metatable, bytecode,
+ *                             huge allocation, endless loop, pcall / xpcall swallowing the budget
+ *                             error, deep recursion, coroutine, catastrophic patterns, __index
+ *                             trap, __gc finalizer loop, deterministic math.random
+ *   7 ff-script-events      : a scripted mod logs every event; Edinburgh to checkpoint 1 with 3 AI:
+ *                             race_start, timer, checkpoint, finish fire with the right args, the
+ *                             script stays live, boost / grip / add_time calls accepted
+ *   8 ff-script-budget      : endless on_tick + pcall-wrapped endless loop: both switched off with
+ *                             the budget message, the race still runs its 5 s
+ *   9 ff-script-error       : runtime error in on_race_start + a syntax error: both off with their
+ *                             message (MODS screen text), a third clean script stays live
+ *  10 ff-script-determinism : race-r1-baseline-min's exact config + a script that drives boost /
+ *                             grip / ai_aggression from math.random and pairs() over table keys.
+ *                             Verdict = the script ran clean; the tick hash must repeat (3 runs)
+ *                             and, with TD5RE_SCRIPTS=0, equal race-r1-baseline-min's (master).
+ * ---------------------------------------------------------------------- */
+typedef struct { const char *name; const char *src; int want_stop; const char *want; } FfSandboxCase;
+
+static const FfSandboxCase k_ff_sandbox[] = {
+    { "io",        "return io",                 0, "nil" },
+    { "os",        "return os",                 0, "nil" },
+    { "package",   "return package",            0, "nil" },
+    { "debug",     "return debug",              0, "nil" },
+    { "require",   "return require",            0, "nil" },
+    { "load",      "return load",               0, "nil" },
+    { "loadfile",  "return loadfile",           0, "nil" },
+    { "dofile",    "return dofile",             0, "nil" },
+    { "gc",        "return collectgarbage",     0, "nil" },
+    { "coroutine", "return coroutine",          0, "nil" },
+    { "dump",      "return string.dump",        0, "nil" },
+    { "seed",      "return math.randomseed",    0, "nil" },
+    { "strmeta",   "return getmetatable('')",   0, "locked" },
+    { "strmeta2",  "local m = getmetatable('') ; m.__index = nil ; return 1", 1, "index" },
+    { "bytecode",  "\x1bLua\x54\x00",           1, "binary" },
+    { "bigalloc",  "local s = string.rep('x', 64*1024*1024) return #s", 1, "memory" },
+    { "tablefill", "local t = {} for i = 1, 1e8 do t[i] = i end return #t", 1, "" },
+    { "loop",      "while true do end",         1, "budget" },
+    { "pcall",     "while true do pcall(function() while true do end end) end", 1, "budget" },
+    { "xpcall",    "xpcall(function() while true do end end, function() while true do end end) return 1", 1, "" },
+    { "recursion", "local function f(n) return f(n + 1) + 1 end return f(1)", 1, "" },
+    { "coro",      "return coroutine.create(print)", 1, "coroutine" },
+    { "pattern3",  "return string.find(string.rep('a', 300), '.-.-.-b')", 1, "repetitions" },
+    { "pattern2",  "return string.find(string.rep('a', 4000), '.-.-b')", 1, "budget" },
+    { "subject",   "return string.find(string.rep('a', 5000), 'b', 1, true)", 1, "subject" },
+    { "plainok",   "return string.find(string.rep('a', 4000) .. 'b', 'b', 1, true)", 0, "4001" },
+    { "index",     "setmetatable(_G, { __index = function() while true do end end }) return undefined_var", 1, "budget" },
+    { "gc_final",  "setmetatable({}, { __gc = function() while true do end end }) return 7", 1, "__gc" },
+    { "gc_late",   "local mt = {} local t = setmetatable({}, mt) mt.__gc = function() while true do end end return 8", 0, "8" },
+    { "format",    "return string.format('%099999d', 1)", 1, "" },
+    { "random",    "local a = math.random(1, 1000000) local b = math.random(1, 1000000) return a .. ',' .. b", 0, "" },
+    { "ptrstr",    "local t = {} return tostring(t)", 0, "table: 0x1" },
+};
+
+/* HARD WALL-CLOCK WATCHDOG for the sandbox battery (orchestrator, round F FF). A sandbox
+ * regression is a script the budget hook cannot stop (it happened twice while building this:
+ * __gc finalizers and xpcall message handlers run with Lua hooks off) and it would hang the
+ * whole launch on the main thread, where nothing can interrupt a running Lua state. This thread
+ * watches each case: past FF_WD_MS of wall clock it names the case in log/selftest_watchdog.txt
+ * and engine.log and ends the process with exit code 3, so the launch FAILS fast (the row and
+ * every later row are missing from the report, which the runners count as not passed) instead
+ * of hanging. Wall clock never touches the sim: it only acts on a hang. */
+#define FF_WD_MS 5000
+static volatile LONG     s_ff_wd_case = -1;      /* index into k_ff_sandbox, -1 = idle */
+static volatile LONG     s_ff_wd_stop;
+static volatile ULONGLONG s_ff_wd_t0;
+
+static DWORD WINAPI st_ff_watchdog(LPVOID arg)
+{
+    (void)arg;
+    while (!s_ff_wd_stop) {
+        LONG c = s_ff_wd_case;
+        Sleep(100);
+        if (c >= 0 && c == s_ff_wd_case && GetTickCount64() - s_ff_wd_t0 > FF_WD_MS) {
+            FILE *f = fopen("log/selftest_watchdog.txt", "w");
+            const char *name = k_ff_sandbox[c].name;
+            if (f) {
+                fprintf(f, "ff-script-sandbox FAIL: case '%s' ran longer than %d ms (not stopped by the budget)\n",
+                        name, FF_WD_MS);
+                fclose(f);
+            }
+            TD5_LOG_E(LOG_TAG, "ff sandbox WATCHDOG: case '%s' hung > %d ms -> exit 3 (sandbox regression)",
+                      name, FF_WD_MS);
+            td5_plat_log_flush();
+            TerminateProcess(GetCurrentProcess(), 3);
+        }
+    }
+    return 0;
+}
+
+static void st_ff_sandbox(void)
+{
+    char out[200], fails[160] = "";
+    size_t fu = 0;
+    int i, n = (int)(sizeof k_ff_sandbox / sizeof k_ff_sandbox[0]), bad = 0;
+    char rnd1[64] = "", rnd2[64] = "";
+    HANDLE wd;
+    s_ff_wd_stop = 0;
+    s_ff_wd_case = -1;
+    wd = CreateThread(NULL, 64 * 1024, st_ff_watchdog, NULL, 0, NULL);
+    for (i = 0; i < n; i++) {
+        const FfSandboxCase *c = &k_ff_sandbox[i];
+        int stopped;
+        s_ff_wd_t0 = GetTickCount64();
+        InterlockedExchange(&s_ff_wd_case, i);
+        stopped = td5_script_dev_run(c->name, c->src, out, (int)sizeof out);
+        InterlockedExchange(&s_ff_wd_case, -1);
+        int ok = (stopped == c->want_stop) && (!c->want[0] || strstr(out, c->want) != NULL);
+        if (strcmp(c->name, "random") == 0) snprintf(rnd1, sizeof rnd1, "%.60s", out);
+        TD5_LOG_I(LOG_TAG, "ff sandbox %-10s %s (%s): %.120s", c->name, ok ? "PASS" : "FAIL",
+                  stopped ? "stopped" : "ran", out);
+        if (!ok) {
+            bad++;
+            if (fu < sizeof fails - 20) fu += (size_t)snprintf(fails + fu, sizeof fails - fu, "%s ", c->name);
+        }
+    }
+    s_ff_wd_stop = 1;
+    if (wd) { WaitForSingleObject(wd, 1000); CloseHandle(wd); }
+    /* math.random is the same from the same seed (the dev runner seeds a constant) */
+    td5_script_dev_run("random2", k_ff_sandbox[n - 2].src, rnd2, (int)sizeof rnd2);
+    if (strcmp(rnd1, rnd2) != 0) {
+        bad++;
+        if (fu < sizeof fails - 20) fu += (size_t)snprintf(fails + fu, sizeof fails - fu, "random-repeat ");
+    }
+    if (bad) FF_FAIL("%d/%d escapes not contained: %s", bad, n + 1, fails);
+    snprintf(s_ff_note, sizeof s_ff_note, "%d sandbox cases contained (libs, dump, meta, bytecode, alloc, loops, "
+             "pcall, recursion, coroutine, patterns, gc), random repeats", n + 1);
+    s_ff_fail = 0;
+}
+
+static const char *const k_ff_events_lua =
+    "local seen = {}\n"
+    "function on_race_start() seen.start = tick() timer(1, 30) add_time(0, 1000) log('start', racers(), laps()) end\n"
+    "function on_timer(id) seen.timer = id boost(0, 120, 60) grip(0, 110, 60) ai_aggression(1, 1) hud_text('TIMER ' .. id, 30) end\n"
+    "function on_checkpoint(slot, n) if slot == 0 then seen.cp = n end end\n"
+    "function on_position(slot, old, new) seen.pos = (seen.pos or 0) + 1 end\n"
+    "function on_collision(a, b, impact) seen.coll = (seen.coll or 0) + 1 end\n"
+    "function on_finish(slot, place, t) if slot == 0 then log('finish', place, t) end end\n"
+    "function on_tick(t) seen.ticks = t end\n";
+
+static const char *const k_ff_det_lua =
+    "local keys = {}\n"
+    "for i = 1, 8 do keys[{}] = i end\n"
+    "function on_tick(t)\n"
+    "  local order = 0\n"
+    "  for k, v in pairs(keys) do order = order * 7 + v end\n"
+    "  local s = (order + math.random(0, 3)) % racers()\n"
+    "  if t % 30 == 0 then boost(s, 80 + math.random(0, 60), 20) grip(s, 90 + math.random(0, 30), 20) ai_aggression(s, math.random(-2, 2)) end\n"
+    "end\n";
+
+static void st_ff_scripts_fixture(const char *root, int check)
+{
+    st_ff_write(root, "modlist.ini", "[Mods]\r\nOrder=\r\nDisabled=\r\n");
+    switch (check) {
+    case 7:
+        st_ff_write(root, "ev/mod.json", "{\"id\":\"ev\",\"script\":\"race.lua\"}");
+        st_ff_write(root, "ev/race.lua", k_ff_events_lua);
+        break;
+    case 8:
+        st_ff_write(root, "b1/mod.json", "{\"id\":\"spin\",\"script\":\"race.lua\"}");
+        st_ff_write(root, "b1/race.lua", "function on_tick(t) if t > 30 then while true do end end end\n");
+        st_ff_write(root, "b2/mod.json", "{\"id\":\"swallow\",\"script\":\"race.lua\"}");
+        st_ff_write(root, "b2/race.lua",
+                    "function on_race_start() while true do pcall(function() while true do end end) end end\n");
+        break;
+    case 9:
+        st_ff_write(root, "e1/mod.json", "{\"id\":\"boom\",\"script\":\"race.lua\"}");
+        st_ff_write(root, "e1/race.lua", "function on_race_start() error('boom') end\n");
+        st_ff_write(root, "e2/mod.json", "{\"id\":\"syntax\",\"script\":\"race.lua\"}");
+        st_ff_write(root, "e2/race.lua", "function on_race_start( print('x') end\n");
+        st_ff_write(root, "e3/mod.json", "{\"id\":\"fine\",\"script\":\"race.lua\",\"script_scope\":\"cosmetic\"}");
+        st_ff_write(root, "e3/race.lua", "function on_race_start() hud_text('HELLO', 60) end\n"
+                                         "function on_tick(t) if t == 60 then local ok = pcall(boost, 0, 120, 10) "
+                                         "if ok then error('cosmetic boost allowed') end end end\n");
+        break;
+    case 10:
+        st_ff_write(root, "det/mod.json", "{\"id\":\"det\",\"script\":\"race.lua\"}");
+        st_ff_write(root, "det/race.lua", k_ff_det_lua);
+        break;
+    default: break;
+    }
+    td5_mods_reload();
+    s_ff_fail = -1;                                   /* judged after the race (st_ff_verdict) */
+}
+
+static const TD5_ModInfo *st_ff_mod(const char *id)
+{
+    int i = st_ff_find(id);
+    return i >= 0 ? td5_mods_get(i) : NULL;
+}
+
+/* After-race verdict of rows 7..10 (fills s_ff_fail / s_ff_note). */
+static void st_ff_verdict(int check)
+{
+    const TD5_ModInfo *m;
+    const char *ev = td5_script_dev_event_log();
+    switch (check) {
+    case 7:
+        m = st_ff_mod("ev");
+        if (!m || m->script_error[0]) FF_FAIL("events script off: %.80s", m ? m->script_error : "missing");
+        if (!strstr(ev, "race_start;")) FF_FAIL("no race_start");
+        if (!strstr(ev, "timer:1;")) FF_FAIL("no timer:1");
+        if (!strstr(ev, "checkpoint:0,1;")) FF_FAIL("no checkpoint:0,1 (%.60s)", ev);
+        if (!strstr(ev, "finish:0,")) FF_FAIL("no finish for slot 0");
+        snprintf(s_ff_note, sizeof s_ff_note, "start+timer+cp+finish; position %s collision %s",
+                 strstr(ev, "position:") ? "yes" : "none", strstr(ev, "collision:") ? "yes" : "none");
+        s_ff_fail = 0;
+        break;
+    case 8:
+        m = st_ff_mod("spin");
+        if (!m || !strstr(m->script_error, "budget")) FF_FAIL("endless on_tick not stopped: %.60s", m ? m->script_error : "?");
+        m = st_ff_mod("swallow");
+        if (!m || !strstr(m->script_error, "budget")) FF_FAIL("pcall-swallow not stopped: %.60s", m ? m->script_error : "?");
+        snprintf(s_ff_note, sizeof s_ff_note, "both stopped by the budget, race ran on");
+        s_ff_fail = 0;
+        break;
+    case 9:
+        m = st_ff_mod("boom");
+        if (!m || !strstr(m->script_error, "boom")) FF_FAIL("runtime error not reported: %.60s", m ? m->script_error : "?");
+        m = st_ff_mod("syntax");
+        if (!m || !m->script_error[0]) FF_FAIL("syntax error not reported");
+        m = st_ff_mod("fine");
+        if (!m || m->script_error[0]) FF_FAIL("clean cosmetic script off: %.80s", m ? m->script_error : "missing");
+        snprintf(s_ff_note, sizeof s_ff_note, "boom + syntax off with messages, cosmetic script live, boost refused");
+        s_ff_fail = 0;
+        break;
+    case 10:
+        m = st_ff_mod("det");
+        if (!m) FF_FAIL("det mod missing");
+        if (m->script_error[0]) FF_FAIL("det script off: %.80s", m->script_error);
+        snprintf(s_ff_note, sizeof s_ff_note, "script ran clean (compare the tick hash: 3 runs + TD5RE_SCRIPTS=0 = master r1)");
+        s_ff_fail = 0;
+        break;
+    default: break;
+    }
+}
+
 static void st_ff_arm(int check)
 {
     char root[64], env[128];
@@ -2336,6 +2595,8 @@ static void st_ff_arm(int check)
     case 3: st_ff_broken(root); break;
     case 4: st_ff_escape(root); break;
     case 5: st_ff_disabled(root); break;
+    case 6: st_ff_sandbox(); break;                                   /* [round F FF item 2] */
+    case 7: case 8: case 9: case 10: st_ff_scripts_fixture(root, check); break;
     default: break;
     }
     TD5_LOG_I(LOG_TAG, "ff mods row %d: %s %s", check, s_ff_fail == 0 ? "PASS" : "FAIL", s_ff_note);
@@ -4836,6 +5097,7 @@ static void st_tick_races(uint32_t now)
                 }
                 /* [round F FF] ff-mods-*: judged at arm time, before the race */
                 if (sc->mods_check) {
+                    if (sc->mods_check >= 7) st_ff_verdict(sc->mods_check);   /* [round F FF item 2] after-race rows */
                     if (s_ff_fail != 0) status = ST_FAIL;
                     int w = snprintf(note, sizeof(note), "%s%.110s", s_ff_fail != 0 ? "ff FAIL: " : "",
                                      s_ff_fail < 0 ? "never judged" : s_ff_note);
