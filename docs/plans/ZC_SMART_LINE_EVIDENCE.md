@@ -86,3 +86,8 @@ branch rules, ZB, ring wrap, race-to-race resets). A = TD5RE_AI_SMART_LINE=0, B 
 
 New default list: `7,11r,14,14r,15,15r,16,60`. zc-smart-line-tokyo now forces the line on (as the
 Newcastle row does), since Tokyo is off the default list.
+
+Shipped as measured (Mariano, 2026-12-02): ON for 7 Courmayeur, 11r San Francisco reverse, 14 / 14r
+Washington, 15 / 15r Munich, 16 Cheddar Cheese, 60 the auto track; off everywhere else. Extending the
+list (tuning the line on the 9 that came off, measuring the TD6 slots and the reverse tracks that
+were never run) is a later task.
