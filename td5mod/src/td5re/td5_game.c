@@ -851,6 +851,7 @@ static int      s_resume_countdown_state;   /* last digit pushed to the HUD */
  * audio hold / music restart at GO (the field is already live and audible). */
 static int      s_resume_countdown_per_digit = TD5_RESUME_COUNTDOWN_TICKS_PER_DIGIT;
 static int      s_resume_countdown_roam;
+static int      s_net_pause_prev;   /* [round F FA item 4] last round's merged net pause */
 /* [PAUSED-BY INDICATOR 2026-08-05] 0-based player slot that opened the
  * currently-active local pause menu, for the "PLAYER N PAUSED" label above the
  * shared split-screen pause panel. -1 = unknown. Only surfaced when >1 human. */
@@ -6165,6 +6166,7 @@ int td5_game_init_race_session(void) {
      * driven — slated for cleanup. */
     s_pause_menu_active = 0;       /* clear stale pause menu from previous race */
     s_resume_countdown_ticks = 0;  /* [RESUME COUNTDOWN 2026-08-05] no stale 3-2-1 */
+    s_net_pause_prev = 0;          /* [round F FA item 4] */
     s_resume_countdown_roam = 0;   /* [GEO FREE ROAM F6-B] */
     s_resume_countdown_per_digit = TD5_RESUME_COUNTDOWN_TICKS_PER_DIGIT;
     s_resume_countdown_state = 0;
@@ -6770,6 +6772,65 @@ static void td5_photobooth_tick(void) {
 static int s_net_pause_round;  /* [S31] merged NET_PAUSE present this round  */
 static int s_net_pause_slot;   /* first REMOTE slot pausing (-1 = none/local) */
 
+/* [round F FA item 4] TD5RE_NET_RESUME_COUNTDOWN (default 1): when a net pause ends,
+ * every peer holds the field for the same 3-2-1 (TD5_RESUME_COUNTDOWN_TICKS sim
+ * ticks, one lockstep round each) before GO. 0 = resume at once (old). */
+static int net_resume_countdown_on(void)
+{
+    static int v = -1;
+    if (v < 0) v = td5_env_int("TD5RE_NET_RESUME_COUNTDOWN", 1, 0, 1);
+    return v;
+}
+
+/* [round F FA item 4] Derive this round's pause state from the MERGED bits (the
+ * same on every machine), log the transitions and arm the resume countdown when
+ * the pause ends. A paused player who is dropped from the lockstep merges as 0,
+ * so their pause ends there and the rest race on after the countdown. */
+static void net_pause_update(const uint32_t *bits, int local)
+{
+    int i;
+    s_net_pause_round = 0;
+    s_net_pause_slot  = -1;
+    for (i = 0; i < TD5_NET_MAX_PLAYERS; i++) {
+        if (bits[i] & (uint32_t)TD5_INPUT_NET_PAUSE) {
+            if (!s_net_pause_round)
+                TD5_LOG_D(LOG_TAG, "net pause held by slot %d", i);
+            s_net_pause_round = 1;
+            if (i != local && s_net_pause_slot < 0)
+                s_net_pause_slot = i;
+        }
+    }
+    if (s_net_pause_round != s_net_pause_prev) {
+        int who = -1;
+        for (i = 0; i < TD5_NET_MAX_PLAYERS && who < 0; i++)
+            if (bits[i] & (uint32_t)TD5_INPUT_NET_PAUSE) who = i;
+        if (s_net_pause_round) {
+            TD5_LOG_I(LOG_TAG, "NET PAUSE: on at sim tick %d by slot %d",
+                      (int)g_td5.simulation_tick_counter, who);
+            /* a pause during the 3-2-1 restarts it when this pause ends */
+            if (s_resume_countdown_ticks > 0 && !s_resume_countdown_roam) {
+                s_resume_countdown_ticks = 0;
+                s_resume_countdown_state = 0;
+                set_countdown_indicator_state(0);
+            }
+        } else {
+            int arm = net_resume_countdown_on() && s_post_finish_cooldown == 0 &&
+                      s_race_countdown_state == 0 && g_cameraTransitionActive == 0;
+            TD5_LOG_I(LOG_TAG, "NET PAUSE: off at sim tick %d%s", (int)g_td5.simulation_tick_counter,
+                      arm ? " -> resume countdown" : "");
+            if (arm) {
+                s_resume_countdown_ticks     = TD5_RESUME_COUNTDOWN_TICKS;
+                s_resume_countdown_per_digit = TD5_RESUME_COUNTDOWN_TICKS_PER_DIGIT;
+                s_resume_countdown_state     = 0;
+                s_resume_countdown_roam      = 0;
+                td5_sound_set_sfx_muted(1);   /* GO (tick_resume_countdown) restores audio */
+                td5_sound_set_paused(1);
+            }
+        }
+        s_net_pause_prev = s_net_pause_round;
+    }
+}
+
 /* HUD query: a REMOTE player is holding the race paused and no local menu is
  * covering the screen -> draw the "PAUSED BY <name>" overlay. */
 int td5_game_net_remote_pause_slot(void)
@@ -6848,6 +6909,26 @@ static uint32_t net_test_input_bits(uint32_t round, int slot)
     if ((round + (uint32_t)slot * 11u) % 400u >= 380u) {
         b &= ~(uint32_t)TD5_INPUT_THROTTLE;
         b |= (uint32_t)TD5_INPUT_BRAKE;
+    }
+    /* [round F FA item 4] TD5RE_NET_TEST_PAUSE="slot:from:to[,...]" holds the pause
+     * bit for those lockstep rounds (from inclusive, to exclusive) */
+    {
+        static int parsed = 0, n = 0;
+        static int ps[4]; static uint32_t pf[4], pt[4];
+        int k;
+        if (!parsed) {
+            const char *e = getenv("TD5RE_NET_TEST_PAUSE");
+            parsed = 1;
+            while (e && *e && n < 4) {
+                unsigned f = 0, t = 0; int sl = -1;
+                if (sscanf(e, "%d:%u:%u", &sl, &f, &t) == 3) { ps[n] = sl; pf[n] = f; pt[n] = t; n++; }
+                e = strchr(e, ',');
+                if (e) e++;
+            }
+        }
+        for (k = 0; k < n; k++)
+            if (ps[k] == slot && round >= pf[k] && round < pt[k])
+                b |= (uint32_t)TD5_INPUT_NET_PAUSE;
     }
     return b;
 }
@@ -6984,15 +7065,7 @@ static int td5_game_net_sync_frame(int apply_dt_correction) {
     /* [S31 PAUSE SYNC] Derive this round's synced pause state from the merged
      * bits -- identical on every machine, so every machine freezes/resumes on
      * the same round. */
-    s_net_pause_round = 0;
-    s_net_pause_slot  = -1;
-    for (i = 0; i < TD5_NET_MAX_PLAYERS; i++) {
-        if (bits[i] & (uint32_t)TD5_INPUT_NET_PAUSE) {
-            s_net_pause_round = 1;
-            if (i != local && s_net_pause_slot < 0)
-                s_net_pause_slot = i;
-        }
-    }
+    net_pause_update(bits, local);   /* [round F FA item 4] */
 
     /* Mute engine/skid SFX on the machine that did NOT pause while a peer
      * holds the race frozen (the pauser's own menu handles its own mute). */
@@ -7116,13 +7189,13 @@ static int td5_game_net_try_sync(void) {
     for (i = 0; i < TD5_NET_MAX_PLAYERS; i++)
         td5_input_set_control_bits(i, bits[i]);
     /* Derive this round's synced pause state from the merged bits. */
-    s_net_pause_round = 0;
-    s_net_pause_slot  = -1;
-    for (i = 0; i < TD5_NET_MAX_PLAYERS; i++) {
-        if (bits[i] & (uint32_t)TD5_INPUT_NET_PAUSE) {
-            s_net_pause_round = 1;
-            if (i != local && s_net_pause_slot < 0)
-                s_net_pause_slot = i;
+    net_pause_update(bits, local);   /* [round F FA item 4] */
+    {   /* SFX mute on the machines that did not pause (as the blocking path) */
+        static int s_prev_net_pause_nb;
+        if (s_net_pause_round != s_prev_net_pause_nb) {
+            s_prev_net_pause_nb = s_net_pause_round;
+            if (!s_pause_menu_active && s_net_pause_round)
+                td5_sound_set_sfx_muted(1);
         }
     }
     return 1;

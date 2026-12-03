@@ -2269,8 +2269,8 @@ void td5_hud_draw_net_pause_overlay(void)
 
     td5_vui_quad(L, T, w, h, 0x90000000u, -1, 0.0f, 0.0f, 0.0f, 0.0f);
 
-    nm = td5_net_get_slot_name(slot);
-    snprintf(l1, sizeof l1, "PAUSED BY %s", (nm && nm[0]) ? nm : "PLAYER");
+    nm = td5_net_get_race_slot_name(slot);   /* [round F FA] race-frozen name */
+    snprintf(l1, sizeof l1, TR("PAUSED BY %s"), (nm && nm[0]) ? nm : TR("A PLAYER"));
 
     float ts = w / 640.0f;
     if (ts > 1.5f)  ts = 1.5f;
@@ -2284,7 +2284,7 @@ void td5_hud_draw_net_pause_overlay(void)
     float cy = (T + B) * 0.5f;
     float line_h = 26.0f * ts;
     td5_vui_text_centered(cx, cy - line_h * 0.5f, l1, 0xFFFFFFFFu, ts, ts);
-    td5_vui_text_centered(cx, cy + line_h * 0.6f, "WAITING FOR THEM TO CONTINUE",
+    td5_vui_text_centered(cx, cy + line_h * 0.6f, TR("WAITING FOR THEM TO CONTINUE"),
                           0xFFFFC050u, ts * 0.7f, ts * 0.7f);
 }
 
