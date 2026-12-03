@@ -6794,6 +6794,74 @@ static int net_resume_countdown_on(void)
     return v;
 }
 
+/* [round F FA] Pause-menu race actions over the net (TD5RE_NET_RELIABLE): the
+ * request rides this player's lockstep input until the host stamps it into a
+ * merged round; EVERY peer applies it when it consumes that round, on the same
+ * tick. While a request waits, this player's pause bit stays set so the field
+ * stays frozen and no resume 3-2-1 starts in between. s_net_action_quit: the
+ * requester picked QUIT TO MENU (it leaves to the menu, the others go to the
+ * lobby). */
+static int s_net_action_wait;
+static int s_net_action_quit;
+
+static int net_actions_reliable(void)
+{
+    return g_td5.network_active && td5_net_is_active() &&
+           td5_env_flag_on("TD5RE_NET_RELIABLE");
+}
+
+/* Apply the action the round that just completed carries (identical on every peer). */
+static void net_apply_round_action(void)
+{
+    uint32_t arg = 0;
+    int act = td5_net_take_round_action(&arg);
+    if (!act) return;
+    if (s_pause_exit_pending || s_pause_lobby_pending || s_pause_restart_pending) return;
+    s_net_action_wait = 0;
+    s_pause_menu_active = 0;
+    s_pause_endrace_confirm = 0;
+    TD5_LOG_I(LOG_TAG, "NET ACTION: %s at sim tick %d",
+              act == TD5_NET_ACTION_RESTART ? "RESTART" :
+              act == TD5_NET_ACTION_LOBBY   ? "BACK TO LOBBY" : "END RACE",
+              (int)g_td5.simulation_tick_counter);
+    if (act == TD5_NET_ACTION_RESTART) {
+        td5_net_update_race_seed(arg);
+        s_pause_restart_pending = 1;
+        td5_game_begin_fade_out(0);
+    } else if (act == TD5_NET_ACTION_LOBBY) {
+        TD5_Actor *pl = td5_game_local_player_actor();
+        s_finish_position_display = pl ? (int)pl->race_position + 1 : 1;
+        if (s_net_action_quit) s_pause_exit_pending = 1;   /* the quitter goes to the menu */
+        else                   s_pause_lobby_pending = 1;
+        td5_game_begin_fade_out(0);
+    } else if (act == TD5_NET_ACTION_ENDRACE) {
+        td5_game_force_finish_race();
+    }
+    s_net_action_quit = 0;
+}
+
+#ifndef TD5RE_RELEASE
+/* [round F FA] DEV: TD5RE_NET_TEST_ACTION="slot:round:code" makes that net slot ask
+ * for race action `code` (TD5_NET_ACTION_*) when its next input is for `round`. */
+static void net_test_action_tick(int local)
+{
+    static int parsed = 0, ts = -1, tc = 0, done = 0;
+    static unsigned tr = 0;
+    if (!parsed) {
+        const char *e = getenv("TD5RE_NET_TEST_ACTION");
+        parsed = 1;
+        if (e && sscanf(e, "%d:%u:%d", &ts, &tr, &tc) != 3) ts = -1;
+    }
+    if (done || ts != local || td5_net_current_round() < tr) return;
+    done = 1;
+    if (td5_net_request_race_action(tc)) {
+        s_net_action_wait = 1;
+        TD5_LOG_I(LOG_TAG, "TEST ACTION: slot %d asks for race action %d at round %u",
+                  local, tc, (unsigned)td5_net_current_round());
+    }
+}
+#endif
+
 /* [round F FA item 4] Derive this round's pause state from the MERGED bits (the
  * same on every machine), log the transitions and arm the resume countdown when
  * the pause ends. A paused player who is dropped from the lockstep merges as 0,
@@ -6978,6 +7046,11 @@ static int td5_game_net_sync_frame(int apply_dt_correction) {
      * would diverge the tick counts permanently. */
     if (s_pause_menu_active)
         bits[local] |= (uint32_t)TD5_INPUT_NET_PAUSE;
+    if (s_net_action_wait && td5_net_race_action_pending())   /* [round F FA] */
+        bits[local] |= (uint32_t)TD5_INPUT_NET_PAUSE;
+#ifndef TD5RE_RELEASE
+    net_test_action_tick(local);
+#endif
 
     /* [S31] Drain in-race ring messages: RACE_LEFT (0x17) = a peer quit the
      * race from their pause menu. Lockstep cannot continue without them, so
@@ -7078,6 +7151,7 @@ static int td5_game_net_sync_frame(int apply_dt_correction) {
      * bits -- identical on every machine, so every machine freezes/resumes on
      * the same round. */
     net_pause_update(bits, local);   /* [round F FA item 4] */
+    net_apply_round_action();        /* [round F FA] restart / lobby / end race */
 
     /* Mute engine/skid SFX on the machine that did NOT pause while a peer
      * holds the race frozen (the pauser's own menu handles its own mute). */
@@ -7117,6 +7191,11 @@ static int td5_game_net_try_sync(void) {
 #endif
     if (s_pause_menu_active)
         bits[local] |= (uint32_t)TD5_INPUT_NET_PAUSE;
+    if (s_net_action_wait && td5_net_race_action_pending())   /* [round F FA] */
+        bits[local] |= (uint32_t)TD5_INPUT_NET_PAUSE;
+#ifndef TD5RE_RELEASE
+    net_test_action_tick(local);
+#endif
 
     /* Drain in-race ring messages (peer back-to-lobby 0x17 / host restart 0x19),
      * same as td5_game_net_sync_frame. */
@@ -7202,6 +7281,7 @@ static int td5_game_net_try_sync(void) {
         td5_input_set_control_bits(i, bits[i]);
     /* Derive this round's synced pause state from the merged bits. */
     net_pause_update(bits, local);   /* [round F FA item 4] */
+    net_apply_round_action();        /* [round F FA] restart / lobby / end race */
     {   /* SFX mute on the machines that did not pause (as the blocking path) */
         static int s_prev_net_pause_nb;
         if (s_net_pause_round != s_prev_net_pause_nb) {
@@ -8247,11 +8327,18 @@ static int frame_run_sim_loop(int net_lockstep, int net_decoupled)
                          * reconcile. */
                         s_pause_endrace_confirm = 0;
                         s_pause_menu_active = 0;
+                        if (net_actions_reliable()) {
+                            /* [round F FA] in the lockstep: every machine ends the race
+                             * on the same tick (net_apply_round_action) */
+                            if (td5_net_request_race_action(TD5_NET_ACTION_ENDRACE))
+                                s_net_action_wait = 1;
+                        } else {
                         if (g_td5.network_active && td5_net_is_active()) {
                             uint8_t ff_msg[8] = {0x1A, 0, 0, 0, 0, 0, 0, 0};
                             td5_net_send(TD5_DXPDATA, ff_msg, 8);
                         }
                         td5_game_force_finish_race();
+                        }
                         TD5_LOG_I(LOG_TAG, "Pause menu: END RACE NOW confirmed -> force-finishing race");
                     } else if (s_pause_action_confirm) {
                         /* [PAUSE CONFIRM 2026-07-02] Second ENTER on the
@@ -12433,7 +12520,13 @@ static void td5_game_pause_execute_action(int which)
              * fresh seed, adopting it locally (td5_net_update_race_seed), and
              * riding it in bytes 4-7 of this same broadcast so every client
              * adopts the identical new seed before its own re-init. */
-            if (td5_net_is_host()) {
+            if (td5_net_is_host() && net_actions_reliable()) {
+                /* [round F FA] in the lockstep: the host stamps RESTART + a new seed into a
+                 * merged round, every machine restarts on that tick (net_apply_round_action) */
+                s_pause_menu_active = 0;
+                if (td5_net_request_race_action(TD5_NET_ACTION_RESTART)) s_net_action_wait = 1;
+                TD5_LOG_I(LOG_TAG, "Pause menu: net RESTART (host) requested in the lockstep");
+            } else if (td5_net_is_host()) {
                 uint32_t new_seed = (uint32_t)td5_plat_time_ms() ^ ((uint32_t)rand() << 16);
                 uint8_t rs_msg[8] = {0x19, 0, 0, 0, 0, 0, 0, 0};
                 memcpy(rs_msg + 4, &new_seed, 4);
@@ -12453,6 +12546,19 @@ static void td5_game_pause_execute_action(int which)
             TD5_LOG_I(LOG_TAG, "Pause menu: RESTART RACE selected, starting fade-out");
             td5_game_begin_fade_out(0);
         }
+    } else if (which == 2 && net_actions_reliable()) {
+        /* [round F FA] QUIT TO MENU in a net race: the others go back to the lobby on the
+         * tick the request comes back in a merged round; this machine goes to the menu */
+        s_pause_menu_active = 0;
+        s_net_action_quit = 1;
+        if (td5_net_request_race_action(TD5_NET_ACTION_LOBBY)) s_net_action_wait = 1;
+        TD5_LOG_I(LOG_TAG, "Pause menu: QUIT TO MENU requested in the lockstep");
+    } else if (which == 4 && net_actions_reliable()) {
+        /* [round F FA] BACK TO LOBBY in a net race: in the lockstep, same tick everywhere */
+        s_pause_menu_active = 0;
+        s_net_action_quit = 0;
+        if (td5_net_request_race_action(TD5_NET_ACTION_LOBBY)) s_net_action_wait = 1;
+        TD5_LOG_I(LOG_TAG, "Pause menu: BACK TO LOBBY requested in the lockstep");
     } else if (which == 2) {
         /* QUIT TO MENU — leave the race, return to the frontend. */
         s_pause_menu_active = 0;
