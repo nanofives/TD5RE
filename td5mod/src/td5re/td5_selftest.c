@@ -5456,9 +5456,10 @@ void td5_selftest_sim_tick(void)
     st_fb_park_tick(sc, tick - s_race_start_tick);   /* [round F FB] */
     if (sc->cc_check == 1 || sc->cc_check == 4) {   /* [round F FB item 3] a scripted arrest through the ram path */
         static int s_done_start = -1;
+        static const RaceScenario *s_done_sc;   /* the row + race the arrest was made in (rows can share a start tick) */
         const int victim = sc->cc_check == 1 ? 1 : 2, cop = td5_game_cop_chase_cop_slot();
         if (td5_roam_race_cop_chase() && td5_roam_race_state() == TD5_RRACE_RACING && cop >= 0 &&
-            td5_roam_race_cc_free(victim) && s_done_start != s_race_start_tick) {
+            td5_roam_race_cc_free(victim) && (s_done_start != s_race_start_tick || s_done_sc != sc)) {
             static long s_go;
             const long rt = (long)tick - (long)s_race_start_tick;
             if (rt >= 200) {
@@ -5468,6 +5469,7 @@ void td5_selftest_sim_tick(void)
                 TD5_LOG_I(LOG_TAG, "cc: scripted arrest of slot %d by cop %d at race tick %ld (%d hits), damage left %d",
                           victim, cop, rt, k, (int)g_wanted_damage_state[victim]);
                 s_done_start = s_race_start_tick;
+                s_done_sc = sc;
                 (void)s_go;
             }
         }
