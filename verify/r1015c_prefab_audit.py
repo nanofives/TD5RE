@@ -265,17 +265,38 @@ def load_close():
     return quads, idx, ex
 
 
+FILL_HDR = os.path.join(ROOT, "td5mod", "src", "td5re", "td5_tg_prefab_fill_data.h")
+
+
+def load_fills():
+    """[round F FE] the AUTHORED FILLS the generator appends (TD5RE_TG_PREFAB_FILLS, default on):
+    per k_tg_prefabs row, a list of (page_local, [verts])"""
+    if not os.path.exists(FILL_HDR):
+        return {}
+    src = open(FILL_HDR, encoding="utf-8", errors="replace").read()
+    faces = []
+    for m in re.finditer(r"\{\s*(\d+)\s*,\s*(\d)\s*,\s*\{([^}]*)\}\s*,\s*\{[^}]*\}\s*\}", src.split("k_pffill_faces[]")[1].split("};")[0]):
+        n = int(m.group(2))
+        v = [float(t.rstrip("f")) for t in re.split(r"[,\s]+", m.group(3)) if t]
+        if n in (3, 4):
+            faces.append((int(m.group(1)), [(v[k * 5], v[k * 5 + 1], v[k * 5 + 2]) for k in range(n)]))
+    idx = [tuple(map(int, t.groups())) for t in re.finditer(r"\{\s*(\d+)\s*,\s*(\d+)\s*\},\s*/\*\s*L23\.lm\d+", src.split("k_pffill[][2]")[1])]
+    return {i: faces[a:a + n] for i, (a, n) in enumerate(idx) if n}
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--png", default="")
     ap.add_argument("--json", default="")
     ap.add_argument("--only", type=int, default=-1)
     ap.add_argument("--raw", action="store_true", help="judge the raw table, without the J7 closing quads")
+    ap.add_argument("--no-fills", action="store_true", help="[round F FE] without the authored fills (td5_tg_prefab_fill_data.h)")
     ap.add_argument("--parity", action="store_true", help="slow ray-parity measure (not discriminating: every shipped piece scores high)")
     ap.add_argument("--header", default=PA.DEFAULT_HEADER)
     a = ap.parse_args()
     pfs = PA.parse_header(a.header)
     cq, cidx, cex = load_close()
+    fills = load_fills()
     rows = []
     print("%-10s %5s %5s %5s %8s %8s" % ("prefab", "faces", "wallS", "dangl", "dangl_h", "freeEdge") + " %8s %3s %5s %7s %s" % ("maxFreeH", "cq", "tallD", "tallDh", "verdict"))
     for i, pf in enumerate(pfs):
@@ -287,6 +308,8 @@ def main():
             for (pg, poly) in cq[cidx[i][0]:cidx[i][0] + cidx[i][1]]:
                 fl.append((pg, poly))
                 nclose += 1
+        if not a.raw and not a.no_fills:
+            fl.extend(fills.get(i, []))
         ys = [v[1] for v in pf["verts"]]
         ymin = min(ys)
         base = [(v[0], v[2]) for v in pf["verts"] if v[1] <= ymin + 20]

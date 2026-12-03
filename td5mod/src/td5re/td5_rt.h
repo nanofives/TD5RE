@@ -81,4 +81,28 @@ int   td5_rt_opt_reflections(void);
 int   td5_rt_opt_shadow_half(void);
 int   td5_rt_opt_refl_half(void);
 
+/* [round F FC] FREE ROAM ray tracing (RT_OLDER_GPU_PLAN step R3): the streamed city tiles feed the TLAS
+ * (td5_rt.c "FREE ROAM feed"). Counters for the fc1-roam-rt selftest row and the report. */
+typedef struct {
+    int      tiles_fed_now;      /* tiles holding BLAS this frame                              */
+    int      chunks_now;         /* their BLAS (meshes) this frame                             */
+    int      tiles_fed_total;    /* tile feeds this session (a tile coming back counts again)  */
+    int      tiles_evicted;      /* tile BLAS released (out of range / dropped / replaced)     */
+    int      max_tiles_now;      /* peak tiles_fed_now                                         */
+    int      max_instances;      /* peak TLAS instances in roam (tiles + cars)                 */
+    unsigned verts_fed, tris_fed;/* totals over every feed                                     */
+    int      skip_ptr, skip_bb4, skip_blend;   /* commands left out (offset ptr / opcode 4 / blend) */
+    int      fail;               /* mesh_create failures (pool / registry full)                */
+    double   feed_ms_max;        /* worst CPU ms of one frame's feed                           */
+    double   feed_ms_sum;        /* sum over frames that fed                                   */
+    int      feed_frames;        /* frames that fed at least one tile                          */
+    unsigned long long vram_peak_mb, vram_first_mb, vram_budget_mb;   /* local VRAM samples (0 = none) */
+    unsigned vb_peak_mb, ib_peak_mb;   /* RT vertex / index pool peak occupancy              */
+    int      fallback;           /* 1 = this session fell back to LIGHTING LOW                 */
+    char     fallback_why[96];
+} TD5_RTRoamStats;
+void td5_rt_roam_stats(TD5_RTRoamStats *out);
+void td5_rt_roam_stats_reset(void);   /* counters only (the feed itself is untouched) */
+int  td5_rt_roam_wanted(void);        /* 1 = roam runs RT when LIGHTING is HIGH (TD5RE_RT_ROAM, default 1) */
+
 #endif /* TD5_RT_H */

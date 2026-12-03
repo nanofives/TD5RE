@@ -51,6 +51,10 @@ typedef struct TD5_MaterialParams {
  * Returns TD5_MAT_NONE for invalid pages. */
 uint8_t td5_material_id_for_page(int page);
 
+/* [round F FC] Force the HIGH-only class of a page the caller knows: TD5_MAT_WATER or TD5_MAT_WETROAD
+ * (anything else is ignored). Same gate as the texel classifier: only DEFAULT pages, only when RT is active. */
+void td5_material_force_page_class(int page, int id);
+
 /* Parameter block for a material id (never NULL — out-of-range ids map to
  * TD5_MAT_DEFAULT). */
 const TD5_MaterialParams *td5_material_params(int id);

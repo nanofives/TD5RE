@@ -99,6 +99,8 @@ def main():
     else:
         args = [a.exe, "--AutoRace=1", "--SkipIntro=1", "--AutoThrottle=1", "--DefaultTrack=%d" % a.track]
     args += ["--Windowed=1", "--VSync=0", "--MinLevel=1", "--Width=%s" % w, "--Height=%s" % h]
+    # [round F FC] every launch is muted (Mariano 2026-12-02): the selftest mutes itself, AutoRace does not
+    args += ["--SFXVolume=0", "--MusicVolume=0", "--RadioVolume=0"]
     args += ["--%s=%s" % (k, v) for k, v in opts.items()]
     print("[rt_bench] %s" % " ".join(args[1:]), flush=True)
     t0 = time.time()
