@@ -28,7 +28,8 @@ sys.path.insert(0, os.path.join(WT, "verify"))
 import tick_hash_diff  # noqa: E402
 
 LOGS = ("selftest_report.csv", "selftest_report.md", "race.log", "engine.log", "frontend.log",
-        "framestats.txt", "rt_diag.log", "d3d12_debug.log", "hitch.txt")
+        "framestats.txt", "rt_diag.log", "d3d12_debug.log", "hitch.txt", "d3d12_dred.log", "gpu_d3d_debug.log",
+        "d3d12_init.log")
 
 
 def send_to_back(title):

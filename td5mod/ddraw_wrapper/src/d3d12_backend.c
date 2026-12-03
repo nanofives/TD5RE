@@ -214,8 +214,10 @@ static unsigned s_cur_frame_draws(void);
 static void d3d12_forensic(const char *fmt, ...);
 
 /* Shared with d3d12_dxr.c (its blit/composite/denoise PSOs + RT state object). */
+static unsigned s_dxr_pso_creates;   /* [round F FC item 5] DXR composite / compute PSO creations */
 void d3d12_pso_crumb_set(const char *site, const void *bc, SIZE_T len)
 {
+    s_dxr_pso_creates++;
     UINT32 h = 2166136261u;
     SIZE_T i;
     const unsigned char *b = (const unsigned char *)bc;
@@ -1177,6 +1179,72 @@ static void d3d12_write_draw_ring(FILE *f, const char *tag)
     }
 }
 
+/* [round F FC] DRED post-mortem (needs TD5RE_D3D_DEBUG=1 at device creation, which forces DRED auto-breadcrumbs
+ * + page-fault tracking on; works without the debug layer). log/d3d12_dred.log: per command list the last
+ * completed breadcrumb and the ops around it, then the page-fault VA and the allocations (live + recently freed)
+ * DRED says contain it. Resources the RT layer owns are named (SetName) so the names are readable. */
+static const char *dred_op_name(int op)
+{
+    switch (op) {
+    case 0: return "SetMarker"; case 1: return "BeginEvent"; case 2: return "EndEvent";
+    case 3: return "DrawInstanced"; case 4: return "DrawIndexedInstanced"; case 5: return "ExecuteIndirect";
+    case 6: return "Dispatch"; case 7: return "CopyBufferRegion"; case 8: return "CopyTextureRegion";
+    case 9: return "CopyResource"; case 10: return "CopyTiles"; case 11: return "ResolveSubresource";
+    case 12: return "ClearRenderTargetView"; case 13: return "ClearUnorderedAccessView"; case 14: return "ClearDepthStencilView";
+    case 15: return "ResourceBarrier"; case 16: return "ExecuteBundle"; case 17: return "Present";
+    case 18: return "ResolveQueryData"; case 19: return "BeginSubmission"; case 20: return "EndSubmission";
+    case 31: return "BuildRaytracingAccelerationStructure"; case 32: return "EmitRaytracingASPostbuildInfo";
+    case 33: return "CopyRaytracingAccelerationStructure"; case 34: return "DispatchRays";
+    case 35: return "InitializeMetaCommand"; case 36: return "ExecuteMetaCommand";
+    default: return "?";
+    }
+}
+
+static void d3d12_dred_dump(void)
+{
+    ID3D12DeviceRemovedExtendedData1 *d = NULL;
+    D3D12_DRED_AUTO_BREADCRUMBS_OUTPUT1 bo;
+    D3D12_DRED_PAGE_FAULT_OUTPUT1 po;
+    FILE *f;
+    if (!g_d3d12.device) return;
+    f = fopen("log/d3d12_dred.log", "a");
+    if (!f) return;
+    if (FAILED(ID3D12Device_QueryInterface(g_d3d12.device, &IID_ID3D12DeviceRemovedExtendedData1, (void **)&d)) || !d) {
+        fprintf(f, "DRED: interface not available (was TD5RE_D3D_DEBUG=1 set at device creation?)\n");
+        fclose(f); return;
+    }
+    ZeroMemory(&bo, sizeof bo);
+    if (SUCCEEDED(ID3D12DeviceRemovedExtendedData1_GetAutoBreadcrumbsOutput1(d, &bo))) {
+        const D3D12_AUTO_BREADCRUMB_NODE1 *n;
+        int ln = 0;
+        fprintf(f, "==== DRED auto-breadcrumbs ====\n");
+        for (n = bo.pHeadAutoBreadcrumbNode; n && ln < 64; n = n->pNext, ln++) {
+            UINT last = n->pLastBreadcrumbValue ? *n->pLastBreadcrumbValue : 0, k, lo, hi;
+            fprintf(f, "list %d '%s' queue '%s': %u ops, %u completed%s\n", ln,
+                    n->pCommandListDebugNameA ? n->pCommandListDebugNameA : "", n->pCommandQueueDebugNameA ?
+                    n->pCommandQueueDebugNameA : "", n->BreadcrumbCount, last,
+                    last < n->BreadcrumbCount ? "  <== INCOMPLETE" : "");
+            if (last >= n->BreadcrumbCount || !n->pCommandHistory) continue;
+            lo = last > 6 ? last - 6 : 0; hi = last + 6 < n->BreadcrumbCount ? last + 6 : n->BreadcrumbCount - 1;
+            for (k = lo; k <= hi; k++)
+                fprintf(f, "   %s op %u: %s (%d)\n", k == last ? ">>" : "  ", k,
+                        dred_op_name((int)n->pCommandHistory[k]), (int)n->pCommandHistory[k]);
+        }
+    } else fprintf(f, "DRED: no breadcrumbs\n");
+    ZeroMemory(&po, sizeof po);
+    if (SUCCEEDED(ID3D12DeviceRemovedExtendedData1_GetPageFaultAllocationOutput1(d, &po))) {
+        const D3D12_DRED_ALLOCATION_NODE1 *a;
+        int k = 0;
+        fprintf(f, "==== DRED page fault: VA 0x%016llX ====\n", (unsigned long long)po.PageFaultVA);
+        for (a = po.pHeadExistingAllocationNode; a && k < 32; a = a->pNext, k++)
+            fprintf(f, "  live:  type 0x%x '%s'\n", (unsigned)a->AllocationType, a->ObjectNameA ? a->ObjectNameA : "");
+        for (a = po.pHeadRecentFreedAllocationNode, k = 0; a && k < 32; a = a->pNext, k++)
+            fprintf(f, "  freed: type 0x%x '%s'\n", (unsigned)a->AllocationType, a->ObjectNameA ? a->ObjectNameA : "");
+    } else fprintf(f, "DRED: no page-fault data\n");
+    ID3D12DeviceRemovedExtendedData1_Release(d);
+    fflush(f); fclose(f);
+}
+
 int Backend_NoteDeviceRemoved(HRESULT hr, const char *where)
 {
     if (FAILED(hr)) {
@@ -1191,6 +1259,7 @@ int Backend_NoteDeviceRemoved(HRESULT hr, const char *where)
          * draw/frame/RTMARK rings cost nothing and are what actually localise it.) */
         HRESULT rr = (g_d3d12.device ? ID3D12Device_GetDeviceRemovedReason(g_d3d12.device) : hr);
         FILE *f;
+        if (!g_backend.device_removed) d3d12_dred_dump();   /* [round F FC] once, at the first removal */
         g_backend.device_removed = 1;
         WRAPPER_LOG("D3D12 DEVICE REMOVED at %s: hr=0x%08lX removed_reason=0x%08lX",
                     where ? where : "?", hr, rr);
@@ -1239,6 +1308,15 @@ static void d3d12_wait_value(UINT64 v)
 }
 
 /* Queue a signal of the next monotonic value and return it. */
+/* [round F FC] FRAME SERIALS. s_fence_val + 1 is NOT "the end of the frame being recorded": a texture-upload
+ * flush (d3d12_flush_uploads) executes the copy list and signals ++s_fence_val in the MIDDLE of a frame, before the
+ * frame's own list is submitted. So a range freed "behind s_fence_val + 1" can be seen as done while the frame that
+ * still reads it has not even been submitted (the 2026-12-03 GPU hang: a pooled staging range reused while its copy
+ * was pending, the BLAS built from the overwritten bytes). A frame serial names the frame being recorded; its fence
+ * is known only once that frame is presented (d3d12_frame_present records it). */
+static UINT64 s_frame_serial;          /* presents so far = serial of the frame being recorded */
+static UINT64 s_serial_fence[16];      /* fence signalled at the present of serial % 16 */
+
 static UINT64 d3d12_signal(void)
 {
     UINT64 v = ++s_fence_val;
@@ -1261,7 +1339,7 @@ static void d3d12_wait_idle(void)
  * d3d12_signal pre-increments); the resource is Release()d only once the GPU
  * has passed that value. Drained every frame. This is also the foundation for
  * the Phase 5 recreation-leak fix (everything lands on one list). */
-typedef struct { IUnknown *res; UINT64 fence; } D3D12Retired;
+typedef struct { IUnknown *res; UINT64 fence; UINT64 serial; int by_serial; } D3D12Retired;
 static D3D12Retired *s_retire;
 static int s_retire_count, s_retire_cap;
 
@@ -1279,12 +1357,34 @@ static void d3d12_retire_at(void *res, UINT64 fence)
     }
     s_retire[s_retire_count].res   = (IUnknown *)res;
     s_retire[s_retire_count].fence = fence;
+    s_retire[s_retire_count].serial = 0;
+    s_retire[s_retire_count].by_serial = 0;
     s_retire_count++;
 }
 
-/* Default: retire behind the value the current in-flight frame will signal at
- * its next present (s_fence_val + 1, since d3d12_signal pre-increments). */
-static void d3d12_retire(void *res) { d3d12_retire_at(res, s_fence_val + 1); }
+/* [round F FC] TD5RE_RETIRE_FRAME_FENCE (default 1): d3d12_retire waits for the fence the CURRENT frame's present
+ * signals, not for s_fence_val + 1. A texture-upload flush (d3d12_flush_uploads) signals ++s_fence_val in the middle
+ * of a frame, before the frame's own list is submitted, so "s_fence_val + 1" could be passed by the copy batch alone
+ * and the resource Release()d at the next drain while the frame that still reads it was executing: a resource drawn
+ * (or copied / built from) earlier in the frame and retired later in the same frame. 0 = old rule. */
+static int d3d12_retire_frame_fence(void)
+{
+    static int v = -1;
+    if (v < 0) { const char *e = getenv("TD5RE_RETIRE_FRAME_FENCE"); v = (e && e[0] == '0') ? 0 : 1; }
+    return v;
+}
+
+/* Default: retire behind the frame being recorded (its present's fence; see above), or with the knob at 0 behind
+ * the value the current in-flight frame will signal at its next present (s_fence_val + 1). */
+static void d3d12_retire(void *res)
+{
+    d3d12_retire_at(res, s_fence_val + 1);
+    if (res && g_d3d12.fence && s_retire_count > 0 && s_retire[s_retire_count - 1].res == (IUnknown *)res &&
+        d3d12_retire_frame_fence()) {
+        s_retire[s_retire_count - 1].serial = s_frame_serial;
+        s_retire[s_retire_count - 1].by_serial = 1;
+    }
+}
 
 /* Free everything the GPU has finished with. Call once per frame. */
 static void d3d12_drain_retired(void)
@@ -1294,7 +1394,13 @@ static void d3d12_drain_retired(void)
     if (!g_d3d12.fence || s_retire_count == 0) return;
     done = ID3D12Fence_GetCompletedValue(g_d3d12.fence);
     while (i < s_retire_count) {
-        if (s_retire[i].fence <= done) {
+        UINT64 f = s_retire[i].fence;
+        if (s_retire[i].by_serial) {   /* [round F FC] the retiring frame's own present fence (0 = not presented) */
+            if (s_retire[i].serial >= s_frame_serial) f = ~(UINT64)0;
+            else if (s_frame_serial - s_retire[i].serial > 16u) f = 0;
+            else f = s_serial_fence[s_retire[i].serial % 16u];
+        }
+        if (f <= done) {
             IUnknown_Release(s_retire[i].res);
             s_retire[i] = s_retire[--s_retire_count];   /* swap-remove */
         } else {
@@ -1520,6 +1626,8 @@ static void d3d12_frame_present(int sync)
      * submitted, advance to the next backbuffer, and wait for THAT slot's prior
      * frame to finish before we reuse its allocator/upload ring (2 in flight). */
     g_d3d12.fence_values[idx] = d3d12_signal();
+    s_serial_fence[s_frame_serial % 16u] = g_d3d12.fence_values[idx];   /* [round F FC] this frame's own fence */
+    s_frame_serial++;
     g_d3d12.frame_index = IDXGISwapChain3_GetCurrentBackBufferIndex(g_d3d12.swapchain);
     d3d12_wait_value(g_d3d12.fence_values[g_d3d12.frame_index]);
 
@@ -1701,6 +1809,64 @@ static ID3D12PipelineState *d3d12_get_pso(int vs_idx, int ps_id, int blend, int 
     s_pso_cache[s_pso_count].pso = pso;
     s_pso_count++;
     return pso;
+}
+
+/* [round F FC item 5] PSO PREWARM. The draw PSOs are built on first use, often with the frame's command list open
+ * (the MID-FRAME forensic). Warm, that is ~0.3 ms each; on a cold shader cache (first launch after a driver
+ * update) each also pays the DXBC->DXIL conversion and the driver compile, on the first race frames.
+ * Backend_PsoPrewarm builds a list of keys (the race's known set, d3d12_pso_prewarm_keys below, captured with
+ * TD5RE_PSO_KEYS_DUMP) on the loading screen instead: the same descs d3d12_get_pso builds, so nothing new is
+ * created, only earlier. Custom (UI) pixel shader ids are numbered in creation order; one is built only when that
+ * slot holds a shader at prewarm time. */
+#include "d3d12_pso_prewarm_keys.h"   /* static const UINT64 k_pso_prewarm_keys[] */
+
+int Backend_PsoPrewarm(void)
+{
+    int i, n = 0;
+    const char *e = getenv("TD5RE_PSO_PREWARM");
+    if (e && e[0] == '0') return 0;
+    if (!g_d3d12.device || !s_root_sig) return 0;
+    for (i = 0; i < (int)(sizeof k_pso_prewarm_keys / sizeof k_pso_prewarm_keys[0]); i++) {
+        UINT64 k = k_pso_prewarm_keys[i];
+        int vs = (int)(k & 0xF), ps = (int)((k >> 4) & 0x3F), blend = (int)((k >> 10) & 0xF);
+        int ds = (int)((k >> 14) & 0xF), raster = (int)((k >> 18) & 0x3), topo = (int)((k >> 20) & 0x3);
+        int gbuf = (int)((k >> 22) & 0x1), j, have = 0;
+        /* a custom (UI) shader id names the Nth custom shader created this run: prewarm it only when that slot
+         * holds a shader now, so the PSO is built with the same bytecode its draws will use */
+        if (ps >= PS_COUNT && !(ps - PS_COUNT < s_custom_ps_count && s_custom_ps[ps - PS_COUNT])) continue;
+        for (j = 0; j < s_pso_count; j++) if (s_pso_cache[j].key == k) { have = 1; break; }
+        if (have) continue;
+        if (d3d12_get_pso(vs, ps, blend, ds, raster, topo, gbuf)) n++;
+    }
+    return n;
+}
+
+/* Mid-frame PSO builds so far (the fc5 row reads it across a race). */
+unsigned Backend_PsoMidframeCount(void) { return s_pso_midframe; }
+/* Every pipeline built so far: draw PSOs (the cache) + DXR composite / compute PSOs. */
+unsigned Backend_PsoCreateCount(void) { return (unsigned)s_pso_count + s_dxr_pso_creates; }
+/* The race-load mark (end of the loading screen): what was built after it was built during the race. */
+static unsigned s_psomark_c, s_psomark_m;
+void Backend_PsoMark(void) { s_psomark_c = Backend_PsoCreateCount(); s_psomark_m = s_pso_midframe; }
+void Backend_PsoSinceMark(unsigned *creates, unsigned *midframe)
+{
+    if (creates)  *creates  = Backend_PsoCreateCount() - s_psomark_c;
+    if (midframe) *midframe = s_pso_midframe - s_psomark_m;
+}
+
+/* DEV: TD5RE_PSO_KEYS_DUMP=<file> appends every draw-PSO key built this run (sorted by the caller). */
+static void d3d12_pso_keys_dump(void)
+{
+    const char *p = getenv("TD5RE_PSO_KEYS_DUMP");
+    FILE *f;
+    int i;
+    if (!p || !p[0]) return;
+    f = fopen(p, "a");
+    if (!f) return;
+    for (i = 0; i < s_pso_count; i++)
+        if (s_pso_cache[i].key != D3D12_PSO_KEY_DEAD)
+            fprintf(f, "0x%06llXull\n", (unsigned long long)s_pso_cache[i].key);
+    fclose(f);
 }
 
 /* ---- upload ring + const buffers --------------------------------------- */
@@ -3214,6 +3380,33 @@ int Backend_CreateDevice(HWND hwnd, int width, int height, int bpp, int windowed
     if (Backend_D3DDebugEnabled())
         ID3D12Device_QueryInterface(g_d3d12.device, &IID_ID3D12InfoQueue, (void **)&g_d3d12.info_queue);
 
+    /* [round F FC item 5] TD5RE_D3D_SHADER_CACHE_OFF=1 (dev measurement): this PROCESS does not use the driver's
+     * shader caches, so every PSO / state object compiles as on a first launch after a driver update. The
+     * driver's cache on disk is not touched (no CLEAR). Windows only honours it in developer mode; the result
+     * is logged either way, so a measurement knows whether it was cold. */
+    {
+        const char *e = getenv("TD5RE_D3D_SHADER_CACHE_OFF");
+        if (e && e[0] == '1') {
+            ID3D12Device9 *d9 = NULL;
+            HRESULT hc = E_NOINTERFACE;
+            FILE *df;
+            if (SUCCEEDED(ID3D12Device_QueryInterface(g_d3d12.device, &IID_ID3D12Device9, (void **)&d9)) && d9) {
+                hc = ID3D12Device9_ShaderCacheControl(d9,
+                        D3D12_SHADER_CACHE_KIND_FLAG_IMPLICIT_D3D_CACHE_FOR_DRIVER |
+                        D3D12_SHADER_CACHE_KIND_FLAG_IMPLICIT_D3D_CONVERSIONS |
+                        D3D12_SHADER_CACHE_KIND_FLAG_IMPLICIT_DRIVER_MANAGED,
+                        D3D12_SHADER_CACHE_CONTROL_FLAG_DISABLE);
+                ID3D12Device9_Release(d9);
+            }
+            df = fopen("log/d3d12_init.log", "a");
+            if (df) {
+                fprintf(df, "shader cache OFF for this process (TD5RE_D3D_SHADER_CACHE_OFF): hr=0x%08lX %s\n",
+                        (unsigned long)hc, SUCCEEDED(hc) ? "COLD" : "refused (developer mode off?): WARM");
+                fclose(df);
+            }
+        }
+    }
+
     /* DXR capability (ray-traced lighting HIGH). Query OPTIONS5 tier, and only
      * if >= 1.0 QI ID3D12Device5. TD5RE_RT_DISABLE=1 forces caps off entirely.
      * device5 stays NULL on lack of DXR -> every RT entry point no-ops. */
@@ -3382,6 +3575,7 @@ static void d3d12_release_all(int wait_gpu)
 
 void Backend_Shutdown(void)
 {
+    d3d12_pso_keys_dump();   /* [round F FC item 5] DEV capture of the prewarm list */
     d3d12_release_all(1);
 }
 
@@ -3473,6 +3667,13 @@ void d3d12_priv_env(d3d12_dxr_env *out)
 
 void d3d12_priv_frame_begin(void) { d3d12_frame_begin(); }
 void d3d12_priv_retire(void *res) { d3d12_retire(res); }
+UINT64 d3d12_priv_frame_serial(void) { return s_frame_serial; }
+UINT64 d3d12_priv_serial_fence(UINT64 serial)
+{
+    if (serial >= s_frame_serial) return 0;                 /* not presented yet: no fence covers it */
+    if (s_frame_serial - serial > 16u) return 1;            /* older than the ring: long complete     */
+    return s_serial_fence[serial % 16u];
+}
 void d3d12_priv_fence(UINT64 *next_signal, UINT64 *completed)
 {
     if (next_signal) *next_signal = s_fence_val + 1;
@@ -4160,7 +4361,10 @@ void Backend_SetGBufferEnabled(int on)
             if (s_gbuffer_tex->res) d3d12_retire(s_gbuffer_tex->res);
             free(s_gbuffer_tex); s_gbuffer_tex = NULL;
         }
-        if (!s_gbuffer_tex) s_gbuffer_tex = d3d12_tex_create(w, h, DXGI_FORMAT_R8G8B8A8_UNORM, 1);
+        if (!s_gbuffer_tex) {
+            s_gbuffer_tex = d3d12_tex_create(w, h, DXGI_FORMAT_R8G8B8A8_UNORM, 1);
+            if (s_gbuffer_tex && s_gbuffer_tex->res) ID3D12Resource_SetName(s_gbuffer_tex->res, L"TD5 G-buffer");
+        }
         if (!s_gbuffer_tex) { s_gbuffer_enabled = 0; return; }
     }
     /* Clear to 0 for this frame (needs the frame open + RT state; the debug blit
@@ -4176,6 +4380,17 @@ void Backend_SetGBufferEnabled(int on)
             cpu_handle(s_tex_rtv_heap, s_gbuffer_tex->rtv_slot, s_tex_rtv_size), z, 0, NULL);
     }
     s_gbuffer_enabled = 1;
+}
+
+/* [round F FC item 5] G-buffer created on the loading screen (RT warmup) instead of at the first race frame:
+ * the same d3d12_tex_create at the same size and initial state as Backend_SetGBufferEnabled, which then does its
+ * usual transition to RENDER_TARGET on the first frame. Nothing new is recorded on the command list. */
+void d3d12_priv_gbuffer_prewarm(void)
+{
+    UINT w = (UINT)g_backend.width, h = (UINT)g_backend.height;
+    if (!g_d3d12.device || g_backend.device_removed || s_gbuffer_tex || !w || !h) return;
+    s_gbuffer_tex = d3d12_tex_create(w, h, DXGI_FORMAT_R8G8B8A8_UNORM, 1);
+    if (s_gbuffer_tex && s_gbuffer_tex->res) ID3D12Resource_SetName(s_gbuffer_tex->res, L"TD5 G-buffer (warmup prewarm)");
 }
 
 /* Debug (TD5RE_RT_GBUF_DEBUG): blit the G-buffer over the frame to verify normals
