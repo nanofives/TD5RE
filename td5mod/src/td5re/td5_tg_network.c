@@ -498,7 +498,12 @@ static void tg_net_bypass_plan(const TG_NodeList *nl, int nspans)
          * geo rescue re-snapping it) -- the walker's sub-lane bookkeeping for
          * a low-lanes branch is not yet right. Parked for the branch rework
          * (docs/plans/AUTOTRACK_BRANCH_REWORK.md). */
-        fs = (td5_env_flag_off("TD5RE_TG_NET_LEFT") && ((h >> 30) & 1u)) ? 1.0 : -1.0;
+        /* [round F FD item 1] TD5RE_TG_NET_LEFT=2 (test value): EVERY bypass on the left, so a seed sweep sees
+         * left corridors on every seed that has a bypass. 1 = the hash coin (bit 30), unset/0 = all right. */
+        {
+            const int lm = td5_env_int("TD5RE_TG_NET_LEFT", 0, 0, 2);
+            fs = (lm == 2 || (lm == 1 && ((h >> 30) & 1u))) ? 1.0 : -1.0;
+        }
         amp = 6000.0 + (double)((h >> 8) % 14000u);           /* 6000..20000 */
         if (amp > cap) amp = cap;
         ph  = (double)((h >> 20) % 1000u) / 1000.0 * TD5_TG_PI;

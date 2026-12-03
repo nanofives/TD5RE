@@ -2288,6 +2288,75 @@ void td5_hud_draw_net_pause_overlay(void)
                           0xFFFFC050u, ts * 0.7f, ts * 0.7f);
 }
 
+/* [round F FA] Net-race lockstep stall + dropped-player notice. Render-only:
+ * reads the net layer's wall-clock stall time, never touches sim state. */
+void td5_hud_draw_net_wait_overlay(void)
+{
+    static uint32_t s_seen_dropped;
+    static uint32_t s_dropped_note_ms;
+    static int      s_dropped_note_slot = -1;
+    const TD5_HudViewLayout *vl;
+    float L, T, R, B, w, h, ts, cx, cy, line_h;
+    uint32_t who = 0, stall, dropped;
+    char l1[96];
+    int slot;
+
+    if (!g_td5.network_active || !td5_net_is_active()) {
+        s_seen_dropped = 0;
+        s_dropped_note_slot = -1;
+        return;
+    }
+    vl = &s_view_layout[0];   /* net races: 1 pane */
+    L = vl->vp_int_left;  T = vl->vp_int_top;
+    R = vl->vp_int_right; B = vl->vp_int_bottom;
+    w = R - L; h = B - T;
+    if (w < 2.0f || h < 2.0f) return;
+    ts = w / 640.0f;
+    if (ts > 1.5f)  ts = 1.5f;
+    if (ts < 0.35f) ts = 0.35f;
+    cx = (L + R) * 0.5f;
+    cy = (T + B) * 0.5f;
+    line_h = 26.0f * ts;
+
+    /* A newly dropped slot: name it for 5 s near the top of the view. */
+    dropped = td5_net_dropped_mask();
+    if (dropped & ~s_seen_dropped) {
+        uint32_t fresh = dropped & ~s_seen_dropped;
+        for (slot = 0; slot < TD5_NET_MAX_PLAYERS; slot++)
+            if (fresh & (1u << slot)) break;
+        s_dropped_note_slot = slot;
+        s_dropped_note_ms = td5_plat_time_ms();
+        s_seen_dropped = dropped;
+    }
+    if (s_dropped_note_slot >= 0 && td5_plat_time_ms() - s_dropped_note_ms < 5000u) {
+        const char *nm = td5_net_get_slot_name(s_dropped_note_slot);
+        snprintf(l1, sizeof l1, TR("%s LEFT THE RACE"), (nm && nm[0]) ? nm : TR("A PLAYER"));
+        td5_vui_text_centered(cx, T + h * 0.18f, l1, 0xFFFFC050u, ts * 0.8f, ts * 0.8f);
+    }
+
+    stall = td5_net_stall_info(&who);
+    if (!who || stall < (uint32_t)td5_net_wait_show_ms()) return;
+    for (slot = 0; slot < TD5_NET_MAX_PLAYERS; slot++)
+        if (who & (1u << slot)) break;
+    if (slot >= TD5_NET_MAX_PLAYERS) return;
+    {
+        const char *nm = td5_net_get_slot_name(slot);
+        snprintf(l1, sizeof l1, TR("WAITING FOR %s"), (nm && nm[0]) ? nm : TR("A PLAYER"));
+    }
+    td5_vui_quad(L, T, w, h, 0x90000000u, -1, 0.0f, 0.0f, 0.0f, 0.0f);
+    {
+        float maxw = w * 0.88f;
+        int guard;
+        for (guard = 0; guard < 10; guard++) {
+            if (td5_vui_text_width(l1, ts) <= maxw) break;
+            ts *= 0.88f;
+        }
+    }
+    td5_vui_text_centered(cx, cy - line_h * 0.5f, l1, 0xFFFFFFFFu, ts, ts);
+    td5_vui_text_centered(cx, cy + line_h * 0.6f, TR("CONNECTION PROBLEM - ESC TO LEAVE"),
+                          0xFFFFC050u, ts * 0.7f, ts * 0.7f);
+}
+
 /* [PAUSED-BY INDICATOR 2026-08-05] Local split-screen MP: label above the
  * shared, screen-centred pause panel naming which player opened the menu, so
  * the other seated players know who to hand the pad to. Self-gated: no-op

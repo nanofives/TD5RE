@@ -93,6 +93,7 @@ int  td5_roam_race_state(void);
 int  td5_roam_race_traffic_level(void);      /* [F8] the running race's TRAFFIC row: 0 off / 1 low / 2 high */
 int  td5_roam_race_cops(void);               /* [F10] the running race's COPS row: 1 on / 0 off (default) */
 int  td5_roam_race_running(void);            /* COUNTDOWN or RACING */
+int  td5_roam_race_go_serial(void);          /* [round F FB] bumped at every GO (process lifetime; the replay recorder) */
 int  td5_roam_race_barriers_live(void);      /* barrier collision on (COUNTDOWN, RACING; FINISHED while opponents still run) */
 void td5_roam_race_reset(void);              /* roam session start / end: back to OFF, barriers cleared */
 const TD5_RoamRaceResult *td5_roam_race_result(void);
@@ -200,6 +201,7 @@ void     td5_roam_sprint_test_disarm(void);
 /* [roam RA] the split-screen rows: n humans (slot 0 this test, the others simulated test players); per-human checks */
 void     td5_roam_sprint_test_set_humans(int n);
 void     td5_roam_sprint_test_set_natural_end(int on);   /* [round VE] the v12 row: no end hold, judged at the line */
+void     td5_roam_sprint_test_set_cops(int on);          /* [round F FB] the replay field row: COPS on (after _arm) */
 int      td5_roam_sprint_test_mode(void);
 uint32_t td5_roam_sprint_test_bits(struct TD5_Actor *a);   /* slot 0 control bits, 0 when idle */
 int      td5_roam_sprint_test_done(void);

@@ -1337,7 +1337,11 @@ int tg_emit_avenue_divider(const TG_NodeList *nl, int si, int fork_index,
     /* The gore runs from the main road's right edge (lateral ~0) to the branch's
      * LEFT edge (sh+half, negative). Median centre = halfway; gore width = how
      * far that edge is from the road centre. */
-    const double fs  = -1.0;   /* the corridor's side in the gore's signed frame: always right */
+    /* the corridor's side in the gore's signed frame. [round F FD item 1] It was always right (-1): a LEFT
+     * corridor (+1) then read its OUTER edge as the gore edge and every span failed the sliver test, so left
+     * forks had no median. With +1 every lateral below is the mirror of a right fork's, and the quads are
+     * re-wound at the end (tg_quads_mirror). TD5RE_TG_LEFT_MEDIAN=0 = always right, as before. */
+    const double fs  = (tg_fork_side(fork_index) > 0 && td5_env_flag_on("TD5RE_TG_LEFT_MEDIAN")) ? 1.0 : -1.0;
     const double bl0 = sh0 - fs * half0, bl1 = sh1 - fs * half1;   /* branch inner edges */
     const double gw0 = fs * bl0, gw1 = fs * bl1;         /* gore widths (>=0)  */
     /* [R22 item 11] "median only near the right track, none near the left." The
@@ -1512,8 +1516,14 @@ int tg_emit_avenue_divider(const TG_NodeList *nl, int si, int fork_index,
     if (mw0 < 0.0)    mw0 = 0.0;
     if (mw1 > mw_cap) mw1 = mw_cap;
     if (mw1 < 0.0)    mw1 = 0.0;
-    cl0 = mc0 + mw0; cr0 = mc0 - mw0;                    /* road side / branch side */
-    cl1 = mc1 + mw1; cr1 = mc1 - mw1;
+    /* road side / branch side. [round F FD] the road side is +lateral for a right corridor, -lateral for a left one */
+    if (fs > 0.0) {
+        cl0 = mc0 - mw0; cr0 = mc0 + mw0;
+        cl1 = mc1 - mw1; cr1 = mc1 + mw1;
+    } else {
+        cl0 = mc0 + mw0; cr0 = mc0 - mw0;
+        cl1 = mc1 + mw1; cr1 = mc1 - mw1;
+    }
     /* Sit the base at the gore's own level so the island rises out of the median
      * rather than floating a hair above it. [R22 item 7] Track the gore FLOOR's
      * deepened drop under the same knob (tg_emit_gore lowers the floor to
@@ -1600,6 +1610,7 @@ int tg_emit_avenue_divider(const TG_NodeList *nl, int si, int fork_index,
     /* Accounted as a FENCE (a linear median structure) rather than a new
      * inventory kind, to keep the shared enum untouched for the parallel batch. */
     tg_acct_n(TG_ACCT_FENCE, si, 1);
+    if (fs > 0.0) tg_quads_mirror(px, py, pz, uu, vv, n);   /* [round F FD] left: mirrored laterals, re-wind */
     moff[(*nmesh)++] = blk->len;
     return tg_write_quad_mesh(blk, px, py, pz, uu, vv, n, seg_page, seg_nq, 2);
 }

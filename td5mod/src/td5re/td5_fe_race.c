@@ -48,6 +48,7 @@
 #include "td5_geo_route.h"  /* [F11b] the strip race built on demand (local multiplayer) */
 #include "td5_roam_mode.h"   /* [GEO FREE ROAM F2-A] FREE ROAM car-select entry / launch */
 #include "td5_roam_route.h"  /* [F11a] TD5_ROUTE_MAX_WP / TD5_ROUTE_SPRINT */
+#include "td5_replay.h"            /* [round F FB] VIEW REPLAY of a city race */
 #include "td5_roam_handoff.h" /* [F11a] the GEOSPATIAL entry races in the city */
 #include "td5_geo_buildings.h"
 
@@ -772,6 +773,24 @@ static int frontend_roam_postrace_rearm(const char *what)
     TD5_LOG_I(LOG_TAG, "RaceResults: free-roam %s -> %s (host track %d)", what,
               ok ? "same route re-armed" : "re-arm FAILED, back to the map", s_selected_track);
     return ok;
+}
+
+/* [round F FB item 1] VIEW REPLAY of the finished city race: a new session on the same route (the RACE AGAIN
+ * re-arm) in replay mode; td5_replay.h poses it from the race's recording. 0 = it could not (stay on the menu). */
+static int frontend_roam_postrace_replay(const char *what)
+{
+    if (!td5_replay_roam_available()) {
+        TD5_LOG_W(LOG_TAG, "RaceResults: free-roam %s: no recording to play", what);
+        return 0;
+    }
+    if (!frontend_roam_postrace_rearm(what)) return 0;
+    td5_game_set_demo_mode(0);
+    td5_input_set_replay_mode(1);
+    td5_input_set_playback_active(1);
+    td5_game_set_replay_mode(1);
+    g_td5.race_requested = 1;
+    TD5_LOG_I(LOG_TAG, "RaceResults: free-roam %s -> replay session armed (%d frame(s))", what, td5_replay_roam_frames());
+    return 1;
 }
 
 /* The route the GEOSPATIAL entry races: the geo map's pins when it holds 2..max of them, else the
@@ -5532,7 +5551,7 @@ void Screen_MpPostRace(void) {
             frontend_create_button(TR("CAR SELECTION"), BX, y0 + 3 * step, BW, BH);
             frontend_create_button(TR("GAME MODE"),     BX, y0 + 4 * step, BW, BH);
             frontend_create_button(TR("MAIN MENU"),     BX, y0 + 5 * step, BW, BH);
-            if (s_roam_postrace) s_buttons[1].disabled = 1;   /* [round VE] a city race has no View Replay */
+            if (s_roam_postrace && !td5_replay_roam_available()) s_buttons[1].disabled = 1;   /* [round VE] no recording ([round F FB]) */
         }
         s_selected_button = 0;
         frontend_begin_timed_animation();
@@ -5635,7 +5654,10 @@ void Screen_MpPostRace(void) {
                 frontend_init_race_schedule();
                 break;
             case 1: /* VIEW REPLAY — reuse RaceResults case 1 replay path */
-                if (s_roam_postrace) { s_inner_state = 0; break; }   /* [round VE] greyed: never reached */
+                if (s_roam_postrace) {   /* [round F FB item 1] the city race's replay (split screen too) */
+                    if (!frontend_roam_postrace_replay("VIEW REPLAY (split screen)")) s_inner_state = 0;
+                    break;
+                }
                 td5_game_set_demo_mode(0);
                 td5_input_set_replay_mode(1);
                 td5_input_set_playback_active(1);
@@ -5676,7 +5698,7 @@ void Screen_MpPostRace(void) {
                 td5_frontend_set_screen(TD5_SCREEN_MAIN_MENU);
                 break;
             }
-            if (s_mp_postrace_choice != 1 && s_mp_postrace_choice != 3) s_roam_postrace = 0;   /* [round VE] */
+            if (s_mp_postrace_choice != 1 && s_mp_postrace_choice != 3) s_roam_postrace = 0;   /* [round VE] (1: the replay comes back here) */
         }
         break;
 
@@ -12004,12 +12026,13 @@ void Screen_RaceResults(void) {
             frontend_create_button(SNK_ViewRaceData,  RR_BX, RR_Y2, RR_BW, RR_BH);
             frontend_create_button(btn3,              RR_BX, RR_Y3, RR_BW, RR_BH);
             frontend_create_button(btn4,              RR_BX, RR_Y4, RR_BW, RR_BH);
-            /* [round VE] a city race has no View Replay: free roam discards the recorder (td5_game.c
-             * "free roam has no View Replay") and its streamed, rebased world is not replayable from inputs */
+            /* [round VE] a city race had no View Replay. [round F FB item 1] it has one when the roam recorder
+             * holds the finished race (td5_replay_roam_available; TD5RE_ROAM_REPLAY=0 greys it again) */
             if (s_roam_postrace && s_button_count >= 2) {
-                s_buttons[1].disabled = 1;
-                TD5_LOG_I(LOG_TAG, "RaceResults: free-roam race menu: RACE AGAIN / VIEW REPLAY (greyed) / "
-                          "VIEW RACE DATA / SELECT NEW CAR / QUIT");
+                const int avail = td5_replay_roam_available();
+                if (!avail) s_buttons[1].disabled = 1;
+                TD5_LOG_I(LOG_TAG, "RaceResults: free-roam race menu: RACE AGAIN / VIEW REPLAY%s / "
+                          "VIEW RACE DATA / SELECT NEW CAR / QUIT", avail ? "" : " (greyed)");
             }
 
             if (is_cup && !next_valid) {
@@ -12086,8 +12109,9 @@ void Screen_RaceResults(void) {
                 break;
 
             case 1: /* View Replay */
-                if (s_roam_postrace) {   /* [round VE] greyed for a city race: never reached, stay on the menu */
-                    s_inner_state = 0x0C;
+                if (s_roam_postrace) {   /* [round F FB item 1] the city race's replay; on failure stay on the menu */
+                    if (replay_quit_flow_on()) frontend_postrace_snapshot_capture();
+                    if (!frontend_roam_postrace_replay("VIEW REPLAY")) s_inner_state = 0x0C;
                     break;
                 }
                 /* [CONFIRMED @ 0x00422F2C case 1 in case 0xF]:

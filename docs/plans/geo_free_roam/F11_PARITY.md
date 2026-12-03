@@ -46,7 +46,7 @@ Verdicts: **parity**, **roam better**, **roam missing (BLOCKER)**, **roam missin
 | Saved routes | one ROUTE.JSON per place, overwritten by every BUILD [S] | by name in routes/, list / load / delete, MAP CHANGED check, best time + best lap per route. F11a saves every handed-over route as `geo_map` [M] | roam better |
 | Netplay | GEOSPATIAL entry never listed in a network lobby (td5_fe_race.c ~784) [S] | forced off [S] | parity (both missing) |
 | Game modes | single race; Cop Chase / time trial / chaos co-op not gated on geo (NV that they work on level091) | free roam, sprint, circuit, cops; time trial / drag / wanted / chaos forced off [S] | roam missing (minor): no Cop Chase / time trial on a real city |
-| Replays | recorder not gated (View Replay on level091 NV) | no replay (buffer discarded, F8b) [R F8b] | roam missing (minor) |
+| Replays | recorder not gated (View Replay on level091 NV) | [round F FB item 1] VIEW REPLAY after a sprint / circuit (solo and split screen): the race from GO, live slots only, origin per frame, street side shots; 3.4-7.7 MB a minute measured (`f-fb-roam-replay*` rows) | parity |
 | Weather | from the level's zones (rain on level091 NV) | none: the zone update is skipped in roam [S] | roam missing (minor) |
 | Time of day | TIME OF DAY row (AUTO / DAY / NIGHT) | the same row: `td5_trackgen_roam_is_night` reads `TD5RE_AUTOTRACK_NIGHT` [S]. F11a keeps that one row on the city panel [M PNG] | parity |
 | Minimap | geo streets + labels | own street map + the route [S]; cop markers open | parity |

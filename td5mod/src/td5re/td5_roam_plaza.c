@@ -22,6 +22,7 @@
 #include "td5_geo_roads.h"           /* td5_geo_roads_slurp                                               */
 #include "td5_geo_frame.h"           /* [roam M] the source -> game reflection                            */
 #include "td5_config.h"
+#include "td5_geo_buildings.h"   /* [round F FE] td5_geob_point_in_ring */
 #include "td5_platform.h"
 #include "deps/cjson/cJSON.h"
 #include "td5_roam_scenery.h"
@@ -78,6 +79,35 @@ struct TD5_RoamPlazaSource {
 };
 
 int td5_roam_plaza_enabled(void) { return td5_env_int("TD5RE_ROAM_PLAZA_FURN", 1, 0, 1); }
+
+static int pz_load(TD5_RoamPlazaSource *p);
+
+int td5_roam_plaza_item_near(TD5_RoamPlazaSource *p, double x, double z, double r)
+{
+    int i;
+    if (!p) return 0;
+    if (!p->loaded) pz_load(p);
+    for (i = 0; i < p->n; i++) {
+        const PzItem *q = &p->it[i];
+        const double rr = r + q->r_m * 430.0;
+        if (q->kind == PK_SKIP) continue;
+        if ((q->x - x) * (q->x - x) + (q->z - z) * (q->z - z) <= rr * rr) return 1;
+    }
+    return 0;
+}
+
+int td5_roam_plaza_monument_in(TD5_RoamPlazaSource *p, const double *px, const double *pz, int n)
+{
+    int i;
+    if (!p || n < 3) return 0;
+    if (!p->loaded) pz_load(p);
+    for (i = 0; i < p->n; i++) {
+        const PzItem *q = &p->it[i];
+        if (q->kind != PK_STATUE && q->kind != PK_MONUMENT && q->kind != PK_MEMORIAL && q->kind != PK_FOUNTAIN) continue;
+        if (td5_geob_point_in_ring(px, pz, n, q->x, q->z)) return 1;
+    }
+    return 0;
+}
 
 static const char *pz_str(const cJSON *o, const char *k)
 {
