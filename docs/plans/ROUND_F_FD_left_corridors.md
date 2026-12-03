@@ -61,3 +61,23 @@ counts vs the right-only build, the row per seed in SMART + line, SMART without 
 ## Out of scope
 Turning the default on (orchestrator, after review: the new reference hash is reported), other fork kinds
 on the left (only BYPASS), reverse direction on the auto track, the long diverging branch (feature 2).
+
+## Results (2026-12-03)
+- Done: corridor-end lane mapping (walker, lane-assist look-ahead, traffic target; oncoming mirror at a left R),
+  left median gore width + island, left verge-tree clearing (`TD5RE_TG_LEFT_FLORA`, found by the sweep: with
+  every bypass left the on-road guard rejected tree billboards planted on the corridor, seed 1015 70 vs 29;
+  now equal to the right-only build on every seed checked). Rows `fd1-left-race`, `fd1-left-assist`.
+- Reference unchanged (seed 99991, knob unset): MODELS 63F4D047 / STRIP 0641EDB7 / TEXTURES 5B4E005A.
+  With `TD5RE_TG_NET_LEFT=1`: MODELS sha256 62D00948 md5 8838C5C6, STRIP 4C7B4C8C. With `=2`: MODELS
+  FCC84468 md5 E15B4BFE, STRIP B57A19F3.
+- Sweep, 22 seeds, every bypass left (`=2`), 19-20 seeds with left forks: 0 lane jumps in 1266-1302
+  predictive steps, every racer finished (126/126, 132/132), network / strip audits identical to right-only.
+- OPEN (blocks a default flip): the AI stalls about ten times more often per pass on a LEFT corridor than on
+  a right one, in all three models: SMART+line 39/224, SMART no line 27/229, CLASSIC 24/170 left-corridor
+  passes with a stall (under 2 spans in 90 ticks) against 5/430, 3/438, 6/316 on right corridors (right-only
+  build: 12/690). Without traffic and with every car forced into the corridor it remains (seeds 99991 /
+  20260901: 3 / 2 left, 0 / 0 right), concentrated in the last 3 spans before the corridor end, cars at
+  u 0.8-1.0 of the corridor (its gore-side rail). Ruled out: my lane mapping (old mapping: 4 / 5),
+  traffic, oncoming traffic (none), corridor curvature (left corridors are the gentler ones: min radius
+  4432 / 5472 vs 1589 / 1483), the geometric collision (`TD5RE_GEO_COLLISION=0`: 3 / 2), mirrored route
+  laterals on left corridor rows (tried and reverted: 20 / 7, worse).
