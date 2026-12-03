@@ -60,3 +60,35 @@ first 60 race frame times, warm vs private-cold.
 - E (new dispatches) until the debug layer is installed.
 - The 3070 itself: the cold numbers there are for a human (Mariano's downstairs PC): first launch after a driver
   update, LIGHTING MEDIUM and HIGH, time to the first race frame and whether the first seconds stutter.
+
+## As built (2026-12-03)
+
+- **Cold measurement on this PC: not possible.** `TD5RE_D3D_SHADER_CACHE_OFF=1` (new, dev) asks D3D12 to bypass
+  the driver's caches for the process (`ID3D12Device9::ShaderCacheControl`, DISABLE, no CLEAR); Windows refuses it
+  without developer mode (`hr=0x887A002D`, logged in `log/d3d12_init.log`). Developer mode is off on MARIANO-PA
+  and is a system setting, so every number below is WARM. With developer mode on, the same knob gives the cold
+  run. C (pipeline library / cache session) was not built: without a cold number there is nothing to justify it.
+- **A** upsample PSOs and **D** the G-buffer texture are created in `Backend_RTWarmupBegin` (same calls, same
+  desc and initial state; `Backend_SetGBufferEnabled` does its usual first-frame transition).
+  `TD5RE_RT_COLD_PREWARM=0` = old.
+- **B** draw-PSO prewarm: `Backend_PsoPrewarm` builds a captured key list (`d3d12_pso_prewarm_keys.h`, 21 keys,
+  `TD5RE_PSO_KEYS_DUMP` to regenerate) at the end of the race load, every tier; custom (UI) shader ids only when
+  that slot holds a shader. The four FX pixel shaders are now created at race load in a fixed order
+  (`td5_plat_fx_prewarm`), so their pipelines can be prewarmed and their ids no longer depend on which effect
+  is drawn first. `TD5RE_PSO_PREWARM=0` = old. Cost: 13 PSOs in 2 ms on the loading screen (warm).
+- **E** (first dispatch of each lighting ray shader) stays parked for the debug layer.
+
+| warm, Moscow, LIGHTING MEDIUM, 1920x1080 | before | after |
+|---|---|---|
+| pipelines built after the loading screen (fc5) | 10 | 0 |
+| mid-frame PSO builds, whole process | 12 (3.1 ms) | 3 (frontend, 1.1 ms) |
+| first race frame / second | 12.4 / 9.0 ms | 8.1 / 8.5 ms |
+| process start -> first race frame | 1569 ms | 1498 ms |
+
+Rows: `fc5-warm-psos` PASS 3/3 (0 pipelines after the loading screen), control
+`TD5RE_PSO_PREWARM=0 TD5RE_RT_COLD_PREWARM=0` FAIL (10). The four RT rows, fc1, fc3-pool-1..5, fc4-bench-rules
+and cli-override-not-saved PASS 3/3 with identical hashes.
+
+To confirm on the RTX 3070 by hand (or here with developer mode on + `TD5RE_D3D_SHADER_CACHE_OFF=1`): the first
+launch after a driver update, LIGHTING MEDIUM and HIGH, time to the first race frame and whether the first
+seconds of the race stutter.

@@ -2206,6 +2206,11 @@ void Screen_NetworkLobby(void) {
                 cfg.roster_mask = 0;
                 for (slot = 0; slot < 6; slot++)
                     if (td5_net_is_slot_active(slot)) cfg.roster_mask |= 1u << slot;
+                /* [round F FA item 3, proto v6] ...and so do the nicknames */
+                for (slot = 0; slot < 6; slot++)
+                    if (cfg.roster_mask & (1u << slot))
+                        snprintf(cfg.names[slot], sizeof cfg.names[slot], "%s",
+                                 td5_net_get_slot_name(slot));
                 /* [NET GAME MODES 2026-07-04] Net cup TEAMS: there is no per-slot
                  * team-pick screen over the net, so auto-assign the net players
                  * round-robin to the chosen number of teams. Rides mode_config to

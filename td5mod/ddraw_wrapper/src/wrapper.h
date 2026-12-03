@@ -348,6 +348,7 @@ typedef struct BackendRTAllocStats {
     unsigned blas_live_mb;                   /* BLAS bytes in use in the arena                            */
     double   blas_commit_ms, stage_commit_ms;/* CPU ms in those creations                                 */
     double   pool_ms, chunk_ms;              /* CPU ms placing in the arenas / creating chunks            */
+    unsigned early_prevented;                /* ranges the pre-fix rule would have reused too early       */
 } BackendRTAllocStats;
 void Backend_RTAllocStats(BackendRTAllocStats *out);
 void Backend_RTAllocStatsReset(void);
@@ -401,6 +402,13 @@ int  Backend_VramInfo(unsigned long long *usage, unsigned long long *budget);
 /* [round F FC item 4] lighting benchmark: open (1) / close (0) a GPU-timing window over the RT passes, and the
  * per-frame RT and whole-frame GPU ms percentiles of the open window (returns the sample count). */
 void Backend_RTBenchWindow(int on);
+/* [round F FC item 5] build the known draw-PSO set now (loading screen); returns how many were built. And the
+ * running count of PSOs built with a frame's command list open. */
+int      Backend_PsoPrewarm(void);
+unsigned Backend_PsoMidframeCount(void);
+unsigned Backend_PsoCreateCount(void);
+void     Backend_PsoMark(void);
+void     Backend_PsoSinceMark(unsigned *creates, unsigned *midframe);
 int  Backend_RTBenchStats(float *rt_p50, float *rt_p95, float *total_p95);
 
 /* [RT lighting P2b] HIGH mode: the deferred shadow/light passes run the RT

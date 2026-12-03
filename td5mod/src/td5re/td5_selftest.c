@@ -344,7 +344,11 @@ typedef struct {
      *                   and, with the BLAS / staging pool on, every BLAS and every mesh upload of the race (load
      *                   included) came from the pool: 0 committed creations. The note: load ms is the report
      *                   column; pool hits, committed creations and their CPU ms, pool chunks / MB, peak local VRAM.
-     *                   TD5RE_RT_BLAS_POOL=0 = the control (one committed resource per BLAS / upload: FAIL). */
+     *                   TD5RE_RT_BLAS_POOL=0 = the control (one committed resource per BLAS / upload: FAIL).
+     *   5 fc5-warm-psos : Moscow at LIGHTING MEDIUM (half-res: the upsample PSOs), 5 s real time. PASS = no pipeline
+     *                   (draw PSO, DXR composite / compute PSO) was built from the first race tick to the end:
+     *                   the loading screen built them all. TD5RE_PSO_PREWARM=0 + TD5RE_RT_COLD_PREWARM=0 = the
+     *                   control (the first frames build them: FAIL). */
     int fc_check;
     /* [round Z ZF 2026-12-02] (0 = none):
      *   601 zf1-td6-timer-off         : Rome, RACE OPTIONS CHECKPOINT TIMERS OFF, full AI field, 20 s. PASS = the
@@ -760,6 +764,9 @@ static const RaceScenario k_races[] = {
       .traffic=0, .opponents=0, .difficulty=0, .checkpoint_timers=0,
       .car_damage=0, .lane_assist=0, .auto_gearbox=1,
       .mp_mode=-1, .rt=1, .ff=1, .roam=11, .depth=ST_DEPTH_ROAM_SOAK, .fc_check=1 },
+    { .name="fc5-warm-psos", .track=0,  .car=-1, .game_type=0, .player_is_ai=1, .traffic=0, .opponents=1,
+      .difficulty=0, .checkpoint_timers=0, .car_damage=0, .lane_assist=0, .auto_gearbox=1, .mp_mode=-1, .rt=1, .ff=1,
+      .depth=ST_DEPTH_RUN_5S, .fc_check=5 },
     { .name="fc3-pool-1", .track=0,  .car=-1, .game_type=0, .player_is_ai=1, .traffic=0, .opponents=1, .difficulty=0,
       .checkpoint_timers=0, .car_damage=0, .lane_assist=0, .auto_gearbox=1, .mp_mode=-1, .rt=1, .ff=1,
       .depth=ST_DEPTH_RUN_5S, .fc_check=3 },
@@ -2252,11 +2259,30 @@ static int st_zc_verdict(const RaceScenario *sc, char *out, size_t cap)
 /* [round F FC] fc rows (RaceScenario.fc_check) */
 static int s_fc_rt_ticks, s_fc_ticks;   /* fc1: race ticks with RT active / all race ticks */
 static unsigned long long s_fc_vram_peak;   /* fc3: peak local VRAM (MB) sampled every 30 race ticks */
+static int s_fc3_pool_set;                   /* fc3: this row set TD5RE_RT_BLAS_POOL=1 (cleared at reset) */
+static int      s_fc5_armed, s_fc5_saved[4];   /* fc5: LIGHTING MEDIUM for the row, put back after */
+static void st_fc5_restore(void)
+{
+    if (!s_fc5_armed) return;
+    g_td5.ini.rt_shadow_res = s_fc5_saved[0]; g_td5.ini.rt_reflection_q = s_fc5_saved[1];
+    g_td5.ini.rt_gi_quality = s_fc5_saved[2]; g_td5.ini.rt_shadow_rays = s_fc5_saved[3];
+    s_fc5_armed = 0;
+}
 static void st_fc_arm(const RaceScenario *sc)
 {
     s_fc_rt_ticks = s_fc_ticks = 0;
     s_fc_vram_peak = 0;
+    /* [round F FC] the BLAS pool is opt-in (TD5RE_RT_BLAS_POOL, default 0): the fc3-pool rows turn it on for
+     * themselves and put the knob back at the next row's reset; a value the caller set is left alone */
+    if (sc->fc_check == 3 && !getenv("TD5RE_RT_BLAS_POOL")) { _putenv("TD5RE_RT_BLAS_POOL=1"); s_fc3_pool_set = 1; }
     td5_plat_rt_alloc_stats_reset();   /* fc3: this race's load + race only */
+    if (sc->fc_check == 5) {   /* MEDIUM = half-res shadow + reflection: the upsample PSOs are needed */
+        s_fc5_saved[0] = g_td5.ini.rt_shadow_res;  s_fc5_saved[1] = g_td5.ini.rt_reflection_q;
+        s_fc5_saved[2] = g_td5.ini.rt_gi_quality;  s_fc5_saved[3] = g_td5.ini.rt_shadow_rays;
+        g_td5.ini.rt_shadow_res = 0; g_td5.ini.rt_reflection_q = 1; g_td5.ini.rt_gi_quality = 0;
+        g_td5.ini.rt_shadow_rays = 1;
+        s_fc5_armed = 1;
+    }
     if (sc->fc_check == 1) {
         td5_rt_roam_stats_reset();
         td5_roam_rebase_force_tiles(1);    /* a rebase every tile: the instance transforms must follow */
@@ -2271,11 +2297,22 @@ static int st_fc_verdict(const RaceScenario *sc, char *out, size_t cap)
     int fail = 0, actors = td5_game_get_total_actor_count();
     long long vgrow;
     out[0] = 0;
+    if (sc->fc_check == 5) {
+        unsigned pso = 0, mid = 0;
+        td5_plat_pso_since_mark(&pso, &mid);   /* since the end of the loading screen */
+        fail = !(s_fc_ticks > 0 && s_fc_rt_ticks == s_fc_ticks && pso == 0 && mid == 0);
+        snprintf(out, cap, "rt=%d/%d pipelines built after the loading screen %u (mid-frame %u); total %u",
+                 s_fc_rt_ticks, s_fc_ticks, pso, mid, td5_plat_pso_create_count());
+        st_fc5_restore();
+        TD5_LOG_I(LOG_TAG, "fc5 verdict %s: %s", sc->name, out);
+        return fail;
+    }
     if (sc->fc_check == 3) {
         TD5_RTAllocStats a;
         td5_plat_rt_alloc_stats(&a);
         fail = !(s_fc_ticks > 0 && s_fc_rt_ticks == s_fc_ticks && a.blas_pool > 0 &&
                  a.blas_commit == 0 && a.stage_commit == 0);
+        TD5_LOG_I(LOG_TAG, "fc3 %s: early-reuse-prevented %u (cumulative)", sc->name, a.early_prevented);
         snprintf(out, cap, "rt=%d/%d blas pool %u commit %u (%.1f ms) up pool %u commit %u (%.1f ms) chunks %u/%u "
                  "%u+%u MB live %u MB pool_ms %.1f vram %llu MB",
                  s_fc_rt_ticks, s_fc_ticks, a.blas_pool, a.blas_commit, a.blas_commit_ms, a.stage_pool, a.stage_commit,
@@ -2300,8 +2337,9 @@ static int st_fc_verdict(const RaceScenario *sc, char *out, size_t cap)
         TD5_RTAllocStats a;
         td5_plat_rt_alloc_stats(&a);
         TD5_LOG_I(LOG_TAG, "fc1 allocations: blas pool %u commit %u (%.1f ms) up pool %u commit %u (%.1f ms) "
-                  "chunks %u/%u live %u MB pool_ms %.1f", a.blas_pool, a.blas_commit, a.blas_commit_ms, a.stage_pool,
-                  a.stage_commit, a.stage_commit_ms, a.blas_chunks, a.stage_chunks, a.blas_live_mb, a.pool_ms + a.chunk_ms);
+                  "chunks %u/%u live %u MB pool_ms %.1f early-reuse-prevented %u", a.blas_pool, a.blas_commit,
+                  a.blas_commit_ms, a.stage_pool, a.stage_commit, a.stage_commit_ms, a.blas_chunks, a.stage_chunks,
+                  a.blas_live_mb, a.pool_ms + a.chunk_ms, a.early_prevented);
     }
     TD5_LOG_I(LOG_TAG, "fc1 verdict: %s verts=%u tris=%u fallback_why='%s'", out, r.verts_fed, r.tris_fed, r.fallback_why);
     return fail;
@@ -2952,6 +2990,8 @@ static void st_reset_scenario_fields(void)
 {
     st_ff_disarm();                                     /* [round F FF] mods fixture -> real mods/ */
     st_yi_disarm();                                     /* [round Y YI] */
+    st_fc5_restore();                                   /* [round F FC item 5] */
+    if (s_fc3_pool_set) { _putenv("TD5RE_RT_BLAS_POOL="); s_fc3_pool_set = 0; }   /* [round F FC] */
     g_td5.ini.default_car       = s_base.car;
     g_td5.ini.default_game_type = s_base.game_type;
     g_td5.ini.default_reverse   = 0;
@@ -4345,6 +4385,102 @@ static void st_cli_not_saved_verdict(void)
     if (r->status == ST_FAIL) s_exit_code = 1;
 }
 
+/* [round F FA] fresh-ini-load: a fresh td5re.ini must come out of the load path exactly
+ * as td5re.ini.default went in. Seed log/ini_fresh_check/td5re.ini from the default
+ * file, run a COPY of this exe there with TD5RE_INI_LOAD_CHECK=1 (the INI and the logs
+ * are exe-relative, so nothing of this session is touched; it exits right after the
+ * load: no window, no device, no socket), then compare every key of the default file
+ * with the result. The RT options migration used to save halfway through the load and
+ * zero every later key (Traffic, Cops, Difficulty, damage, car colours ...). */
+static int st_ini_value(const char *line, char *key, size_t kn, char *val, size_t vn)
+{
+    const char *eq = strchr(line, '=');
+    size_t i, n;
+    if (!eq || line[0] == ';' || line[0] == '[') return 0;
+    n = (size_t)(eq - line);
+    while (n && (line[n - 1] == ' ' || line[n - 1] == '\t')) n--;
+    if (!n || n >= kn) return 0;
+    memcpy(key, line, n); key[n] = 0;
+    eq++;
+    while (*eq == ' ' || *eq == '\t') eq++;
+    for (i = 0; eq[i] && eq[i] != ';' && eq[i] != '\r' && eq[i] != '\n' && i + 1 < vn; i++) val[i] = eq[i];
+    while (i && (val[i - 1] == ' ' || val[i - 1] == '\t')) i--;
+    val[i] = 0;
+    return 1;
+}
+
+static void st_fresh_ini_verdict(void)
+{
+    StepRow *r = st_new_row("fresh-ini-load", 'D');
+    char exe[MAX_PATH], dir[MAX_PATH], def_ini[MAX_PATH + 32], dst_exe[MAX_PATH + 32],
+         dst_ini[MAX_PATH + 32], cmd[MAX_PATH * 2], sect[64] = "", line[512], key[96], val[256],
+         got[256], first_bad[160] = "";
+    char *slash;
+    STARTUPINFOA si;
+    PROCESS_INFORMATION pi;
+    DWORD code = 1;
+    FILE *f;
+    int keys = 0, bad = 0, started;
+    if (!r) return;
+    GetModuleFileNameA(NULL, exe, MAX_PATH);
+    snprintf(def_ini, sizeof def_ini, "%s", td5_ini_path());
+    slash = strrchr(def_ini, '\\');
+    if (!slash) slash = strrchr(def_ini, '/');
+    if (slash) snprintf(slash + 1, sizeof def_ini - (size_t)(slash + 1 - def_ini), "td5re.ini.default");
+    CreateDirectoryA("log", NULL);
+    CreateDirectoryA("log/ini_fresh_check", NULL);
+    GetFullPathNameA("log/ini_fresh_check", MAX_PATH, dir, NULL);
+    snprintf(dst_exe, sizeof dst_exe, "%s\\td5re.exe", dir);
+    snprintf(dst_ini, sizeof dst_ini, "%s\\td5re.ini", dir);
+    DeleteFileA(dst_ini);
+    if (!CopyFileA(exe, dst_exe, FALSE) || !CopyFileA(def_ini, dst_ini, FALSE)) {
+        snprintf(r->note, sizeof r->note, "could not seed %.40s from %.40s", dir, def_ini);
+        r->status = ST_FAIL; s_exit_code = 1;
+        return;
+    }
+    memset(&si, 0, sizeof si); si.cb = sizeof si;
+    memset(&pi, 0, sizeof pi);
+    snprintf(cmd, sizeof cmd, "\"%s\"", dst_exe);
+    SetEnvironmentVariableA("TD5RE_INI_LOAD_CHECK", "1");
+    started = CreateProcessA(dst_exe, cmd, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, dir, &si, &pi);
+    SetEnvironmentVariableA("TD5RE_INI_LOAD_CHECK", NULL);
+    if (!started) {
+        snprintf(r->note, sizeof r->note, "could not start the load check (%lu)", GetLastError());
+        r->status = ST_FAIL; s_exit_code = 1;
+        return;
+    }
+    if (WaitForSingleObject(pi.hProcess, 30000) != WAIT_OBJECT_0) TerminateProcess(pi.hProcess, 2);
+    GetExitCodeProcess(pi.hProcess, &code);
+    CloseHandle(pi.hProcess); CloseHandle(pi.hThread);
+    f = fopen(def_ini, "r");
+    while (f && fgets(line, sizeof line, f)) {
+        char *p = line;
+        while (*p == ' ' || *p == '\t') p++;
+        if (*p == '[') {
+            char *e = strchr(p, ']');
+            if (e) { *e = 0; snprintf(sect, sizeof sect, "%s", p + 1); }
+            continue;
+        }
+        if (!sect[0] || !st_ini_value(p, key, sizeof key, val, sizeof val)) continue;
+        keys++;
+        GetPrivateProfileStringA(sect, key, "<missing>", got, sizeof got, dst_ini);
+        {   /* GetPrivateProfileString keeps an inline "; comment": cut it like the default value */
+            size_t i;
+            for (i = 0; got[i]; i++) if (got[i] == ';') { got[i] = 0; break; }
+            while (i && (got[i - 1] == ' ' || got[i - 1] == '\t' || got[i - 1] == 0)) { if (got[i - 1]) got[i - 1] = 0; i--; }
+        }
+        if (strcmp(got, val) != 0) {
+            if (!bad) snprintf(first_bad, sizeof first_bad, "[%.24s] %.32s %.32s -> %.32s", sect, key, val, got);
+            bad++;
+        }
+    }
+    if (f) fclose(f);
+    snprintf(r->note, sizeof r->note, "exit %lu, %d keys of td5re.ini.default, %d changed%s%.30s",
+             code, keys, bad, bad ? ", first: " : "", first_bad);
+    r->status = (code == 0 && keys > 20 && bad == 0) ? ST_PASS : ST_FAIL;
+    if (r->status == ST_FAIL) s_exit_code = 1;
+}
+
 static void st_saveload_roundtrip_verdict(void)
 {
     static const char *k_temp_path = "log/selftest_cup_roundtrip.ini";
@@ -4501,6 +4637,7 @@ static void st_write_report(void)
     st_chaos_pad_fold_verdict();   /* [CHAOS CO-OP] pad-seat input fold (no pads needed) */
     st_saveload_roundtrip_verdict();
     st_cli_not_saved_verdict();
+    st_fresh_ini_verdict();   /* [round F FA] */
     /* net-loopback REMOVED 2026-09-29 on purpose: its INADDR_ANY bind raised the
      * Windows firewall prompt every run. Network is out of selftest scope --
      * do not reintroduce socket-opening checks here. */
