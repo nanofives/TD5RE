@@ -326,7 +326,12 @@ typedef struct {
      *                   allocation failed, no fallback to LOW, the worst frame's tile feed stayed under the budget
      *                   (TD5RE_RT_ROAM_FEED_MS_MAX), at least one rebase happened with tiles fed (instance
      *                   transforms moved), VRAM grew less than 768 MB over the drive.
-     *                   TD5RE_RT_ROAM=0 = the control (roam runs LOW: FAIL). */
+     *                   TD5RE_RT_ROAM=0 = the control (roam runs LOW: FAIL).
+     *   3 fc3-pool-1..5 : five RT races in a row on five tracks (5 s each, real time). PASS = RT ran the whole race
+     *                   and, with the BLAS / staging pool on, every BLAS and every mesh upload of the race (load
+     *                   included) came from the pool: 0 committed creations. The note: load ms is the report
+     *                   column; pool hits, committed creations and their CPU ms, pool chunks / MB, peak local VRAM.
+     *                   TD5RE_RT_BLAS_POOL=0 = the control (one committed resource per BLAS / upload: FAIL). */
     int fc_check;
     /* [round Z ZF 2026-12-02] (0 = none):
      *   601 zf1-td6-timer-off         : Rome, RACE OPTIONS CHECKPOINT TIMERS OFF, full AI field, 20 s. PASS = the
@@ -740,6 +745,21 @@ static const RaceScenario k_races[] = {
       .traffic=0, .opponents=0, .difficulty=0, .checkpoint_timers=0,
       .car_damage=0, .lane_assist=0, .auto_gearbox=1,
       .mp_mode=-1, .rt=1, .ff=1, .roam=11, .depth=ST_DEPTH_ROAM_SOAK, .fc_check=1 },
+    { .name="fc3-pool-1", .track=0,  .car=-1, .game_type=0, .player_is_ai=1, .traffic=0, .opponents=1, .difficulty=0,
+      .checkpoint_timers=0, .car_damage=0, .lane_assist=0, .auto_gearbox=1, .mp_mode=-1, .rt=1, .ff=1,
+      .depth=ST_DEPTH_RUN_5S, .fc_check=3 },
+    { .name="fc3-pool-2", .track=2,  .car=-1, .game_type=0, .player_is_ai=1, .traffic=0, .opponents=1, .difficulty=0,
+      .checkpoint_timers=0, .car_damage=0, .lane_assist=0, .auto_gearbox=1, .mp_mode=-1, .rt=1, .ff=1,
+      .depth=ST_DEPTH_RUN_5S, .fc_check=3 },
+    { .name="fc3-pool-3", .track=6,  .car=-1, .game_type=0, .player_is_ai=1, .traffic=0, .opponents=1, .difficulty=0,
+      .checkpoint_timers=0, .car_damage=0, .lane_assist=0, .auto_gearbox=1, .mp_mode=-1, .rt=1, .ff=1,
+      .depth=ST_DEPTH_RUN_5S, .fc_check=3 },
+    { .name="fc3-pool-4", .track=8,  .car=-1, .game_type=0, .player_is_ai=1, .traffic=0, .opponents=1, .difficulty=0,
+      .checkpoint_timers=0, .car_damage=0, .lane_assist=0, .auto_gearbox=1, .mp_mode=-1, .rt=1, .ff=1,
+      .depth=ST_DEPTH_RUN_5S, .fc_check=3 },
+    { .name="fc3-pool-5", .track=26, .car=-1, .game_type=0, .player_is_ai=1, .traffic=0, .opponents=1, .difficulty=0,
+      .checkpoint_timers=0, .car_damage=0, .lane_assist=0, .auto_gearbox=1, .mp_mode=-1, .rt=1, .ff=1,
+      .depth=ST_DEPTH_RUN_5S, .fc_check=3 },
 
     /* [round TA 2026-11-08] item 3: LAPS edited after the race type was picked (the menus' order) is the lap
      * count the race runs. Maui (circuit), previous pick 1 lap, LAPS -> 3, natural finish. Not Newcastle: there the
@@ -2008,9 +2028,12 @@ static int st_zc_verdict(const RaceScenario *sc, char *out, size_t cap)
 
 /* [round F FC] fc rows (RaceScenario.fc_check) */
 static int s_fc_rt_ticks, s_fc_ticks;   /* fc1: race ticks with RT active / all race ticks */
+static unsigned long long s_fc_vram_peak;   /* fc3: peak local VRAM (MB) sampled every 30 race ticks */
 static void st_fc_arm(const RaceScenario *sc)
 {
     s_fc_rt_ticks = s_fc_ticks = 0;
+    s_fc_vram_peak = 0;
+    td5_plat_rt_alloc_stats_reset();   /* fc3: this race's load + race only */
     if (sc->fc_check == 1) {
         td5_rt_roam_stats_reset();
         td5_roam_rebase_force_tiles(1);    /* a rebase every tile: the instance transforms must follow */
@@ -2025,6 +2048,19 @@ static int st_fc_verdict(const RaceScenario *sc, char *out, size_t cap)
     int fail = 0, actors = td5_game_get_total_actor_count();
     long long vgrow;
     out[0] = 0;
+    if (sc->fc_check == 3) {
+        TD5_RTAllocStats a;
+        td5_plat_rt_alloc_stats(&a);
+        fail = !(s_fc_ticks > 0 && s_fc_rt_ticks == s_fc_ticks && a.blas_pool > 0 &&
+                 a.blas_commit == 0 && a.stage_commit == 0);
+        snprintf(out, cap, "rt=%d/%d blas pool %u commit %u (%.1f ms) up pool %u commit %u (%.1f ms) chunks %u/%u "
+                 "%u+%u MB live %u MB pool_ms %.1f vram %llu MB",
+                 s_fc_rt_ticks, s_fc_ticks, a.blas_pool, a.blas_commit, a.blas_commit_ms, a.stage_pool, a.stage_commit,
+                 a.stage_commit_ms, a.blas_chunks, a.stage_chunks, a.blas_pool_mb, a.stage_pool_mb, a.blas_live_mb,
+                 a.pool_ms + a.chunk_ms, s_fc_vram_peak);
+        TD5_LOG_I(LOG_TAG, "fc3 verdict %s: %s", sc->name, out);
+        return fail;
+    }
     if (sc->fc_check != 1) return 0;
     td5_rt_roam_stats(&r);
     td5_roam_rebase_stats(&rb);
@@ -2037,6 +2073,13 @@ static int st_fc_verdict(const RaceScenario *sc, char *out, size_t cap)
              actors, r.fail, r.fallback, r.feed_ms_max, r.feed_frames ? r.feed_ms_sum / r.feed_frames : 0.0,
              rb.count, r.vram_first_mb, r.vram_peak_mb, r.vb_peak_mb, r.ib_peak_mb,
              r.skip_ptr, r.skip_bb4, r.skip_blend);
+    {   /* [round F FC item 3] BLAS / upload allocations over the drive (tiles coming and going) */
+        TD5_RTAllocStats a;
+        td5_plat_rt_alloc_stats(&a);
+        TD5_LOG_I(LOG_TAG, "fc1 allocations: blas pool %u commit %u (%.1f ms) up pool %u commit %u (%.1f ms) "
+                  "chunks %u/%u live %u MB pool_ms %.1f", a.blas_pool, a.blas_commit, a.blas_commit_ms, a.stage_pool,
+                  a.stage_commit, a.stage_commit_ms, a.blas_chunks, a.stage_chunks, a.blas_live_mb, a.pool_ms + a.chunk_ms);
+    }
     TD5_LOG_I(LOG_TAG, "fc1 verdict: %s verts=%u tris=%u fallback_why='%s'", out, r.verts_fed, r.tris_fed, r.fallback_why);
     return fail;
 }
@@ -4779,6 +4822,10 @@ static void st_sim_sample(const RaceScenario *sc, int tick)
      * every-tile threshold, so the tiles already fed to the ray tracer must follow the shift */
     if (sc->fc_check == 1 && tick - s_race_start_tick == 300) td5_roam_rebase_force();
     if (sc->fc_check) { s_fc_ticks++; s_fc_rt_ticks += td5_rt_active() ? 1 : 0; }   /* render-only query */
+    if (sc->fc_check == 3 && (tick % 30) == 0) {   /* render-side query only, no sim state */
+        unsigned long long use = 0, bud = 0;
+        if (td5_plat_vram_info(&use, &bud) && (use >> 20) > s_fc_vram_peak) s_fc_vram_peak = use >> 20;
+    }
     /* [round Y YI] yi2: tyre smoke at the rear wheels every other tick. [round Z ZF] Moved here from the
      * per-frame block: the spawn calls rand() (smoke lifetime, 0x0042a290), so once per rendered frame made
      * the row's sim state depend on the frame rate; per sim tick it is deterministic. */

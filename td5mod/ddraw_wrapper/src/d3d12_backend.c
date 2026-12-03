@@ -3410,6 +3410,11 @@ void d3d12_priv_env(d3d12_dxr_env *out)
 
 void d3d12_priv_frame_begin(void) { d3d12_frame_begin(); }
 void d3d12_priv_retire(void *res) { d3d12_retire(res); }
+void d3d12_priv_fence(UINT64 *next_signal, UINT64 *completed)
+{
+    if (next_signal) *next_signal = s_fence_val + 1;
+    if (completed) *completed = g_d3d12.fence ? ID3D12Fence_GetCompletedValue(g_d3d12.fence) : ~(UINT64)0;
+}
 D3D12_GPU_VIRTUAL_ADDRESS d3d12_priv_ring_cb(const void *data, UINT size) { return d3d12_ring_cb(data, size); }
 
 void d3d12_priv_fullscreen_shaders(const void **vs, SIZE_T *vs_len,
