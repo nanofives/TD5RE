@@ -41,7 +41,7 @@ static const TD5_ChangelogLine k_changelog_lines[] = {
     { CL_ITEM,    "  into the kerb; on LEFT bypasses they also" },
     { CL_ITEM,    "  start crossing over sooner, traffic only" },
     { CL_ITEM,    "  takes one from its own lanes, and the road" },
-    { CL_ITEM,    "  bends smoothly instead of at a sharp corner." }
+    { CL_ITEM,    "  bends smoothly instead of at a sharp corner." },
     { CL_ITEM,    "Mods can reword English text (en.txt)." },
     { CL_ITEM,    "MODS shows when a mod's own rule keeps it" },
     { CL_ITEM,    "  loading after another one." },
