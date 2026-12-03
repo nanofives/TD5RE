@@ -114,6 +114,7 @@ static struct {
     int     nh; double hpx[TD5_ROAM_MAX_HUMANS], hpz[TD5_ROAM_MAX_HUMANS]; int hyaw[TD5_ROAM_MAX_HUMANS], hspot[TD5_ROAM_MAX_HUMANS];
     int     npilot;
     double  cop_pace;                            /* [round F FB] COP MODE pace factor on the speed profile */
+    int     cop_yield;                           /* [round F FB] COP MODE yields to non-suspect cars (racecraft) */
     int     nfin;
     /* standings */
     TD5_RoamStanding st[TD5_LEGACY_RACE_SLOTS]; int nst; int player_rank;
@@ -598,6 +599,7 @@ void td5_roam_ai_session_init(void)
     A.circ = 0; A.circ_req = 0; A.laps = 0;
     A.loaded = 0;
     A.cop_pace = td5_env_int("TD5RE_ROAM_COPCHASE_AI_PACE", 115, 80, 200) / 100.0;   /* [round F FB] */
+    A.cop_yield = td5_env_int("TD5RE_ROAM_COPCHASE_COP_YIELD", 1, 0, 1);
     if (!td5_roam_active()) return;
     {
         /* the cars the race init loaded = the racer slots it spawned past the player */
@@ -1228,6 +1230,7 @@ static double ra_racecraft(RaCar *c, double x, double z, double v, int idx)
         const TD5_Actor *b;
         double bx, bz, f, l, vb;
         if (j == c->slot || !ra_on_road(j)) continue;
+        if (c->cop && td5_game_cop_chase_is_suspect(j) && td5_roam_race_cc_free(j)) continue;   /* [round F FB] a cop rams suspects */
         b = td5_game_get_actor(j);
         if (!b || !ra_place_of(b, &bx, &bz)) continue;
         f = ((bx - x) * tx + (bz - z) * tz) / RA_M;
@@ -1401,7 +1404,9 @@ static void ra_drive(RaCar *c, int hold)
     if (c->cop) vt = A.pv[ra_path_index(c->s + (v * 0.25 > 2.0 ? v * 0.25 : 2.0))] * A.cop_pace;   /* [round F FB] no band */
     else vt *= rb;
     idx = ra_path_index(c->s);
-    cap = c->cop ? 1e9 : ra_racecraft(c, x, z, v, idx);   /* [round F FB] a cop does not yield to suspects */
+    /* [round F FB] a cop slows for / passes traffic and every other car like any racer, only not for the free suspects it
+     * chases (TD5RE_ROAM_COPCHASE_COP_YIELD=0 = old: it ignored every car and ploughed through traffic) */
+    cap = (!c->cop || A.cop_yield) ? ra_racecraft(c, x, z, v, idx) : 1e9;
     if (cap < vt) vt = cap;
     if (c->finished) {
         /* run-out: stop at this car's spot past the line */

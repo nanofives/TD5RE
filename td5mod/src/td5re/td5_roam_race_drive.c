@@ -899,7 +899,7 @@ void td5_roam_sprint_test_frame(void)
             TD5_RoamRaceSetup s;
             TD5_RoamPhysStats st;
             memset(&s, 0, sizeof s);
-            s.laps = D.laps; s.traffic = 1;
+            s.laps = D.laps; s.traffic = td5_env_int("TD5RE_ROAM_SPRINT_TRAFFIC", 1, 0, 2);   /* [round F FB] DEV: the level */
             s.cops = D.cops ? D.cops - 1 : td5_env_int("TD5RE_ROAM_SPRINT_COPS", 0, 0, 1);   /* [F10] DEV: the sprint with COPS on */
             s.opponents = SD_IS_CIRC(D.mode) ? SD_CIRC_AI_N : (SD_IS_AI(D.mode) ? SD_AI_N : 0);   /* [F7] [F9a] */
             if (s.opponents > TD5_LEGACY_RACE_SLOTS - td5_roam_humans())       /* [roam RA] the humans take grid slots */
