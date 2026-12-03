@@ -2798,6 +2798,10 @@ static void car_shadow_pass(int view_index, int total_actors,
          * car's shadow fades with it (alpha consumed inside the shadow
          * draw helpers via s_actor_draw_alpha). */
         int shadow_fade = td5_ai_traffic_get_draw_alpha(slot);
+        {   /* [round F FB item 2] the time-trial ghost: a parked slot only the renderer sees, half alpha */
+            const int ga = td5_replay_ghost_render_alpha(slot);
+            if (ga >= 0) shadow_fade = ga;
+        }
         if (shadow_fade == 0)
             continue;
         if (slot == camera_target_slot && camera_preset_active)
@@ -2860,7 +2864,17 @@ int td5_render_actor_was_drawn(int view, int slot)
 }
 #endif
 
+static void render_actors_for_view_inner(int view_index);
+
+/* [round F FB item 2] the time-trial ghost holds its pose only inside this pass (td5_replay.h) */
 void td5_render_actors_for_view(int view_index)
+{
+    td5_replay_ghost_render_begin();
+    render_actors_for_view_inner(view_index);
+    td5_replay_ghost_render_end();
+}
+
+static void render_actors_for_view_inner(int view_index)
 {
     /*
      * RenderRaceActorsForView (0x40BD20):
@@ -3564,8 +3578,11 @@ void td5_render_actors_for_view(int view_index)
             if (draw_cop_mesh && g_td5.mp_mode_config.mode == TD5_MP_MODE_COP_CHASE &&
                 !g_td5.network_active && td5_game_cop_chase_is_cop(slot))
                 draw_cop_mesh = 0;
+            /* [round F FB item 2] the time-trial ghost wears the player's car */
+            const int ghost_alpha = td5_replay_ghost_render_alpha(slot);
+            if (ghost_alpha >= 0) draw_cop_mesh = 0;
             TD5_MeshHeader *mesh = draw_cop_mesh
-                                   ? s_cop_mesh : td5_render_get_vehicle_mesh(slot);
+                                   ? s_cop_mesh : td5_render_get_vehicle_mesh(ghost_alpha >= 0 ? 0 : slot);
             TD5_Mat3x3 view_rot;
             TD5_Vec3f render_pos;
             float depth;
@@ -3582,7 +3599,7 @@ void td5_render_actors_for_view(int view_index)
              * despawning car fades (alpha applied around the mesh dispatch
              * below — 255 for every racer and for dynamic-off, so the classic
              * path is untouched). */
-            int actor_fade = td5_ai_traffic_get_draw_alpha(slot);
+            int actor_fade = ghost_alpha >= 0 ? ghost_alpha : td5_ai_traffic_get_draw_alpha(slot);
             if (actor_fade == 0)
                 continue;
             /* [TRAFFIC BATTLE 2026-06-28] A wrecked traffic car renders

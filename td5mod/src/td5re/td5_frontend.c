@@ -8,6 +8,7 @@
  * Original binary addresses are noted in comments for cross-reference.
  */
 
+#include "td5_roam_race.h"        /* [round F FB] the time-trial verdict on the results */
 #include "td5_frontend.h"
 #include "td5_mods.h"   /* [round F FF] MODS folder: td5_mods_fopen */
 #include "td5_math_util.h"
@@ -9557,6 +9558,12 @@ static void frontend_render_race_results_overlay(float sx, float sy) {
      * [CONFIRMED @ 0x00422480 case 4-6 QueueFrontendOverlayRect(...,0,...)
      *  — the trailing 0 flag selects color-key blit mode]. */
     (void)pw; (void)ph;
+    /* [round F FB item 2] a city time trial: the verdict under the table */
+    if (frontend_roam_postrace_active()) {
+        char ttl[96];
+        if (td5_roam_race_tt_verdict_text(ttl, sizeof ttl))
+            fe_draw_text_centered(panel_x + pw * 0.5f, panel_y + ph - 22.0f * sy, ttl, 0xFFFFE070, sx, sy);
+    }
 
     /* --- P4 LANG fix — Single-slot stat sheet (faithful) ---
      * [CONFIRMED @ 0x00421e90 DrawRaceDataSummaryPanel + 0x00422480 case 0]

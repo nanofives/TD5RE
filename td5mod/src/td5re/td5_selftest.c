@@ -1036,6 +1036,18 @@ static const RaceScenario k_races[] = {
     { .name="f-fb-roam-replay-field",      .track=0,  .car=-1, .game_type=0, .player_is_ai=0,
       .traffic=0, .opponents=0, .difficulty=0, .checkpoint_timers=0, .mp_mode=-1,
       .car_damage=0, .lane_assist=0, .auto_gearbox=1, .ff=1, .roam=12, .depth=ST_DEPTH_ROAM_SPRINT, .ve_check=15 },
+    /* [round F FB item 2] TIME TRIAL on a planned route. Run the three together, in this order: -first deletes the
+     * route's routes/tt files and sets the first time (+ ghost), -again races the same route against it (the same
+     * scripted drive: NOT BEATEN +0.00, the ghost on the player every tick), -circuit is a 2-lap circuit from no best. */
+    { .name="f-fb-tt-first",               .track=0,  .car=-1, .game_type=0, .player_is_ai=0,
+      .traffic=0, .opponents=0, .difficulty=0, .checkpoint_timers=0, .mp_mode=-1,
+      .car_damage=0, .lane_assist=0, .auto_gearbox=1, .ff=1, .roam=4, .depth=ST_DEPTH_ROAM_SPRINT, .ve_check=16 },
+    { .name="f-fb-tt-again",               .track=0,  .car=-1, .game_type=0, .player_is_ai=0,
+      .traffic=0, .opponents=0, .difficulty=0, .checkpoint_timers=0, .mp_mode=-1,
+      .car_damage=0, .lane_assist=0, .auto_gearbox=1, .ff=1, .roam=4, .depth=ST_DEPTH_ROAM_SPRINT, .ve_check=17 },
+    { .name="f-fb-tt-circuit",             .track=0,  .car=-1, .game_type=0, .player_is_ai=0,
+      .traffic=0, .opponents=0, .difficulty=0, .checkpoint_timers=0, .mp_mode=-1,
+      .car_damage=0, .lane_assist=0, .auto_gearbox=1, .ff=1, .roam=8, .depth=ST_DEPTH_ROAM_SPRINT, .ve_check=16 },
     /* a 2-lap circuit with 3 AI, the world origin rebased at every tile (as the cops rows): frames in many origins */
     { .name="f-fb-roam-replay-circuit",    .track=0,  .car=-1, .game_type=0, .player_is_ai=0,
       .traffic=0, .opponents=0, .difficulty=0, .checkpoint_timers=0, .mp_mode=-1,
@@ -3073,6 +3085,10 @@ static void st_roam_arm(const RaceScenario *sc)
         if (sc->roam >= 18 && sc->roam <= 21) td5_roam_sprint_test_set_humans(1 + sc->mp_ai_players);   /* [roam RA] */
         if (sc->ve_check) td5_roam_sprint_test_set_natural_end(1);   /* [round VE] the normal race end at once */
         if (sc->ve_check == 15 && sc->roam == 12) td5_roam_sprint_test_set_cops(1);   /* [round F FB] the replay field row */
+        if (sc->ve_check == 16 || sc->ve_check == 17) {   /* [round F FB item 2] time trial rows */
+            td5_roam_sprint_test_set_time_trial(1);
+            if (sc->ve_check == 16) td5_roam_race_dev_tt_reset(1);
+        }
         if (!td5_roam_selftest_arm(ll[0][0], ll[0][1])) {
             s_roam_captured = 1;
             s_roam_status = ST_FAIL;
@@ -4767,6 +4783,11 @@ static struct {
     uint32_t rep_t0;
     int      rep_shots;
     int      need_rebase;      /* the circuit row: the recording must span origin moves */
+    /* [round F FB item 2] 16 / 17: time trial */
+    TD5_RoamTTInfo tti;
+    TD5_ReplayGhostStats gst;
+    int      tt_line;          /* the results screen carried the verdict line */
+    uint32_t rec_hash;         /* the race's place-frame hash (the sim never sees the ghost) */
     TD5_ReplayRoamStats rs;
 } s_ve;
 
@@ -4784,7 +4805,8 @@ static void st_ve_reset(const RaceScenario *sc)
     memset(&s_ve, 0, sizeof s_ve);
     s_ve.check = sc ? sc->ve_check : 12;
     s_ve.need_rebase = sc && sc->ve_check == 15 && sc->roam == 8;
-    snprintf(s_ve.tag, sizeof s_ve.tag, "%s", s_ve.check == 15 ? (sc && sc->roam == 12 ? "rep_field" : sc && sc->roam == 18 ? "rep_mp2" : sc && sc->roam == 8 ? "rep_circ" : "rep_solo")
+    snprintf(s_ve.tag, sizeof s_ve.tag, "%s", s_ve.check == 16 ? (sc && sc->roam == 8 ? "tt_circ" : "tt_first")
+             : s_ve.check == 17 ? "tt_again" : s_ve.check == 15 ? (sc && sc->roam == 12 ? "rep_field" : sc && sc->roam == 18 ? "rep_mp2" : sc && sc->roam == 8 ? "rep_circ" : "rep_solo")
              : sc && sc->roam == 18 ? "mp2" : sc && sc->roam == 6 ? "field"
              : sc && sc->roam == 8 ? "circuit" : s_ve.check == 13 ? "newcar" : s_ve.check == 14 ? "quit" : "solo");
 }
@@ -4804,6 +4826,12 @@ static void st_ve_race_frame(const RaceScenario *sc, uint32_t now)
         s_ve.car0 = g_td5.car_index;
         TD5_LOG_I(LOG_TAG, "v12: race finished, %ld ticks, route %08X %.1f m, place %d", s_ve.ticks,
                   (unsigned)s_ve.hash, s_ve.len, s_ve.rank);
+    }
+    if (s_ve.check == 16 || s_ve.check == 17) {   /* [round F FB] the ghost's stats go with the session: keep the last */
+        TD5_ReplayRoamStats rs;
+        td5_replay_ghost_stats(&s_ve.gst);
+        td5_replay_roam_stats(&rs);
+        s_ve.rec_hash = rs.rec_hash;
     }
     if (!s_ve.fin_ms) return;
     for (i = 0; i < 5; i++)
@@ -4850,6 +4878,14 @@ static int st_ve_tick(uint32_t now)
         if (td5_frontend_get_screen() == TD5_SCREEN_RACE_RESULTS) {
             if (!strcmp(s_ve.tag, "mp2") || !strcmp(s_ve.tag, "rep_mp2")) frontend_ve_mark_lobby_flow();   /* the lobby's state (AutoRace skips it) */
             s_ve.prim = td5_game_get_result_primary(0);
+            if (s_ve.check == 16 || s_ve.check == 17) {   /* [round F FB] */
+                char ttl[96];
+                td5_roam_race_tt_info(&s_ve.tti);
+                s_ve.tt_line = td5_roam_race_tt_verdict_text(ttl, sizeof ttl);
+                TD5_LOG_I(LOG_TAG, "v12: time trial %08X verdict %d ticks %ld best before %ld delta %ld ghost loaded %d saved %d, "
+                          "results line '%s'", (unsigned)s_ve.tti.id, s_ve.tti.verdict, s_ve.tti.ticks, s_ve.tti.prev_best,
+                          s_ve.tti.delta, s_ve.tti.ghost_frames, s_ve.tti.ghost_saved, s_ve.tt_line ? ttl : "-");
+            }
             s_ve.fpos = td5_game_get_finish_position(0);
             TD5_LOG_I(LOG_TAG, "v12: RESULTS screen %u ms after the race: slot 0 time %d (race %ld), place %d (race %d)",
                       (unsigned)(now - s_ve.t0), (int)s_ve.prim, s_ve.ticks, s_ve.fpos + 1, s_ve.rank);
@@ -4926,7 +4962,29 @@ static int st_ve_tick(uint32_t now)
                              (!s_ve.need_rebase || (rs->rec_rebases > 0 && rs->play_rebases > 0)));
             st_ve_shot("8_again_go");
             s_ve.status = (okt && okp && okm && okc && okr) ? ST_PASS : ST_FAIL;
-            if (s_ve.check == 15) {
+            if (s_ve.check == 16 || s_ve.check == 17) {   /* [round F FB item 2] */
+                static long s_first_ticks; static uint32_t s_first_id, s_first_hash;
+                const TD5_RoamTTInfo *ti = &s_ve.tti;
+                const TD5_ReplayGhostStats *gs = &s_ve.gst;
+                char nb[400];
+                int okv;
+                if (s_ve.check == 16) {
+                    okv = ti->active && ti->verdict == TD5_TT_FIRST && ti->prev_best == 0 && ti->ghost_saved > 0 &&
+                          ti->ticks == s_ve.ticks && s_ve.tt_line;
+                    if (s_ve.tag[3] == 'f') { s_first_ticks = ti->ticks; s_first_id = ti->id; s_first_hash = s_ve.rec_hash; }
+                } else {
+                    okv = ti->active && ti->id == s_first_id && ti->prev_best == s_first_ticks && ti->ghost_frames > 0 &&
+                          ti->verdict == TD5_TT_SLOWER && ti->delta == 0 && s_ve.tt_line &&
+                          gs->posed > 0 && gs->same == gs->posed && gs->max_gap_m == 0.0 && gs->skipped == 0 &&
+                          s_ve.rec_hash == s_first_hash;
+                }
+                s_ve.status = (okt && okm && okv) ? ST_PASS : ST_FAIL;
+                snprintf(nb, sizeof nb, "%s: t %d/%ld%s %08X v%d best %ld d%+ld gh %d/%d same %ld gap %.2f skip %ld, %s%s, hash %08X",
+                         s_ve.tag, (int)s_ve.prim, s_ve.ticks, okt ? "" : " BAD", (unsigned)ti->id, ti->verdict, ti->prev_best,
+                         ti->delta, gs->posed, ti->ghost_frames ? ti->ghost_frames : ti->ghost_saved, gs->same, gs->max_gap_m,
+                         gs->skipped, s_ve.tt_line ? "line" : "NO LINE", okm ? "" : " BAD MENU", (unsigned)s_ve.rec_hash);
+                snprintf(s_ve.note, sizeof s_ve.note, "%.119s", nb);
+            } else if (s_ve.check == 15) {
                 char nb[400];
                 snprintf(nb, sizeof nb, "%s: t %d/%ld%s, %d btn%s, replay %d/%d fr%s hash %s miss %ld tile %ld, "
                          "t after %d%s, %.2f MB/min, cam %ld, rebase %d/%d, AGAIN GO",

@@ -924,3 +924,215 @@ void td5_replay_roam_stats(TD5_ReplayRoamStats *out)
     out->frames = RR.nfr;
     out->bytes = rr_bytes();
 }
+
+/* ===================================================================================================
+ * [round F FB item 2] TIME TRIAL GHOST. Contract in td5_replay.h.
+ * =================================================================================================== */
+
+#define GHOST_MAGIC   0x54534847u   /* "GHST" */
+#define GHOST_VERSION 1u
+
+typedef struct {
+    int32_t        ox, oz;      /* origin of the frame */
+    TD5_ReplaySnap s;           /* slot 0 */
+} GhostFrame;
+
+static struct {
+    int         init, enabled;
+    GhostFrame *f;
+    int         n;
+    int         k;              /* next frame to pose */
+    int         go_serial;      /* the GO the run belongs to */
+    int         slot;           /* posed this frame, -1 none */
+    TD5_ReplayGhostStats st;
+    int         fixed;          /* the pool slot this run borrows (chosen at GO: the first parked one), -1 none */
+    int         rk;             /* frame shown this frame (render), -1 none */
+    int         rendering;      /* 1 between render_begin and render_end: the actor holds the ghost pose */
+    TD5_Actor   saved;          /* the borrowed actor as the sim left it */
+} GH;   /* zeroed; td5_replay_ghost_clear sets the -1s before any use */
+
+int td5_replay_tt_ghost_enabled(void)
+{
+    if (!GH.init) {
+        GH.init = 1;
+        GH.enabled = td5_env_int("TD5RE_ROAM_TT_GHOST", 1, 0, 1);
+        TD5_LOG_I(LOG_TAG, "time trial ghost %s (TD5RE_ROAM_TT_GHOST)", GH.enabled ? "ON" : "OFF");
+    }
+    return GH.enabled;
+}
+
+void td5_replay_ghost_clear(void)
+{
+    free(GH.f);
+    GH.f = NULL;
+    GH.n = 0;
+    GH.k = 0;
+    GH.go_serial = 0;
+    GH.slot = -1;
+    GH.fixed = -1;
+    GH.rk = -1;
+    memset(&GH.st, 0, sizeof GH.st);
+    GH.st.slot = -1;
+}
+
+int td5_replay_ghost_save(const char *path)
+{
+    FILE *fp;
+    uint32_t hdr[4];
+    int k, n = 0;
+    if (!path || !td5_replay_tt_ghost_enabled() || RR.nfr <= 0) return 0;
+    for (k = 0; k < RR.nfr; k++) if (rr_find(k, 0)) n++; else break;   /* slot 0 is in every frame */
+    if (n <= 0) return 0;
+    fp = fopen(path, "wb");
+    if (!fp) { TD5_LOG_W(LOG_TAG, "ghost: cannot write %s", path); return 0; }
+    hdr[0] = GHOST_MAGIC; hdr[1] = GHOST_VERSION; hdr[2] = (uint32_t)n; hdr[3] = (uint32_t)sizeof(TD5_ReplaySnap);
+    fwrite(hdr, sizeof hdr, 1, fp);
+    for (k = 0; k < n; k++) {
+        GhostFrame g;
+        g.ox = RR.fr[k].ox; g.oz = RR.fr[k].oz;
+        g.s = rr_find(k, 0)->s;
+        fwrite(&g, sizeof g, 1, fp);
+    }
+    fclose(fp);
+    TD5_LOG_I(LOG_TAG, "ghost: saved %d frame(s) (%.1f s, %ld bytes) -> %s", n, n / 30.0,
+              (long)(sizeof hdr + (size_t)n * sizeof(GhostFrame)), path);
+    return n;
+}
+
+int td5_replay_ghost_load(const char *path)
+{
+    FILE *fp;
+    uint32_t hdr[4];
+    GhostFrame *f;
+    td5_replay_ghost_clear();
+    if (!path || !td5_replay_tt_ghost_enabled()) return 0;
+    fp = fopen(path, "rb");
+    if (!fp) return 0;
+    if (fread(hdr, sizeof hdr, 1, fp) != 1 || hdr[0] != GHOST_MAGIC || hdr[1] != GHOST_VERSION ||
+        hdr[3] != (uint32_t)sizeof(TD5_ReplaySnap) || hdr[2] == 0 || hdr[2] > TD5_REPLAY_MAX_TICKS) {
+        fclose(fp);
+        TD5_LOG_W(LOG_TAG, "ghost: %s is not a ghost of this build (ignored)", path);
+        return 0;
+    }
+    f = (GhostFrame *)malloc((size_t)hdr[2] * sizeof(GhostFrame));
+    if (!f || fread(f, sizeof(GhostFrame), hdr[2], fp) != hdr[2]) {
+        free(f);
+        fclose(fp);
+        TD5_LOG_W(LOG_TAG, "ghost: %s is short (ignored)", path);
+        return 0;
+    }
+    fclose(fp);
+    GH.f = f;
+    GH.n = (int)hdr[2];
+    GH.st.loaded = GH.n;
+    TD5_LOG_I(LOG_TAG, "ghost: loaded %d frame(s) (%.1f s) <- %s", GH.n, GH.n / 30.0, path);
+    return GH.n;
+}
+
+/* the ghost pose of frame k in the CURRENT world frame (rebase-safe) */
+static void gh_pose_of(int k, TD5_ReplaySnap *cur, TD5_ReplaySnap *nxt, int *has_nxt)
+{
+    int32_t ox, oz;
+    const GhostFrame *g = &GH.f[k];
+    td5_roam_world_origin(&ox, &oz);
+    *cur = g->s;
+    cur->world_pos.x += (g->ox - ox) * 256; cur->world_pos.z += (g->oz - oz) * 256;
+    cur->render_pos.x += (float)(g->ox - ox); cur->render_pos.z += (float)(g->oz - oz);
+    *has_nxt = k + 1 < GH.n;
+    if (*has_nxt) {
+        const GhostFrame *h = &GH.f[k + 1];
+        *nxt = h->s;
+        nxt->world_pos.x += (h->ox - ox) * 256; nxt->world_pos.z += (h->oz - oz) * 256;
+    }
+}
+
+/* Once per sim tick after td5_roam_race_tick: which frame the ghost shows (never written into an actor here: the
+ * borrowed actor holds the ghost pose only inside the render pass, td5_replay_ghost_render_begin / _end). */
+void td5_replay_ghost_pose_tick(void)
+{
+    int rs, k;
+    TD5_Actor *pl;
+    TD5_ReplaySnap cur, nxt;
+    int has_nxt;
+    GH.slot = -1;
+    GH.rk = -1;
+    if (!GH.n || !td5_roam_active() || td5_replay_roam_playing()) return;
+    rs = td5_roam_race_state();
+    if (rs != TD5_RRACE_RACING && rs != TD5_RRACE_FINISHED) return;
+    if (td5_roam_race_go_serial() != GH.go_serial) {   /* a new run of the route: the ghost starts again */
+        GH.go_serial = td5_roam_race_go_serial();
+        GH.k = 0;
+        GH.fixed = -1;
+        GH.st.posed = 0; GH.st.same = 0; GH.st.max_gap_m = 0.0; GH.st.skipped = 0;
+        {   /* borrow the first parked slot of the traffic pool (a car from before the race may still be fading out) */
+            const int pool = td5_roam_traffic_pool();
+            int s;
+            for (s = g_traffic_slot_base; s < g_traffic_slot_base + pool; s++)
+                if (td5_roam_traffic_parked(s) == 1 && td5_game_get_actor(s)) { GH.fixed = s; break; }
+            TD5_LOG_I(LOG_TAG, "ghost: run %d borrows slot %d for drawing (pool %d)", GH.go_serial, GH.fixed, pool);
+        }
+    }
+    if (GH.k >= GH.n) return;   /* the best run is over: the ghost is gone */
+    if (GH.fixed < 0 || td5_roam_traffic_parked(GH.fixed) != 1) { GH.st.skipped++; GH.k++; return; }
+    k = GH.k;
+#ifndef TD5RE_RELEASE
+    {   /* DEV: TD5RE_ROAM_TT_GHOST_LEAD=<ticks> shows the ghost that far ahead in its run (a frame check of its look) */
+        static int s_lead = -1;
+        if (s_lead < 0) s_lead = td5_env_int("TD5RE_ROAM_TT_GHOST_LEAD", 0, 0, 3000);
+        if (s_lead > 0) k = GH.k + s_lead < GH.n ? GH.k + s_lead : GH.n - 1;
+    }
+#endif
+    gh_pose_of(k, &cur, &nxt, &has_nxt);
+    /* the player at the same race tick (the recorder takes this tick's frame later in the same tick) */
+    if ((pl = td5_game_get_actor(0)) != NULL) {
+        const int64_t dx = (int64_t)pl->world_pos.x - cur.world_pos.x, dz = (int64_t)pl->world_pos.z - cur.world_pos.z;
+        const int64_t dy = (int64_t)pl->world_pos.y - cur.world_pos.y;
+        const double m = sqrt((double)dx * dx + (double)dz * dz) / (256.0 * RR_M);
+        if (!dx && !dy && !dz) GH.st.same++;
+        if (m > GH.st.max_gap_m) GH.st.max_gap_m = m;
+    }
+    GH.rk = k;
+    GH.slot = GH.fixed;
+    GH.st.slot = GH.fixed;
+    GH.st.posed++;
+    GH.k++;
+}
+
+void td5_replay_ghost_render_begin(void)
+{
+    TD5_Actor *a;
+    TD5_ReplaySnap cur, nxt;
+    int has_nxt;
+    if (GH.rendering || GH.rk < 0 || GH.slot < 0 || GH.rk >= GH.n || !td5_roam_active()) return;
+    if (!(a = td5_game_get_actor(GH.slot))) return;
+    memcpy(&GH.saved, a, sizeof GH.saved);
+    gh_pose_of(GH.rk, &cur, &nxt, &has_nxt);
+    replay_pose_actor(a, &cur, has_nxt ? &nxt : NULL, -1);
+    GH.rendering = 1;
+}
+
+void td5_replay_ghost_render_end(void)
+{
+    TD5_Actor *a;
+    if (!GH.rendering) return;
+    GH.rendering = 0;
+    if ((a = td5_game_get_actor(GH.slot)) != NULL) memcpy(a, &GH.saved, sizeof GH.saved);
+}
+
+int td5_replay_ghost_slot(void) { return GH.slot; }
+
+int td5_replay_ghost_reserved(int slot)
+{
+    return GH.rendering && slot == GH.slot;
+}
+
+int td5_replay_ghost_render_alpha(int slot)
+{
+    if (!GH.rendering || slot != GH.slot) return -1;   /* only inside the render pass */
+    return TD5_GHOST_ALPHA;
+}
+
+void td5_replay_ghost_stats(TD5_ReplayGhostStats *out)
+{
+    if (out) *out = GH.st;
+}

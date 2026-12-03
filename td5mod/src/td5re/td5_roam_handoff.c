@@ -35,11 +35,12 @@ static struct {
     int      n;
     int      type, laps, mode;
     int      opponents, traffic, cops;
+    int      tt;               /* [round F FB item 2] a TIME TRIAL */
     uint32_t t_set, t_plant, t_active;   /* t_active: the first frame of the active session */
     int      frames;
 } H;
 
-static TD5_RoamRacePrefs s_prefs = { 0, 3, 3, 0, 0 };
+static TD5_RoamRacePrefs s_prefs = { 0, 3, 3, 0, 0, 0 };
 
 void td5_roam_prefs_get(TD5_RoamRacePrefs *out) { if (out) *out = s_prefs; }
 
@@ -51,6 +52,7 @@ void td5_roam_prefs_set(const TD5_RoamRacePrefs *in)
     s_prefs.opponents = in->opponents < 0 ? 0 : (in->opponents > 5 ? 5 : in->opponents);
     s_prefs.traffic = in->traffic < 0 ? 0 : (in->traffic > 2 ? 2 : in->traffic);
     s_prefs.cops = in->cops ? 1 : 0;
+    s_prefs.time_trial = in->time_trial ? 1 : 0;
 }
 
 /* [roam QA] free roam's TRAFFIC / COPS (the FREE ROAM setup). Defaults = what free roam always did. */
@@ -80,6 +82,7 @@ int td5_roam_handoff_set(const double (*ll)[2], int n, int type, int laps, int m
     H.laps = laps < 1 ? 1 : (laps > TD5_ROUTE_MAX_LAPS ? TD5_ROUTE_MAX_LAPS : laps);
     H.mode = mode;
     H.opponents = opponents; H.traffic = traffic; H.cops = cops;
+    H.tt = 0;
     H.t_set = td5_plat_time_ms();
     H.pending = 1;
     TD5_LOG_I(LOG_TAG, "HANDOFF: %d waypoint(s) %s laps=%d -> %s (opponents=%d traffic=%d cops=%d)", n,
@@ -155,6 +158,7 @@ void td5_roam_handoff_frame(void)
         if (s.opponents > td5_roam_ai_available()) s.opponents = td5_roam_ai_available();
         s.traffic = H.traffic < 0 ? 0 : (H.traffic > 2 ? 2 : H.traffic);
         s.cops = H.cops ? 1 : 0;
+        s.time_trial = H.tt;   /* [round F FB item 2] */
         if (!td5_roam_race_start(&s))
             TD5_LOG_W(LOG_TAG, "HANDOFF: race start refused; free roam goes on");
         else
@@ -169,6 +173,7 @@ static struct {
     double ll[TD5_ROUTE_MAX_WP][2];
     int    n, type, laps;
     int    opponents, traffic, cops;
+    int    tt;                 /* [round F FB item 2] the raced route was a TIME TRIAL */
 } s_rerun;
 
 int td5_roam_handoff_capture_rerun(void)
@@ -193,6 +198,7 @@ int td5_roam_handoff_capture_rerun(void)
     s_rerun.opponents = su.opponents;
     s_rerun.traffic = su.traffic;
     s_rerun.cops = su.cops;
+    s_rerun.tt = su.time_trial;
     s_rerun.valid = 1;
     TD5_LOG_I(LOG_TAG, "RERUN: remembered %d waypoint(s) from %.6f,%.6f, %s laps=%d opponents=%d traffic=%d cops=%d",
               n, s_rerun.ll[0][0], s_rerun.ll[0][1], s_rerun.type == TD5_ROUTE_CIRCUIT ? "circuit" : "sprint",
@@ -201,6 +207,12 @@ int td5_roam_handoff_capture_rerun(void)
 }
 
 int td5_roam_handoff_rerun_valid(void) { return s_rerun.valid; }
+
+void td5_roam_handoff_set_time_trial(int on)
+{
+    H.tt = on ? 1 : 0;
+    if (H.tt) TD5_LOG_I(LOG_TAG, "HANDOFF: the race is a TIME TRIAL");
+}
 
 int td5_roam_handoff_rearm(void)
 {
@@ -219,6 +231,7 @@ int td5_roam_handoff_rearm(void)
         td5_roam_cancel();
         return 0;
     }
+    td5_roam_handoff_set_time_trial(s_rerun.tt);   /* [round F FB item 2] RACE AGAIN / VIEW REPLAY of a time trial */
     TD5_LOG_I(LOG_TAG, "RERUN: armed %s at %.6f,%.6f with the same route (%d waypoint(s))", sp.place,
               s_rerun.ll[0][0], s_rerun.ll[0][1], s_rerun.n);
     return 1;
