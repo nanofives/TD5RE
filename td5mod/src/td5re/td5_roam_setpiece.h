@@ -23,6 +23,8 @@ typedef struct {
     int by_piece[32];   /* per k_tg_prefabs row                               */
     int tree_skip;      /* plaza tree lattice points left out under a piece  */
     int square;         /* parks left out: a mapped monument stands in them (a designed square) */
+    int faced;          /* [feature 4] pieces the facing rule checked against their nearest street */
+    int turned;         /* [feature 4] of them turned round so their front faces that street */
 } TD5_RoamSetpieceStats;
 
 /* 1 = a quad (tile-local x/z, 4 corners) is blocked by something the caller knows (footways, plaza furniture) */

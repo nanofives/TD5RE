@@ -68,7 +68,7 @@
 /* Bumped BY HAND when a scenery rule changes (the determinism hash includes it).
  * 2: F4b pavement (slab, kerb, back face, fence, junction corners, medians) and the
  *    landmark set that is cleared off the drivable surface only (no pavement gap). */
-#define TD5_ROAM_SCENERY_RULES  25u  /* F4b pavement + F4c furniture combined; 4 = G4b ground lowered under the road;
+#define TD5_ROAM_SCENERY_RULES  26u  /* F4b pavement + F4c furniture combined; 4 = G4b ground lowered under the road;
                                      * 5 = G5 ground lowered per road triangle, footpaths on top of slabs / islands / lawns
                                      * 6 = roam HC verge: the ground beside every kerb rises at most 8 % from the road edge
                                      *     (HD: city lots paved (concrete) off the OSM greens + infill buildings on the frontage)
@@ -149,7 +149,9 @@
                                      *      take their library base + pieces, what stands inside a replaced outline
                                      *      is hidden (TD5RE_ROAM_LM_LIB=0: the round Z blob bytes)
                                      * 25 = round F FE feature 3: shipped set pieces in one park in three
-                                     *      (td5_roam_setpiece.c), plaza / street trees kept off them */
+                                     *      (td5_roam_setpiece.c), plaza / street trees kept off them
+                                     * 26 = round F FE feature 4: ring cap 48 -> 192, spire needles, vaulted carriage
+                                     *      arches, relations over service-only junctions, set pieces face their street */
 
 #define TD5_ROAM_SCN_SUB   4                    /* sub-blocks per tile side (64 m) */
 #define TD5_ROAM_SCN_NSB   (TD5_ROAM_SCN_SUB * TD5_ROAM_SCN_SUB)
@@ -339,6 +341,7 @@ typedef struct {
      * parts, Overture blobs not built because a relation outline covers them */
     int  bld_rel, s3d_rel_built, s3d_holes, s3d_cap_holed, s3d_cap_lidded, s3d_civic, s3d_base, bld_rel_ovt_drop;
     int  s3d_portals;              /* [JC2] wall openings where a service way passes under an outline */
+    int  s3d_vaults, s3d_needles;  /* [round F FE] arched openings, spire needles */
     /* [roam LE] swimming pools (AREAS leisure=swimming_pool owned here): drawn (coping ring + inset water), left out
      * because the outline touches the drivable surface, bad ring (under 3 points / no triangulation); water m2 */
     int  pools, pool_drop_road, pool_bad;

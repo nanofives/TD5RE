@@ -25,7 +25,10 @@
  *                                (measured worse: overspeed into hairpins), 2 = off
  *   TD5RE_AI_SMART_LINE_AIM      1 = SMART aims at the line (default), 0 = not
  *   TD5RE_AI_SMART_LINE_RREF     radius (track units) where the line allows the
- *                                authored full speed 1024 u/t (default 34000)
+ *                                authored full speed 1024 u/t (default 80000 since
+ *                                round F FF; 34000 before: it allowed ~960 u/t at
+ *                                R 30000, where the cars slide at ~620 (Jarash 229),
+ *                                so the planned speed almost never capped anything)
  *   TD5RE_AI_SMART_LINE_BRAKE    braking decel, 1/100 units/tick^2
  *   TD5RE_AI_SMART_LINE_FLOOR    planned-speed floor, units/tick
  *   TD5RE_AI_SMART_LINE_MARGIN   rail margin, % of the road width
@@ -42,6 +45,11 @@
  *   TD5RE_AI_SMART_LINE_PAD      spans over which the line returns to the
  *                                authored line at a lane-count / width jump
  *                                (fork, merge, TD6 plaza gate); 0 = off
+ *   TD5RE_AI_SMART_LINE_PAD_SPEED  [round F FF] 1 = inside that pad the planned
+ *                                speed comes from the radius of the path the car
+ *                                drives there (the line blended with the authored
+ *                                route by the weight), 0 = full speed (the line
+ *                                does not cap speed inside the pad)
  * ======================================================================== */
 
 #include "td5_ai_line.h"
@@ -72,18 +80,19 @@ static double *s_g;            /* line weight per span: 0 at a road discontinuit
 
 static int     s_speed_mode = 0;
 static int     s_aim_on = 1;
-static double  s_rref = 34000.0, s_brake = 4.0, s_floor = 160.0;
+static double  s_rref = 80000.0, s_brake = 4.0, s_floor = 160.0;
 static double  s_margin = 0.14, s_margin_abs = 0.0, s_rlo = 0.0;
 static int     s_iters = 600;
 static int     s_mode = 1;
 static double  s_sag = 2.0, s_dev = 1.0;
 static int     s_pad = 12;
+static int     s_pad_speed = 1;   /* [round F FF item 3] see TD5RE_AI_SMART_LINE_PAD_SPEED */
 
 static void line_read_knobs(void)
 {
     s_speed_mode = td5_env_int("TD5RE_AI_SMART_LINE_SPEED", 0, 0, 2);
     s_aim_on     = td5_env_int("TD5RE_AI_SMART_LINE_AIM", 1, 0, 1);
-    s_rref       = (double)td5_env_int("TD5RE_AI_SMART_LINE_RREF", 34000, 1000, 4000000);
+    s_rref       = (double)td5_env_int("TD5RE_AI_SMART_LINE_RREF", 80000, 1000, 4000000);
     s_brake      = (double)td5_env_int("TD5RE_AI_SMART_LINE_BRAKE", 400, 50, 4000) / 100.0;
     s_floor      = (double)td5_env_int("TD5RE_AI_SMART_LINE_FLOOR", 160, 0, 1024);
     s_margin     = (double)td5_env_int("TD5RE_AI_SMART_LINE_MARGIN", 14, 2, 45) / 100.0;
@@ -94,6 +103,7 @@ static void line_read_knobs(void)
     s_sag        = (double)td5_env_int("TD5RE_AI_SMART_LINE_SAG", 200, 0, 400) / 100.0;
     s_dev        = (double)td5_env_int("TD5RE_AI_SMART_LINE_DEV", 100, 0, 100) / 100.0;
     s_pad        = td5_env_int("TD5RE_AI_SMART_LINE_PAD", 12, 0, 200);
+    s_pad_speed  = td5_env_int("TD5RE_AI_SMART_LINE_PAD_SPEED", 1, 0, 1);
 }
 
 /* The tracks the line runs on by default ("<track_index>" forward, "<idx>r"
@@ -115,7 +125,12 @@ static void line_read_knobs(void)
  * 0>2; 4 +3.3%, stalls 0>6; 9 stalls 9>10; 10r +3.4% with traffic; 12 stalls 0>6 with
  * traffic; 12r stalls 3>12; 28 +2.3%, stalls 9>18). Kept: 7, 11r, 14, 14r, 15, 15r, 16, 60
  * (docs/plans/ROUND_Z_INTEGRATION.md). */
-static const char *k_line_tracks_default = "7,11r,14,14r,15,15r,16,60";
+/* [round F FF item 3] Re-measured with RREF 80000 + PAD_SPEED 1 (verify/out/zc f3_A_* vs f3_C_*,
+ * 36 configurations x traffic 0 / 3 x seeds default / 11 / 22, verify/ff_line_shiplist.py):
+ * 13 pass the same rule. Off now: 7 (stalls 0>3, 1>4), 14 (traffic 3: stalls 6>9), 14r (traffic 3:
+ * 0>3), 15r (0>3). New: 1r, 2r, 3r, 4, 5, 6, 10r, 11, 12r, 13. Over the whole field the new line
+ * gives stalls 1095 -> 947 and spins 546 -> 263 against the line off (the old line: 1154 / 410). */
+static const char *k_line_tracks_default = "1r,2r,3r,4,5,6,10r,11,12r,13,15,16,60";
 
 static int list_has(const char *list, const char *key)
 {
@@ -397,6 +412,23 @@ void td5_ai_line_build(int ring, int circuit, const float *lo, const float *hi, 
             }
             line_points(n, circuit, lx, lz, rx, rz, t, px, pz, s_r);
         }
+        /* [round F FF item 3] radius of the path driven inside a discontinuity pad: the line
+         * blended toward the authored route by the weight (g = 0 at the jump itself = the
+         * route, whose rails do not describe one road there: no cap). */
+        double *rb = NULL;
+        if (s_pad_speed && ref) {
+            double *tb = (double *)malloc((size_t)n * sizeof(double));
+            double *bx = (double *)malloc((size_t)n * sizeof(double));
+            double *bz = (double *)malloc((size_t)n * sizeof(double));
+            rb = (double *)malloc((size_t)n * sizeof(double));
+            if (tb && bx && bz && rb) {
+                for (s = 0; s < n; s++) tb[s] = (double)ref[s] + s_g[s] * (t[s] - (double)ref[s]);
+                line_points(n, circuit, lx, lz, rx, rz, tb, bx, bz, rb);
+            } else {
+                free(rb); rb = NULL;
+            }
+            free(tb); free(bx); free(bz);
+        }
         for (s = 0; s < n; s++) {
             int sn = wrap(s + 1, n);
             double dx = px[sn] - px[s], dz = pz[sn] - pz[s];
@@ -404,10 +436,13 @@ void td5_ai_line_build(int ring, int circuit, const float *lo, const float *hi, 
             if (seg[s] < 1.0) seg[s] = 1.0;
             if (seg[s] > 20000.0) seg[s] = 20000.0;   /* a P2P ring's end -> start jump */
             s_u[s] = t[s];
-            s_v[s] = (s_g[s] < 1.0) ? LINE_VREF : LINE_VREF * sqrt(s_r[s] / s_rref);
+            if (s_g[s] >= 1.0)    s_v[s] = LINE_VREF * sqrt(s_r[s] / s_rref);
+            else if (rb && s_g[s] > 0.0) s_v[s] = LINE_VREF * sqrt(rb[s] / s_rref);
+            else                  s_v[s] = LINE_VREF;
             if (s_v[s] > LINE_VREF) s_v[s] = LINE_VREF;
             if (s_v[s] < s_floor) s_v[s] = s_floor;
         }
+        free(rb);
         /* Backward braking pass: v[s] <= sqrt(v[s+1]^2 + 2 * a * seg[s]). */
         {
             int passes = circuit ? 2 : 1, p, i;

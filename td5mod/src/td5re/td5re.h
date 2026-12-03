@@ -922,6 +922,12 @@ void td5_ini_persist_options(void);
 /* S10 net-play: write a free-form string key back to td5re.ini (used to
  * persist the player nickname). */
 void td5_ini_write_str(const char *section, const char *key, const char *value);
+/* [round F FC item 4] read td5re.ini keys (the lighting benchmark's stored result) */
+int  td5_ini_get_int(const char *section, const char *key, int fallback);
+int  td5_ini_get_str(const char *section, const char *key, const char *fallback, char *out, size_t out_n);
+int  td5_cli_gfx_overridden(void);
+int  td5_perf_fresh_install(void);        /* 1 = no AutoPerfChecked at boot: a new install */        /* 1 = a graphics / lighting knob came from the command line */
+const char *td5_perf_adapter_name(void);  /* the probed adapter name ("" when unknown) */
 
 /* [integ round Z item 3] 1 while `target` (a g_td5.ini field) still holds the value a --Key=N
  * command-line override gave it this launch: a direct writer must not save it (main.c). */
@@ -930,6 +936,7 @@ int td5_ini_cli_pinned(const int *target);
 void td5_ini_session_override(int *target, int value);
 int  td5_ini_cli_recorded(const int *target, int *ini_value);
 const char *td5_ini_path(void);
+int  td5_ini_cli_width(int *ini_width);   /* [round F FC] 1 = --Width given this launch; its INI value (0 = absent) */
 void td5_ini_redirect(const char *path);   /* test-only scratch INI (NULL restores) */
 
 /* ========================================================================

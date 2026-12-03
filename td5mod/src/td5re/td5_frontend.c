@@ -3864,6 +3864,25 @@ void frontend_build_speed_pool(void) {
  * -> InitializeFrontendDisplayModeState. Any divergence from the original's
  * attract-mode demo path reappears as a sim_tick=1 spawn-state mismatch in
  * /diff-race, so keep this in lockstep with the Frida hook. */
+/* [round F FC item 4] The lighting benchmark races through AutoRace, which copies its race setup into the
+ * frontend's selections: save them before (save = 1) and put them back after (save = 0), so the player's
+ * menus show what they chose, and a later options commit cannot write the benchmark's setup to td5re.ini. */
+void td5_frontend_bench_snapshot(int save)
+{
+    static int v[20], have;
+    int *f[20] = { &s_selected_car, &s_selected_track, &s_selected_game_type, &s_selected_paint,
+                   &s_selected_transmission, &s_track_direction, &s_two_player_mode, &s_game_option_laps,
+                   &s_game_option_checkpoint_timers, &s_game_option_traffic, &s_game_option_cops,
+                   &s_game_option_difficulty, &s_game_option_collisions, &s_game_option_car_deform,
+                   &s_game_option_car_damage, &s_game_option_laneassist, &s_game_option_ai_model,
+                   &s_game_option_tutorial, &s_return_screen, &g_td5.reverse_direction };
+    int i;
+    if (save) { for (i = 0; i < 20; i++) v[i] = *f[i]; have = 1; return; }
+    if (!have) return;
+    for (i = 0; i < 20; i++) *f[i] = v[i];
+    have = 0;
+}
+
 void td5_frontend_auto_race_setup(void) {
     /* Apply INI values to frontend statics (normally done in init_resources) */
     s_selected_car       = g_td5.ini.default_car;

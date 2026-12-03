@@ -41,6 +41,8 @@ typedef struct {
     /* [roam JC2] relation outlines built, courtyard rings walled, holed caps (and the ones that fell back to a
      * lidded outer cap), civic facades, base masses under parts */
     long   s3d_rel, s3d_holes, s3d_cap_holed, s3d_cap_lidded, s3d_civic, s3d_base, s3d_portals;
+    long   s3d_vaults, s3d_needles;   /* [round F FE] */
+    double s3d_vault_x, s3d_vault_z;  /* [round F FE] the last mass's first vault (dev census) */
 } TG_GeoBldStats;
 
 typedef struct {
@@ -121,6 +123,8 @@ typedef struct {
     unsigned short cmd[6]; int ncmd;
     int how, rows, tint_roof, tint_wall;
     int holes, cap_holed, cap_lidded, civic, portals;
+    int vaults, needles;          /* [round F FE] arched openings, spire needles */
+    double vault_x, vault_z;      /* [round F FE] where the first vault stands (dev census)   */
     double rise;
 } TG_S3dMesh;
 int  tg_s3d_eligible(const TD5_GeoBuilding *gb);

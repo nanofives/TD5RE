@@ -192,7 +192,22 @@ int td5_roam_setpiece_area(TG_TileCtx *c, double area_id, double area_m2, const 
         if (chosen >= 0) {
             const int pf = pool[chosen];
             const double hx = tg_prefab_half_width(pf), hz = tg_prefab_half_depth(pf);
-            const double best = sbest[chosen], bx = sx[chosen], bz = sz[chosen], bca = sca[chosen], bsa = ssa[chosen];
+            const double best = sbest[chosen], bx = sx[chosen], bz = sz[chosen];
+            double bca = sca[chosen], bsa = ssa[chosen];
+            {   /* [round F FE feature 4] THE FACING RULE: a shipped piece faces its street with local -Z (td5_tg_prefab.c
+                 * tg_prefab_place stands it on the road's normal with local +Z away from the road). Of the two flips that
+                 * fit the same, the one whose -Z meets the nearest street; TD5RE_ROAM_SETPIECE_FACING=0: the hash flip. */
+                int edge = -1, side = 1;
+                double along = 0.0, lat = 0.0;
+                RoamFrame f;
+                if (td5_env_flag_on("TD5RE_ROAM_SETPIECE_FACING")
+                    && roam_nearest_edge(c, bx, bz, 200.0 * SP_UPM, &edge, &side, &along, &lat)
+                    && roam_edge_frame(c, edge, side, along, &f)) {
+                    const double dx = f.px - bx, dz = f.pz - bz;
+                    if (bsa * dx - bca * dz < 0.0) { bca = -bca; bsa = -bsa; st->turned++; }   /* local -Z = (sa, -ca) */
+                    st->faced++;
+                }
+            }
             double x[4], z[4], oy = 1e300, y;
             int k;
             TG_Buf *b;

@@ -57,6 +57,7 @@
 #include "td5_i18n.h"   /* [I18N] catalog robustness check (st_i18n_verdict) */
 #include "td5_backend_capture.h"
 #include "td5_rt.h"   /* pin the harness to LOW (RT render-only; avoids 8x-FF TDR) */
+#include "td5_rt_bench.h"   /* [round F FC item 4] fc4-bench-rules */
 #include "td5_light2.h"   /* [round UG] ug-shadow-visible toggles the sun-shadow pass */
 #include "td5_chaos.h"   /* [CHAOS CO-OP] read-only rotation-step query + config reset */
 #include "td5_input.h"   /* [CHAOS CO-OP] packed-axis constants for the fold check */
@@ -359,15 +360,17 @@ typedef struct {
     /* [round Z ZC 2026-12-02] SMART racing line rows (td5_ai_line.c), SMART AI, line stats forced on:
      *   STALL (integ round Z): the progress watch's rule, < 2 spans in 90 ticks (td5_ai_line.c); it was
      *   < 24 u/t for 45 ticks (TD5RE_AI_LINE_STALL_SPEED=1). Planted control: TD5RE_SELFTEST_ZC_PLANT_STOP.
-     *   1 zc-smart-newcastle-shipped : Newcastle forward, full field, 2 laps, the SHIPPED config (the line is
-     *                               off there by k_line_tracks_default). PASS = slot 0 finished, NO car stalled
-     *                               or spun. Control: TD5RE_SELFTEST_ZC1_FORCE_LINE=1 (line forced on) must FAIL
-     *                               (slot 5 hits the right wall at span ~276 under the per-car order: the known
-     *                               issue in docs/plans/ZC_SMART_LINE_EVIDENCE.md).
+     *   1 zc-smart-newcastle-shipped : Newcastle forward, full field, 2 laps, the SHIPPED config. PASS = slot 0
+     *                               finished, NO car stalled or spun. [round F FF item 3] The line is now ON
+     *                               there by k_line_tracks_default (RREF 80000 + PAD_SPEED 1): 0 stalls 0 spins,
+     *                               and the old forced-line control (TD5RE_SELFTEST_ZC1_FORCE_LINE=1), which used
+     *                               to FAIL on the span ~276 wall hit, PASSES. Line-off control:
+     *                               TD5RE_AI_SMART_LINE=0.
      *   2 zc-line-forced-tokyo    : FORCED config (Tokyo is off the list, the row forces the line on): slot 0
      *                               alone, natural finish. PASS = the line was built and slot 0 finished under
      *                               ZC_TOKYO_MAX_TICKS (TD5RE_AI_SMART_LINE=0 is the control, it must FAIL).
-     *   3 zc-smart-line-washington-rev: Washington REVERSE (config 14r, line ON by the list), full field,
+     *   3 zc-smart-line-bern-rev  : Bern REVERSE (config 12r, line ON by the list; was Washington 14r before
+     *                               round F FF), full field,
      *                               natural finish, default knobs. PASS = the line is on, slot 0 finished under
      *                               ZC_WASH_MAX_TICKS, NO car stalled or spun. Controls: TD5RE_AI_SMART_LINE=0
      *                               (line off: misses the tick limit) and the planted stop must FAIL. */
@@ -906,7 +909,7 @@ static const RaceScenario k_races[] = {
       .traffic=0, .opponents=5, .difficulty=1, .checkpoint_timers=0,
       .car_damage=0, .lane_assist=0, .auto_gearbox=1, .mp_mode=-1,
       .natural_finish=1, .depth=ST_DEPTH_RUN_FINISH, .laps_menu=2, .zc_check=1 },
-    { .name="zc-smart-line-washington-rev", .track=14, .car=-1, .reverse=1, .game_type=0, .player_is_ai=1,
+    { .name="zc-smart-line-bern-rev", .track=12, .car=-1, .reverse=1, .game_type=0, .player_is_ai=1,
       .traffic=0, .opponents=5, .difficulty=1, .checkpoint_timers=0,
       .car_damage=0, .lane_assist=0, .auto_gearbox=1, .mp_mode=-1,
       .natural_finish=1, .depth=ST_DEPTH_RUN_FINISH, .zc_check=3 },
@@ -2186,11 +2189,15 @@ static void st_yi_frame(const RaceScenario *sc)
 }
 
 /* [round Z ZC] zc-smart-line-* verdict: 0 = pass, 1 = fail; `out` gets the evidence. */
-/* [integ round Z] zc-smart-line-washington-rev, measured 2026-12-03 (final hash repeats): line on 6101 ticks,
+/* [integ round Z] zc-smart-line-washington-rev (now zc-smart-line-bern-rev, see below), measured 2026-12-03 (final hash repeats): line on 6101 ticks,
  * 0 stalls 0 spins; line off (TD5RE_AI_SMART_LINE=0) 7316, 1 stall 1 spin. Washington FORWARD (config 14) was
  * the first choice but has a pile-up spot at span 2349-2350 near its end: line on 1 spin + 1 stall (slot 0),
  * line off 6 spins + 5 stalls, so it cannot carry a 0-spin row. */
-#define ZC_WASH_MAX_TICKS 6700
+/* [round F FF item 3] With RREF 80000 + PAD_SPEED 1 Washington reverse fails the ship rule with traffic
+ * (stalls 0>3 over 3 seeds) and is off the list, so the "shipped ON" row moved to Bern REVERSE (config 12r:
+ * -7.4% / -9.1%, stalls 6>0 / 6>0). Measured on this row: line on 8245 ticks 0 stalls 0 spins, line off
+ * (TD5RE_AI_SMART_LINE=0) 9015, 2 stalls 2 spins. */
+#define ZC_WASH_MAX_TICKS 8600
 #define ZC_TOKYO_MAX_TICKS 8200   /* measured 2026-12-02: line on 8019, line off (TD5RE_AI_SMART_LINE=0) 8423 */
 static int st_zc_verdict(const RaceScenario *sc, char *out, size_t cap)
 {
@@ -4274,6 +4281,7 @@ static void st_cli_not_saved_verdict(void)
 {
     StepRow *r = st_new_row("cli-override-not-saved", 'D');
     int rec = -1, found, pinned, live_before, live_after, file_v;
+    int w_given, w_ini = 0, w_before = 0, w_after = 0, w_ok = 1;   /* [round F FC] --Width */
     char live_ini[MAX_PATH], tmp_ini[MAX_PATH + 32];
     if (!r) return;
     found  = td5_ini_cli_recorded(&g_td5.ini.music_volume, &rec);
@@ -4284,16 +4292,21 @@ static void st_cli_not_saved_verdict(void)
     snprintf(live_ini, sizeof live_ini, "%s", td5_ini_path());
     snprintf(tmp_ini, sizeof tmp_ini, "%s.selftest_cli.tmp", live_ini);
     CopyFileA(live_ini, tmp_ini, FALSE);
+    w_given  = td5_ini_cli_width(&w_ini);
+    w_before = (int)GetPrivateProfileIntA("Display", "Width", 0, tmp_ini);
     td5_ini_redirect(tmp_ini);
     td5_ini_persist_options();
     td5_ini_redirect(NULL);
     live_after = g_td5.ini.music_volume;
     file_v = (int)GetPrivateProfileIntA("Audio", "MusicVolume", -12345, tmp_ini);
+    w_after = (int)GetPrivateProfileIntA("Display", "Width", 0, tmp_ini);
     DeleteFileA(tmp_ini);
+    /* [round F FC] with --Width given, the persist leaves the INI's Width as it was */
+    if (w_given) w_ok = (w_after == w_before && (w_ini <= 0 || w_after == w_ini));
     snprintf(r->note, sizeof(r->note),
-             "MusicVolume: recorded INI %d, session %d (pinned %d), after persist file %d live %d",
-             rec, live_before, pinned, file_v, live_after);
-    r->status = (found && pinned && file_v == rec && live_after == live_before) ? ST_PASS : ST_FAIL;
+             "MusicVolume: INI %d, session %d (pinned %d), file %d live %d; Width %s %d->%d",
+             rec, live_before, pinned, file_v, live_after, w_given ? "cli" : "no-cli", w_before, w_after);
+    r->status = (found && pinned && file_v == rec && live_after == live_before && w_ok) ? ST_PASS : ST_FAIL;
     if (r->status == ST_FAIL) s_exit_code = 1;
 }
 
@@ -4397,6 +4410,48 @@ static void st_rt_options_verdict(void)
     if (r->status == ST_FAIL) s_exit_code = 1;
 }
 
+/* [round F FC item 4] fc4-bench-rules: the lighting benchmark's tier pick and its first-boot gate
+ * (td5_rt_bench.c), as pure functions: the pick per measured RT p95 against the budget, and that the boot run
+ * fires only on an install never benchmarked, still on the auto tier, on a DXR GPU, outside tests and scripted
+ * boots (a new GPU or resolution is not an input, so it never re-runs by surprise). */
+static void st_rt_bench_rules_verdict(void)
+{
+    static const struct { float m, h; int want; } kp[] = {
+        { 1.8f, 7.4f, TD5_QTIER_HIGH }, { 2.1f, 10.9f, TD5_QTIER_MEDIUM }, { 9.0f, 25.0f, TD5_QTIER_LOW },
+        { -1.0f, -1.0f, -1 }, { 2.0f, -1.0f, TD5_QTIER_MEDIUM }, { -1.0f, 12.0f, -1 }, { 8.5f, 8.5f, TD5_QTIER_HIGH },
+    };
+    /* knob new-install dxr done now auto cli selftest scripted -> want */
+    static const int kb[][10] = {
+        { 1, 1, 1, 0, 2, 2, 0, 0, 0, 1 }, { 0, 1, 1, 0, 2, 2, 0, 0, 0, 0 }, { 1, 0, 1, 0, 2, 2, 0, 0, 0, 0 },
+        { 1, 1, 0, 0, 2, 2, 0, 0, 0, 0 }, { 1, 1, 1, 1, 2, 2, 0, 0, 0, 0 }, { 1, 1, 1, 2, 2, 2, 0, 0, 0, 0 },
+        { 1, 1, 1, 0, 3, 2, 0, 0, 0, 0 }, { 1, 1, 1, 0, 2, 2, 1, 0, 0, 0 }, { 1, 1, 1, 0, 2, 2, 0, 1, 0, 0 },
+        { 1, 1, 1, 0, 2, 2, 0, 0, 1, 0 },
+    };
+    StepRow *r = st_new_row("fc4-bench-rules", 'D');
+    int i, np = (int)(sizeof kp / sizeof kp[0]), nb = (int)(sizeof kb / sizeof kb[0]), okp = 0, okb = 0;
+    char bad[80] = "";
+    if (!r) return;
+    for (i = 0; i < np; i++) {
+        int got = td5_rt_bench_pick(kp[i].m, kp[i].h, 8.5f);
+        if (got == kp[i].want) okp++;
+        else if (!bad[0]) snprintf(bad, sizeof bad, " BAD pick %.1f/%.1f -> %d want %d", (double)kp[i].m, (double)kp[i].h, got, kp[i].want);
+    }
+    for (i = 0; i < nb; i++) {
+        const int *b = kb[i];
+        int got = td5_rt_bench_boot_wanted(b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7], b[8]);
+        if (got == b[9]) okb++;
+        else if (!bad[0]) snprintf(bad, sizeof bad, " BAD boot case %d -> %d", i, got);
+    }
+    {   /* the first-boot run is OFF unless TD5RE_RT_BENCH_BOOT=1 (conservative default) */
+        const char *e = getenv("TD5RE_RT_BENCH_BOOT");
+        int def_off = (e && e[0]) ? 1 : (td5_rt_bench_boot_knob() == 0);
+        snprintf(r->note, sizeof r->note, "pick %d/%d boot-gate %d/%d boot-default %s%s", okp, np, okb, nb,
+                 (e && e[0]) ? "skip(env)" : (def_off ? "off" : "ON"), bad);
+        r->status = (okp == np && okb == nb && def_off) ? ST_PASS : ST_FAIL;
+    }
+    if (r->status == ST_FAIL) s_exit_code = 1;
+}
+
 static void st_write_report(void)
 {
     FILE *f;
@@ -4406,6 +4461,7 @@ static void st_write_report(void)
 
     st_degradation_verdicts();
     st_rt_options_verdict();   /* [round UA] u1-rt-options */
+    st_rt_bench_rules_verdict();   /* [round F FC item 4] fc4-bench-rules */
     st_i18n_verdict();
     st_chaos_pad_fold_verdict();   /* [CHAOS CO-OP] pad-seat input fold (no pads needed) */
     st_saveload_roundtrip_verdict();
@@ -4497,6 +4553,12 @@ void td5_selftest_boot(void)
     td5_ini_session_override(&g_td5.ini.sfx_volume, 0);
     td5_ini_session_override(&g_td5.ini.music_volume, 0);
     td5_ini_session_override(&g_td5.ini.radio_volume, 0);
+    /* [round F FA] No outbound connection either (standing "no network in tests"):
+     * the radio is not even initialised (a muted radio no longer connects anyway),
+     * and the free-roam / geo map tile client starts no worker (cache only). Session
+     * values: nothing is written to td5re.ini. */
+    td5_ini_session_override(&g_td5.ini.radio_enabled, 0);
+    _putenv("TD5RE_GEO_TILES_OFFLINE=1");
     g_td5.ini.debug_overlay  = 1;
     g_td5.ini.auto_throttle  = 1;      /* slot-0 synthetic driver */
     g_td5.ini.tutorial_overlay = 0;    /* would block on "press to start" w/ a pad */
