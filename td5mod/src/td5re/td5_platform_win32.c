@@ -4397,6 +4397,14 @@ int  td5_plat_rt_warmup_pending(void) { return Backend_RTWarmupPending(); }
 void td5_plat_rt_warmup_trace(void)  { Backend_RTWarmupTrace(); }
 void td5_plat_gpu_stats_dump(const char *path) { Backend_GpuStatsDump(path); }
 int  td5_plat_vram_info(unsigned long long *usage, unsigned long long *budget) { return Backend_VramInfo(usage, budget); }
+void td5_plat_rt_alloc_stats(TD5_RTAllocStats *out)
+{
+    BackendRTAllocStats b;
+    if (!out) return;
+    Backend_RTAllocStats(&b);
+    memcpy(out, &b, sizeof(*out) < sizeof(b) ? sizeof(*out) : sizeof(b));
+}
+void td5_plat_rt_alloc_stats_reset(void) { Backend_RTAllocStatsReset(); }
 
 void td5_plat_render_apply_shadow(const float cam_pos[3], const float basis9[9],
                                   float focal, float center_x, float center_y,
