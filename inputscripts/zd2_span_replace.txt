@@ -1,0 +1,38 @@
+# round Z ZD item 2: RACE OPTIONS > SPAN OFFSET opens with its value selected.
+# Launch with --StartSpanOffset=50. Expected (frontend.log / race.log, see verify/zd2_span_replace.py):
+#   1) type 137 over 50, Enter        -> "SPAN OFFSET set to 137"   (append gave 50137 -> 9999)
+#   2) reopen, Backspace, 2, Enter    -> "SPAN OFFSET set to 132"   (Backspace edits the value)
+#   3) reopen, 9, Esc                 -> no "set to 9": the race starts with start_span_offset=132
+sync menu
+90 log ZD2 main menu
++10 focus QUICK RACE
++5 key enter press
++120 log ZD2 quick race
++10 focus RACE OPTIONS
++5 key enter press
++120 log ZD2 race options
++10 focus NEXT >
++5 key enter press
++60 focus NEXT >
++5 key enter press
++60 log ZD2 on page 3
++10 focus SPAN OFFSET
++5 key enter press
++30 type 137\n
++30 log ZD2 typed 137 over 50
++10 key enter press
++30 type \b
++10 type 2\n
++30 log ZD2 backspace then 2
++10 key enter press
++30 type 9
++20 key esc press
++30 log ZD2 typed 9 then esc
++10 focus OK
++5 key enter press
++120 log ZD2 back on quick race
++10 focus OK
++5 key enter press
+sync race
+120 log ZD2 in race
++10 quit

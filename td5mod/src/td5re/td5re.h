@@ -488,14 +488,13 @@ typedef struct TD5_GlobalState {
         int  smart_ai_aggression;
         int  smart_ai_leash;
         int  smart_ai_rays;
-        /* [AI DRIVER MODEL 2026-08-17] Opponent-AI mode ladder ([GameOptions]
-         * AIModel; RACE OPTIONS "AI MODEL" row; --AIModel=N; TD5RE_AI_MODEL env).
+        /* Opponent-AI mode ([GameOptions] AIModel; RACE OPTIONS "AI MODEL" row;
+         * --AIModel=N; TD5RE_AI_MODEL env).
          *   0 = CLASSIC -> byte-faithful original AI (SmartAI decision layer off)
-         *   1 = SMART   -> SmartAI decision layer on, faithful execution layer
-         *   2 = DRIVER  -> new closed-loop driver model (default)
+         *   1 = SMART   -> SmartAI decision layer on (default)
+         * (2 = the DRIVER model, retired in round Z 2026-12-02: runs SMART.)
          * This is the authoritative opponent-AI switch: td5_ai_smart_active()
-         * keys the SmartAI layer on (SMART|DRIVER) vs off (CLASSIC). Owned by
-         * td5_ai_driver.c (see td5_ai_driver.h). */
+         * keys the SmartAI layer on (SMART) vs off (CLASSIC). See td5_ai_mode(). */
         int  ai_model;
         /* --- S20 Smart Traffic (source-port enhancement, all default ON) ---
          * The original background traffic is scripted/reactive (flat 0x3c cruise,
@@ -923,6 +922,15 @@ void td5_ini_persist_options(void);
 /* S10 net-play: write a free-form string key back to td5re.ini (used to
  * persist the player nickname). */
 void td5_ini_write_str(const char *section, const char *key, const char *value);
+
+/* [integ round Z item 3] 1 while `target` (a g_td5.ini field) still holds the value a --Key=N
+ * command-line override gave it this launch: a direct writer must not save it (main.c). */
+int td5_ini_cli_pinned(const int *target);
+/* Same pin for a session-only value set by code (the selftest's audio mute). */
+void td5_ini_session_override(int *target, int value);
+int  td5_ini_cli_recorded(const int *target, int *ini_value);
+const char *td5_ini_path(void);
+void td5_ini_redirect(const char *path);   /* test-only scratch INI (NULL restores) */
 
 /* ========================================================================
  * [PERF PRESETS 2026-09-29] Quality tiers (PERFORMANCE screen + auto-detect)

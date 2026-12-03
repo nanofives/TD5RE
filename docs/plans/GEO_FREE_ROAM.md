@@ -156,6 +156,7 @@ resolver today, so in roam traffic is kept on its lane by the lane follower.
 
 ### AI racers
 
+(2026-12-02 note: `td5_ai_driver.c` was deleted in round Z; only its personalities live on, as `td5_ai_persona`, and its racing line moved to SMART in `td5_ai_line.c`.)
 The closed-loop Driver Model AI (`td5_ai_driver.c`) already drives from a path
 table of midpoints, arc length and curvature with pure pursuit and a braking
 pass. Feed it the route polyline instead of the span table. Rubber-band and

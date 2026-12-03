@@ -80,6 +80,7 @@
 #include "td5_track.h"   /* [round X item 12] strip surface override report + live byte +0x01 FNV */
 #include "td5_vfx.h"     /* [round Y YI] yi2-soft-smoke: smoke puffs on the player car */
 #include "td5_race_state.h"                       /* read-only actor roster + progress queries */
+#include "td5_ai_line.h"  /* [round Z ZC] zc-smart-line-*: the racing line + its read-only race stats */
 #include "../../../re/include/td5_actor_struct.h" /* full TD5_Actor (world_pos, velocity, airborne) */
 
 #define LOG_TAG "selftest"
@@ -144,7 +145,8 @@ typedef enum {
     ST_DEPTH_ROAM_CORNERS = 5,
     ST_DEPTH_ROAM_SPRINT = 6,    /* [roam F6-B] the sprint ends itself at the finish; leash only */
     ST_DEPTH_ROAM_SOAK   = 7,    /* [roam F8] the 10-min traffic soak ends itself; leash only */
-    ST_DEPTH_ROAM_PARTIDO = 8    /* [roam F9b] the partido drive ends itself on arrival; leash only */
+    ST_DEPTH_ROAM_PARTIDO = 8,   /* [roam F9b] the partido drive ends itself on arrival; leash only */
+    ST_DEPTH_RUN_100S    = 9     /* [round Z ZB] ~100 sim-seconds: a planted wedge / a far split-screen gap */
 } StDepth;
 
 /* -1 (or -2 where -1 is meaningful) = keep the boot-time base value. */
@@ -293,10 +295,15 @@ typedef struct {
      *       original zips); with TD5RE_STRIP_OVERRIDES=0 no list and `strip_fnv_raw`. The LIVE spans at
      *       the first race tick must give the same FNV. Drag (game_type 9) runs lengthened
      *       (TD5RE_DRAG_EXTRA): every live span, inserted ones included, must hold the list's one value.
-     *   2 = no list (TD6, auto track): list 0, 0 spans changed, live FNV == raw FNV. */
+     *   2 = no list (TD6, auto track): list 0, 0 spans changed, live FNV == raw FNV.
+     *   3 = [round Z ZD item 1] port-only reverse circuit: forward list `strip_list` MIRRORED onto
+     *       STRIPB (TD5RE_STRIP_OVERRIDES_REV_MIRROR). Same FNV test as 1 plus the FNV of byte +0x02
+     *       (lane masks, mirrored too): `strip_fnv_lane_on` / `_raw`, load and live. Expected values
+     *       from verify/zd1_rev_overrides.py. With either knob at 0: no list, raw FNVs. */
     int strip_check;
     int strip_list;
     unsigned strip_fnv_on, strip_fnv_raw;
+    unsigned strip_fnv_lane_on, strip_fnv_lane_raw;
     /* [round Y YI 2026-12-01] lighting / render rows (0 = none):
      *   1 yi1-mt-pane-lights : 4 panes, ThreadedPanes ON, scene forced dark. PASS = the threaded path
      *                          ran, the per-pane deferred-pass hook ran once per pane per threaded
@@ -309,6 +316,39 @@ typedef struct {
      *                          the note lists the first 10 race frame times (ms).
      *                          TD5RE_RT_WARMUP_TRACE=0 = the control (FAIL). */
     int y_check;
+    /* [round Z ZF 2026-12-02] (0 = none):
+     *   601 zf1-td6-timer-off         : Rome, RACE OPTIONS CHECKPOINT TIMERS OFF, full AI field, 20 s. PASS = the
+     *                                   TD6 checkpoint timer is not armed (no countdown digit: g_special_encounter 0),
+     *                                   no slot times out, every slot's timer is the disabled 0x7FFF.
+     *                                   TD5RE_TD6_CP_OBEY_OPTION=0 = the control (timer armed: FAIL).
+     *   602 zf1-td6-timer-budget-rome : Rome, timers ON, full AI field, Hard, run until EVERY car finished or timed
+     *                                   out (TD5RE_RACE_WAIT_ALL_AI). PASS = the timer was armed, every slot finished
+     *                                   on the line, none timed out, and every slot's least VIRTUAL time left (budget
+     *                                   so far - race time, at each banner and the line) is >= 0: the original runs the
+     *                                   timer for the player only (0x0040A2DC), so this says whether the AI field would
+     *                                   have made it. Note: " sN fin vS" per slot. TD5RE_TD6_CP_SIZED=0 = the control
+     *                                   (the flat 90 s + 30 s per banner: slot 0 times out).
+     *                                   DEV measurement: TD5RE_SELFTEST_ZF1_TRACK=32..36 (Paris, New York, Rome, Hong
+     *                                   Kong, London), TD5RE_SELFTEST_ZF1_DIFF=0..2 run the same row elsewhere.
+     *   A full TD6 race trips the 450-frame airborne invariant (the port's airborne_frame_counter adds up over
+     *   the race's jumps, see yh2r), so 602 lifts that one limit. */
+    int z_check;
+    /* [round Z ZC 2026-12-02] SMART racing line rows (td5_ai_line.c), SMART AI, line stats forced on:
+     *   STALL (integ round Z): the progress watch's rule, < 2 spans in 90 ticks (td5_ai_line.c); it was
+     *   < 24 u/t for 45 ticks (TD5RE_AI_LINE_STALL_SPEED=1). Planted control: TD5RE_SELFTEST_ZC_PLANT_STOP.
+     *   1 zc-smart-newcastle-shipped : Newcastle forward, full field, 2 laps, the SHIPPED config (the line is
+     *                               off there by k_line_tracks_default). PASS = slot 0 finished, NO car stalled
+     *                               or spun. Control: TD5RE_SELFTEST_ZC1_FORCE_LINE=1 (line forced on) must FAIL
+     *                               (slot 5 hits the right wall at span ~276 under the per-car order: the known
+     *                               issue in docs/plans/ZC_SMART_LINE_EVIDENCE.md).
+     *   2 zc-line-forced-tokyo    : FORCED config (Tokyo is off the list, the row forces the line on): slot 0
+     *                               alone, natural finish. PASS = the line was built and slot 0 finished under
+     *                               ZC_TOKYO_MAX_TICKS (TD5RE_AI_SMART_LINE=0 is the control, it must FAIL).
+     *   3 zc-smart-line-washington-rev: Washington REVERSE (config 14r, line ON by the list), full field,
+     *                               natural finish, default knobs. PASS = the line is on, slot 0 finished under
+     *                               ZC_WASH_MAX_TICKS, NO car stalled or spun. Controls: TD5RE_AI_SMART_LINE=0
+     *                               (line off: misses the tick limit) and the planted stop must FAIL. */
+    int zc_check;
 } RaceScenario;
 
 /* Plaza Moreno, La Plata (the lawn between the cathedral and the town hall) */
@@ -813,6 +853,21 @@ static const RaceScenario k_races[] = {
       .traffic=0, .opponents=2, .difficulty=0, .checkpoint_timers=1,
       .car_damage=0, .lane_assist=0, .auto_gearbox=1, .mp_mode=-1,
       .natural_finish=1, .end_checkpoint=1, .depth=ST_DEPTH_RUN_FINISH, .u_check=106 },
+    /* [round Z ZC] SMART racing line rows (see RaceScenario.zc_check). SMART is the boot default AI model. */
+    /* [integ round Z] TEST WHAT SHIPS (Mariano 2026-12-03): Newcastle runs the SHIPPED config (line off by
+     * the list); Washington is a configuration the line ships ON; Tokyo forces a non-shipped config. */
+    { .name="zc-smart-newcastle-shipped",  .track=5,  .car=-1, .game_type=0, .player_is_ai=1,
+      .traffic=0, .opponents=5, .difficulty=1, .checkpoint_timers=0,
+      .car_damage=0, .lane_assist=0, .auto_gearbox=1, .mp_mode=-1,
+      .natural_finish=1, .depth=ST_DEPTH_RUN_FINISH, .laps_menu=2, .zc_check=1 },
+    { .name="zc-smart-line-washington-rev", .track=14, .car=-1, .reverse=1, .game_type=0, .player_is_ai=1,
+      .traffic=0, .opponents=5, .difficulty=1, .checkpoint_timers=0,
+      .car_damage=0, .lane_assist=0, .auto_gearbox=1, .mp_mode=-1,
+      .natural_finish=1, .depth=ST_DEPTH_RUN_FINISH, .zc_check=3 },
+    { .name="zc-line-forced-tokyo",        .track=9,  .car=-1, .game_type=0, .player_is_ai=1,
+      .traffic=0, .opponents=0, .difficulty=1, .checkpoint_timers=0,
+      .car_damage=0, .lane_assist=0, .auto_gearbox=1, .mp_mode=-1,
+      .natural_finish=1, .depth=ST_DEPTH_RUN_FINISH, .zc_check=2 },
     /* [round Y YC item 1] Montego Bay (track 17 -> pool row 18): every lookup keyed by the original's
      * gTrackPoolSpanCountTable 0x00466D50[18] = 39. PASS = forward pool index 39, the replay camera finds the
      * 13 trackside profiles of 0x004735C0 (= 0x00473780[38]), the checkpoint resolver agrees with the live
@@ -830,6 +885,32 @@ static const RaceScenario k_races[] = {
      * broken-down traffic WRECK is planted 5 spans ahead in slot 0's own lane. PASS = slot 0 is 2+ spans past the
      * wreck within 240 ticks. TD5RE_RACER_PASS_STOPPED=0 is the control (the steer-around releases while still
      * behind the wreck and the racing line drives back into it). */
+    /* [round Z ZB item 1] AI WEDGE: reverse out first. zb1-wedge-reverse: AUTO TRACK (seed 99991 under the pinned seed),
+     * slot 0 AI-driven, ONE AI opponent, no traffic. At race tick 60 slot 1 is planted nose into the LEFT road edge on the
+     * first straight multi-lane span >= 30 spans ahead of it (td5_physics_ai_wedge_dev_plant: the selection rule) and
+     * held there at full throttle until the wedge logic acts (12 s without progress). PASS = at least one reverse attempt,
+     * at least one FREED, NO reset, and slot 1 ends >= 10 spans past the plant. TD5RE_AI_WEDGE_REVERSE=0 is the control:
+     * the reset runs, so the row FAILS. zb1-wedge-census: the measurement (full field, real finish), always PASS, the
+     * note carries the attempt / freed / reset counts; run it with several TD5RE_AUTOTRACK_SEED values. */
+    { .name="zb1-wedge-reverse",           .track=60, .car=-1, .game_type=0, .player_is_ai=1,
+      .traffic=0, .opponents=1, .difficulty=0, .checkpoint_timers=0, .car_damage=0,
+      .lane_assist=0, .auto_gearbox=1, .mp_mode=-1, .depth=ST_DEPTH_RUN_100S, .u_check=401 },
+    { .name="zb1-wedge-census",            .track=60, .car=-1, .game_type=0, .player_is_ai=1,
+      .traffic=1, .opponents=-1, .difficulty=0, .checkpoint_timers=0, .car_damage=0,
+      .lane_assist=0, .auto_gearbox=1, .mp_mode=-1, .natural_finish=1, .depth=ST_DEPTH_RUN_FINISH, .u_check=402 },
+    /* [round Z ZB item 2] TRAFFIC WRECKS RETIRE. zb2-wreck-retire: Moscow SPLIT SCREEN (mp_mode 0, 1 human + 1 AI
+     * player pane), slot 0 the HUMAN parked on the grid, slot 1 the AI player driving, no AI opponents, traffic VERY
+     * HIGH, CAR DAMAGE on. Once slot 1 is 360+ spans ahead of slot 0 a wreck is planted 100 spans BEHIND slot 1: out
+     * of slot 1's forward view (> 65 behind) and of slot 0's (> 229 ahead), yet only 100 spans from a player, so no
+     * old despawn arm reaches it. PASS = it retired through the wreck arm (0x100) at an age >= 300 ticks.
+     * TD5RE_TRAFFIC_WRECK_RETIRE=0 is the control: the wreck stays, the row FAILS. zb2-wreck-census: the measurement
+     * (single player, AI-driven slot 0, full field, real finish), always PASS; `traffic_wrecks:` census lines. */
+    { .name="zb2-wreck-retire",            .track=0,  .car=-1, .game_type=0, .player_is_ai=0,
+      .traffic=4, .difficulty=0, .checkpoint_timers=0, .car_damage=1,
+      .lane_assist=0, .auto_gearbox=1, .mp_mode=0, .mp_ai_players=1, .depth=ST_DEPTH_RUN_100S, .u_check=403 },
+    { .name="zb2-wreck-census",            .track=0,  .car=-1, .game_type=0, .player_is_ai=1,
+      .traffic=4, .opponents=-1, .difficulty=0, .checkpoint_timers=0, .car_damage=1,
+      .lane_assist=0, .auto_gearbox=1, .mp_mode=-1, .natural_finish=1, .depth=ST_DEPTH_RUN_FINISH, .u_check=404 },
     { .name="ye1-pass-wreck",              .track=0,  .car=-1, .game_type=0, .player_is_ai=1,
       .traffic=1, .opponents=0, .difficulty=0, .checkpoint_timers=0, .car_damage=0,
       .lane_assist=0, .auto_gearbox=1, .mp_mode=-1, .depth=ST_DEPTH_RUN_20S, .u_check=202 },
@@ -887,6 +968,24 @@ static const RaceScenario k_races[] = {
     { .name="yd-rev-circuit",              .track=16, .car=-1, .reverse=1, .game_type=0, .player_is_ai=1,   /* Cheddar reverse: port-mirrored record */
       .traffic=0, .opponents=0, .difficulty=0, .checkpoint_timers=1, .mp_mode=-1,
       .car_damage=0, .lane_assist=0, .auto_gearbox=1, .depth=ST_DEPTH_COUNTDOWN },
+    /* [round Z ZD item 1] reverse on a port-only reverse circuit: the forward list mirrored onto
+     * STRIPB. FNVs from verify/zd1_rev_overrides.py. Bez: all 727 spans change; Cheddar 265; Maui 84
+     * + 218 lane masks (branches). */
+    { .name="zd1-overrides-rev-bez",       .track=18, .car=-1, .reverse=1, .game_type=0, .player_is_ai=1,   /* Bez reverse, fwd list 37 */
+      .traffic=0, .opponents=0, .difficulty=0, .checkpoint_timers=0, .mp_mode=-1,
+      .car_damage=0, .lane_assist=0, .auto_gearbox=1, .depth=ST_DEPTH_COUNTDOWN,
+      .strip_check=3, .strip_list=37, .strip_fnv_on=0xD3EBF21Eu, .strip_fnv_raw=0x57D9CD97u,
+      .strip_fnv_lane_on=0x175A88E7u, .strip_fnv_lane_raw=0x175A88E7u },
+    { .name="zd1-overrides-rev-cheddar",   .track=16, .car=-1, .reverse=1, .game_type=0, .player_is_ai=1,   /* Cheddar reverse, fwd list 25 */
+      .traffic=0, .opponents=0, .difficulty=0, .checkpoint_timers=0, .mp_mode=-1,
+      .car_damage=0, .lane_assist=0, .auto_gearbox=1, .depth=ST_DEPTH_COUNTDOWN,
+      .strip_check=3, .strip_list=25, .strip_fnv_on=0xCA81622Fu, .strip_fnv_raw=0xDB26B147u,
+      .strip_fnv_lane_on=0x3268A089u, .strip_fnv_lane_raw=0x3268A089u },
+    { .name="zd1-overrides-rev-maui",      .track=6,  .car=-1, .reverse=1, .game_type=0, .player_is_ai=1,   /* Maui reverse, fwd list 28 */
+      .traffic=0, .opponents=0, .difficulty=0, .checkpoint_timers=0, .mp_mode=-1,
+      .car_damage=0, .lane_assist=0, .auto_gearbox=1, .depth=ST_DEPTH_COUNTDOWN,
+      .strip_check=3, .strip_list=28, .strip_fnv_on=0x5BF4E436u, .strip_fnv_raw=0x44E96AA6u,
+      .strip_fnv_lane_on=0x25E73255u, .strip_fnv_lane_raw=0x1C7CFFB7u },
     { .name="x12-overrides-drag",          .track=19, .car=-1, .game_type=9, .player_is_ai=1,   /* drag strip, list 30 */
       .traffic=0, .opponents=1, .difficulty=0, .checkpoint_timers=0, .mp_mode=-1,
       .car_damage=0, .lane_assist=0, .auto_gearbox=1, .depth=ST_DEPTH_COUNTDOWN,
@@ -940,12 +1039,51 @@ static const RaceScenario k_races[] = {
     { .name="yh7-ai-finish-brake",         .track=1,  .car=-1, .reverse=0, .game_type=0, .player_is_ai=1,
       .traffic=0, .opponents=-1, .difficulty=0, .checkpoint_timers=1, .mp_mode=-1, .span_offset=2200,
       .car_damage=0, .lane_assist=0, .auto_gearbox=1, .natural_finish=1, .depth=ST_DEPTH_RUN_FINISH, .u_check=304 },
+    /* [round Z ZF item 1] the TD6 checkpoint timer obeys the option and is sized from the track (see z_check). */
+    { .name="zf1-td6-timer-off",           .track=34, .car=-1, .game_type=0, .player_is_ai=1,
+      .traffic=0, .opponents=-1, .difficulty=0, .checkpoint_timers=0, .mp_mode=-1,
+      .car_damage=0, .lane_assist=0, .auto_gearbox=1, .depth=ST_DEPTH_RUN_20S, .z_check=601 },
+    { .name="zf1-td6-timer-budget-rome",   .track=34, .car=-1, .game_type=0, .player_is_ai=1,
+      .traffic=0, .opponents=-1, .difficulty=2, .checkpoint_timers=1, .mp_mode=-1,
+      .car_damage=0, .lane_assist=0, .auto_gearbox=1, .natural_finish=1, .depth=ST_DEPTH_RUN_FINISH, .z_check=602 },
+    /* [round Z ZA] AI racers on TD6 branches. Slot 0 AI-driven + 5 AI, no traffic, run to the natural finish.
+     * Per racer slot a STALL is 90+ sim ticks with no new track_span_accumulated while track_span_raw is past the
+     * ring (on a branch). PASS = 0 branch stalls and at least one car entered a branch and came back to the main
+     * road. Main-road stalls are counted in the note only. Control (all three at 0 = master): TD5RE_AI_BRANCH_FRAME
+     * (SMART bias in the main span's width), TD5RE_TD6_BRANCH_ROUTE (the main road's route bytes and heading on the
+     * branch), TD5RE_TD6_BRANCH_SIGHT (+4 aim through the inside of a bend, SMART fork pull with no aim). */
+    /* London reverse: the grid 700 spans on (~65 before fork 785 -> branch 2442-2454), 600 ticks: a full London
+     * race trips the airborne invariant (the port's airborne_frame_counter never resets, see yh2r / yh7) */
+    { .name="za-td6-branch-london-rev",    .track=36, .car=-1, .reverse=1, .game_type=0, .player_is_ai=1,
+      .traffic=0, .opponents=5, .difficulty=0, .checkpoint_timers=0, .mp_mode=-1, .span_offset=700,
+      .car_damage=0, .lane_assist=0, .auto_gearbox=1, .depth=ST_DEPTH_RUN_20S, .u_check=411 },
+    { .name="za-td6-branch-pelton",        .track=26, .car=-1, .reverse=0, .game_type=0, .player_is_ai=1,
+      .traffic=0, .opponents=5, .difficulty=0, .checkpoint_timers=0, .mp_mode=-1,
+      .car_damage=0, .lane_assist=0, .auto_gearbox=1, .natural_finish=1, .depth=ST_DEPTH_RUN_FINISH, .u_check=412 },
+    /* [round Z ZE item 1] per-car update order (TD5RE_ACTOR_ORDER_FAITHFUL): a full AI field WITH traffic run
+     * to the natural finish, so every AI reads peers and traffic that already moved this tick. Judged by the
+     * invariant checker; the A/B (knob 0 vs 1, --SmartAI=0 vs 1, 3 seeds) reads tick hashes, finish order
+     * ("Actor finish:" lines) and TD5RE_PROGRESS_WATCH stalls from race.log (verify/round_z_ze.py). */
+    { .name="ze1-order-moscow",            .track=0,  .car=-1, .game_type=0, .player_is_ai=1,
+      .traffic=1, .opponents=-1, .difficulty=0, .checkpoint_timers=0, .mp_mode=-1,
+      .car_damage=0, .lane_assist=0, .auto_gearbox=1, .natural_finish=1, .depth=ST_DEPTH_RUN_FINISH },
+    /* [round Z ZE item 2] a 2-car SP drag run to the results screen: both cars finish (the exe waits for slots
+     * 0 and 1, 0x0040A1AB), race.log carries "finish_time_1000:" (ticks, sub-tick, value) per car and
+     * frontend.log "results_time_1000:" (the TIME text drawn). verify/round_z_ze.py check recomputes
+     * ticks*1000 - trunc(sub*1000/256) and the mm:ss.mmm text from the logged ticks + sub-tick. */
+    { .name="ze2-drag-finish",             .track=19, .car=-1, .game_type=9, .player_is_ai=1,
+      .traffic=0, .opponents=1, .difficulty=0, .checkpoint_timers=0,
+      .car_damage=0, .lane_assist=0, .auto_gearbox=1, .mp_mode=-1,
+      .natural_finish=1, .depth=ST_DEPTH_RUN_FINISH },
+    { .name="ze1-order-newcastle",         .track=5,  .car=-1, .game_type=0, .player_is_ai=1,
+      .traffic=1, .opponents=-1, .difficulty=0, .checkpoint_timers=0, .mp_mode=-1,
+      .car_damage=0, .lane_assist=0, .auto_gearbox=1, .natural_finish=1, .depth=ST_DEPTH_RUN_FINISH },
 };
 #define ST_RACE_COUNT  ((int)(sizeof(k_races) / sizeof(k_races[0])))
 static int s_t3_max_lap;   /* [round TA] t3-laps-shipped: highest lap the player completed */
 /* [round X item 12] x12-overrides-* live capture at the first race tick */
 static int      s_x12_cap, s_x12_live_n, s_x12_live_b0, s_x12_live_odd;
-static unsigned s_x12_live_fnv;
+static unsigned s_x12_live_fnv, s_x12_live_lane_fnv;
 static int      s_x12_drag_extra_set;   /* TD5RE_DRAG_EXTRA was set by a row: clear it at the row's end */
 
 /* First race tick: byte +0x01 of the live spans after every load-time step ran. */
@@ -959,9 +1097,11 @@ static void st_x12_capture(void)
     s_x12_live_fnv = td5_track_surface_attr_fnv(0, r->spans);
     s_x12_live_b0 = s0 ? (int)s0->surface_attribute : -1;
     s_x12_live_odd = 0;
+    s_x12_live_lane_fnv = 0x811C9DC5u;
     for (i = 0; i < s_x12_live_n; i++) {
         const TD5_StripSpan *sp = td5_track_get_span(i);
         if (sp && (int)sp->surface_attribute != s_x12_live_b0) s_x12_live_odd++;
+        if (sp && i < r->spans) { s_x12_live_lane_fnv ^= sp->pad_02[0]; s_x12_live_lane_fnv *= 16777619u; }
     }
 }
 
@@ -972,6 +1112,21 @@ static int st_x12_verdict(const RaceScenario *sc, char *un, size_t cap)
     const int on = td5_env_flag_on("TD5RE_STRIP_OVERRIDES");
     int fail;
     if (!s_x12_cap) { snprintf(un, cap, "race never ran a tick"); return 1; }
+    if (sc->strip_check == 3) {   /* [round Z ZD item 1] forward list mirrored onto STRIPB */
+        const int mon = on && td5_env_flag_on("TD5RE_STRIP_OVERRIDES_REV_MIRROR");
+        const unsigned want = mon ? sc->strip_fnv_on : sc->strip_fnv_raw;
+        const unsigned want_lane = mon ? sc->strip_fnv_lane_on : sc->strip_fnv_lane_raw;
+        const int want_list = mon ? sc->strip_list : 0;
+        fail = !(r->list == want_list && r->mirrored == mon && r->fnv_after == want &&
+                 s_x12_live_fnv == want && r->fnv_lane_after == want_lane &&
+                 s_x12_live_lane_fnv == want_lane);
+        snprintf(un, cap, "mirror %s: list %d (want %d) mirrored=%d, %d/%d spans changed, fnv %08X want %08X "
+                 "live %08X; %d lane masks changed, lane fnv %08X want %08X live %08X%s%s",
+                 mon ? "on" : "OFF", r->list, want_list, r->mirrored, r->changed, r->spans,
+                 (unsigned)r->fnv_after, want, s_x12_live_fnv, r->lane_changed, (unsigned)r->fnv_lane_after,
+                 want_lane, s_x12_live_lane_fnv, r->why ? ", " : "", r->why ? r->why : "");
+        return fail;
+    }
     if (sc->strip_check == 2) {
         fail = !(r->list == 0 && r->changed == 0 && r->fnv_after == r->fnv_raw && s_x12_live_fnv == r->fnv_raw);
         snprintf(un, cap, "no list (%s), %d spans, %d changed, fnv %08X live %08X",
@@ -1055,6 +1210,65 @@ static int st_ye1_verdict(char *un, size_t cap)
     return s_ye1_wreck < 0 || took < 0 || took > 240;
 }
 
+/* [round Z ZB item 1] zb1-wedge-reverse: plant a wedge, see whether the car reverses out without the reset */
+#define ZB1_SLOT 1
+static void st_inv_forget_slot(int slot);   /* a placement, not a jump (defined with the invariant checker) */
+static int s_zb1_plant_span, s_zb1_plant_rel, s_zb1_end_span;
+static void st_zb1_tick(int rel)
+{
+    if (s_zb1_plant_rel < 0 && rel >= 60) {
+        s_zb1_plant_rel = rel;
+        s_zb1_plant_span = td5_physics_ai_wedge_dev_plant(ZB1_SLOT, 30);
+        st_inv_forget_slot(ZB1_SLOT);
+    }
+    if (s_zb1_plant_rel >= 0) s_zb1_end_span = td5_game_get_slot_span(ZB1_SLOT);
+}
+static int st_zb1_verdict(int u, char *un, size_t cap)
+{
+    int att = 0, freed = 0, resets = 0, ft = 0;
+    td5_physics_ai_wedge_stats(&att, &freed, &resets, &ft);
+    if (u == 402) {
+        snprintf(un, cap, "wedges on seed %s: attempts %d, freed %d (avg %d ticks), resets %d",
+                 getenv("TD5RE_AUTOTRACK_SEED") ? getenv("TD5RE_AUTOTRACK_SEED") : "?", att, freed,
+                 freed > 0 ? ft / freed : -1, resets);
+        return 0;
+    }
+    snprintf(un, cap, "slot %d planted rel=%d on span %d, ends on span %d; attempts %d, freed %d (avg %d ticks), resets %d",
+             ZB1_SLOT, s_zb1_plant_rel, s_zb1_plant_span, s_zb1_end_span, att, freed, freed > 0 ? ft / freed : -1, resets);
+    return s_zb1_plant_span < 0 || att < 1 || freed < 1 || resets != 0 || s_zb1_end_span < s_zb1_plant_span + 10;
+}
+
+/* [round Z ZB item 2] zb2-wreck-retire: a wreck between two split-screen players, out of both views */
+static int s_zb2_wreck, s_zb2_plant_rel, s_zb2_gone_rel, s_zb2_anchor, s_zb2_d0, s_zb2_d1;
+static void st_zb2_tick(int rel)
+{
+    const int sp0 = td5_game_get_slot_span(0), sp1 = td5_game_get_slot_span(1);
+    if (s_zb2_wreck >= 0) {
+        if (s_zb2_gone_rel < 0) {
+            TD5_Actor *w = td5_game_get_actor(s_zb2_wreck);
+            if (w) { s_zb2_d0 = (int)(int16_t)w->track_span_normalized - sp0; s_zb2_d1 = (int)(int16_t)w->track_span_normalized - sp1; }
+            if (td5_ai_traffic_dynamic_parked(s_zb2_wreck)) s_zb2_gone_rel = rel;
+        }
+        return;
+    }
+    if (s_zb2_plant_rel >= 0 || rel < 60 || sp1 - sp0 < 360) return;
+    s_zb2_plant_rel = rel;
+    s_zb2_anchor = 1;
+    s_zb2_wreck = td5_ai_traffic_dev_plant_wreck_at(1, -100);
+}
+static int st_zb2_verdict(int u, char *un, size_t cap)
+{
+    int n = 0, last = -1, age = 0, nearest = 0;
+    td5_ai_traffic_wreck_retire_stats(&n, &last, &age, &nearest);
+    if (u == 404) {
+        snprintf(un, cap, "wrecks retired by the wreck arm: %d (last slot %d age %d nearest camera car %d spans)", n, last, age, nearest);
+        return 0;
+    }
+    snprintf(un, cap, "wreck %d planted rel=%d (to slot0 %+d, slot1 %+d spans), gone rel=%d; arm 0x100 retired %d (last %d age %d)",
+             s_zb2_wreck, s_zb2_plant_rel, s_zb2_d0, s_zb2_d1, s_zb2_gone_rel, n, last, age);
+    return s_zb2_wreck < 0 || n < 1 || last != s_zb2_wreck || age < 300 || s_zb2_gone_rel < 0;
+}
+
 /* [round Y YE item 3] ye3-infect-retarget: script one infection of the AI cop's target */
 #define YE3_COP 1
 static int s_ye3_victim, s_ye3_infect_rel, s_ye3_conv_rel, s_ye3_kept, s_ye3_after;
@@ -1087,6 +1301,50 @@ static int st_ye3_verdict(char *un, size_t cap)
     return fail;
 }
 
+/* [round Z ZF] z rows 601/602 (see z_check). Per sim tick while the race runs. */
+static int s_zf_ticks, s_zf_armed_seen, s_zf_bad_timer, s_zf_special;
+static void st_zf_reset(void)
+{
+    s_zf_ticks = 0; s_zf_armed_seen = 0; s_zf_bad_timer = 0; s_zf_special = 0;
+}
+static void st_zf_tick(void)
+{
+    int s, n = td5_game_get_racer_count();
+    if (n > TD5_MAX_RACER_SLOTS) n = TD5_MAX_RACER_SLOTS;
+    s_zf_ticks++;
+    if (td5_game_td6_cp_timer_active()) s_zf_armed_seen = 1;
+    if (g_special_encounter) s_zf_special = 1;
+    for (s = 0; s < n; s++) {
+        TD5_Actor *a = td5_game_get_actor(s);
+        if (a && td5_game_get_slot_state(s) != 2 && (uint16_t)a->pending_finish_timer != 0x7FFF) s_zf_bad_timer++;
+    }
+}
+static int st_zf_verdict(int code, char *un, size_t cap)
+{
+    int s, n = td5_game_get_racer_count(), fail = 0, outs = 0, fins = 0, unfin = 0, short_ai = 0;
+    size_t l;
+    if (n > TD5_MAX_RACER_SLOTS) n = TD5_MAX_RACER_SLOTS;
+    if (code == 601) {
+        for (s = 0; s < n; s++) { int to = 0; td5_game_td6_cp_slot_report(s, &to, NULL, NULL, NULL); outs += to; }
+        fail = s_zf_ticks < 100 || s_zf_armed_seen || s_zf_special || outs > 0 || s_zf_bad_timer > 0;
+        snprintf(un, cap, "%d ticks: timer armed %d, countdown digit gate %d, time-outs %d, slot-ticks with a live "
+                 "timer %d (want 0 0 0 0)", s_zf_ticks, s_zf_armed_seen, s_zf_special, outs, s_zf_bad_timer);
+        return fail;
+    }
+    l = (size_t)snprintf(un, cap, "track %d tier %d ai_model %d armed %d:", g_td5.track_index,
+                         g_td5.difficulty_tier, g_td5.ini.ai_model, s_zf_armed_seen);
+    for (s = 0; s < n; s++) {
+        int to = 0, left = -1, cps = 0, vmin = 0x7FFF, st = td5_game_get_slot_state(s);
+        td5_game_td6_cp_slot_report(s, &to, &left, &cps, &vmin);
+        if (to) outs++; else if (st == 2) fins++; else unfin++;
+        if (vmin < 0) short_ai++;
+        if (l < cap) l += (size_t)snprintf(un + l, cap - l, " s%d %s v%d", s, to ? "OUT" : st == 2 ? "fin" : "run",
+                                            vmin);
+    }
+    fail = !s_zf_armed_seen || outs > 0 || unfin > 0 || fins == 0 || short_ai > 0;
+    return fail;
+}
+
 /* [integ round Y] yh rows (u_check 301..304), see the row table. Per sim tick while the race runs. */
 #define YH1_SPAN_LO            604
 #define YH1_SPAN_HI            618
@@ -1111,6 +1369,59 @@ static void st_yh_reset(void)
         s_yh_fin_rel[i] = -1; s_yh_fin_span[i] = -1; s_yh_fin_spd[i] = 0; s_yh_judge_spd[i] = -1;
         s_yh_after_max[i] = -1; s_yh_after_min[i] = 0x7FFFFFFF;
     }
+}
+
+/* [round Z ZA] za-td6-branch-*: branch stalls per racer slot */
+#define ZA_STALL_TICKS 90
+static int s_za_best[TD5_MAX_RACER_SLOTS], s_za_best_rel[TD5_MAX_RACER_SLOTS], s_za_in_stall[TD5_MAX_RACER_SLOTS];
+static int s_za_was_branch[TD5_MAX_RACER_SLOTS], s_za_done[TD5_MAX_RACER_SLOTS];
+static int s_za_branch_stalls, s_za_main_stalls, s_za_traversals, s_za_entries, s_za_first_raw, s_za_first_slot;
+static void st_za_reset(void)
+{
+    int i;
+    for (i = 0; i < TD5_MAX_RACER_SLOTS; i++) {
+        s_za_best[i] = -0x8000; s_za_best_rel[i] = 0; s_za_in_stall[i] = 0;
+        s_za_was_branch[i] = 0; s_za_done[i] = 0;
+    }
+    s_za_branch_stalls = 0; s_za_main_stalls = 0; s_za_traversals = 0; s_za_entries = 0;
+    s_za_first_raw = -1; s_za_first_slot = -1;
+}
+static void st_za_tick(int rel)
+{
+    const int ring = td5_track_get_ring_length();
+    int s, n = td5_game_get_racer_count();
+    if (n > TD5_MAX_RACER_SLOTS) n = TD5_MAX_RACER_SLOTS;
+    if (rel < 60 || ring <= 0) return;   /* the start: cars leave the grid */
+    for (s = 0; s < n; s++) {
+        TD5_Actor *a = td5_game_get_actor(s);
+        int raw, acc, onb;
+        if (!a || s_za_done[s]) continue;
+        if (td5_game_get_slot_state(s) == 2) { s_za_done[s] = 1; continue; }   /* finished: stops counting */
+        raw = (int)a->track_span_raw;
+        acc = (int)a->track_span_accumulated;
+        onb = raw > ring;
+        if (onb && !s_za_was_branch[s]) s_za_entries++;
+        if (!onb && s_za_was_branch[s]) s_za_traversals++;
+        s_za_was_branch[s] = onb;
+        if (acc > s_za_best[s]) { s_za_best[s] = acc; s_za_best_rel[s] = rel; s_za_in_stall[s] = 0; continue; }
+        if (!s_za_in_stall[s] && rel - s_za_best_rel[s] >= ZA_STALL_TICKS) {
+            s_za_in_stall[s] = 1;
+            if (onb) {
+                s_za_branch_stalls++;
+                if (s_za_first_raw < 0) { s_za_first_raw = raw; s_za_first_slot = s; }
+            } else {
+                s_za_main_stalls++;
+            }
+            TD5_LOG_I(LOG_TAG, "za: slot %d stalled %d ticks at raw span %d (%s) rel=%d", s, ZA_STALL_TICKS, raw,
+                      onb ? "BRANCH" : "main road", rel);
+        }
+    }
+}
+static int st_za_verdict(char *un, size_t cap)
+{
+    snprintf(un, cap, "branch stalls %d (first slot %d raw %d), branch entries %d, exits %d, main-road stalls %d",
+             s_za_branch_stalls, s_za_first_slot, s_za_first_raw, s_za_entries, s_za_traversals, s_za_main_stalls);
+    return s_za_branch_stalls > 0 || s_za_traversals < 1;
 }
 
 static int st_yh_angle12(int v)   /* 12-bit angle -> signed [-2048, 2047] */
@@ -1607,6 +1918,38 @@ static void st_yi_frame(const RaceScenario *sc)
     s_yi3_prev = now;
 }
 
+/* [round Z ZC] zc-smart-line-* verdict: 0 = pass, 1 = fail; `out` gets the evidence. */
+/* [integ round Z] zc-smart-line-washington-rev, measured 2026-12-03 (final hash repeats): line on 6101 ticks,
+ * 0 stalls 0 spins; line off (TD5RE_AI_SMART_LINE=0) 7316, 1 stall 1 spin. Washington FORWARD (config 14) was
+ * the first choice but has a pile-up spot at span 2349-2350 near its end: line on 1 spin + 1 stall (slot 0),
+ * line off 6 spins + 5 stalls, so it cannot carry a 0-spin row. */
+#define ZC_WASH_MAX_TICKS 6700
+#define ZC_TOKYO_MAX_TICKS 8200   /* measured 2026-12-02: line on 8019, line off (TD5RE_AI_SMART_LINE=0) 8423 */
+static int st_zc_verdict(const RaceScenario *sc, char *out, size_t cap)
+{
+    int s, fin0 = 0, t0 = 0, stalls = 0, spins = 0, line = td5_ai_line_active();
+    for (s = 0; s < TD5_MAX_RACER_SLOTS; s++) {
+        int ft = 0, st = 0, sp = 0, f;
+        if (td5_game_get_slot_state(s) == 3) continue;
+        f = td5_ai_line_stats_get(s, &ft, &st, &sp);
+        if (s == 0) { fin0 = f; t0 = ft; }
+        stalls += st; spins += sp;
+    }
+    if (sc->zc_check == 1) {   /* shipped config: no line requirement (off by the list), no stall, no spin */
+        snprintf(out, cap, "line=%d laps=%d slot0_fin=%d tick=%d stalls=%d spins=%d (all cars)",
+                 line, g_td5.circuit_lap_count, fin0, t0, stalls, spins);
+        return !(fin0 && stalls == 0 && spins == 0);
+    }
+    if (sc->zc_check == 3) {   /* shipped ON: the line must be on, clean, and win time */
+        snprintf(out, cap, "line=%d slot0_fin=%d finish_tick=%d (max %d) stalls=%d spins=%d (all cars)",
+                 line, fin0, t0, ZC_WASH_MAX_TICKS, stalls, spins);
+        return !(line && fin0 && t0 > 0 && t0 < ZC_WASH_MAX_TICKS && stalls == 0 && spins == 0);
+    }
+    snprintf(out, cap, "line=%d slot0_fin=%d finish_tick=%d (max %d) stalls=%d spins=%d",
+             line, fin0, t0, ZC_TOKYO_MAX_TICKS, stalls, spins);
+    return !(line && fin0 && t0 > 0 && t0 < ZC_TOKYO_MAX_TICKS);
+}
+
 /* Verdict: 0 = pass, 1 = fail; `out` gets the evidence either way. */
 static int st_yi_verdict(const RaceScenario *sc, char *out, size_t cap)
 {
@@ -1686,6 +2029,7 @@ static void st_reset_scenario_fields(void)
      *   3. mp_mode_config.mode — nothing else resets it: the AutoRace MP
      *      override only writes it when ini.mp_mode >= 0, which is -1 here. */
     _putenv("TD5RE_CHAOS_FAKE_SEATS=");
+    _putenv("TD5RE_AI_SMART_LINE_TRACKS=");   /* [round Z ZC] zc-line-forced-tokyo + the Newcastle control */
     _putenv("TD5RE_CHAOS_TRIGGER=");
     _putenv("TD5RE_CHAOS_PERIOD=");
     if (s_x12_drag_extra_set) { _putenv("TD5RE_DRAG_EXTRA="); s_x12_drag_extra_set = 0; }   /* [round X item 12] */
@@ -1695,6 +2039,7 @@ static void st_reset_scenario_fields(void)
     _putenv("TD5RE_AUTORACE_COP_MASK=");            /* [round Y YE] ye3-infect-retarget */
     _putenv("TD5RE_AUTORACE_COP_INFECT=");
     _putenv("TD5RE_TD6_CP_TIMER=");                 /* [integ round Y] yh2-rome-finish */
+    _putenv("TD5RE_RACE_WAIT_ALL_AI=");             /* [round Z ZF] zf1-td6-timer-budget-* */
     _putenv("TD5RE_ROAM_CIRCUIT_LAPS=");
     td5_chaos_commit_config(NULL);
     /* [MP DRAG LEAK FIX 2026-10-01] This used to reset mp_mode_config.mode for
@@ -1737,7 +2082,9 @@ static struct {
      * SEE severity of "cars fly / jump / don't stay on the road" that the
      * generous FAIL thresholds don't trip, and per-slot progress to spot an
      * AI that never accelerates / a car spawned off-track. */
-    int       peak_air;                       /* max airborne_frame_counter (any slot) */
+    int       peak_air;                       /* max airborne RUN (any slot), see st_inv air below */
+    int       air_base[ST_INV_MAX_SLOTS];    /* [integ round Z] counter when the slot was last seen grounded */
+    int       air_last[ST_INV_MAX_SLOTS];    /* [integ round Z] counter at the previous sample */
     long long peak_speed;                     /* max |longitudinal_speed| raw (8.8) */
     long long peak_jump;                      /* max per-sample |pos delta| raw (24.8) */
     int       peak_jump_slot;                 /* [roam F8] which slot made it */
@@ -1921,6 +2268,7 @@ static int st_roam_done(void)
  * tracks legitimately sit far from origin, but a car never MOVES that far in the
  * few sim ticks between samples). */
 static int s_inv_max_world, s_inv_max_jump, s_inv_max_vel, s_inv_max_speed, s_inv_max_air;
+static int s_inv_air_row;   /* [round Z ZF] > 0 = this row's airborne limit (zf1 budget: a full TD6 race) */
 /* WARN tier (display units): well below the FAIL caps, above normal peaks, so the
  * suite FLAGS misbehaving-but-not-catastrophic runs (cop-chase launches, the
  * FF=2x sim perturbation) instead of silently passing. */
@@ -2143,6 +2491,16 @@ static int st_drive_result(char *note, size_t n)
 /* [roam F9a] the generic checker's jump metric is span/strip shaped: a roam row's cars are put on a grid (and the
  * opponents parked / unparked) with td5_roam_place_actor, which read as 24 m "jumps" (peak jump 10514 / 14490 WARNs on
  * the AI rows). In a roam row the step metric restarts after every placement and is reported in metres. */
+/* [round Z ZB] a slot the row parks on purpose (zb2-wreck-retire: the human on the grid): not a "no progress" car */
+static int s_inv_parked_slot = -1;
+
+static void st_inv_forget_slot(int slot)
+{
+    if (slot < 0 || slot >= ST_INV_MAX_SLOTS) return;
+    s_inv.haspos[slot] = 0;
+    s_inv.moving[slot] = 0;
+}
+
 static void st_inv_sample(void)
 {
     int n, slot;
@@ -2249,11 +2607,23 @@ static void st_inv_sample(void)
           if (sp > s_inv.peak_speed) s_inv.peak_speed = sp; }
         if (llabs((long long)a->longitudinal_speed) > s_inv_max_speed)
             st_inv_flag(ST_FAIL, "slot%d speed insane %d", slot, a->longitudinal_speed);
-        if ((int)a->airborne_frame_counter > s_inv.peak_air)
-            s_inv.peak_air = (int)a->airborne_frame_counter;
-        if ((int)a->airborne_frame_counter > s_inv_max_air)
-            st_inv_flag(ST_FAIL, "slot%d airborne %d frames (launched)",
-                        slot, (int)a->airborne_frame_counter);
+        {   /* [integ round Z] airborne_frame_counter (+0x360) only ever counts up (the engine never
+             * resets it, td5_physics_suspension.c), so it is the race's TOTAL airborne time: a long race
+             * with ordinary jumps passed 450 and failed as "launched" (auto track seeds 11/22/33/99991
+             * once they reach the finish, full TD6 races). The check is about ONE launch: the counter's
+             * growth since the slot was last seen with it standing still (= wheels down between two
+             * samples). TD5RE_SELFTEST_AIR_TOTAL=1 = the old total. */
+            static int s_air_total = -1;
+            int c = (int)a->airborne_frame_counter, run;
+            if (s_air_total < 0) s_air_total = td5_env_flag_off("TD5RE_SELFTEST_AIR_TOTAL");
+            if (!s_inv.seen[slot] || c < s_inv.air_last[slot]) s_inv.air_base[slot] = c;
+            else if (c == s_inv.air_last[slot]) s_inv.air_base[slot] = c;
+            s_inv.air_last[slot] = c;
+            run = s_air_total ? c : c - s_inv.air_base[slot];
+            if (run > s_inv.peak_air) s_inv.peak_air = run;
+            if (run > (s_inv_air_row > 0 ? s_inv_air_row : s_inv_max_air))
+                st_inv_flag(ST_FAIL, "slot%d airborne %d frames (launched)", slot, run);
+        }
         prog = td5_game_get_slot_progress(slot);
         if (!s_inv.seen[slot]) { s_inv.seen[slot] = 1; s_inv.prog0[slot] = prog; }
         s_inv.progN[slot] = prog;
@@ -2280,7 +2650,7 @@ static int st_inv_result(char *note, size_t nsz)
         if (!s_inv.seen[i]) continue;
         active++;
         if (s_inv.progN[i] != s_inv.prog0[i]) moved++;
-        else if (!td5_game_slot_is_finished(i)) stuck++;
+        else if (!td5_game_slot_is_finished(i) && i != s_inv_parked_slot) stuck++;
     }
     /* Moving depths: a racing car that never advanced is a stuck / no-accel /
      * spawned-off-track signal (catches AI-not-accelerating + off-track spawn).
@@ -2336,6 +2706,8 @@ static int st_depth_ticks(int depth)
         return td5_env_int("TD5RE_SELFTEST_COUNTDOWN_TICKS", 120, 30, 4000);
     case ST_DEPTH_RUN_5S:
         return td5_env_int("TD5RE_SELFTEST_RUN5S_TICKS", 300, 60, 8000);
+    case ST_DEPTH_RUN_100S:
+        return td5_env_int("TD5RE_SELFTEST_RUN100S_TICKS", 3000, 600, 20000);
     case ST_DEPTH_RUN_20S:   /* [CHAOS CO-OP] see the enum comment for the 600 */
         return td5_env_int("TD5RE_SELFTEST_RUN20S_TICKS", 600, 300, 8000);
     case ST_DEPTH_ROAM:           /* [roam F2-D] a leash above the drive's own 300 s cap */
@@ -2465,6 +2837,11 @@ static void st_apply_scenario(const RaceScenario *sc)
     if (sc->player_is_ai >= 0) g_td5.ini.player_is_ai    = sc->player_is_ai;
     /* auto_throttle stays ON (boot pin, the synthetic slot-0 driver); rows omit
      * it so applying per-row would zero it. */
+    s_inv_parked_slot = -1;
+    if (sc->u_check == 403) {   /* [round Z ZB] zb2-wreck-retire: slot 0 parked on the grid */
+        g_td5.ini.auto_throttle = 0;
+        s_inv_parked_slot = 0;
+    }
     /* [NEW SUITE] per-scenario option overrides (>=0 = apply, else keep base). */
     if (sc->game_type         >= 0) g_td5.ini.default_game_type = sc->game_type;
     if (sc->difficulty        >= 0) g_td5.ini.difficulty        = sc->difficulty;
@@ -2493,13 +2870,46 @@ static void st_apply_scenario(const RaceScenario *sc)
         _putenv("TD5RE_CHAOS_PERIOD="  ST_CHAOS_PERIOD_SECS);
     }
     if (sc->y_check) st_yi_arm(sc);   /* [round Y YI] */
+    if (sc->zc_check) {   /* [round Z ZC] stats on; Newcastle is off the line's default track list, the row tests it anyway */
+        td5_ai_line_stats_force(1);
+        /* [integ round Z] both rows force the line: Tokyo came off the default list in the check 3
+         * re-measure, and the row tests the line itself (its control is TD5RE_AI_SMART_LINE=0) */
+        if (sc->zc_check == 2) _putenv("TD5RE_AI_SMART_LINE_TRACKS=all");   /* forced: Tokyo is off the list */
+        /* [integ round Z] control of zc-smart-newcastle-shipped: TD5RE_SELFTEST_ZC1_FORCE_LINE=1 forces the
+         * line on at Newcastle (the per-row reset clears TD5RE_AI_SMART_LINE_TRACKS, so it is set here) */
+        if (sc->zc_check == 1 && td5_env_flag_off("TD5RE_SELFTEST_ZC1_FORCE_LINE")) {
+            _putenv("TD5RE_AI_SMART_LINE_TRACKS=all");
+            TD5_LOG_I(LOG_TAG, "%s: CONTROL, line forced on (TD5RE_SELFTEST_ZC1_FORCE_LINE)", sc->name);
+        }
+    }
     /* [round UB] u-rows: the RACE OPTIONS edit made after the race type was configured */
     s_u_cap = 0; s_u_max_traffic = 0;
     s_v6_injected = 0; s_v6_bust_ok = 0; s_v6_ram_calls = 0; s_v6_faded = 0; s_v6_place_seen = 0;   /* [round VC] */
     s_ye3_victim = -1; s_ye3_infect_rel = -1; s_ye3_conv_rel = -1; s_ye3_kept = 0; s_ye3_after = 0;  /* [round Y YE] */
     s_ye1_wreck = -1; s_ye1_plant_rel = -1; s_ye1_pass_rel = -1; s_ye1_wspan = -1;
+    s_zb1_plant_span = -1; s_zb1_plant_rel = -1; s_zb1_end_span = -1;   /* [round Z ZB] */
+    s_zb2_wreck = -1; s_zb2_plant_rel = -1; s_zb2_gone_rel = -1; s_zb2_anchor = -1; s_zb2_d0 = s_zb2_d1 = 0;
     st_yh_reset();                                   /* [integ round Y] yh rows */
+    st_za_reset();                                   /* [round Z ZA] */
     if (sc->u_check == 303) _putenv("TD5RE_TD6_CP_TIMER=0");   /* yh2-rome-finish: TD6 timer off */
+    st_zf_reset();                                   /* [round Z ZF] */
+    s_inv_air_row = 0;
+    if (sc->zc_check == 3) {   /* [integ round Z] DEV: measure the shipped-line row on another configuration */
+        const int t = td5_env_int("TD5RE_SELFTEST_ZC3_TRACK", -1, -1, 99);
+        const int r = td5_env_int("TD5RE_SELFTEST_ZC3_REV", -1, -1, 1);
+        if (t >= 0) g_td5.ini.default_track = t;
+        if (r >= 0) g_td5.ini.default_reverse = r;
+        if (t >= 0 || r >= 0) TD5_LOG_I(LOG_TAG, "zc3 row: track %d reverse %d (DEV override)", t, r);
+    }
+    if (sc->z_check == 602) {
+        int t = td5_env_int("TD5RE_SELFTEST_ZF1_TRACK", sc->track, 0, 36);
+        int d = td5_env_int("TD5RE_SELFTEST_ZF1_DIFF", sc->difficulty, 0, 2);
+        g_td5.ini.default_track = t;
+        g_td5.ini.difficulty    = d;
+        _putenv("TD5RE_RACE_WAIT_ALL_AI=1");
+        s_inv_air_row = 100000;
+        TD5_LOG_I(LOG_TAG, "zf1 budget row: track %d difficulty %d, run until every car is done", t, d);
+    }
     if (sc->u_check == 201) {
         _putenv("TD5RE_AUTORACE_COP_MASK=2");
         _putenv("TD5RE_AUTORACE_COP_INFECT=1");
@@ -2913,6 +3323,37 @@ static void st_chaos_pad_fold_verdict(void)
     if (r->status == ST_FAIL) s_exit_code = 1;
 }
 
+/* [integ round Z item 3] cli-override-not-saved: a session-only value (the harness mute, pinned like
+ * a --Key=N override) must never reach td5re.ini. Runs the real td5_ini_persist_options() and reads
+ * [Audio] MusicVolume back from the live INI: it must hold the value recorded before the pin, while
+ * the live field keeps the session value. Control: TD5RE_CLI_PERSIST=1 (the file then gets the pin). */
+static void st_cli_not_saved_verdict(void)
+{
+    StepRow *r = st_new_row("cli-override-not-saved", 'D');
+    int rec = -1, found, pinned, live_before, live_after, file_v;
+    char live_ini[MAX_PATH], tmp_ini[MAX_PATH + 32];
+    if (!r) return;
+    found  = td5_ini_cli_recorded(&g_td5.ini.music_volume, &rec);
+    pinned = td5_ini_cli_pinned(&g_td5.ini.music_volume);
+    live_before = g_td5.ini.music_volume;
+    /* persist into a scratch COPY: the race rows changed g_td5.ini fields, which must not reach the
+     * live td5re.ini (the next suite in the same folder would start from them) */
+    snprintf(live_ini, sizeof live_ini, "%s", td5_ini_path());
+    snprintf(tmp_ini, sizeof tmp_ini, "%s.selftest_cli.tmp", live_ini);
+    CopyFileA(live_ini, tmp_ini, FALSE);
+    td5_ini_redirect(tmp_ini);
+    td5_ini_persist_options();
+    td5_ini_redirect(NULL);
+    live_after = g_td5.ini.music_volume;
+    file_v = (int)GetPrivateProfileIntA("Audio", "MusicVolume", -12345, tmp_ini);
+    DeleteFileA(tmp_ini);
+    snprintf(r->note, sizeof(r->note),
+             "MusicVolume: recorded INI %d, session %d (pinned %d), after persist file %d live %d",
+             rec, live_before, pinned, file_v, live_after);
+    r->status = (found && pinned && file_v == rec && live_after == live_before) ? ST_PASS : ST_FAIL;
+    if (r->status == ST_FAIL) s_exit_code = 1;
+}
+
 static void st_saveload_roundtrip_verdict(void)
 {
     static const char *k_temp_path = "log/selftest_cup_roundtrip.ini";
@@ -3025,6 +3466,7 @@ static void st_write_report(void)
     st_i18n_verdict();
     st_chaos_pad_fold_verdict();   /* [CHAOS CO-OP] pad-seat input fold (no pads needed) */
     st_saveload_roundtrip_verdict();
+    st_cli_not_saved_verdict();
     /* net-loopback REMOVED 2026-09-29 on purpose: its INADDR_ANY bind raised the
      * Windows firewall prompt every run. Network is out of selftest scope --
      * do not reintroduce socket-opening checks here. */
@@ -3106,7 +3548,12 @@ void td5_selftest_boot(void)
     g_td5.ini.log_frontend   = 1;
     g_td5.ini.log_race       = 1;
     g_td5.ini.log_engine     = 1;
-    g_td5.ini.sfx_volume     = 0;      /* parallel-session audio hygiene */
+    /* Parallel-session audio hygiene: SFX, music and the internet radio all muted (Mariano 2026-12-02:
+     * the radio and the music played under every suite). The INI values are kept for
+     * td5_ini_persist_options, so a suite run never saves the mute. */
+    td5_ini_session_override(&g_td5.ini.sfx_volume, 0);
+    td5_ini_session_override(&g_td5.ini.music_volume, 0);
+    td5_ini_session_override(&g_td5.ini.radio_volume, 0);
     g_td5.ini.debug_overlay  = 1;
     g_td5.ini.auto_throttle  = 1;      /* slot-0 synthetic driver */
     g_td5.ini.tutorial_overlay = 0;    /* would block on "press to start" w/ a pad */
@@ -3632,6 +4079,12 @@ static int st_tick_sample_on(void)
 static void st_sim_sample(const RaceScenario *sc, int tick)
 {
     st_inv_sample();                    /* [NEW SUITE] per-tick damage check */
+    if (sc->z_check == 601 || sc->z_check == 602) st_zf_tick();   /* [round Z ZF] */
+    /* [round Y YI] yi2: tyre smoke at the rear wheels every other tick. [round Z ZF] Moved here from the
+     * per-frame block: the spawn calls rand() (smoke lifetime, 0x0042a290), so once per rendered frame made
+     * the row's sim state depend on the frame rate; per sim tick it is deterministic. */
+    if (sc->y_check == 2 && (tick & 1) == 0)
+        td5_vfx_selftest_spawn_tyre_smoke(td5_game_get_actor(0), 0);
     if (sc->u_check) {                      /* [round UB] what the race runs */
         int s, live = 0;
         const int total = td5_game_get_total_actor_count();
@@ -3648,8 +4101,12 @@ static void st_sim_sample(const RaceScenario *sc, int tick)
         if (sc->u_check == 106) st_v6_tick(tick - s_race_start_tick);   /* [round VC] */
         if (sc->u_check == 201) st_ye3_tick(tick - s_race_start_tick);  /* [round Y YE] */
         if (sc->u_check == 202) st_ye1_tick(tick - s_race_start_tick);  /* [round Y YE] */
+        if (sc->u_check == 401) st_zb1_tick(tick - s_race_start_tick);  /* [round Z ZB] */
+        if (sc->u_check == 403) st_zb2_tick(tick - s_race_start_tick);  /* [round Z ZB] */
         if (sc->u_check >= 301 && sc->u_check <= 304)                   /* [integ round Y] yh rows */
             st_yh_tick(sc->u_check, tick - s_race_start_tick);
+        if (sc->u_check == 411 || sc->u_check == 412)                   /* [round Z ZA] */
+            st_za_tick(tick - s_race_start_tick);
         if (sc->u_check == 63 && s_ue_shadow_cls == -99 && tick - s_race_start_tick >= 5)
             s_ue_shadow_cls = td5_render_shadow_sun_query(s_ue_shadow, s_ue_sky, &s_ue_sky_cls);
         for (s = g_traffic_slot_base; s < total; s++)
@@ -3695,6 +4152,21 @@ void td5_selftest_sim_tick(void)
     if (!sc) return;
     tick = g_td5.simulation_tick_counter;
     st_sim_sample(sc, tick);
+    /* [integ round Z] DEV control of the zc rows' stall measure: TD5RE_SELFTEST_ZC_PLANT_STOP=<slot>
+     * holds that car still (speed and velocity zeroed at the end of every sim tick) for 150 ticks
+     * from race tick 600, a planted real stop: the row must FAIL with a stall. */
+    if (sc->zc_check) {
+        const int ps = td5_env_int("TD5RE_SELFTEST_ZC_PLANT_STOP", -1, -1, TD5_MAX_RACER_SLOTS - 1);
+        const int rel = tick - s_race_start_tick;
+        if (ps >= 0 && rel >= 600 && rel < 750) {
+            TD5_Actor *pa = td5_game_get_actor(ps);
+            if (pa) {
+                pa->longitudinal_speed = 0;
+                pa->linear_velocity_x = 0; pa->linear_velocity_y = 0; pa->linear_velocity_z = 0;
+                if (rel == 600) TD5_LOG_I(LOG_TAG, "zc plant: slot %d held still for 150 ticks from rel 600", ps);
+            }
+        }
+    }
     if (sc->roam > 0 && !s_roam_captured && (st_roam_done() || tick - s_race_start_tick >= s_race_budget))
         st_roam_capture();
     if (!sc->natural_finish &&
@@ -3718,6 +4190,9 @@ static void st_tick_races(uint32_t now)
             const char *only = getenv("TD5RE_SELFTEST_ONLY");
             if (only && only[0] && !strstr(sc->name, only)) { st_next_step(); return; }
         }
+        /* [round Z ZB] the two MEASUREMENT rows (zb1-wedge-census, zb2-wreck-census: minutes of real-finish racing,
+         * always PASS) run only when named in TD5RE_SELFTEST_ROWS, never in the smoke / full suite */
+        if (!s_row_map_on && (sc->u_check == 402 || sc->u_check == 404)) { st_next_step(); return; }
         /* One race can take a while on first asset load; generous budget. */
         st_begin_step(sc->name, 60000);
         row = st_new_row(sc->name, 'R');
@@ -3912,6 +4387,12 @@ static void st_tick_races(uint32_t now)
                                  s_u_track, pool, prof, rec, ccnt, cs0, traf, rpool, s_u_max_traffic);
                         break;
                     }
+                    case 403: case 404:  /* [round Z ZB] item 2: traffic wrecks retire */
+                        fail = st_zb2_verdict(sc->u_check, un, sizeof un);
+                        break;
+                    case 401: case 402:  /* [round Z ZB] item 1: AI wedge reverse out */
+                        fail = st_zb1_verdict(sc->u_check, un, sizeof un);
+                        break;
                     case 202:  /* [round Y YE] item 1: an AI racer gets past a wreck in its lane */
                         fail = st_ye1_verdict(un, sizeof un);
                         break;
@@ -3920,6 +4401,9 @@ static void st_tick_races(uint32_t now)
                         break;
                     case 301: case 302: case 303: case 304:   /* [integ round Y] one row per YH fix */
                         fail = st_yh_verdict(sc->u_check, un, sizeof un);
+                        break;
+                    case 411: case 412:   /* [round Z ZA] AI racers through TD6 branches */
+                        fail = st_za_verdict(un, sizeof un);
                         break;
                     case 63: { /* [round UE] shadows follow the drawn sun (RT off) */
                         const float d = s_ue_shadow[0] * s_ue_sky[0] + s_ue_shadow[1] * s_ue_sky[1] +
@@ -3978,6 +4462,21 @@ static void st_tick_races(uint32_t now)
                         int w = snprintf(note + nl, sizeof(note) - nl, " %.100s", s_ug_note);
                         (void)w;
                     }
+                }
+                /* [round Z ZF] z-rows */
+                if ((sc->z_check == 601 || sc->z_check == 602) && status < ST_FAIL) {
+                    char zn[220];
+                    if (st_zf_verdict(sc->z_check, zn, sizeof zn)) status = ST_FAIL;
+                    TD5_LOG_I(LOG_TAG, "zf verdict %s: %s", sc->name, zn);
+                    int w = snprintf(note, sizeof(note), "%s%.100s", status == ST_FAIL ? "zf FAIL: " : "", zn);
+                    (void)w;   /* return used: a long note is cut, never a warning */
+                }
+                /* [round Z ZC] zc-smart-line-* */
+                if (sc->zc_check && status < ST_FAIL) {
+                    char zn[150];
+                    if (st_zc_verdict(sc, zn, sizeof zn)) status = ST_FAIL;
+                    int w = snprintf(note, sizeof(note), "%s%.110s", status == ST_FAIL ? "zc FAIL: " : "", zn);
+                    (void)w;   /* return used: a long note is cut, never a warning */
                 }
                 /* [round Y YI] y-rows */
                 if (sc->y_check && status < ST_FAIL) {
@@ -4085,8 +4584,6 @@ static void st_tick_races(uint32_t now)
         if (sc->y_check) st_yi_frame(sc);  /* [round Y YI] */
         if (tick != s_last_sim_tick) {          /* sim is advancing */
             st_histo_add(now);
-            if (sc->y_check == 2 && (tick & 1) == 0)   /* [round Y YI] yi2: tyre smoke at the rear wheels */
-                td5_vfx_selftest_spawn_tyre_smoke(td5_game_get_actor(0), 0);
             /* [round Y YK] the race samples run per SIM TICK from td5_selftest_sim_tick (TD5RE_SELFTEST_TICK_SAMPLE=0:
              * here, once per rendered frame on the frame's last tick, as before) */
             if (!st_tick_sample_on()) st_sim_sample(sc, tick);

@@ -200,6 +200,9 @@ void td5_game_debug_toggle_sim_device_loss(int player);  /* F9 dev test hook */
  * [CONFIRMED @ 0x0040AAD0/0x0040AB80] sort populates s_results
  * [CONFIRMED @ 0x00413BC0] ScreenPostRaceNameEntry reads these fields */
 int32_t td5_game_get_result_primary(int slot);   /* finish time ticks */
+/* [round Z ZE] the exe's drag finish value (ticks*1000 - subtick*1000/256, 1/30000 s
+ * [0x0040A13B]) or 0 when this race has none (not drag, not finished, knob off). */
+int32_t td5_game_get_finish_time_1000(int slot);
 int32_t td5_game_get_result_secondary(int slot); /* accumulated points */
 int32_t td5_game_get_result_top_speed(int slot); /* top speed raw units */
 int32_t td5_game_get_result_avg_speed(int slot); /* average speed raw units */
@@ -401,5 +404,11 @@ int td5_game_drag_length_finish_span(int start, int base_ring);
 /* [DRAG HS 2026-09-12] Chosen drag LENGTH level (0=SHORT 1=MEDIUM 2=LONG 3=EPIC);
  * keys the SP post-race drag high-score table. */
 int td5_game_drag_length_level(void);
+
+/* [round Z ZF item 1] TD6 checkpoint timer state for the selftest: active this race; per slot timed out,
+ * least time left (s) on reaching a banner (-1 = none reached), banners reached, least VIRTUAL time left
+ * (budget so far - race time, at every banner and the line; 0x7FFF = none). */
+int td5_game_td6_cp_timer_active(void);
+int td5_game_td6_cp_slot_report(int slot, int *timed_out, int *min_left_secs, int *banners, int *vmin_secs);
 
 #endif /* TD5_GAME_H */

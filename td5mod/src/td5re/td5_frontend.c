@@ -23,7 +23,7 @@
 #include "td5_render.h"
 #include "td5_save.h"
 #include "td5_config.h"      /* shared TD5RE_* env-knob accessors */
-#include "td5_ai_driver.h"   /* [AI DRIVER MODEL] td5_ai_driver_mode_name */
+#include "td5_ai.h"          /* td5_ai_mode_name: the AI MODEL row label */
 #include "td5_sound.h"
 #include "td5_radio.h"         /* [SOUND OPTIONS RADIO] station select + status */
 #include "td5_hud.h"           /* per-viewport player-identity overlay (race) */
@@ -1147,6 +1147,7 @@ typedef struct {
     int caret;
     uint32_t blink_tick;
     int confirm_state;
+    int select_all;   /* [round Z ZD item 2] the whole value is selected: the next key replaces it */
 } FE_TextInputContext;
 
 static FE_TextInputContext s_text_input_ctx;
@@ -5140,6 +5141,43 @@ void frontend_begin_text_input(char *buffer, int capacity) {
     TD5_LOG_I(LOG_TAG, "Text input started: capacity=%d initial=\"%s\"", capacity, buffer);
 }
 
+/* [round Z ZD item 2] VALUE fields open with their current value SELECTED, like a typical
+ * select-all-on-focus box: the first typed character REPLACES the value, Backspace edits it
+ * (drops the selection, deletes one character), Enter commits, Esc keeps the old value (every
+ * caller edits a scratch copy and restores / ignores it on Esc). Before this the caret sat at the
+ * end, so typing 137 over SPAN OFFSET 50 gave 50137, clamped to 9999.
+ * Fields that select (numbers and the host address, typed fresh as a whole):
+ *   RACE OPTIONS SPAN OFFSET, MULTIPLAYER OPTIONS GAME PORT, CREATE SESSION GAME PORT,
+ *   AUTO TRACK SEED, DIRECT CONNECT host, and the dev Quick Race span field (its own handler).
+ * Fields that keep APPEND (a name / free text is corrected, not retyped): NICKNAME, SESSION NAME,
+ *   the post-race high-score name, the split-screen player names, RADIO STATION URL, passwords
+ *   (opened empty, so nothing to select).
+ * TD5RE-only (the original's only text field is the name entry, 0x0041A530, which appends).
+ * TD5RE_TEXT_SELECT_ALL=0 = append everywhere (the old behaviour). Call right after
+ * frontend_begin_text_input (which clears the flag). */
+void frontend_text_input_select_all(void) {
+    const int on = td5_env_flag_on("TD5RE_TEXT_SELECT_ALL");
+    if (s_text_input_state != 1 || !s_text_input_ctx.buffer || !s_text_input_ctx.buffer[0]) return;
+    s_text_input_ctx.select_all = on;
+    TD5_LOG_I(LOG_TAG, "Text input: \"%s\" %s (TD5RE_TEXT_SELECT_ALL=%d)", s_text_input_ctx.buffer,
+              on ? "selected, the first key replaces it" : "not selected, keys append", on);
+}
+
+int frontend_text_input_is_selected(const char *buffer) {
+    return buffer && s_text_input_state == 1 && s_text_input_ctx.select_all &&
+           s_text_input_ctx.buffer == buffer;
+}
+
+/* [round Z ZD item 2] The selection highlight behind a value drawn by fe_draw_text at (x, y) with
+ * scale (tsx, tsy): covers the cap band (design rows 8..23 of the 24 px cell) of `text`. */
+void fe_draw_text_selection(float x, float y, const char *text, float tsx, float tsy) {
+    float w;
+    if (!text || !text[0]) return;
+    w = fe_measure_text(text, tsx, tsy);
+    fe_draw_quad(x - 2.0f * tsx, y + 6.0f * tsy, w + 4.0f * tsx, 19.0f * tsy,
+                 0xFF2A5AB8u, -1, 0, 0, 0, 0);
+}
+
 static void frontend_commit_text_input(void) {
     s_text_input_ctx.confirm_state = 1;
     s_text_input_state = 2;
@@ -5185,6 +5223,7 @@ void frontend_handle_text_input_key(void) {
             return;
         }
         if (ch == '\b') {                          /* Backspace */
+            s_text_input_ctx.select_all = 0;       /* [round Z ZD item 2] Backspace edits */
             if (s_text_input_ctx.caret > 0) {
                 memmove(&s_text_input_ctx.buffer[s_text_input_ctx.caret - 1],
                         &s_text_input_ctx.buffer[s_text_input_ctx.caret],
@@ -5198,6 +5237,12 @@ void frontend_handle_text_input_key(void) {
         }
         if (ch == 0x1B || ch == '\t') continue;    /* Esc/Tab handled elsewhere */
         if (ch < 32 || ch > 126) continue;         /* printable ASCII only */
+        if (s_text_input_ctx.select_all) {         /* [round Z ZD item 2] first key replaces */
+            s_text_input_ctx.select_all = 0;
+            s_text_input_ctx.buffer[0] = '\0';
+            s_text_input_ctx.caret = 0;
+            len = 0;
+        }
         if (len >= s_text_input_ctx.capacity - 1) continue;
 
         /* [BUG #5] Fold lowercase letters to uppercase so keyboard-typed names
@@ -5274,6 +5319,11 @@ static void frontend_render_text_input(void) {
      * Case preserved (true lowercase). */
     float field_x = bx + 20.0f * sx;
     float field_y = by + 38.0f * sy;
+    if (frontend_text_input_is_selected(s_text_input_ctx.buffer)) {   /* [round Z ZD item 2] */
+        float sel_w = fe_measure_small_text(s_text_input_ctx.buffer) * fe_glyph_sx(sx, sy);
+        fe_draw_quad(field_x - 2.0f * sx, field_y - 1.0f * sy, sel_w + 4.0f * sx, 14.0f * sy,
+                     0xFF2A5AB8u, -1, 0, 0, 0, 0);
+    }
     fe_draw_small_text(field_x, field_y, s_text_input_ctx.buffer, 0xFFFFFFFF, sx, sy);
 
     /* Blinking GREEN caret right after the typed text (state 1 = accepting input).
@@ -6975,6 +7025,9 @@ static int  s_qr_span_buf_init = 0;
  * td5_fe_race.c), and force-cleared when the QR screen leaves its interactive
  * sub-state (see frontend_quickrace_widget_input). */
 static int  s_qr_span_active = 0;
+/* [round Z ZD item 2] 1 = the value is selected (just opened): the first digit / '-' replaces it,
+ * Backspace edits it. Same rule as the shared text input (frontend_text_input_select_all). */
+static int  s_qr_span_selected = 0;
 
 /* Sync s_qr_span_buf from the live INI value on first use. */
 static void frontend_qr_span_sync_buf(void) {
@@ -6999,6 +7052,7 @@ static void frontend_qr_span_commit(void) {
 void frontend_qr_span_toggle_active(void) {
     frontend_qr_span_sync_buf();
     s_qr_span_active = !s_qr_span_active;
+    s_qr_span_selected = s_qr_span_active && s_qr_span_buf[0] && td5_env_flag_on("TD5RE_TEXT_SELECT_ALL");
     frontend_qr_span_commit();
     frontend_play_sfx(3);
     TD5_LOG_I(LOG_TAG, "QuickRace span field: input %s (start_span_offset=%d)",
@@ -7051,6 +7105,11 @@ static void frontend_quickrace_widget_input(void) {
             /* Editing the span field — capture digits/backspace/'-', swallow rest. */
             frontend_qr_span_sync_buf();
             int len = (int)strlen(s_qr_span_buf);
+            if (s_qr_span_selected && (ch == '-' || (ch >= '0' && ch <= '9'))) {
+                s_qr_span_buf[0] = '\0';                   /* [round Z ZD item 2] first key replaces */
+                len = 0;
+            }
+            if (ch == '\b' || ch == '-' || (ch >= '0' && ch <= '9')) s_qr_span_selected = 0;
             if (ch == '\b') {                              /* backspace */
                 if (len > 0) { s_qr_span_buf[len - 1] = '\0'; frontend_play_sfx(3); }
             } else if (ch == '-') {                        /* leading minus toggles sign */
@@ -7162,8 +7221,13 @@ static void frontend_render_quick_race_overlay(float sx, float sy) {
         if (!shown) { snprintf(vbuf, sizeof(vbuf), "%d", g_td5.ini.start_span_offset); shown = vbuf; }
         /* Highlight the value while editing so the active field stands out. */
         uint32_t vcol = s_qr_span_active ? 0xFF80FF80u : 0xFFFFFFFFu;
+        if (s_qr_span_active && s_qr_span_selected) {   /* [round Z ZD item 2] selection highlight */
+            const float gs = FE_QR_VALUE_SCALE;
+            float ty = ((float)s_buttons[QR_BTN_SPAN].y + (32.0f - FE_QR_VALUE_LINE_H) * 0.5f) * sy;
+            fe_draw_text_selection((float)FE_QR_VALUE_X * sx, ty, shown, sx * gs, sy * gs);
+        }
         frontend_draw_qr_value(sx, sy, QR_BTN_SPAN, shown, vcol, 0);
-        if (s_qr_span_active) {
+        if (s_qr_span_active && !s_qr_span_selected) {
             /* Blinking caret just past the value text (value column @ FE_QR_VALUE_X,
              * same glyph scale as frontend_draw_qr_value). */
             const float gs = FE_QR_VALUE_SCALE;
@@ -7274,6 +7338,7 @@ int td5_raceopts_span_editing(void) { return s_ro_span_editing; }
 void td5_raceopts_span_edit_begin(void) {
     snprintf(s_ro_span_buf, sizeof s_ro_span_buf, "%d", g_td5.ini.start_span_offset);
     frontend_begin_text_input(s_ro_span_buf, (int)sizeof s_ro_span_buf);
+    frontend_text_input_select_all();   /* [round Z ZD item 2] typing replaces the value */
     s_ro_span_editing = 1;
     TD5_LOG_I(LOG_TAG, "RACE OPTIONS SPAN OFFSET edit begin (current=%d)", g_td5.ini.start_span_offset);
 }
@@ -7338,7 +7403,7 @@ void td5_raceopts_value(int idx, char *out, size_t out_sz) {
         case RO_DIFFICULTY:  v = difficulty[((s_race_difficulty % 3) + 3) % 3]; break;
         case RO_AI_MODEL:    /* [AI MODEL] CLASSIC/SMART (untranslated technical label) */
             snprintf(out, out_sz, "%s",
-                     td5_ai_driver_mode_name(s_game_option_ai_model >= 1 ? 1 : 0));
+                     td5_ai_mode_name(s_game_option_ai_model >= 1 ? 1 : 0));
             return;
         case RO_CATCHUP:
             t = td5_save_get_catchup_assist(); if (t < 0) t = 0; if (t > 3) t = 3;
@@ -7359,7 +7424,9 @@ void td5_raceopts_value(int idx, char *out, size_t out_sz) {
         case RO_AUTO_THROTTLE: v = on_off[g_td5.ini.auto_throttle & 1]; break;
         case RO_AI_SCREENS:    snprintf(out, out_sz, "%d", s_num_spectate_screens); return;
         case RO_SPAN_OFFSET:
-            if (s_ro_span_editing) snprintf(out, out_sz, "%s_", s_ro_span_buf);  /* live digits + caret */
+            if (s_ro_span_editing && frontend_text_input_is_selected(s_ro_span_buf))
+                snprintf(out, out_sz, "%s", s_ro_span_buf);   /* selected: highlighted, no caret */
+            else if (s_ro_span_editing) snprintf(out, out_sz, "%s_", s_ro_span_buf);  /* live digits + caret */
             else                   snprintf(out, out_sz, "%d", g_td5.ini.start_span_offset);
             return;
         case RO_GAME_SPEED: {
@@ -7776,6 +7843,7 @@ static char s_mp_port_edit[8];
 void td5_mp_port_edit_begin(void) {
     snprintf(s_mp_port_edit, sizeof s_mp_port_edit, "%d", g_td5.ini.net_game_port);
     frontend_begin_text_input(s_mp_port_edit, (int)sizeof s_mp_port_edit);
+    frontend_text_input_select_all();   /* [round Z ZD item 2] */
     TD5_LOG_I(LOG_TAG, "MP GAME PORT edit begin (current=%d)", g_td5.ini.net_game_port);
 }
 
@@ -8110,6 +8178,9 @@ static void frontend_render_two_player_options_overlay(float sx, float sy) {
             snprintf(buf, sizeof buf, "%d", g_td5.ini.net_game_port);
             pv = buf;
         }
+        if (editing && frontend_text_input_is_selected(s_mp_port_edit))   /* [round Z ZD item 2] */
+            fe_draw_text_selection((float)FE_VALUE_CENTER_X * sx - fe_measure_text(pv, sx, sy) * 0.5f,
+                                   (float)(s_buttons[s_mp_btn_port].y + 6) * sy, pv, sx, sy);
         frontend_draw_value_centered(sx, sy, s_buttons[s_mp_btn_port].y + 6, pv, 0xFFFFFFFF);
     }
     if (s_mp_btn_upnp >= 0 && s_buttons[s_mp_btn_upnp].active) {
@@ -8683,6 +8754,8 @@ static void frontend_render_race_options_overlay(float sx, float sy) {
         int opt = td5_raceopts_row_option(r);
         if (opt < 0 || !s_buttons[r].active || s_buttons[r].hidden) continue;
         td5_raceopts_value(opt, vb, sizeof vb);
+        if (opt == RO_SPAN_OFFSET && frontend_text_input_is_selected(s_ro_span_buf))   /* [round Z ZD item 2] */
+            fe_draw_text_selection(348.0f * sx, (float)(s_buttons[r].y + 6) * sy, vb, sx * 0.8f, sy * 0.8f);
         /* [LAYOUT 2026-07-21] value text left-justified at x=348 per guideline.
          * [MP DRAG 2026-09-29] A disabled row's value greys out with its caption
          * (same 0xFF888888 the button-draw paths use) so the whole row reads as
@@ -10766,8 +10839,11 @@ static void frontend_render_create_session_overlay(float sx, float sy) {
     if (s_buttons[6].active) {
         uint32_t c_port = (s_cs_edit == 3) ? 0xFFFFE080u : 0xFFFFFFFFu;
         frontend_get_button_render_rect(6, sx, sy, &bx, &by, &bw, &bh);
+        const int cs_sel = (s_cs_edit == 3) && frontend_text_input_is_selected(s_cs_port_buf);
         snprintf(buf, sizeof(buf), "%s%s", s_cs_port_buf,
-                 (s_cs_edit == 3) ? "_" : "");
+                 (s_cs_edit == 3 && !cs_sel) ? "_" : "");
+        if (cs_sel)   /* [round Z ZD item 2] selected: the first digit replaces it */
+            fe_draw_text_selection(368.0f * sx, by + 6.0f * sy, buf, sx, sy);
         fe_draw_text(368.0f * sx, by + 6.0f * sy, buf, c_port, sx, sy);
     }
 }
@@ -12148,12 +12224,10 @@ void td5_frontend_tick(void) {
  * States: 6. "Sorry, Session Locked" network error.
  * Identical structure to CupFailed.
  *
- * [ARCH-DIVERGENCE: DXPTYPE] Entered only via the kicked-from-lobby path
- * which itself is gated on the DXPTYPE protocol being live. In the port,
- * s_kicked_flag is never set by a remote peer (no compatible peer exists);
- * the dialog is reachable only by manually setting the flag for testing.
- * Kept faithful to orig FSM so the path lights up if the network ever
- * works against another td5re.exe build that adopts the same protocol.
+ * Entered via the kicked-from-lobby path: a client that receives LOBBY_KICK
+ * (DXPDATA [0x12][slot]) for its own slot sets s_kicked_flag (td5_fe_net.c,
+ * Screen_NetworkLobby) and lands here. [round Z ZD item 3c: this comment used
+ * to say no peer ever sets the flag; the host lobby's KICK buttons do.]
  * ======================================================================== */
 
 

@@ -112,6 +112,17 @@ void td5_track_apply_load_transform(TD5_StripSpan *arr, int ring,
  * raw strip bytes (A/B). */
 void td5_track_select_attribute_overrides(int list, const char *why_none);
 
+/* [round Z ZD item 1] PORT decision on original data: the reverse strip (STRIPB) of a
+ * port-only reverse circuit (Cheddar, Jarash, Courmayeur, Maui, Newcastle, Bez, Montego; the
+ * original has no reverse list for them) gets forward list `fwd_list` MIRRORED: each STRIPB span
+ * takes the value the list gives the STRIP span it was built from, and its lane mask (byte
+ * +0x02) the forward mask bit-mirrored within the lane count. `fwd_strip` = the raw forward
+ * STRIP.DAT of the same level; it is only read during the NEXT td5_track_load_strip (one-shot,
+ * the caller frees it after that call). The span correspondence is checked span by span
+ * before anything is written; on any mismatch nothing is written (raw bytes, logged). */
+void td5_track_select_attribute_overrides_mirrored(int fwd_list, const void *fwd_strip,
+                                                   size_t fwd_size);
+
 /* What the last strip load did with byte +0x01. */
 typedef struct {
     int         list;       /* list applied, 1..40; 0 = none */
@@ -120,6 +131,10 @@ typedef struct {
     int         changed;    /* spans whose byte +0x01 changed */
     uint32_t    fnv_raw;    /* FNV-1a 32 of byte +0x01 over `spans`, before */
     uint32_t    fnv_after;  /* same, after (== fnv_raw when nothing applied) */
+    /* [round Z ZD item 1] reverse mirror of a forward list (list = that forward list) */
+    int         mirrored;       /* 1 = the forward list was mapped onto STRIPB */
+    int         lane_changed;   /* spans whose byte +0x02 (lane mask) changed */
+    uint32_t    fnv_lane_after; /* FNV-1a 32 of byte +0x02 over `spans`, after */
 } TD5_StripAttrOverrideReport;
 const TD5_StripAttrOverrideReport *td5_track_attribute_override_report(void);
 
@@ -475,6 +490,9 @@ void td5_track_get_span_edges(int span_index,
  * Used by the smart-AI lane brain so its lateral target shares the bias sign. */
 int  td5_track_get_span_route_frame(int span_index, int *lx, int *lz,
                                     int *rx, int *rz);
+/* [round Z ZF item 2] World ends (integer world units, x/y/z) of a span's NEAR cross row: vertex 0
+ * (out_a) and vertex `lanes` (out_b). 0 for a sentinel span (type 9/10) or no strip. */
+int  td5_track_get_span_row_ends(int span_index, int out_a[3], int out_b[3]);
 int  td5_track_get_span_center_world(int span_index,
                                       int *out_x, int *out_y, int *out_z);
 int  td5_track_get_span_lane_world(int span_index, int sub_lane,
@@ -645,6 +663,17 @@ extern uint16_t *g_checkpoint_array;
  * Pass `is_canonical_route=1` when the actor's route_ptr equals LEFT.TRK (the
  * walker is skipped in that case). */
 int  td5_track_apply_target_span_remap(int lin_span, int is_canonical_route);
+/* [round Z ZA] TD6 branch exit: route byte (0..255 across main_span, the AI target
+ * sampler's rails) where the mouth of the branch holding branch_span meets main_span.
+ * Returns fallback when branch_span is not on a jump-table branch. */
+int  td5_track_td6_branch_mouth_rb(int branch_span, int main_span, int fallback);
+/* [round Z ZA] 12-bit heading of the branch road at branch_span (centre line over +-3 spans,
+ * kept inside that branch). Returns -1 when branch_span is not on a jump-table branch. */
+int  td5_track_td6_branch_heading(int branch_span);
+/* [round Z ZA] sight line on a TD6 branch: the first span j in (raw, target_span] whose near
+ * edge the segment car (ax,az) -> aim (tx,tz) crosses outside 5..95% of the road (or misses),
+ * i.e. the aim line leaves the branch there; -1 = clear. 24.8 world coordinates. */
+int  td5_track_td6_branch_sight(int raw, int target_span, int32_t ax, int32_t az, int32_t tx, int32_t tz);
 
 /* --- Per-probe contact helpers (0x4440F0 region, defined in td5_track.c) --- */
 void UpdateActorTrackPosition(short *probe, int *pos);

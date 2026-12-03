@@ -21,7 +21,7 @@
 
 #include "td5_ai.h"
 #include "td5_police.h"   /* [round H HH] the pursuit layer of the normal races */
-#include "td5_ai_driver.h"  /* [AI DRIVER MODEL] mode gate + per-tick fork */
+#include "td5_ai_line.h"    /* [round Z ZC] SMART racing line + line-radius corner speed */
 #include "td5_bytes.h"
 #include "td5_math_util.h"
 #include "td5_track.h"
@@ -81,21 +81,45 @@ const uint8_t *td5_ai_route_table(int32_t handle)
     return g_route_tables[handle - 1];
 }
 
-/* [AI DRIVER MODEL 2026-08-18] Authored per-span speed hint from the PRIMARY
- * (LEFT) route table: byte[2] of each 3-byte span record, 0..255 (higher =
- * faster; it is the same value the faithful throttle-threshold path consumes,
- * so it encodes the designers' hand-tuned speed for every corner). The driver
- * model uses this as its corner-speed reference so it inherits proven per-track
- * pace instead of guessing from curvature. Returns -1 when no route table is
- * loaded or the span is out of range (e.g. custom tracks) -> caller falls back
- * to its curvature heuristic. */
-int td5_ai_route_speed_hint(int span_normalized)
+/* [round Z ZC] Opponent-AI mode + personalities (the DRIVER model's authored
+ * speed feed td5_ai_route_speed_hint was removed with that model). */
+int td5_ai_mode(void)
 {
-    const uint8_t *t = g_route_tables[0];
-    if (!t || span_normalized < 0) return -1;
-    size_t off = (size_t)(unsigned)span_normalized * 3u + 2u;
-    if (off >= g_route_table_sizes[0]) return -1;
-    return (int)t[off];
+    /* [round Z ZC] CLASSIC or SMART. The retired DRIVER value 2 (old INIs,
+     * TD5RE_AI_MODEL=2) runs SMART, silently. Env override for quick A/B. */
+    int mode = g_td5.ini.ai_model;
+    int ov = td5_env_int_opt("TD5RE_AI_MODEL", 0, 2, -1);
+    if (ov >= 0) mode = ov;
+    return (mode <= 0) ? TD5_AI_MODE_CLASSIC : TD5_AI_MODE_SMART;
+}
+
+const char *td5_ai_mode_name(int mode)
+{
+    return (mode == TD5_AI_MODE_CLASSIC) ? "CLASSIC" : "SMART";
+}
+
+/* Deterministic integer hash for the personalities (no runtime RNG). */
+static uint32_t ai_persona_hash(uint32_t x)
+{
+    x ^= x >> 16; x *= 0x7feb352dU;
+    x ^= x >> 15; x *= 0x846ca68bU;
+    x ^= x >> 16;
+    return x;
+}
+static float ai_persona_clamp(float v, float lo, float hi) { return v < lo ? lo : (v > hi ? hi : v); }
+
+void td5_ai_persona(int slot, int tier, float *skill, float *aggression,
+                    float *consistency, float *line_bias)
+{
+    float base = (tier <= 0) ? 0.42f : (tier == 1 ? 0.63f : 0.86f);
+    uint32_t h = ai_persona_hash((uint32_t)slot * 2654435761u + (uint32_t)(tier + 1) * 40503u);
+    float sk = ai_persona_clamp(base + ((float)(h & 0xFFFF) / 65535.0f - 0.5f) * 0.24f, 0.12f, 0.99f);
+    *skill      = sk;
+    *aggression = 0.25f + (float)((h >> 16) & 0xFF) / 255.0f * 0.70f;
+    /* consistency correlates with skill (aces make fewer mistakes) */
+    *consistency = ai_persona_clamp(
+        (0.55f + (float)((h >> 8) & 0xFF) / 255.0f * 0.40f) * 0.6f + sk * 0.4f, 0.40f, 0.97f);
+    *line_bias  = ((float)((h >> 1) & 0x3FF) / 1023.0f - 0.5f) * 2.0f;
 }
 
 static int32_t  g_route_state_storage[TD5_MAX_TOTAL_ACTORS * RS_STRIDE_DWORDS];
@@ -407,6 +431,20 @@ enum { COP_RAM_LUNGE = 0, COP_RAM_BACKUP = 1 };
  * is forced to brake. 30 ticks = ~1s at 30Hz. Tunable via TD5RE_COP_OVERTAKE_HOLD
  * (ticks); 0 restores the old instant-on-overtake behaviour. */
 #define COP_OVERTAKE_HOLD_TICKS 30
+
+/* [integ round Z] cop_state_reset() was reached only at boot and from the dynamic-traffic seeding
+ * (td5_ai_traffic_dynamic_race_init), so a race WITHOUT ambient traffic (free roam, traffic off)
+ * inherited the last race's cop marks, cop phases, broken-down flags and cooldowns: t6-cops-join
+ * (5 police recruited from traffic slots) then t3-laps-roam gave the roam session cops on slot 8
+ * and the player never finished the lap (also on master). Called at the start of every race init;
+ * the per-race arming (dynamic seeding, the MP AI cop, the roam cop pool) all comes after.
+ * TD5RE_COP_STATE_RACE_RESET=0 = old. */
+void td5_ai_race_reset_police_state(void)
+{
+    const int on = td5_env_flag_on("TD5RE_COP_STATE_RACE_RESET");
+    TD5_LOG_I(LOG_TAG, "race init: police per-slot state reset (TD5RE_COP_STATE_RACE_RESET=%d)", on);
+    if (on) cop_state_reset();
+}
 
 /* Reset all police-chase per-slot state (global init + per-race). */
  void cop_state_reset(void) {
@@ -750,6 +788,7 @@ static void  td5_ai_smart_race_init(void);       /* per-race skill + seeds */
  float td5_ai_smart_skill(int slot);       /* continuous 0..1 competence */
 static void  td5_ai_smart_lane_bias(int slot);   /* writes RS_TRACK_OFFSET_BIAS */
 static void  td5_ai_smart_speed(int slot);       /* post-modulates throttle/brake */
+static void  ai_smart_line_race_init(void);      /* [round Z ZC] racing line build */
 static void  td5_ai_smart_branch(int slot);      /* strategic junction selector */
  int   td5_ai_smart_traffic_lane(int slot, int target_span,
                                         int lane_count, int base_sub_lane,
@@ -810,6 +849,84 @@ static int32_t ai_sin_fixed12(int32_t angle) {
  * in-range span, only the crashing out-of-range read is replaced with 0. */
 /* [R1016 K] corridor-aware AI on for this race (see ai_corr_race_init). */
 static int s_corr_on = 0;
+/* [round Z ZA] SMART lane brain on a branch span (span_raw past the ring): size the
+ * road frame by the BRANCH span the car is on, not the parallel MAIN span (norm).
+ * u_self/u_tgt are fractions of the branch road, so a main-span width scaled the bias
+ * 2-3x past the branch's own wall (Pelton pit lane: bias -9094..-9661 on a 5800 wide
+ * branch, main 15000). TD5RE_AI_BRANCH_FRAME=0 restores the main-span frame. */
+static int s_branch_frame_on = -1;   /* -1 = not read yet (za_knobs) */
+static int s_branch_frame_with_line = 0;   /* [integ round Z] TD5RE_AI_BRANCH_FRAME_WITH_LINE (za_knobs) */
+/* [round Z ZA] TD6 branch route line (PORT-ONLY, TD6 tracks). The original reads the
+ * lane byte for a branch aim point from RIGHT.TRK at the MAIN row (norm + 4) and samples
+ * it on the remapped BRANCH span [CONFIRMED @ 0x00434FE0: SampleTrackTargetPoint(iVar4
+ * = jump-remapped span, RIGHT[(norm+4)*3])], and switches to RIGHT.TRK while span_raw is
+ * past the ring [CONFIRMED @ 0x00436A70]. Stock TD5 RIGHT.TRK carries the branch's own
+ * line in those rows; a converted TD6 RIGHT.TRK carries the main road's laneB (TD6's
+ * spline covers the ring only), which on a 2-lane branch is the far rail (London rev
+ * 2442-2454: rb 210-226 = u 0.82-0.88 of a 3400 wide road). The port also uses TD6's
+ * LEFT/RIGHT as the main road's drivable band, so the rows cannot be rewritten for the
+ * branch without moving that band. TD5RE_TD6_BRANCH_ROUTE:
+ *   2 (default) the HEADING of a car on a branch is the branch's own (ai_td6_branch_heading);
+ *     lane bytes stay the table's.
+ *   1 also: a byte sampled on a branch span is the branch centre (128), a car aiming past the
+ *     exit gets the byte of the branch mouth, SMART's u_base is 0.5. Measured worse than 2
+ *     (19 vs 15 branch stalls on 9 runs: the centre aims at the inside of the exit bends).
+ *   0 the table's bytes and heading (master). */
+static int s_td6_branch_route_on = -1;
+/* [round Z ZA] TD6 branch SIGHT LINE (also on the approach: a car whose aim is already in the
+ * branch must enter it through the mouth, not across the gore: London 252 -> 2163 hit the
+ * branch's left rail at 29 deg and 219 units/tick). London's branches are long spans (~2200 units) on tight
+ * bends (2247-2265 turns 61 deg): the +4 span aim (~10000 units ahead) lies across the inside
+ * of the bend, so the line to it runs through the inner wall and the car drives into it (slot 5
+ * at 2248, 9 ticks after the fork). On a TD6 branch, when the line from the car to the aim point
+ * crosses a span edge outside 5..95% of the road, aim at the centre of that edge instead.
+ * TD5RE_TD6_BRANCH_SIGHT=0 keeps the +4 aim. */
+static int s_td6_branch_sight_on = -1;
+/* the three knobs, read once per process at first use (env knobs are fixed for a run), so no
+ * caller sees a compiled default before the race init that logs them */
+static void za_knobs(void)
+{
+    if (s_td6_branch_route_on >= 0) return;
+    s_branch_frame_on     = td5_env_int("TD5RE_AI_BRANCH_FRAME", 1, 0, 1);
+    s_td6_branch_route_on = td5_env_int("TD5RE_TD6_BRANCH_ROUTE", 2, 0, 2);
+    s_td6_branch_sight_on = td5_env_int("TD5RE_TD6_BRANCH_SIGHT", 1, 0, 1);
+    s_branch_frame_with_line = td5_env_int("TD5RE_AI_BRANCH_FRAME_WITH_LINE", 0, 0, 1);
+    TD5_LOG_I(LOG_TAG, "branch frame: TD5RE_AI_BRANCH_FRAME=%d, with the racing line on a TD5 track %s "
+              "(TD5RE_AI_BRANCH_FRAME_WITH_LINE=%d)", s_branch_frame_on,
+              s_branch_frame_with_line ? "too" : "off", s_branch_frame_with_line);
+}
+static int ai_td6_branch_rb(const char *actor, int sample_span, int row, int rb)
+{
+    int ring, raw;
+    za_knobs();
+    if (s_td6_branch_route_on != 1 || g_active_td6_level <= 0) return rb;   /* 2 = heading only */
+    ring = td5_track_get_ring_length();
+    if (ring <= 0) return rb;
+    /* row = the route-table row the byte came from. Past the ring it is not a branch read
+     * but classify_v2's wrap by the PHYSICAL span count (pre-existing; the original wraps
+     * by the ring): the last 4 spans before the line sample span ring+1.. with byte 0.
+     * Leave that as it was. */
+    if (row < 0 || row >= ring) return rb;
+    raw = (int)ACTOR_I16(actor, ACTOR_SPAN_RAW);
+    if (sample_span > ring) return 128;
+    if (raw > ring) return td5_track_td6_branch_mouth_rb(raw, sample_span, rb);
+    return rb;
+}
+/* [round Z ZA] the route heading of a car on a TD6 branch: the branch's own direction
+ * (stock RIGHT.TRK carries it in the main rows beside a branch; TD6's carry the main
+ * road, up to 61 deg off on London's turning branches). -1 = keep the table heading. */
+static int ai_td6_branch_heading(const char *actor)
+{
+    int ring, raw;
+    za_knobs();
+    if (!s_td6_branch_route_on || g_active_td6_level <= 0) return -1;
+    ring = td5_track_get_ring_length();
+    raw = (int)ACTOR_I16(actor, ACTOR_SPAN_RAW);
+    if (ring <= 0 || raw <= ring) return -1;
+    if (!g_actor_base || (int)((actor - g_actor_base) / 0x388) >= g_traffic_slot_base)
+        return -1;                                   /* racers only; traffic keeps the table */
+    return td5_track_td6_branch_heading(raw);
+}
 
 static int ai_route_byte(const uint8_t *table, int span, int k) {
     if (!table || span < 0) return 0;
@@ -879,6 +996,8 @@ static int32_t ai_route_heading_for_actor(const int32_t *rs, const char *actor) 
     const uint8_t *rb = td5_ai_route_table(rs[RS_ROUTE_TABLE_PTR]);
     int16_t sp = ai_route_row_for_actor(actor);
     if (rb && sp >= 0) {
+        const int bh = ai_td6_branch_heading(actor);   /* [round Z ZA] */
+        if (bh >= 0) return bh;
         return (((int)ai_route_byte(rb, sp, 1) * 0x102C) >> 8) & 0xFFF;
     }
     return 0;
@@ -1130,6 +1249,16 @@ void td5_ai_cancel_recovery_script(int slot)
     rs[RS_SCRIPT_IP]       = 0;
     rs[RS_SCRIPT_FLAGS]    = 0;
     g_recovery_ticks[slot] = 0;
+}
+
+/* [round Z ZB] see td5_ai.h. The numbers are the roam driver's (F7): RA_STEER_CLAMP 0x18000, reverse -0xC0. */
+int32_t td5_ai_command_reverse_out(TD5_Actor *a, int herr12)
+{
+    const int32_t sc = herr12 > 0 ? -0x18000 : 0x18000;
+    a->steering_command       = sc;
+    a->encounter_steering_cmd = (int16_t)(-0xC0);
+    a->brake_flag = 0; a->handbrake_flag = 0; a->throttle_state = 0;
+    return sc;
 }
 
 /* Nearest chasing cop to the given listener world position (24.8 fixed), or
@@ -1541,6 +1670,16 @@ void td5_ai_correct_spawn_heading(int slot) {
 }
 
 
+int td5_ai_traffic_route_chain_on(void) {
+    static int s = -1;
+    if (s < 0) {
+        s = td5_env_flag_on("TD5RE_TRAFFIC_ROUTE_CHAIN");
+        TD5_LOG_I(LOG_TAG, "traffic route chain: TD5RE_TRAFFIC_ROUTE_CHAIN=%d (%s)", s,
+                  s ? "every actor, as UpdateRaceActors 0x00436A70" : "racers only (2026-05-16 gate)");
+    }
+    return s;
+}
+
 void td5_ai_refresh_route_state(void) {
     int slot_count = g_active_actor_count;
 
@@ -1761,6 +1900,7 @@ static int td5_ai_classify_track_offset_clamp(int slot, int track_offset_bias) {
         const uint8_t *table = td5_ai_route_table(rs[RS_ROUTE_TABLE_PTR]);
         if (!table) return 0;
         route_byte = ai_route_byte(table, route_byte_idx, 0);
+        route_byte = ai_td6_branch_rb(actor, sample_span, route_byte_idx, route_byte);   /* [round Z ZA] */
         if (!td5_track_sample_target_point(sample_span, route_byte,
                                            &target_x, &target_z,
                                            cardef8 + track_offset_bias)) {
@@ -1788,6 +1928,7 @@ static int td5_ai_classify_track_offset_clamp(int slot, int track_offset_bias) {
     {
         const uint8_t *table = td5_ai_route_table(rs[RS_ROUTE_TABLE_PTR]);
         route_byte = ai_route_byte(table, route_byte_idx, 0);
+        route_byte = ai_td6_branch_rb(actor, sample_span, route_byte_idx, route_byte);   /* [round Z ZA] */
         if (!td5_track_sample_target_point(sample_span, route_byte,
                                            &target_x, &target_z,
                                            cardef0 + track_offset_bias)) {
@@ -2096,6 +2237,10 @@ static void td5_ai_refresh_route_state_slot(int slot) {
 
     /* Route-byte → 12-bit angle: (byte * 0x102C) >> 8 [CONFIRMED @ 0x434FFB] */
     route_heading = (((int32_t)route_table[(size_t)span * 3u + 1u] * 0x102C) >> 8) & 0xFFF;
+    {
+        const int bh = ai_td6_branch_heading(actor);   /* [round Z ZA] */
+        if (bh >= 0) route_heading = bh;
+    }
 
     forward_heading = route_heading;
     /* Polarity at dword 0x3F = gActorRouteDirectionPolarity (0x004afc5c) per
@@ -2197,8 +2342,22 @@ fwd_comp_done:;
      * the clamp for traffic slots was corrupting their spawn pose, route-
      * table indexing, and V2V eligibility -- causing the regression in
      * memory todo_traffic_through_ground_no_motion_no_collision_2026-05-16.md
-     * (traffic vehicles spawning underground, idle, no collision). */
-    if (slot < g_traffic_slot_base) {
+     * (traffic vehicles spawning underground, idle, no collision).
+     *
+     * [round Z ZE item 1] That diagnosis was the memory's "most likely cause", never measured
+     * (todo_traffic_through_ground_no_motion_no_collision_2026-05-16.md: "Diagnostic path
+     * (deferred)"). The original runs this chain for EVERY actor [UpdateRaceActors 0x00436A70,
+     * loop bound = actor count], and what it writes for traffic is read by racer AI:
+     * FindActorTrackOffsetPeer 0x004337E0 compares a traffic peer's RS[0x14]/RS[0x15] (active
+     * lower/upper bound) with the racer's planned band and takes the chosen peer's midpoint
+     * for the avoidance side [0x00433968, 0x004339D8]. With the gate those bounds stay at their
+     * spawn values, so racers judged traffic overlap against stale lateral extents. The
+     * original's traffic planner itself reads none of these fields (UpdateTrafficRoutePlan
+     * 0x00435E80 reads sub-progress, forward component and the route selector only), nor do the
+     * port's traffic driver and spawn code (td5_ai_traffic.c writes RS_TRACK_PROGRESS /
+     * RS_TRACK_OFFSET_BIAS at recycle and never reads them). TD5RE_TRAFFIC_ROUTE_CHAIN=1
+     * (default) runs it for traffic; =0 = the 2026-05-16 racers-only gate. */
+    if (slot < g_traffic_slot_base || td5_ai_traffic_route_chain_on()) {
         int span_raw_i = (int)(int16_t)ACTOR_I16(actor, ACTOR_SPAN_RAW);
         int span_norm_i = (int)(int16_t)ACTOR_I16(actor, ACTOR_SPAN_NORMALIZED);
 
@@ -2289,7 +2448,11 @@ fwd_comp_done:;
             int slot_is_racer = (slot < g_traffic_slot_base);
             int slot_is_encounter_9 =
                 (slot == 9 && g_encounter_tracked_handle != -1);
-            int racer_or_encounter = slot_is_racer || slot_is_encounter_9;
+            /* [round Z ZE] a chasing police car drives with the racer AI (cop_drive), the port's
+             * counterpart of the slot-9 encounter car: it keeps its AI bias like the original's
+             * slot 9 [0x00436DB5: slot < 6 || (slot == 9 && encounter tracked)]. */
+            int racer_or_encounter = slot_is_racer || slot_is_encounter_9 ||
+                                     td5_ai_cop_is_chasing(slot);
 
             if (self_table == g_route_tables[0]) {
                 /* Selector == LEFT (g_activeRouteTablePtrA_left):
@@ -2353,7 +2516,15 @@ fwd_comp_done:;
     }
 }
 
-void td5_ai_tick(void) {
+/* [round Z ZE item 1] td5_ai_tick is split into begin / per-slot / end so td5_game.c can run
+ * the original's per-car order (AI(i) then physics(i), UpdateRaceActors 0x00436A70: the
+ * UpdateActorTrackBehavior call at 0x00436F0F and UpdateVehicleActor at 0x00436F23 sit in ONE
+ * slot loop). td5_ai_tick() = begin + every slot + end, unchanged. */
+static int s_tick_has_traffic;   /* set by td5_ai_tick_begin: the traffic loop + encounter/police run */
+static void ai_race_actors_begin(void);
+static void ai_race_actors_end(void);
+
+static void ai_tick_head(void) {
     td5_ai_compute_rubber_band();
     /* [dynamic-traffic] fades, despawn checks and spawn cadence — once per
      * sim tick, before the per-actor loop (no-op when Dynamic=0). NOTE: this
@@ -2375,7 +2546,33 @@ void td5_ai_tick(void) {
             }
         }
     }
+}
+
+void td5_ai_tick(void) {
+    ai_tick_head();
     td5_ai_update_race_actors();
+    g_ai_frame_counter++;
+}
+
+void td5_ai_tick_begin(void) {
+    ai_tick_head();
+    ai_race_actors_begin();
+}
+
+void td5_ai_tick_slot(int slot) {
+    if (slot < 0 || slot >= TD5_MAX_TOTAL_ACTORS) return;
+    if (slot < g_traffic_slot_base) {
+        if (slot < td5_ai_tick_racer_count()) {
+            td5_ai_line_stats_tick(slot);   /* [round Z ZC] DEV read-only stats (TD5RE_AI_LINE_STATS=1) */
+            ai_update_single_racer(slot);
+        }
+    } else if (slot < td5_ai_tick_traffic_end()) {
+        ai_update_single_traffic(slot);
+    }
+}
+
+void td5_ai_tick_end(void) {
+    ai_race_actors_end();
     g_ai_frame_counter++;
 }
 
@@ -2862,20 +3059,39 @@ void td5_ai_prepare_physics_template(void)
                                 g_td5.wanted_mode_enabled, g_td5.time_trial_enabled);
 }
 
+/* [integ round Z] the traffic lane-commit table's one-time init, re-armed every race: it was
+ * initialised once per PROCESS, so a race inherited the last race's committed lanes and cooldowns. */
+static int s_ai_commit_init = 0;
+
 void td5_ai_init_race_actor_runtime(void) {
     /* [S20 smart-traffic] reset per-actor smart-traffic state once per race
      * (route assignments, PRNG seeds, lane biases). Cheap; harmless when the
      * feature is disabled. */
     td5_traffic_smart_reset();
+    /* [integ round Z] Per-race AI state that lived for the whole PROCESS: the AI tick counter
+     * (every % 30 / % 60 / % 300 gate and the traffic re-strand windows key on it; td5_ai_init sets
+     * it once at boot) and the traffic lane-commit table. A selftest row ran differently alone and
+     * after other rows. TD5RE_AI_RACE_COUNTER_RESET=0 keeps the old carry-over (A/B). */
+    if (td5_env_flag_on("TD5RE_AI_RACE_COUNTER_RESET")) {
+        g_ai_frame_counter = 0;
+        s_ai_commit_init = 0;
+    }
+    TD5_LOG_I(LOG_TAG, "ai race init: frame counter + lane-commit table reset (TD5RE_AI_RACE_COUNTER_RESET=%d)",
+              td5_env_flag_on("TD5RE_AI_RACE_COUNTER_RESET"));
     /* [SmartAI overhaul] derive per-car skill + per-car branch tie-breaks once
      * per race (cheap; only consumed when SmartAI is on). Must run after
      * g_td5.difficulty_tier is set for this race. */
-    /* [AI DRIVER MODEL 2026-08-17] SmartAI per-car skill is needed for both
-     * SMART and DRIVER modes (the driver model reuses skill for its gains), so
-     * seed it whenever the mode isn't CLASSIC — no longer gated on the legacy
-     * smart_ai flag. td5_ai_driver_race_init self-gates to DRIVER mode. */
-    if (td5_ai_driver_mode() != TD5_AI_MODE_CLASSIC) td5_ai_smart_race_init();
-    td5_ai_driver_race_init();
+    /* SmartAI per-car skill: seeded whenever the mode isn't CLASSIC (not gated
+     * on the legacy smart_ai flag). [round Z ZC] The DRIVER model is gone. */
+    za_knobs();
+    if (g_active_td6_level > 0)
+        TD5_LOG_I(LOG_TAG, "td6_branch_route: %s (TD5RE_TD6_BRANCH_ROUTE), sight line %s (TD5RE_TD6_BRANCH_SIGHT)",
+                  s_td6_branch_route_on == 2 ? "branch heading" :
+                  s_td6_branch_route_on == 1 ? "branch heading + centre + mouth" : "route table bytes",
+                  s_td6_branch_sight_on ? "on" : "off");
+    if (td5_ai_mode() != TD5_AI_MODE_CLASSIC) td5_ai_smart_race_init();
+    ai_smart_line_race_init();   /* [round Z ZC] after the smart init; clears in CLASSIC */
+    td5_ai_line_stats_reset();
     /* [CONFIRMED @ InitializeRaceActorRuntime 0x00432E60 reads gRaceDifficultyTier
      * @ 0x00463210 throughout the Layer-2 decision tree.] The port previously
      * read a file-static `g_race_difficulty_tier` that was never written —
@@ -3718,6 +3934,30 @@ int td5_ai_update_route_threshold(int slot) {
  * route), which could produce the wrong iVar5 if the helper is not
  * idempotent on already-remapped spans. The original applies it ONCE.
  */
+/* [integ round Z item c] The span count the AI's +2/+4 look-ahead wraps by. The original wraps by
+ * g_trackTotalSpanCount [CONFIRMED @ 0x004368A0, all four sites of ClassifyTrackOffsetClamp], which
+ * BindTrackStripRuntimePointers sets from STRIP.DAT header word 1 [CONFIRMED @ 0x00444070]: the main
+ * RING (g_td5.track_span_ring_length = hdr[1], td5_track.c). The port wrapped by g_strip_span_count,
+ * the PHYSICAL count (ring + appended branch spans), so on every branched track the last 4 ring spans
+ * before the line sampled branch span ring+k with route byte 0. TD5RE_AI_RING_WRAP=0 = the old wrap. */
+static int ai_ring_wrap_on(void)
+{
+    static int s = -1;
+    if (s < 0) {
+        s = td5_env_flag_on("TD5RE_AI_RING_WRAP");
+        TD5_LOG_I(LOG_TAG, "ai ring wrap: TD5RE_AI_RING_WRAP=%d (%s)", s,
+                  s ? "look-ahead wraps by the ring, as 0x004368A0" : "wraps by the physical span count (old)");
+    }
+    return s;
+}
+
+static int ai_wrap_count(void)
+{
+    const int ring = td5_track_get_ring_length();
+    if (ai_ring_wrap_on() && ring > 0 && ring <= g_strip_span_count) return ring;
+    return g_strip_span_count;
+}
+
 static int td5_ai_classify_track_offset_clamp_v2(int param_1, int param_2) {
     int32_t *rs = route_state(param_1);
     char *self = actor_ptr(param_1);
@@ -3729,13 +3969,14 @@ static int td5_ai_classify_track_offset_clamp_v2(int param_1, int param_2) {
     const uint8_t *route_bytes = td5_ai_route_table(rs[RS_ROUTE_TABLE_PTR]);
     int16_t *self_cd;
     int walker_matched = 0;
+    const int wrap_n = ai_wrap_count();   /* [integ round Z item c] the ring, as 0x004368A0 */
 
     /* Secondary-route walker remap: ONLY on secondary, ONLY once.
      * On primary (rs[0] == g_route_tables[0]) skip the walker entirely. */
     if (rs[RS_ROUTE_TABLE_PTR] != ROUTE_TABLE_LEFT) {
         int iVar5_pre = iVar3 + 4;
-        if (g_strip_span_count > 0 && g_strip_span_count <= iVar5_pre) {
-            iVar5_pre = (iVar3 - g_strip_span_count) + 4;
+        if (wrap_n > 0 && wrap_n <= iVar5_pre) {
+            iVar5_pre = (iVar3 - wrap_n) + 4;
         }
         {
             int remapped = td5_track_apply_target_span_remap(iVar5_pre, /*is_canonical=*/0);
@@ -3754,14 +3995,14 @@ static int td5_ai_classify_track_offset_clamp_v2(int param_1, int param_2) {
      * route), iVar5 = (iVar3 + 4) wrapped. */
     if (!walker_matched) {
         iVar5 = iVar3 + 4;
-        if (g_strip_span_count > 0 && g_strip_span_count <= iVar5) {
-            iVar5 = (iVar3 - g_strip_span_count) + 4;
+        if (wrap_n > 0 && wrap_n <= iVar5) {
+            iVar5 = (iVar3 - wrap_n) + 4;
         }
     }
 
     iVar4 = iVar3 + 4;
-    if (g_strip_span_count > 0 && g_strip_span_count <= iVar4) {
-        iVar4 = (iVar3 - g_strip_span_count) + 4;
+    if (wrap_n > 0 && wrap_n <= iVar4) {
+        iVar4 = (iVar3 - wrap_n) + 4;
     }
 
     self_cd = (int16_t *)ACTOR_PTR(self, ACTOR_CAR_DEF_PTR);
@@ -3789,7 +4030,7 @@ static int td5_ai_classify_track_offset_clamp_v2(int param_1, int param_2) {
                     param_1, iVar3, iVar4, g_strip_span_count);
             }
         }
-        int route_byte_a = ai_route_byte(route_bytes, iVar4, 0);
+        int route_byte_a = ai_td6_branch_rb(self, iVar5, iVar4, ai_route_byte(route_bytes, iVar4, 0));   /* [round Z ZA] */
         int bias_arg = (int)self_cd[4] + param_2; /* cardef+0x08 = hi bound */
         if (!td5_track_sample_target_point(iVar5, route_byte_a,
                                             &local_c[0], &local_c[2], bias_arg)) {
@@ -3803,12 +4044,12 @@ static int td5_ai_classify_track_offset_clamp_v2(int param_1, int param_2) {
         int iVar3c = span_norm + 4;
         int route_byte_b;
         int bias_arg2;
-        if (g_strip_span_count > 0 && g_strip_span_count <= iVar3c) {
-            iVar3c = (span_norm - g_strip_span_count) + 4;
+        if (wrap_n > 0 && wrap_n <= iVar3c) {
+            iVar3c = (span_norm - wrap_n) + 4;
         }
         /* [STALE SPAN GUARD 2026-10-09] Same single-subtraction wrap as the
          * first sample above -> same exposure. See the WARN there. */
-        route_byte_b = ai_route_byte(route_bytes, iVar3c, 0);
+        route_byte_b = ai_td6_branch_rb(self, iVar5, iVar3c, ai_route_byte(route_bytes, iVar3c, 0));   /* [round Z ZA] */
         bias_arg2 = (int)self_cd[0] + param_2;
         if (!td5_track_sample_target_point(iVar5, route_byte_b,
                                             &local_c[0], &local_c[2], bias_arg2)) {
@@ -3823,7 +4064,14 @@ static int td5_ai_classify_track_offset_clamp_v2(int param_1, int param_2) {
     return 1;
 }
 
+static int s_peer_skip_parked = -1;   /* [integ round Z] read once per process, below */
+
 int td5_ai_find_offset_peer(int *route_state_ptr) {
+    if (s_peer_skip_parked < 0) {
+        s_peer_skip_parked = td5_env_flag_on("TD5RE_PEER_SKIP_PARKED");
+        TD5_LOG_I(LOG_TAG, "find_offset_peer: TD5RE_PEER_SKIP_PARKED=%d (despawned traffic %s)",
+                  s_peer_skip_parked, s_peer_skip_parked ? "is not a peer" : "counts as a peer (old)");
+    }
     int slot = route_state_ptr[RS_SLOT_INDEX];
     char *self = actor_ptr(slot);
     int self_slot = slot;
@@ -3860,6 +4108,12 @@ int td5_ai_find_offset_peer(int *route_state_ptr) {
             /* [PER-VIEWPORT TRAFFIC] skip other-partition peers so a car's lateral
              * avoidance ignores its cross-partition twin (gated; no-op when off). */
             if (td5_ai_traffic_pair_blocked(self_slot, i)) continue;
+            /* [integ round Z] a DESPAWNED dynamic-traffic slot (faded out, parked in place and
+             * invisible: a retired wreck, round Z ZB, or any recycled car) is not on the road. With
+             * the route chain on traffic (round Z ZE) its bounds stay current at the parking spot, so
+             * a racer steered around a car nobody can see. The original has no despawn (no dynamic
+             * spawner); SMART already skips these (ai_peer_is_present). TD5RE_PEER_SKIP_PARKED=0 = old. */
+            if (s_peer_skip_parked && td5_ai_traffic_dynamic_parked(i)) continue;
             /* Route-id match: rs[3] [CONFIRMED @ 0x00433832] */
             if (route_state_ptr[3] != peer_rs[3]) continue;
             /* self.field_0x82 <= peer.field_0x82 [CONFIRMED @ 0x00433851] */
@@ -5007,17 +5261,15 @@ static inline uint32_t smart_hash_u32(uint32_t x) {
 
 /* Race-level master gate: on, and not in a faithful-only mode.
  *
- * [AI DRIVER MODEL 2026-08-17] The opponent-AI mode (g_td5.ini.ai_model) is now
- * the authoritative switch, via td5_ai_driver_mode():
+ * [AI MODEL] The opponent-AI mode (g_td5.ini.ai_model) is the authoritative
+ * switch, via td5_ai_mode():
  *   CLASSIC -> SmartAI OFF (byte-faithful original AI)
  *   SMART   -> SmartAI ON, faithful execution layer
- *   DRIVER  -> SmartAI ON, with the closed-loop driver model of
- *              td5_ai_driver.c owning steering/speed for its cars (not in the
- *              AI MODEL row; reached only via AIModel=2 / TD5RE_AI_MODEL=2)
+ *   (DRIVER, 2, retired in round Z: runs SMART; its racing line is SMART's now)
  * The legacy [GameOptions] SmartAI flag is retained in the INI/CLI surface but
  * no longer gates here — the RACE OPTIONS "AI MODEL" row supersedes it. */
  int td5_ai_smart_active(void) {
-    int mode = td5_ai_driver_mode();
+    int mode = td5_ai_mode();
     if (mode == TD5_AI_MODE_CLASSIC) return 0;
     return !g_td5.drag_race_enabled
         && !g_td5.wanted_mode_enabled;
@@ -5171,6 +5423,9 @@ static void ai_steer_cap_apply(int slot, int route_state_slot_valid)
  * TD5RE_AI_CORRIDOR=0 restores all of it (one knob, read once per race). */
 static void ai_corr_race_init(void)
 {
+    za_knobs();
+    TD5_LOG_I(LOG_TAG, "smart_branch_frame: %s (TD5RE_AI_BRANCH_FRAME)",
+              s_branch_frame_on ? "branch span" : "main span");
     s_corr_on = td5_env_flag_on("TD5RE_AI_CORRIDOR")
              && td5_trackgen_is_generated_slot(g_td5.track_index)
              && td5_track_corridor_count() > 0;
@@ -5229,6 +5484,55 @@ static void td5_ai_smart_race_init(void) {
     TD5_LOG_I(LOG_TAG, "smart_ai_init: tier=%d base_skill=%.2f aggression=%d leash=%d",
               tier, (double)base, g_td5.ini.smart_ai_aggression,
               g_td5.ini.smart_ai_leash);
+}
+
+/* ===== SECTION: SMART RACING LINE (round Z ZC) ==============================
+ * PORT-ONLY. The racing line + line-radius corner speed of td5_ai_line.c,
+ * moved from the retired DRIVER model. SMART aims its lane brain at the line
+ * (td5_ai_smart_lane_bias, the clear-road case: no fork pull, no branch road,
+ * ray avoidance still added on top) and takes its corner speed from the line's
+ * planned speed (td5_ai_smart_speed: the line speed replaces the authored coast
+ * gate and caps the throttle; car following, the wall brake, rubber band and
+ * recovery are unchanged). Built here once per race; cleared for CLASSIC, drag
+ * and wanted races. TD5RE_AI_SMART_LINE=0 restores SMART exactly as before. */
+static void ai_smart_line_race_init(void)
+{
+    int ring = td5_track_get_ring_length();
+    int n, s;
+    float *lo = NULL, *hi = NULL, *ref = NULL;
+    if (!td5_ai_smart_active() ||
+        !td5_ai_line_wanted(g_td5.track_index, g_td5.reverse_direction, g_active_td6_level)) {
+        td5_ai_line_clear();
+        TD5_LOG_I(LOG_TAG, "smart_line: off (smart=%d)", td5_ai_smart_active());
+        return;
+    }
+    if (ring <= 2) ring = td5_track_get_span_count();
+    n = ring;
+    if (n < 8) { td5_ai_line_clear(); return; }
+    ref = (float *)malloc((size_t)n * sizeof(float));
+    if (g_active_td6_level > 0 && td6_ai_band_enabled()) {
+        lo = (float *)malloc((size_t)n * sizeof(float));
+        hi = (float *)malloc((size_t)n * sizeof(float));
+    }
+    for (s = 0; s < n; s++) {
+        int rb = g_route_tables[0] ? ai_route_byte(g_route_tables[0], s, 0) : 128;
+        if (ref) ref[s] = (rb >= 0) ? (float)rb / 256.0f : 0.5f;
+        if (lo && hi) {
+            /* the TD6 drivable band between the LEFT and RIGHT route lines,
+             * shrunk 10% per side (same band as the lane brain's TD6 clamp) */
+            const uint8_t *lt = g_route_tables[0], *rtb = g_route_tables[1];
+            size_t idx = (size_t)(unsigned)s * 3u;
+            float ul = 0.0f, ur = 1.0f;
+            if (lt && rtb && idx < g_route_table_sizes[0] && idx < g_route_table_sizes[1]) {
+                ul = (float)lt[idx] / 256.0f; ur = (float)rtb[idx] / 256.0f;
+                if (ul > ur) { float t = ul; ul = ur; ur = t; }
+                { float m = (ur - ul) * 0.10f; ul += m; ur -= m; }
+            }
+            lo[s] = ul; hi[s] = ur;
+        }
+    }
+    td5_ai_line_build(n, g_td5.track_type == TD5_TRACK_CIRCUIT, lo, hi, ref);
+    free(lo); free(hi); free(ref);
 }
 
 /* Left-rail origin + unit edge vector + road width (all in track units) for a
@@ -6274,19 +6578,39 @@ static void td5_ai_smart_lane_bias(int slot) {
      * belong to the corridor span the car is on / drives into next, not to the
      * parallel MAIN span (norm), whose half-width road is a different road. */
     const int corr_here = ai_corr_slot_on(slot) && on_branch && span_raw < span_count;
+    /* [round Z ZA] the same on any branch span: frame + lane count from the branch.
+     * [integ round Z, check 2] ...except on a TD5 track while the racing line (round Z ZC) is on: the
+     * line's ON list was measured without this rule, and on Newcastle (forced on in
+     * zc-smart-line-newcastle) the two together gave 12 stalls at the end of branch 762-800 (spans
+     * 468-470) against 1 without it. ZA measured the rule on TD6 branches (and Moscow, line off),
+     * where it stays on. TD5RE_AI_BRANCH_FRAME_WITH_LINE=1 applies it with the line too (A/B). */
+    const int frame_line_ok = !(td5_ai_line_aim_on() && g_active_td6_level <= 0) ||
+                              s_branch_frame_with_line > 0;
+    const int frame_raw = corr_here ||
+                          (s_branch_frame_on > 0 && frame_line_ok && on_branch && span_raw < span_count);
 
     double clx, clz, cex, cez, cwidth;
-    if (!smart_span_frame(corr_here ? span_raw : span, &clx, &clz, &cex, &cez, &cwidth))
+    if (!smart_span_frame(frame_raw ? span_raw : span, &clx, &clz, &cex, &cez, &cwidth))
         cwidth = SMART_LANE_FALLBACK_WIDTH;
 
     int look_span = span + 2;
     if (look_span >= span_count) look_span -= span_count;
+    /* [round Z ZC] span is the ring-normalized span, so span+2 past the ring end
+     * belongs to the ring start (the faithful aim wraps lin_span by the ring, not
+     * by the span count). Wrapped by span_count it reads the route byte off the
+     * end of the table (0) for the last 2 ring spans: u_base drops 0.5 -> 0 there
+     * (Newcastle 632-633). Fixed only while the racing line aims, so SMART with
+     * the line off stays byte-identical. */
+    /* [integ round Z item c] now also with the line off (TD5RE_AI_RING_WRAP, same class as
+     * ClassifyTrackOffsetClamp's wrap; SMART is TD5RE-only). */
+    if ((td5_ai_line_aim_on() || ai_ring_wrap_on()) && ring_len > 0 && span < ring_len && look_span >= ring_len)
+        look_span -= ring_len;
     if (corr_here) {
         int pth[3];
         smart_build_path(slot, span_raw, span_count, 3, pth);
         look_span = pth[2];
     }
-    int L = td5_track_get_span_lane_count(look_span);
+    int L = td5_track_get_span_lane_count((frame_raw && !corr_here) ? span_raw : look_span);
     if (L < 1) L = 1;
     if (L > SMART_MAX_LANES) L = SMART_MAX_LANES;
 
@@ -6305,6 +6629,11 @@ static void td5_ai_smart_lane_bias(int slot) {
         }
     }
 
+    /* [round Z ZA] on a TD6 branch the aim line is the branch centre (ai_td6_branch_rb),
+     * and in the branch frame of fix A that is u = 0.5 to the mouth: u_base must name the
+     * same line, or the bias (cu - u_base) * cwidth walks the aim off it. */
+    if (on_branch && frame_raw && s_td6_branch_route_on == 1 && g_active_td6_level > 0)
+        u_base = 0.5;
     int proj_span = (span_raw >= 0 && span_raw < span_count) ? span_raw : span;
     double u_self = smart_actor_u(actor, proj_span);
 
@@ -6368,6 +6697,29 @@ static void td5_ai_smart_lane_bias(int slot) {
             double anchor = smart_fork_anchor(slot, bpull);
             double w = (bpull < 0.0) ? -bpull : bpull; if (w > 1.0) w = 1.0;
             target_u = u_base * (1.0 - w) + anchor * w + se.avoid_u;
+        } else if (td5_ai_line_aim_on() && span_raw < ring_len) {
+            /* [round Z ZC] the computed racing line instead of the ray brain's
+             * apex shift. The aim point sits on span+4 (lin_span: route byte of
+             * span+4 + RS_TRACK_OFFSET_BIAS, a lateral shift in TRACK UNITS), and
+             * the bias below is (cu - u_base) * cwidth (this span's width). So the
+             * line's offset from this car's own route line at span+4 is turned
+             * into track units with span+4's width, then into this span's u.
+             * (As fractions alone they double where the road halves in width:
+             * Moscow reverse 882-884, 10.9k -> 5.3k units, car parked on the rail.)
+             * The line weight (0 near a fork / merge / width jump) blends back to
+             * SMART's own target (the ray brain on the car's authored line) there. */
+            const int ls = (span + 4) % ring_len;            /* = lin_span of the aim */
+            double lu = td5_ai_line_u(ls), rb4 = u_base, w4 = cwidth;
+            double flx, flz, fex, fez, fw;
+            const uint8_t *rt4 = td5_ai_route_table(rs[RS_ROUTE_TABLE_PTR]);
+            if (rt4) rb4 = (double)ai_route_byte(rt4, ls, 0) / 256.0;
+            if (smart_span_frame(ls, &flx, &flz, &fex, &fez, &fw) && fw > 1.0) w4 = fw;
+            if (lu >= 0.0 && cwidth > 1.0) {
+                const double lt = u_base + (lu - rb4) * w4 / cwidth;
+                target_u = co.u_line + td5_ai_line_weight(ls) * (lt - co.u_line) + se.avoid_u;
+            } else {
+                target_u = co.u_line + se.avoid_u;
+            }
         } else {
             target_u = co.u_line + se.avoid_u;             /* racing line + ray avoidance */
         }
@@ -7132,6 +7484,77 @@ static int ai_follow_apply(int slot, char *actor, int span_raw, int span_count,
 /* Speed brain (car-following): after route_threshold sets throttle, if a car
  * we can't yet clear sits ahead in our corridor and we're closing, ease the
  * throttle (or brake when very close). Never raises throttle. */
+/* ===== [round Z ZC] LINE SPEED ==============================================
+ * The speed the racing line allows at the car's span (td5_ai_line_speed: the
+ * line-radius corner speed, planned backwards over the braking distance to
+ * every corner ahead), scaled by the car's skill. Compared with the car's speed
+ * ALONG the track (fwd_comp, units/tick), the same quantity the authored coast
+ * gate (route byte 2, td5_ai_update_route_threshold) uses.
+ *   pre:  where the authored gate coasted the car but the line allows more,
+ *         restore the faithful throttle command (the rubber-band bias), so the
+ *         line, not the authored threshold, decides the corner speed. Speed
+ *         mode 0 skips this (cap only).
+ *   cap:  runs LAST (after car following and the corridor governor): over the
+ *         line speed lift, well over brake, near it taper. Only ever lowers.
+ * Ring spans only (a branch road has no line); not while a fork pull holds the
+ * car on a fork anchor. */
+static int ai_line_owns_speed(int slot, int span_raw)
+{
+    int ring = td5_track_get_ring_length();
+    if (!td5_ai_line_active() || td5_ai_line_speed_mode() == 2) return 0;
+    if (slot < 0 || slot >= g_traffic_slot_base) return 0;
+    if (ring > 0 && span_raw >= ring) return 0;
+    return 1;
+}
+
+static double ai_line_allow(int slot)
+{
+    char *actor = actor_ptr(slot);
+    int span = (int)ACTOR_I16(actor, ACTOR_SPAN_NORMALIZED);
+    double v = td5_ai_line_speed(span);
+    if (v <= 0.0) return -1.0;
+    return v * td5_ai_line_skill_scale(td5_ai_smart_skill(slot));
+}
+
+static void ai_line_speed_pre(int slot)
+{
+    char *actor = actor_ptr(slot);
+    double allow, fwd;
+    if (td5_ai_line_speed_mode() != 1) return;
+    if (!ai_line_owns_speed(slot, (int)ACTOR_I16(actor, ACTOR_SPAN_RAW))) return;
+    if (ACTOR_U8(actor, ACTOR_BRAKE_FLAG)) return;              /* the authored hard stop (threshold 0) stays */
+    if (ACTOR_I16(actor, ACTOR_ENCOUNTER_STEER) != 0) return;   /* not coasting */
+    allow = ai_line_allow(slot);
+    if (allow <= 0.0) return;
+    fwd = (double)g_actor_forward_track_component[slot];
+    if (fwd < allow * 0.94) {
+        ACTOR_I16(actor, ACTOR_ENCOUNTER_STEER) = (int16_t)g_actor_route_steer_bias[slot];
+        ACTOR_U8(actor, ACTOR_THROTTLE_STATE) = 0;
+    }
+}
+
+static void ai_line_speed_cap(int slot)
+{
+    char *actor = actor_ptr(slot);
+    double allow, fwd;
+    int16_t thr;
+    if (!ai_line_owns_speed(slot, (int)ACTOR_I16(actor, ACTOR_SPAN_RAW))) return;
+    allow = ai_line_allow(slot);
+    if (allow <= 0.0) return;
+    fwd = (double)g_actor_forward_track_component[slot];
+    thr = ACTOR_I16(actor, ACTOR_ENCOUNTER_STEER);
+    if (fwd > allow * 1.06) {
+        ACTOR_U8(actor, ACTOR_BRAKE_FLAG)       = 1;
+        ACTOR_I16(actor, ACTOR_ENCOUNTER_STEER) = (int16_t)0xFF00;
+        ACTOR_U8(actor, ACTOR_THROTTLE_STATE)   = 1;
+    } else if (fwd > allow) {
+        if (thr > 0) ACTOR_I16(actor, ACTOR_ENCOUNTER_STEER) = 0;     /* lift */
+    } else if (fwd > allow * 0.94 && thr > 0) {
+        const double k = (allow - fwd) / (0.06 * allow);              /* 1 at 0.94, 0 at 1.0 */
+        ACTOR_I16(actor, ACTOR_ENCOUNTER_STEER) = (int16_t)((double)thr * k);
+    }
+}
+
 static void td5_ai_smart_speed_core(int slot) {
     char *actor = actor_ptr(slot);
     int span_count = td5_track_get_span_count();
@@ -7192,6 +7615,7 @@ static void td5_ai_smart_speed_core(int slot) {
                 TD5_LOG_I(LOG_TAG, "smart_ray_wall: slot=%d brake front=%.0f v=%d",
                           slot, se.front_clear, (int)self_speed);
         } else if (co.speed_cap < 0.999 && thr0 > 0 &&
+                   !(td5_ai_line_speed_mode() == 1 && ai_line_owns_speed(slot, span_raw)) &&
                    co.apex_d <= (4 + (int)(skill * 6.0f))) {
             /* slow-in: ease toward the corner cap before the apex */
             int v = (int)((double)thr0 * co.speed_cap);
@@ -7310,6 +7734,7 @@ static void td5_ai_smart_speed_core(int slot) {
  * forces a coasting car on any corridor back to throttle 0xA0 with the brake off, which
  * would silently undo a governor that ran before it. */
 static void td5_ai_smart_speed(int slot) {
+    ai_line_speed_pre(slot);
     td5_ai_smart_speed_core(slot);
     {
         char *actor = actor_ptr(slot);
@@ -7317,6 +7742,7 @@ static void td5_ai_smart_speed(int slot) {
         if (span_count > 0)
             ai_gov_apply(slot, (int)ACTOR_I16(actor, ACTOR_SPAN_RAW), span_count);
     }
+    ai_line_speed_cap(slot);
 }
 
 /* Gentle symmetric catch-up leash. Returns 1 and writes *out_modifier to be
@@ -7457,10 +7883,9 @@ static int traffic_lane_hyst_cooldown(void) { /* ticks between committed changes
     if (traffic_lane_hyst_enabled() && slot >= 0 && slot < TD5_MAX_TOTAL_ACTORS) {
         static int      s_commit_lane[TD5_MAX_TOTAL_ACTORS];
         static uint16_t s_commit_cd[TD5_MAX_TOTAL_ACTORS];
-        static int      s_commit_init = 0;
-        if (!s_commit_init) {
-            for (int z = 0; z < TD5_MAX_TOTAL_ACTORS; z++) s_commit_lane[z] = -1;
-            s_commit_init = 1;
+        if (!s_ai_commit_init) {   /* [integ round Z] re-armed every race (td5_ai_init_race_actor_runtime) */
+            for (int z = 0; z < TD5_MAX_TOTAL_ACTORS; z++) { s_commit_lane[z] = -1; s_commit_cd[z] = 0; }
+            s_ai_commit_init = 1;
         }
         int cl = s_commit_lane[slot];
         if (cl < 0 || cl >= lane_count) cl = best;   /* first time / stale -> adopt */
@@ -8078,9 +8503,40 @@ void td5_ai_update_track_behavior(int slot) {
                     /* [STALE SPAN GUARD 2026-10-09] see the rt_probe reads above. */
                     route_byte = ai_route_byte(route_bytes, lin_span, 0);
                 }
+                route_byte = ai_td6_branch_rb(actor, target_span, lin_span, route_byte);   /* [round Z ZA] */
                 route_byte = ai_corr_aim_rb(slot, (int)ACTOR_I16(actor, ACTOR_SPAN_RAW), target_span, route_byte);
                 (void)ai_fork_aim_frame(slot, (int)ACTOR_I16(actor, ACTOR_SPAN_RAW), target_span,
                                         &route_byte, &lateral_bias);          /* [R1029 W] */
+                za_knobs();
+                if (s_td6_branch_sight_on && g_active_td6_level > 0) {   /* [round Z ZA] */
+                    const int ring_s = td5_track_get_ring_length();
+                    const int raw_s  = (int)ACTOR_I16(actor, ACTOR_SPAN_RAW);
+                    int sx = 0, sz = 0;
+                    /* A SMART car committed to TAKE the fork ahead aims INTO the branch (the
+                     * jump-remapped span, its centre), as a RIGHT-table car does in the
+                     * original (0x00434FE0 remaps when the table is not LEFT). Its lane pull
+                     * alone aims at the high side of the MAIN span ahead and crosses the fork
+                     * at the divider (London 252 -> 2163: sub-lane 3.49 of a 3-lane split).
+                     * The lateral bias is a main-road offset, so it is not applied there. */
+                    if (ring_s > 0 && raw_s <= ring_s && target_span <= ring_s &&
+                        td5_ai_mode() != TD5_AI_MODE_CLASSIC && slot >= 0 && slot < TD5_MAX_TOTAL_ACTORS &&
+                        g_smart_branch_commit_take[slot] && g_smart_branch_commit_span[slot] >= raw_s &&
+                        g_strip_span_base) {
+                        const int fork = (int)g_smart_branch_commit_span[slot];
+                        const int link = (int)*(const int16_t *)(const void *)
+                                         ((const uint8_t *)g_strip_span_base + (size_t)fork * 0x18 + 8);
+                        const int t2 = td5_track_apply_target_span_remap(lin_span, /*is_canonical=*/0);
+                        if (link > ring_s && t2 >= link && t2 <= link + 8) {
+                            target_span = t2; route_byte = 128; lateral_bias = 0;
+                        }
+                    }
+                    if (ring_s > 0 && (target_span > ring_s || raw_s > ring_s) &&
+                        td5_track_sample_target_point(target_span, route_byte, &sx, &sz, lateral_bias)) {
+                        const int j = td5_track_td6_branch_sight(raw_s, target_span,
+                                          ACTOR_I32(actor, ACTOR_WORLD_POS_X), ACTOR_I32(actor, ACTOR_WORLD_POS_Z), sx, sz);
+                        if (j > ring_s && (j <= target_span || target_span <= ring_s)) { target_span = j; route_byte = 128; }
+                    }
+                }
                 TD5_LOG_I(LOG_TAG, "route_byte_pick: slot=%d lin=%d tspan=%d rb=%d",
                           slot, lin_span, target_span, route_byte);
 
@@ -8840,7 +9296,24 @@ void td5_ai_update_encounter_control(int slot) {
  * Audit reference: re/analysis/pilot_00436A70_audit.md (pool13, 2026-05-14).
  * Effective level: L4 (D1-D4 closed; D2 (a)/(b) are the kept differences).
  */
-void td5_ai_update_race_actors(void) {
+int td5_ai_tick_racer_count(void) {
+    int racer_count = g_traffic_slot_base;
+    if (g_active_actor_count < racer_count)
+        racer_count = g_active_actor_count;
+    return racer_count < 0 ? 0 : racer_count;
+}
+
+int td5_ai_tick_traffic_end(void) {
+    int traffic_max;
+    if (g_active_actor_count <= g_traffic_slot_base) return 0;
+    traffic_max = g_active_actor_count;
+    if (traffic_max > TD5_MAX_TOTAL_ACTORS)
+        traffic_max = TD5_MAX_TOTAL_ACTORS;
+    return traffic_max;
+}
+
+/* Everything UpdateRaceActors runs before its slot loop (route chain for every actor). */
+static void ai_race_actors_begin(void) {
     int i;
 
     /* Age broken-down traffic/cops (parks them + drives the smoke) every tick,
@@ -8862,28 +9335,13 @@ void td5_ai_update_race_actors(void) {
                       g_slot_state[i]);
         }
     }
+    s_tick_has_traffic = (g_active_actor_count > g_traffic_slot_base);
+}
 
-    /* --- Step 2: Update racers (slots 0 through min(count, 6)) --- */
-    {
-        int racer_count = g_traffic_slot_base;
-        if (g_active_actor_count < racer_count)
-            racer_count = g_active_actor_count;
-
-        for (i = 0; i < racer_count; i++) {
-            ai_update_single_racer(i);
-        }
-    }
-
-    /* --- Step 3: Update traffic (slots 6-11) if active --- */
-    if (g_active_actor_count > g_traffic_slot_base) {
-        int traffic_max = g_active_actor_count;
-        if (traffic_max > TD5_MAX_TOTAL_ACTORS)
-            traffic_max = TD5_MAX_TOTAL_ACTORS;
-
-        for (i = g_traffic_slot_base; i < traffic_max; i++) {
-            ai_update_single_traffic(i);
-        }
-
+/* Everything UpdateRaceActors runs after its traffic loop (UpdateSpecialTrafficEncounter at
+ * the tail of 0x00436A70) plus the port's police layer and orphan sweep. */
+static void ai_race_actors_end(void) {
+    if (s_tick_has_traffic) {
         /* --- Step 4: Special encounter check --- */
         td5_ai_update_special_encounter();
         /* [round H HH] the pursuit layer of the normal races: heat, bust, escape,
@@ -8894,6 +9352,30 @@ void td5_ai_update_race_actors(void) {
     /* [R1026 K] Runs even when no traffic/cop scheduler is active (POLICE off, no
      * traffic): a latch left at 1 with no cop pulling that car over is an orphan. */
     td5_ai_encounter_sweep_orphans();
+}
+
+void td5_ai_update_race_actors(void) {
+    int i;
+    ai_race_actors_begin();
+
+    /* --- Step 2: Update racers (slots 0 through min(count, 6)) --- */
+    {
+        int racer_count = td5_ai_tick_racer_count();
+        for (i = 0; i < racer_count; i++) {
+            td5_ai_line_stats_tick(i);   /* [round Z ZC] DEV read-only stats (TD5RE_AI_LINE_STATS=1) */
+            ai_update_single_racer(i);
+        }
+    }
+
+    /* --- Step 3: Update traffic (slots 6-11) if active --- */
+    if (s_tick_has_traffic) {
+        int traffic_max = td5_ai_tick_traffic_end();
+        for (i = g_traffic_slot_base; i < traffic_max; i++) {
+            ai_update_single_traffic(i);
+        }
+    }
+
+    ai_race_actors_end();
 }
 
 /* [item#2 2026-06-15] A/B knob: stop AI cars once a CIRCUIT race is over.
@@ -9116,15 +9598,6 @@ static void ai_update_single_racer(int slot) {
             }
             return;
         }
-
-        /* [AI DRIVER MODEL 2026-08-17] In DRIVER mode the closed-loop driver
-         * owns this racer: it writes the command fields itself and, when it
-         * returns "handled", we skip the classic/SmartAI path AND the collision
-         * escape (the driver has its own recovery). In P0 the tick forwards
-         * (returns 0), so the SmartAI path below still runs. Cop/drag/wanted
-         * special cases were already handled above, matching td5_ai_driver_active. */
-        if (td5_ai_driver_tick(slot))
-            break;
 
         td5_ai_update_track_behavior(slot);
         /* [AI UNSTICK] If this AI racer is wedged against another car, override

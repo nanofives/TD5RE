@@ -813,6 +813,7 @@ void Screen_DirectConnect(void) {
         /* The text-input widget IS the field; only BACK is a real button (index 0). */
         frontend_create_button(SNK_BackButTxt, 278, 289, 112, 0x20);
         frontend_begin_text_input(s_net_direct_ip, (int)sizeof(s_net_direct_ip));
+        frontend_text_input_select_all();   /* [round Z ZD item 2] a new host replaces the old */
         /* [ITEM 6] Hostnames + DDNS names are accepted, not just dotted IPs. */
         frontend_set_text_input_prompt(TR("ENTER HOST IP / HOSTNAME [:PORT]"));
         s_inner_state = 3;
@@ -1343,9 +1344,12 @@ void Screen_CreateSession(void) {
                     g_td5.ini.net_game_port   = s_net_cfg_game_port;
                     g_td5.ini.net_enable_upnp = s_net_cfg_enable_upnp;
                     snprintf(pbuf, sizeof(pbuf), "%d", s_net_cfg_game_port);
-                    td5_ini_write_str("Network", "GamePort", pbuf);
-                    td5_ini_write_str("Network", "EnableUPnP",
-                                      s_net_cfg_enable_upnp ? "1" : "0");
+                    /* [integ round Z] a --GamePort / --EnableUPnP value is for this launch only */
+                    if (!td5_ini_cli_pinned(&g_td5.ini.net_game_port))
+                        td5_ini_write_str("Network", "GamePort", pbuf);
+                    if (!td5_ini_cli_pinned(&g_td5.ini.net_enable_upnp))
+                        td5_ini_write_str("Network", "EnableUPnP",
+                                          s_net_cfg_enable_upnp ? "1" : "0");
                     ok = td5_net_create_session_ex(s_create_session_name,
                                                    frontend_net_player_name(),
                                                    s_lobby_max_players,
@@ -1385,6 +1389,7 @@ void Screen_CreateSession(void) {
                              s_net_cfg_game_port);
                     frontend_begin_text_input(s_cs_port_buf,
                                               (int)sizeof(s_cs_port_buf));
+                    frontend_text_input_select_all();   /* [round Z ZD item 2] */
                     frontend_set_text_input_prompt(TR("GAME PORT (DEFAULT 37050)"));
                     s_cs_edit = 3;
                 }

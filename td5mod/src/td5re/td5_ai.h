@@ -35,6 +35,16 @@
 int  td5_ai_init(void);
 void td5_ai_shutdown(void);
 void td5_ai_tick(void);
+/* [round Z ZE] td5_ai_tick split for the per-car order of UpdateRaceActors 0x00436A70:
+ * begin (rubber band, traffic spawn, route chain), one call per slot (racer AI or traffic
+ * plan), end (special encounter + police + orphan sweep). begin + every slot + end ==
+ * td5_ai_tick. */
+void td5_ai_tick_begin(void);
+void td5_ai_tick_slot(int slot);
+void td5_ai_tick_end(void);
+int  td5_ai_tick_racer_count(void);   /* racer slots the AI loop covers */
+int  td5_ai_tick_traffic_end(void);   /* one past the last traffic slot (0 = no traffic) */
+int  td5_ai_traffic_route_chain_on(void);   /* TD5RE_TRAFFIC_ROUTE_CHAIN (default 1) */
 
 /* Per-slot wanted/cop-chase damage state (orig gWantedDamageStateTable
  * @ 0x004bead4). Used by the smoke-spawn gate at td5_render.c that
@@ -132,10 +142,19 @@ int td5_ai_track_sub_progress_enabled(void);
  * guards keep working. */
 const uint8_t *td5_ai_route_table(int32_t handle);
 
-/* [AI DRIVER MODEL] Authored per-span speed hint (primary/LEFT route byte[2],
- * 0..255; higher = faster), or -1 if unavailable. Used by td5_ai_driver.c to
- * seed its corner-speed profile from the designers' tuned per-corner speeds. */
-int td5_ai_route_speed_hint(int span_normalized);
+/* Opponent-AI mode ([GameOptions] AIModel, RACE OPTIONS "AI MODEL" row,
+ * --AIModel=N, env TD5RE_AI_MODEL). 0 = CLASSIC (byte-faithful), 1 = SMART.
+ * The DRIVER model (2) was retired in round Z (2026-12-02): its racing line
+ * lives on in SMART (td5_ai_line.c); an INI or env value of 2 runs SMART. */
+enum { TD5_AI_MODE_CLASSIC = 0, TD5_AI_MODE_SMART = 1 };
+int  td5_ai_mode(void);
+const char *td5_ai_mode_name(int mode);   /* "CLASSIC" / "SMART" */
+/* A driver's personality, a pure function of (slot, difficulty tier): skill
+ * 0.12..0.99, aggression 0.25..0.95, consistency 0.40..0.97, line_bias -1..+1.
+ * Read by the free-roam route driver (td5_roam_ai.c). Moved from the retired
+ * DRIVER model, unchanged. */
+void td5_ai_persona(int slot, int tier, float *skill, float *aggression,
+                    float *consistency, float *line_bias);
 /* Correct an AI actor's spawn heading to match the LEFT.TRK route byte.
  * Called from td5_game.c after td5_track_compute_heading() for AI slots.
  * Prevents the recovery-script loop that keeps throttle=0 forever. */
@@ -274,6 +293,8 @@ int  td5_ai_traffic_police_recruit(int target, int min_spans);   /* [round H HH]
 #ifndef TD5RE_RELEASE
 int  td5_ai_traffic_police_dev_plant_cop(int spans_ahead);   /* [round H HH] DEV: the `police` self-test */
 int  td5_ai_traffic_dev_plant_wreck(int spans_ahead);        /* [round Y YE] DEV: the `ye1-pass-wreck` self-test */
+int  td5_ai_traffic_dev_plant_wreck_at(int anchor, int spans_ahead);   /* [round Z ZB] DEV: zb2-wreck-retire */
+void td5_ai_traffic_wreck_retire_stats(int *n, int *last_slot, int *last_age, int *last_near);   /* [round Z ZB] DEV */
 #endif
 /* [COP OVERHAUL 2026-06-29] Q8 (0x100 = 1.0) propulsion multiplier for a chasing
  * traffic-slot cop, applied to the throttle force in td5_physics_update_traffic
@@ -305,6 +326,13 @@ void td5_ai_mark_actor_broken_down(int slot);
 void td5_ai_clear_actor_broken_down(int slot);
 /* [ROUND 1024 H] Cancel `slot`'s scripted recovery program (see td5_ai.c). */
 void td5_ai_cancel_recovery_script(int slot);
+/* [integ round Z] cop_state_reset() for EVERY race (race init step 0): see td5_ai.c. */
+void td5_ai_race_reset_police_state(void);
+/* [round Z ZB] The REVERSE-OUT command shared by the free-roam route driver's reverse-and-retry (td5_roam_ai.c)
+ * and the span-AI wedge reverse (td5_physics_assists.c): full steering lock against `herr12` (the 12-bit heading
+ * error, aim angle - car heading), so reversing swings the nose toward the aim; 3/4 reverse throttle, no brakes.
+ * Returns the steering command written. */
+int32_t td5_ai_command_reverse_out(TD5_Actor *a, int herr12);
 /* Nearest chasing cop to a listener world pos (24.8), or -1 — drives the siren. */
 int  td5_ai_nearest_chasing_cop(int32_t listener_x, int32_t listener_z);
 
