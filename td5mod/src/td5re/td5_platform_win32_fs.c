@@ -17,6 +17,7 @@
 #include "td5_platform.h"
 #include "td5_platform_internal.h"
 #include "td5_config.h"
+#include "td5_mods.h"   /* [round F FF] MODS folder: re/assets reads go through the mod index */
 
 #define LOG_TAG "platform"
 #include "td5_color.h"
@@ -36,7 +37,17 @@ TD5_File *td5_plat_file_open(const char *path, const char *mode)
 
     if (!path || !mode) return NULL;
 
+    /* [round F FF] a READ of re/assets/<rel> that an enabled mod ships opens the mod's
+     * file. Writes are never redirected. */
+    if (mode[0] == 'r' && !strchr(mode, '+')) {
+        char mod_path[MAX_PATH + 64];
+        if (td5_mods_resolve(path, mod_path, sizeof mod_path)) {
+            fp = fopen(mod_path, mode);
+            if (fp) goto opened;
+        }
+    }
     fp = fopen(path, mode);
+opened:
     if (!fp) return NULL;
 
     f = (TD5_File *)malloc(sizeof(TD5_File));
@@ -98,7 +109,9 @@ int64_t td5_plat_file_size(TD5_File *f)
 int td5_plat_file_exists(const char *path)
 {
     DWORD attr;
+    char mod_path[MAX_PATH + 64];
     if (!path) return 0;
+    if (td5_mods_resolve(path, mod_path, sizeof mod_path)) return 1;   /* [round F FF] indexed at boot */
     attr = GetFileAttributesA(path);
     return (attr != INVALID_FILE_ATTRIBUTES && !(attr & FILE_ATTRIBUTE_DIRECTORY));
 }

@@ -95,6 +95,7 @@ td5_fe_menu.c
 td5_fe_mp_setup.c
 td5_fe_carstats.c
 td5_fe_devscreens.c
+td5_fe_mods.c
 td5_fe_chaos.c
 td5_fe_geo.c
 td5_font.c
@@ -108,6 +109,7 @@ td5_input.c
 td5_asset.c
 td5_assetsrc.c
 td5_carbalance.c
+td5_mods.c
 td5_customcar.c
 td5_horns.c
 deps/cjson/cJSON.c

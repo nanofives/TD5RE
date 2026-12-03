@@ -9,6 +9,7 @@
  */
 
 #include "td5_frontend.h"
+#include "td5_mods.h"   /* [round F FF] MODS folder: td5_mods_fopen */
 #include "td5_math_util.h"
 #include "td5_asset.h"
 #include "td5_track_registry.h"  /* custom-track registry: name/slot lookups + slot headroom */
@@ -173,6 +174,7 @@ static const ScreenDesc s_screens[TD5_SCREEN_COUNT] = {
     /* [55] */ { "CHAOS TEAMS",           Screen_ChaosTeams },      /* [CHAOS CO-OP 2026-09-29] seat/role board */
     /* [56] */ { "GEO GENERATOR",        Screen_GeoGenerator },    /* [GEO GENERATOR 2026-10-07] OSM map + route builder */
     /* [57] */ { "FREE ROAM SETUP",      Screen_RoamSetup },       /* [roam QA] the geo map in ROAM mode */
+    /* [58] */ { "MODS",                 Screen_ModsOptions },     /* [round F FF] mods/ list, load order */
 };
 
 /* [SUB-SCREEN PROMOTION 2026-07-27] Map an identity screen number back to the
@@ -1665,6 +1667,7 @@ static const char *frontend_get_title_text_for_screen(TD5_ScreenIndex screen) {
     case TD5_SCREEN_DISPLAY_OPTIONS:    return "GRAPHICS OPTIONS";
     case TD5_SCREEN_TWO_PLAYER_OPTIONS: return "MULTIPLAYER OPTIONS";
     case TD5_SCREEN_LANGUAGE_OPTIONS:   return TR("LANGUAGE");
+    case TD5_SCREEN_MODS:               return TR("MODS");
     case TD5_SCREEN_LIGHTING_OPTIONS:   return "LIGHTING OPTIONS";
     case TD5_SCREEN_AUTOTRACK_OPTIONS:  return TR("AUTO TRACK STUDIO"); /* [R2 item 25] */
     case TD5_SCREEN_PERFORMANCE_OPTIONS: return TR("PERFORMANCE");       /* [LOW-END PERF] */
@@ -4151,6 +4154,7 @@ static TD5_ScreenIndex frontend_get_parent_screen(TD5_ScreenIndex screen) {
     case TD5_SCREEN_DISPLAY_OPTIONS:
     case TD5_SCREEN_TWO_PLAYER_OPTIONS:
     case TD5_SCREEN_LANGUAGE_OPTIONS:
+    case TD5_SCREEN_MODS:               /* [round F FF] */
         return TD5_SCREEN_OPTIONS_HUB;
     case TD5_SCREEN_PERFORMANCE_OPTIONS: /* [LOW-END PERF] entered from GRAPHICS OPTIONS -> BACK there */
         return TD5_SCREEN_DISPLAY_OPTIONS;
@@ -6390,6 +6394,7 @@ int td5_frontend_display_loop(void) {
                      s_current_screen == TD5_SCREEN_DISPLAY_OPTIONS ||
                      s_current_screen == TD5_SCREEN_TWO_PLAYER_OPTIONS ||
                      s_current_screen == TD5_SCREEN_LANGUAGE_OPTIONS ||
+                     s_current_screen == TD5_SCREEN_MODS ||
                      s_current_screen == TD5_SCREEN_LIGHTING_OPTIONS ||
                      s_current_screen == TD5_SCREEN_PERFORMANCE_OPTIONS ||
                      s_current_screen == TD5_SCREEN_PERFORMANCE_CUSTOM ||
@@ -6708,6 +6713,7 @@ static int frontend_get_button_anim_state(int *out_mode, int *out_tick, int *out
     case TD5_SCREEN_DISPLAY_OPTIONS:
     case TD5_SCREEN_TWO_PLAYER_OPTIONS:
     case TD5_SCREEN_LANGUAGE_OPTIONS:
+    case TD5_SCREEN_MODS:                /* [round F FF] same 3/8 anim states */
     case TD5_SCREEN_LIGHTING_OPTIONS:
     case TD5_SCREEN_PERFORMANCE_OPTIONS: /* [LOW-END PERF] same 3/8 anim states */
     case TD5_SCREEN_PERFORMANCE_CUSTOM:  /* [PERF PRESETS] same 3/8 anim states */
@@ -6817,6 +6823,7 @@ static int frontend_screen_has_button_anim(void) {
     case TD5_SCREEN_DISPLAY_OPTIONS:
     case TD5_SCREEN_TWO_PLAYER_OPTIONS:
     case TD5_SCREEN_LANGUAGE_OPTIONS:
+    case TD5_SCREEN_MODS:                /* [round F FF] */
     case TD5_SCREEN_LIGHTING_OPTIONS:
     case TD5_SCREEN_PERFORMANCE_OPTIONS: /* [LOW-END PERF] */
     case TD5_SCREEN_PERFORMANCE_CUSTOM:  /* [PERF PRESETS] */
@@ -8617,7 +8624,7 @@ static void frontend_render_car_selection_preview(float sx, float sy) {
 /* Read a whole file into a malloc'd, NUL-terminated buffer (for cJSON_Parse).
  * Returns NULL on any error; caller frees. */
 static char *frontend_slurp_file(const char *path) {
-    FILE *f = fopen(path, "rb");
+    FILE *f = td5_mods_fopen(path, "rb");   /* [round F FF] */
     long sz;
     char *buf;
     size_t rd;
@@ -11028,6 +11035,9 @@ void td5_frontend_render_ui_rects(void) {
         break;
     case TD5_SCREEN_LANGUAGE_OPTIONS:   /* [I18N] language value text */
         frontend_render_language_options_overlay(sx, sy);
+        break;
+    case TD5_SCREEN_MODS:               /* [round F FF] per-mod status + detail panel */
+        frontend_render_mods_overlay(sx, sy);
         break;
     case TD5_SCREEN_LIGHTING_OPTIONS:   /* [RT2 P8] per-row tier value text */
         frontend_render_lighting_options_overlay(sx, sy);

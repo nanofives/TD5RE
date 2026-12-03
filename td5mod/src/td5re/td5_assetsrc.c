@@ -17,6 +17,7 @@
  * u32 fields such as sky_animation_index = 0xFFFFFFFF).
  */
 #include "td5_assetsrc.h"
+#include "td5_mods.h"   /* [round F FF] MODS folder: td5_mods_fopen */
 #include "td5_asset.h"            /* td5_asset_resolve_source_path */
 #include "deps/cjson/cJSON.h"
 
@@ -41,7 +42,7 @@
 static unsigned char *td5_src_read_file(const char *path, int *out_size)
 {
     if (out_size) *out_size = 0;
-    FILE *f = fopen(path, "rb");
+    FILE *f = td5_mods_fopen(path, "rb");   /* [round F FF] */
     if (!f) return NULL;
     if (fseek(f, 0, SEEK_END) != 0) { fclose(f); return NULL; }
     long sz = ftell(f);
@@ -58,7 +59,7 @@ static unsigned char *td5_src_read_file(const char *path, int *out_size)
 
 static int td5_src_file_exists(const char *path)
 {
-    FILE *f = fopen(path, "rb");
+    FILE *f = td5_mods_fopen(path, "rb");   /* [round F FF] */
     if (!f) return 0;
     fclose(f);
     return 1;

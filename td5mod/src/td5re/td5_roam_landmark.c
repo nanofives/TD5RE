@@ -26,6 +26,7 @@
 #include "td5_platform.h"
 #include "td5_roam_scenery.h"
 #include "td5_roam_landmark.h"
+#include "td5_mods.h"           /* [round F FE] a mod can ship re/assets/library/<id>/ */
 #include "deps/cjson/cJSON.h"
 
 #ifdef LOG_TAG
@@ -270,7 +271,7 @@ static int lm_piece_parse(const cJSON *o, LmPiece *p)
  * +Z front, origin the box centre at the base. 1 = at least one face. */
 static int lm_obj_load(const char *path, LmEntry *e)
 {
-    FILE *f = fopen(path, "rb");
+    FILE *f = td5_mods_fopen(path, "rb");      /* a mod's MODEL.OBJ wins */
     char line[512];
     float *v = NULL, *t = NULL;
     int nv = 0, cv = 0, nt = 0, ct = 0, cap = 0, page = LM_PAL_WHITE;
@@ -412,24 +413,46 @@ TD5_RoamLmLib *td5_roam_lmlib_open(const char *place)
     TD5_RoamLmLib *L;
     DIR *d;
     struct dirent *de;
-    int cap = 0, bad = 0;
+    int cap = 0, bad = 0, nd = 0, k, di;
+    char (*dn)[64];
     if (!td5_roam_lmlib_enabled()) return NULL;
+    /* the entry folders: the library's own, plus every library/<id>/ an enabled mod ships (td5_mods_list_dirs;
+     * not with the TD5RE_ROAM_LM_LIB_DIR override, which is a folder of its own). A mod's file of the same path
+     * replaces the base one through td5_mods_fopen, like every other re/assets read. */
+    dn = (char (*)[64])calloc(256, sizeof *dn);
+    if (!dn) return NULL;
     d = opendir(lm_dir());
-    if (!d) return NULL;
+    while (d && (de = readdir(d)) != NULL && nd < 256) {
+        if (de->d_name[0] == '.' || de->d_name[0] == '_' || strlen(de->d_name) >= 48) continue;
+        snprintf(dn[nd++], 64, "%s", de->d_name);
+    }
+    if (d) closedir(d);
+    if (!strcmp(lm_dir(), LM_DIR)) {
+        char (*mn)[64] = (char (*)[64])calloc(128, sizeof *mn);
+        const int nm = mn ? td5_mods_list_dirs("library", NULL, mn, 128) : 0;
+        for (k = 0; k < nm && nd < 256; k++) {
+            int dup = 0, j;
+            if (strlen(mn[k]) >= 48 || mn[k][0] == '.' || mn[k][0] == '_') continue;
+            for (j = 0; j < nd && !dup; j++) dup = !_stricmp(dn[j], mn[k]);
+            if (!dup) snprintf(dn[nd++], 64, "%s", mn[k]);
+        }
+        free(mn);
+    }
+    if (nd == 0) { free(dn); return NULL; }
     L = (TD5_RoamLmLib *)calloc(1, sizeof *L);
-    if (!L) { closedir(d); return NULL; }
+    if (!L) { free(dn); return NULL; }
     L->fnv = 2166136261u;
     L->detail = td5_env_int("TD5RE_ROAM_LM_LIB_DETAIL", 1, 0, 1);
-    while ((de = readdir(d)) != NULL) {
+    for (di = 0; di < nd; di++) {
         char path[512];
         FILE *f;
         long len;
         char *txt;
         LmEntry tmp;
         uint32_t h = 2166136261u;
-        if (de->d_name[0] == '.' || de->d_name[0] == '_' || strlen(de->d_name) >= 48) continue;
-        snprintf(path, sizeof path, "%s/%s/LANDMARK.JSON", lm_dir(), de->d_name);
-        f = fopen(path, "rb");
+        const char *dname = dn[di];
+        snprintf(path, sizeof path, "%s/%s/LANDMARK.JSON", lm_dir(), dname);
+        f = td5_mods_fopen(path, "rb");
         if (!f) continue;
         fseek(f, 0, SEEK_END); len = ftell(f); fseek(f, 0, SEEK_SET);
         txt = (len > 0 && len < (1L << 20)) ? (char *)malloc((size_t)len + 1u) : NULL;
@@ -437,7 +460,7 @@ TD5_RoamLmLib *td5_roam_lmlib_open(const char *place)
         fclose(f);
         if (!txt) { bad++; continue; }
         txt[len] = '\0';
-        if (!lm_entry_parse(de->d_name, txt, &tmp, &h)) {
+        if (!lm_entry_parse(dname, txt, &tmp, &h)) {
             TD5_LOG_W(LOG_TAG, "[ROAM LMLIB] %s: no readable match (osm / wikidata / name), entry skipped", path);
             free(tmp.mq); free(txt); bad++;
             continue;
@@ -453,7 +476,7 @@ TD5_RoamLmLib *td5_roam_lmlib_open(const char *place)
         L->e[L->n++] = tmp;
         (void)h;
     }
-    closedir(d);
+    free(dn);
     if (L->n == 0) { free(L->e); free(L); return NULL; }
     qsort(L->e, (size_t)L->n, sizeof(LmEntry), lm_entry_cmp);
     {

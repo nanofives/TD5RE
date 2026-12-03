@@ -26,6 +26,7 @@
  */
 
 #include "td5_asset.h"
+#include "td5_mods.h"   /* [round F FF] MODS folder: td5_mods_fopen */
 #include "td5_config.h"   /* [round Y YH] td5_env_flag_on */
 #include "td5_bytes.h"
 #include "td5_assetsrc.h" /* pack-on-load editable sources (step 0) */
@@ -411,7 +412,7 @@ static int load_static_r5g6b5_tpage(int slot)
     int file_idx = static_tpage_file_index(slot);
 
     snprintf(path, sizeof(path), "re/assets/static/tpage%d.dat", file_idx);
-    f = fopen(path, "rb");
+    f = td5_mods_fopen(path, "rb");   /* [round F FF] */
     if (!f) return 0;
 
     bgra = (uint8_t *)malloc((size_t)npx * 4);
@@ -591,7 +592,7 @@ static void td5_asset_init_static_atlas(void)
     FILE *f;
     int i;
 
-    f = fopen(hed_path, "rb");
+    f = td5_mods_fopen(hed_path, "rb");   /* [round F FF] */
     if (!f) {
         TD5_LOG_W(LOG_TAG, "static atlas: %s not found", hed_path);
         return;
