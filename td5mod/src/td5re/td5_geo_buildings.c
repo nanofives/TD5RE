@@ -643,6 +643,13 @@ static int geob_pool_reserve(int need)
  * *dec_drop = points the decimation dropped (-1 when it did not decimate), set
  * before any later refusal exactly where the old code counted it. Returns n (0 =
  * rejected). Free roam parses its tiles with it (td5_geob_parse_building). */
+int td5_geob_ring_cap(void)
+{
+    static int cap = 0;                 /* read once; every thread would compute the same value */
+    if (cap <= 0) cap = td5_env_int("TD5RE_GEO_RING_MAX", TD5_GEOB_RING_MAX, 3, TD5_GEOB_RING_MAX);
+    return cap;
+}
+
 static int geob_ring_parse(const cJSON *pts, double *rx, double *rz,
                            double *out_cx, double *out_cz, double *out_r,
                            int *dec_drop)
@@ -666,10 +673,13 @@ static int geob_ring_parse(const cJSON *pts, double *rx, double *rz,
     /* DECIMATE rather than truncate: a uniform stride keeps the silhouette and
      * only loses detail, where cutting the tail would leave an open ring that
      * closes across the middle of the building. */
-    stride = (raw + TD5_GEOB_RING_MAX - 1) / TD5_GEOB_RING_MAX;
-    if (stride < 1) stride = 1;
-    if (stride > 1) *dec_drop = raw - raw / stride;
-    for (i = 0; i < raw && n < TD5_GEOB_RING_MAX; i += stride) {
+    {
+        const int cap = td5_geob_ring_cap();
+        stride = (raw + cap - 1) / cap;
+        if (stride < 1) stride = 1;
+        if (stride > 1) *dec_drop = raw - raw / stride;
+        raw = stride > 1 ? raw : raw;
+        for (i = 0; i < raw && n < cap; i += stride) {
         const cJSON *p = cJSON_GetArrayItem(pts, i);
         const cJSON *vx = p ? cJSON_GetObjectItem(p, "x") : NULL;
         const cJSON *vz = p ? cJSON_GetObjectItem(p, "z") : NULL;
@@ -677,6 +687,7 @@ static int geob_ring_parse(const cJSON *pts, double *rx, double *rz,
         rx[n] = vx->valuedouble;
         rz[n] = vz->valuedouble;
         n++;
+        }
     }
     if (n < 3) return 0;
 
@@ -1595,7 +1606,7 @@ static void geob_add_ring_areas(void)
             }
         }
         if (!geob_inset_convex(x, z, n, inset, ix, iz)) { collapsed++; continue; }
-        n = geob_decimate_ring(ix, iz, n, TD5_GEOB_RING_MAX);
+        n = geob_decimate_ring(ix, iz, n, td5_geob_ring_cap());
         if (n < 3 || !geob_pool_reserve(s_gb.npt + n)) { collapsed++; continue; }
         for (k = 0; k < n; k++) { cx += ix[k]; cz += iz[k]; }
         cx /= (double)n; cz /= (double)n;

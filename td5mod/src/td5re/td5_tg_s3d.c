@@ -402,6 +402,57 @@ static int s3d_rows(const TD5_GeoBuilding *gb, const double *x, const double *z,
     }
 }
 
+/* [round F FE feature 4] SPIRE NEEDLES. A pyramid / cone roof at least S3D_NEEDLE_RATIO times as tall as its base is
+ * wide is a SPIRE (the Catedral's two 110 m towers: a 30 m roof on a 9.2 m square, ratio 3.3; nothing else in the
+ * partido passes 0.3). Built as a pyramid it reads as a squat tent. The needle: the eaves ring split at its edge
+ * midpoints (a square becomes 8 points, the walls unchanged), then a BROACH at 8 % of the rise pulls every point onto
+ * an octagon of 0.92 x the ring's inradius, an entasis row at 40 % at half the inradius, and the apex.
+ * TD5RE_ROAM_S3D_NEEDLE=0 builds the plain pyramid. */
+#define S3D_NEEDLE_RATIO 2.0
+static double s3d_seg_dist(double px, double pz, double ax, double az, double bx, double bz);
+static int s3d_needle_ok(const TD5_GeoBuilding *gb, const double *x, const double *z, int n, double cx, double cz,
+                         double rise, double *rin)
+{
+    double r = 1e300;
+    int k;
+    if (gb->roof3d != TD5_GEOB_R3_PYRAMIDAL && gb->roof3d != TD5_GEOB_R3_CONE) return 0;
+    if (n < 3 || 2 * n > S3D_RN || !s3d_star(x, z, n, cx, cz) || !td5_env_flag_on("TD5RE_ROAM_S3D_NEEDLE")) return 0;   /* star-shaped: the rows scale to the centre (the Catedral spires: buttressed 16-point rings) */
+    for (k = 0; k < n; k++) {
+        const double d = s3d_seg_dist(cx, cz, x[k], z[k], x[(k + 1) % n], z[(k + 1) % n]);
+        if (d < r) r = d;
+    }
+    if (!(r > 1.0) || rise < S3D_NEEDLE_RATIO * 2.0 * r) return 0;
+    *rin = r;
+    return 1;
+}
+
+static int s3d_needle_rows(double *x, double *z, int n, double cx, double cz, double rise, double rin,
+                           double (*rw)[2][S3D_RN], double *rh, int *cap, int *how)
+{
+    static const double k_h[4] = { 0.0, 0.08, 0.40, 1.0 }, k_r[4] = { -1.0, 0.92, 0.50, 0.0 };
+    double ox[S3D_RN], oz[S3D_RN];
+    int k, r, m = 0;
+    for (k = 0; k < n; k++) {                    /* the eaves ring split at its edge midpoints */
+        const int j = (k + 1) % n;
+        ox[m] = x[k]; oz[m] = z[k]; m++;
+        ox[m] = 0.5 * (x[k] + x[j]); oz[m] = 0.5 * (z[k] + z[j]); m++;
+    }
+    for (k = 0; k < m; k++) { x[k] = ox[k]; z[k] = oz[k]; rw[0][0][k] = ox[k]; rw[0][1][k] = oz[k]; }
+    rh[0] = 0.0;
+    for (r = 1; r < 4; r++) {
+        for (k = 0; k < m; k++) {
+            const double dx = x[k] - cx, dz = z[k] - cz, L = s3d_len(dx, dz);
+            const double s = L > 1e-9 ? k_r[r] * rin / L : 0.0;
+            rw[r][0][k] = cx + dx * s;
+            rw[r][1][k] = cz + dz * s;
+        }
+        rh[r] = rise * k_h[r];
+    }
+    *cap = 0;
+    *how = TG_S3D_HOW_CENTROID;
+    return m;
+}
+
 /* ------------------------------------------------------------ courtyards --- */
 
 /* [roam JC2] Mitred offset of a CW HOLE ring by d into the solid (the left of a CW edge is the
@@ -746,6 +797,29 @@ static int s3d_walls(TG_S3dMesh *m, const TG_GeoBldEnv *e, const TD5_GeoBuilding
                     if (s3d_quad_uv(m, q, ua * sa, ua * sb, vrows * (span + (base_y - ya)) / span,
                                     vrows * (span + (base_y - yb)) / span, 0.0, col) < 0) return -1;
                     (*nquad)++;
+                    if (pass && td5_env_flag_on("TD5RE_ROAM_S3D_VAULT")) {
+                        /* [round F FE feature 4] the VAULT: the opening tops out in a (segmental) arch, spandrels
+                         * filled from the arch up to the lintel line; rise = half the opening, at most 40 % of it */
+                        const double top = base_y + ph, half = 0.5 * (sb - sa) * elen;
+                        const double rv = half < 0.4 * ph ? half : 0.4 * ph, spring = top - rv, mid = 0.5 * (sa + sb);
+                        const int M = 8;
+                        int r;
+                        for (r = 0; r < M && rv > 0.05 * upm; r++) {
+                            const double a0 = 3.14159265358979 * r / M, a1 = 3.14159265358979 * (r + 1) / M;
+                            const double t0v = mid - cos(a0) * 0.5 * (sb - sa), t1v = mid - cos(a1) * 0.5 * (sb - sa);
+                            const double y0v = spring + sin(a0) * rv, y1v = spring + sin(a1) * rv;
+                            q[0] = x[k] + (x[j] - x[k]) * t0v; q[1]  = y0v; q[2]  = z[k] + (z[j] - z[k]) * t0v;
+                            q[3] = x[k] + (x[j] - x[k]) * t1v; q[4]  = y1v; q[5]  = z[k] + (z[j] - z[k]) * t1v;
+                            q[6] = q[3];                       q[7]  = top; q[8]  = q[5];
+                            q[9] = q[0];                       q[10] = top; q[11] = q[2];
+                            if (s3d_quad_uv(m, q, ua * t0v, ua * t1v, vrows * (span + (base_y - y0v)) / span,
+                                            vrows * (span + (base_y - y1v)) / span,
+                                            vrows * (span + (base_y - top)) / span, col) < 0) return -1;
+                            (*nquad)++;
+                        }
+                        if (m->vaults == 0) { m->vault_x = x[k] + (x[j] - x[k]) * mid; m->vault_z = z[k] + (z[j] - z[k]) * mid; }
+                        m->vaults++;
+                    }
                 }
                 if (p < np) { ta = t1[p]; m->portals++; }
             }
@@ -868,7 +942,14 @@ int tg_s3d_build(const TG_GeoBldEnv *e, const TD5_GeoBuilding *gb, const double 
             nrow = 1; how = TG_S3D_HOW_FLAT_FALLBACK;
         }
     } else {
-        nrow = s3d_rows(gb, x, z, n, cx, cz, rise, H * 0.6, upm, rw, rh, &cap, &how, &rise);
+        double rin = 0.0;
+        if (s3d_needle_ok(gb, x, z, n, cx, cz, rise, &rin)) {       /* [round F FE] a spire */
+            n = s3d_needle_rows(x, z, n, cx, cz, rise, rin, rw, rh, &cap, &how);
+            nrow = 4;
+            m->needles++;
+            TD5_LOG_I(LOG_TAG, "[S3D NEEDLE] spire %.1f m on a %.1f m base: octagonal needle", rise / upm, 2.0 * rin / upm);
+        } else
+            nrow = s3d_rows(gb, x, z, n, cx, cz, rise, H * 0.6, upm, rw, rh, &cap, &how, &rise);
     }
     if (how == TG_S3D_HOW_FLAT_FALLBACK || how == TG_S3D_HOW_FLAT) rise = 0.0;
     wall_top = by + H - rise;
