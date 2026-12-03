@@ -4284,6 +4284,102 @@ static void st_cli_not_saved_verdict(void)
     if (r->status == ST_FAIL) s_exit_code = 1;
 }
 
+/* [round F FA] fresh-ini-load: a fresh td5re.ini must come out of the load path exactly
+ * as td5re.ini.default went in. Seed log/ini_fresh_check/td5re.ini from the default
+ * file, run a COPY of this exe there with TD5RE_INI_LOAD_CHECK=1 (the INI and the logs
+ * are exe-relative, so nothing of this session is touched; it exits right after the
+ * load: no window, no device, no socket), then compare every key of the default file
+ * with the result. The RT options migration used to save halfway through the load and
+ * zero every later key (Traffic, Cops, Difficulty, damage, car colours ...). */
+static int st_ini_value(const char *line, char *key, size_t kn, char *val, size_t vn)
+{
+    const char *eq = strchr(line, '=');
+    size_t i, n;
+    if (!eq || line[0] == ';' || line[0] == '[') return 0;
+    n = (size_t)(eq - line);
+    while (n && (line[n - 1] == ' ' || line[n - 1] == '\t')) n--;
+    if (!n || n >= kn) return 0;
+    memcpy(key, line, n); key[n] = 0;
+    eq++;
+    while (*eq == ' ' || *eq == '\t') eq++;
+    for (i = 0; eq[i] && eq[i] != ';' && eq[i] != '\r' && eq[i] != '\n' && i + 1 < vn; i++) val[i] = eq[i];
+    while (i && (val[i - 1] == ' ' || val[i - 1] == '\t')) i--;
+    val[i] = 0;
+    return 1;
+}
+
+static void st_fresh_ini_verdict(void)
+{
+    StepRow *r = st_new_row("fresh-ini-load", 'D');
+    char exe[MAX_PATH], dir[MAX_PATH], def_ini[MAX_PATH + 32], dst_exe[MAX_PATH + 32],
+         dst_ini[MAX_PATH + 32], cmd[MAX_PATH * 2], sect[64] = "", line[512], key[96], val[256],
+         got[256], first_bad[160] = "";
+    char *slash;
+    STARTUPINFOA si;
+    PROCESS_INFORMATION pi;
+    DWORD code = 1;
+    FILE *f;
+    int keys = 0, bad = 0, started;
+    if (!r) return;
+    GetModuleFileNameA(NULL, exe, MAX_PATH);
+    snprintf(def_ini, sizeof def_ini, "%s", td5_ini_path());
+    slash = strrchr(def_ini, '\\');
+    if (!slash) slash = strrchr(def_ini, '/');
+    if (slash) snprintf(slash + 1, sizeof def_ini - (size_t)(slash + 1 - def_ini), "td5re.ini.default");
+    CreateDirectoryA("log", NULL);
+    CreateDirectoryA("log/ini_fresh_check", NULL);
+    GetFullPathNameA("log/ini_fresh_check", MAX_PATH, dir, NULL);
+    snprintf(dst_exe, sizeof dst_exe, "%s\\td5re.exe", dir);
+    snprintf(dst_ini, sizeof dst_ini, "%s\\td5re.ini", dir);
+    DeleteFileA(dst_ini);
+    if (!CopyFileA(exe, dst_exe, FALSE) || !CopyFileA(def_ini, dst_ini, FALSE)) {
+        snprintf(r->note, sizeof r->note, "could not seed %.40s from %.40s", dir, def_ini);
+        r->status = ST_FAIL; s_exit_code = 1;
+        return;
+    }
+    memset(&si, 0, sizeof si); si.cb = sizeof si;
+    memset(&pi, 0, sizeof pi);
+    snprintf(cmd, sizeof cmd, "\"%s\"", dst_exe);
+    SetEnvironmentVariableA("TD5RE_INI_LOAD_CHECK", "1");
+    started = CreateProcessA(dst_exe, cmd, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, dir, &si, &pi);
+    SetEnvironmentVariableA("TD5RE_INI_LOAD_CHECK", NULL);
+    if (!started) {
+        snprintf(r->note, sizeof r->note, "could not start the load check (%lu)", GetLastError());
+        r->status = ST_FAIL; s_exit_code = 1;
+        return;
+    }
+    if (WaitForSingleObject(pi.hProcess, 30000) != WAIT_OBJECT_0) TerminateProcess(pi.hProcess, 2);
+    GetExitCodeProcess(pi.hProcess, &code);
+    CloseHandle(pi.hProcess); CloseHandle(pi.hThread);
+    f = fopen(def_ini, "r");
+    while (f && fgets(line, sizeof line, f)) {
+        char *p = line;
+        while (*p == ' ' || *p == '\t') p++;
+        if (*p == '[') {
+            char *e = strchr(p, ']');
+            if (e) { *e = 0; snprintf(sect, sizeof sect, "%s", p + 1); }
+            continue;
+        }
+        if (!sect[0] || !st_ini_value(p, key, sizeof key, val, sizeof val)) continue;
+        keys++;
+        GetPrivateProfileStringA(sect, key, "<missing>", got, sizeof got, dst_ini);
+        {   /* GetPrivateProfileString keeps an inline "; comment": cut it like the default value */
+            size_t i;
+            for (i = 0; got[i]; i++) if (got[i] == ';') { got[i] = 0; break; }
+            while (i && (got[i - 1] == ' ' || got[i - 1] == '\t' || got[i - 1] == 0)) { if (got[i - 1]) got[i - 1] = 0; i--; }
+        }
+        if (strcmp(got, val) != 0) {
+            if (!bad) snprintf(first_bad, sizeof first_bad, "[%.24s] %.32s %.32s -> %.32s", sect, key, val, got);
+            bad++;
+        }
+    }
+    if (f) fclose(f);
+    snprintf(r->note, sizeof r->note, "exit %lu, %d keys of td5re.ini.default, %d changed%s%.30s",
+             code, keys, bad, bad ? ", first: " : "", first_bad);
+    r->status = (code == 0 && keys > 20 && bad == 0) ? ST_PASS : ST_FAIL;
+    if (r->status == ST_FAIL) s_exit_code = 1;
+}
+
 static void st_saveload_roundtrip_verdict(void)
 {
     static const char *k_temp_path = "log/selftest_cup_roundtrip.ini";
@@ -4440,6 +4536,7 @@ static void st_write_report(void)
     st_chaos_pad_fold_verdict();   /* [CHAOS CO-OP] pad-seat input fold (no pads needed) */
     st_saveload_roundtrip_verdict();
     st_cli_not_saved_verdict();
+    st_fresh_ini_verdict();   /* [round F FA] */
     /* net-loopback REMOVED 2026-09-29 on purpose: its INADDR_ANY bind raised the
      * Windows firewall prompt every run. Network is out of selftest scope --
      * do not reintroduce socket-opening checks here. */
