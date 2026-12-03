@@ -49,6 +49,7 @@ void td5_frontend_tick(void);
 
 /* --- Screen navigation --- */
 void td5_frontend_set_screen(TD5_ScreenIndex index);
+void td5_frontend_bench_snapshot(int save);   /* [round F FC item 4] AutoRace selections save / restore */
 void td5_frontend_return_to_lobby(void);
 void td5_frontend_leave_net_session(void);
 /* [2026-06-19] Show the "CONNECTION LOST" notice (then return to the main menu)

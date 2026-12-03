@@ -104,7 +104,7 @@ coverage, not the 3070 fix. Proposed, each needs Mariano's go-ahead:
 | R2 | Pack shadow + GI into one RG16F mask and one denoise | 4 denoise chains -> 3, fewer full-screen passes | medium |
 | R3 | Feed the free-roam tiles into the TLAS (per-tile merged BLAS, streamed with the tiles) | RT in the city at all | large: **done round F FC** |
 | R4 | Sub-allocate BLAS from pooled heaps instead of one committed resource per BLAS | fewer driver allocations while streaming (no spikes measured here: BLAS p99 0.13 ms) | medium: **done round F FC** (docs/plans/ROUND_F_FC_blas_pool.md) |
-| R5 | Pick the tier with a 1-second RT micro-benchmark at first launch instead of the adapter name | name tables rot; measures the real card | medium |
+| R5 | Pick the tier with a 1-second RT micro-benchmark at first launch instead of the adapter name | name tables rot; measures the real card | medium: **done round F FC** (docs/plans/ROUND_F_FC_bench_tier.md) |
 | R6 | Measure the cold-shader-cache first launch on a 3070 | the one load number not measured | needs the 3070 |
 
 ## Auto-detected tier (main.c `td5_perf_rt_class_tier`)
