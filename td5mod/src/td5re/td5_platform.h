@@ -1031,6 +1031,8 @@ void td5_plat_rt_warmup_trace(void);
 /* [round UA] Append the backend's GPU per-pass timing summary (TD5RE_RT_TIMESTAMPS=2)
  * and the VRAM budget/peak to `path`. No-op when nothing was collected. */
 void td5_plat_gpu_stats_dump(const char *path);
+/* [round F FC] local VRAM usage + OS budget in bytes; 1 = valid */
+int  td5_plat_vram_info(unsigned long long *usage, unsigned long long *budget);
 
 /** Upload a texture page to the GPU. Returns 0 on failure. */
 int td5_plat_render_upload_texture(int page_index, const void *pixels, int width, int height, int format);
