@@ -165,3 +165,55 @@ and retune the row (or SMART's corner floor), or keep the row failing as a known
 - The selftest report is written relative to the cwd, the logs next to the exe (ZC).
 - zf1/London margins are tight after ZA (Easy worst +2 s).
 - The full suite has 162 steps now; a full run takes ~39 min with 7 runs in parallel.
+
+## Follow-up: Mariano's three decisions (2026-12-03)
+
+Final exe = build_all of 175629c3 (lint 3/3, 23/23, 83/83). Full x3: 131 PASS / 1 FAIL each
+(`zc-smart-line-newcastle`), 137 rows identical verdict + final tick hash across the 3 runs; smoke x3
+14/14, identical; z/y/x12 rows in one launch 33 PASS / 1 FAIL (the same row); seed 99991 MODELS
+63F4D047 / 20E55F6F unchanged.
+
+1. **Stall measure** (313535a7). The zc rows (line stats in td5_ai_line.c, also what
+   verify/zc_smart_line.py counts) now use the progress watch's rule: the accumulated span (+0x84)
+   stays within TD5RE_PROGRESS_WATCH_SPANS (2) spans for TD5RE_PROGRESS_WATCH_TICKS (90) ticks. Old
+   rule (< 24 u/t for 45 ticks) behind TD5RE_AI_LINE_STALL_SPEED=1. Other rows that count stalls: the
+   za-td6-branch-* rows (already progress-based: 90 ticks with no new furthest span, stricter than the
+   watch because rocking back does not count; kept) and the ze rows (read the progress watch itself).
+   Controls: planted stop (TD5RE_SELFTEST_ZC_PLANT_STOP) Tokyo slot 0 -> FAIL (2 stalls), Newcastle
+   slot 2 -> FAIL (9 stalls); Tokyo line off -> FAIL (8250 ticks > 8200, 2 stalls). Newcastle line off
+   fails only on line=0 (0 stalls), so the planted stop is its control.
+   **Slot 5 at span 277 was not braking.** TD5RE_AI_LINE_TRACE=5, every 8th tick:
+
+   | tick | span | lspd (u/t) | brake | throttle |
+   |---|---|---|---|---|
+   | 808 | 274 | 195 | 0 | 191 |
+   | 816 | 275 | 217 | 0 | 191 |
+   | 824 | 275 | 130 | 0 | 192 |
+   | 832 | 276 | 80 | 0 | 201 |
+   | 848 | 276 | 19 | 0 | 202 |
+   | 856-880 | 276 | 10-14 | 0 | 203-204 |
+   | 888 | 277 | 14 | 0 | 221 |
+   | 904 | 277 | 57 | 0 | 221 |
+   | 960 | 280 | 145 | 0 | 251 |
+
+   Brake off, throttle rising, 48 right-hand wall responses on slot 5 between ticks 810 and 900: it
+   hits the right wall at ~217 u/t and grinds along it at 10-14 u/t for ~40 ticks. Both rules count
+   it (old: tick 891, new: tick 919). The row still fails; it is a real wall contact under ZE's order
+   (old order: 0 stalls).
+2. **SMART line ships as measured** (e46f3269): 7 Courmayeur, 11r San Francisco reverse, 14/14r
+   Washington, 15/15r Munich, 16 Cheddar Cheese, 60 auto track; named in the changelog bullet and
+   ZC's pending row; the evidence doc says extending the list is a later task.
+3. **CLI overrides never persisted** (59e67519, 175629c3). See the commit message for the design.
+   Writers checked (grep td5_ini_write_): td5_ini_persist_options (all option screens, race options,
+   Quick Race OK, paint, pause sliders, the RT opt-version migration) through the pin swap; direct
+   td5_ini_write_str: Network Mode (explicit menu pick), Nickname (editor), GamePort / EnableUPnP on
+   their own editors (explicit) and on Create Session (now pin-checked), RadioURL (editor),
+   Geo TerrainHeight (editor), AutoPerfChecked (internal, not a CLI key). No TD5RE_* env writes an INI
+   field. A selftest session saves nothing to the live INI.
+   Proof (lane copy, INI seeded 1/1/100, inputscripts/zi3_*.txt): with --Lighting=0 --Quality=0
+   --RenderScale=50 (+13 more overrides) 0 of 105 keys changed; one TRAFFIC change in RACE OPTIONS ->
+   only GameOptions.Traffic changed; control TD5RE_CLI_PERSIST=1 -> 16 keys took the override values.
+   New D row cli-override-not-saved PASS (control FAIL); a smoke run on a normalised INI changes 0 keys.
+   Not changed: a fresh INI copied from td5re.ini.default is normalised at first boot (keys added,
+   some values rewritten, e.g. Width/Height 2560x1351 -> 640x480) by the load-time migration that runs
+   BEFORE the command line is parsed; that is template/reader drift, not a CLI value.
