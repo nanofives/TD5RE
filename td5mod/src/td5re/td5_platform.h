@@ -1042,11 +1042,18 @@ typedef struct {
     unsigned blas_live_mb;                   /* BLAS bytes in use in the arena                            */
     double   blas_commit_ms, stage_commit_ms;/* CPU ms in those creations                                 */
     double   pool_ms, chunk_ms;              /* CPU ms placing in the arenas / creating chunks            */
+    unsigned early_prevented;                /* ranges the pre-fix rule would have reused too early       */
 } TD5_RTAllocStats;
 void td5_plat_rt_alloc_stats(TD5_RTAllocStats *out);
 void td5_plat_rt_alloc_stats_reset(void);
 /* [round F FC item 4] lighting benchmark GPU window (see Backend_RTBenchWindow) */
 void td5_plat_rt_bench_window(int on);
+int      td5_plat_pso_prewarm(void);          /* [round F FC item 5] */
+void     td5_plat_fx_prewarm(void);           /* the four FX pixel shaders, created now (fixed order) */
+unsigned td5_plat_pso_midframe_count(void);
+unsigned td5_plat_pso_create_count(void);
+void     td5_plat_pso_mark(void);                                   /* end of a race load */
+void     td5_plat_pso_since_mark(unsigned *creates, unsigned *midframe);
 int  td5_plat_rt_bench_stats(float *rt_p50, float *rt_p95, float *total_p95);
 
 /** Upload a texture page to the GPU. Returns 0 on failure. */

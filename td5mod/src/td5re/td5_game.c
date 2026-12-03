@@ -6247,6 +6247,18 @@ int td5_game_init_race_session(void) {
      * the sim/camera are seeded but before the countdown -- so it cannot perturb
      * the deterministic simulation, and the loading splash stays on screen. */
     rt_warmup_loading_pump();
+    /* [round F FC item 5] Build the race's known draw PSOs now, on the loading screen, instead of on the first
+     * race frames (a cold shader cache makes each one a stall). Every tier, RT or not. Render-only: no sim state.
+     * TD5RE_PSO_PREWARM=0 = old. */
+    {
+        uint32_t t0 = td5_plat_time_ms();
+        int built;
+        td5_plat_fx_prewarm();   /* the FX shaders exist before their pipelines are built */
+        built = td5_plat_pso_prewarm();
+        TD5_LOG_I(LOG_TAG, "PSO prewarm: %d draw PSO(s) built on the loading screen in %u ms (mid-frame so far %u)",
+                  built, (unsigned)(td5_plat_time_ms() - t0), td5_plat_pso_midframe_count());
+        td5_plat_pso_mark();   /* what is built after this is built during the race */
+    }
     /* [LOADSCREEN DETAIL] Last user of the cached splash pixels -- free them
      * here rather than at the end of each helper, so the ~20 phase frames and
      * the warmup pump all share one decode instead of one decode apiece. */
