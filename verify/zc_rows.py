@@ -1,6 +1,6 @@
 """zc_rows.py -- round Z ZC: run selftest rows (TD5RE_SELFTEST_ROWS) and print their report lines.
 
-    py -3.12 -I verify/zc_rows.py --rows zc-smart-line-newcastle,zc-smart-line-tokyo [--env K=V,...]
+    py -3.12 -I verify/zc_rows.py --rows zc-smart-newcastle-shipped,zc-smart-line-washington-rev,zc-line-forced-tokyo [--env K=V,...]
            [--exe <exe>] [--repeat 3] [--tag name]
 
 Each run: a scratch lane dir holds a copy of the exe (logs land next to the exe), cwd = the

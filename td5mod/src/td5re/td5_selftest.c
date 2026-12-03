@@ -336,15 +336,18 @@ typedef struct {
     /* [round Z ZC 2026-12-02] SMART racing line rows (td5_ai_line.c), SMART AI, line stats forced on:
      *   STALL (integ round Z): the progress watch's rule, < 2 spans in 90 ticks (td5_ai_line.c); it was
      *   < 24 u/t for 45 ticks (TD5RE_AI_LINE_STALL_SPEED=1). Planted control: TD5RE_SELFTEST_ZC_PLANT_STOP.
-     *   1 zc-smart-line-newcastle : full field, 2 laps, natural finish, the line forced on (Newcastle is
- *                               off its default track list: +1.7% on average with traffic, see
- *                               td5_ai_line.c k_line_tracks_default). PASS = the line was built, slot 0
-     *                               finished, and NO car stalled (< 2 spans in 90 ticks) or spun (velocity
-     *                               135 deg off the heading) anywhere, the old DRIVER failure corner
-     *                               ("span 744" = lap progress 744 = span ~110, the start area) included.
-     *   2 zc-smart-line-tokyo     : slot 0 alone, natural finish. PASS = the line was built and slot 0
-     *                               finished under ZC_TOKYO_MAX_TICKS (plain SMART misses it:
-     *                               TD5RE_AI_SMART_LINE=0 is the control, it must FAIL). */
+     *   1 zc-smart-newcastle-shipped : Newcastle forward, full field, 2 laps, the SHIPPED config (the line is
+     *                               off there by k_line_tracks_default). PASS = slot 0 finished, NO car stalled
+     *                               or spun. Control: TD5RE_SELFTEST_ZC1_FORCE_LINE=1 (line forced on) must FAIL
+     *                               (slot 5 hits the right wall at span ~276 under the per-car order: the known
+     *                               issue in docs/plans/ZC_SMART_LINE_EVIDENCE.md).
+     *   2 zc-line-forced-tokyo    : FORCED config (Tokyo is off the list, the row forces the line on): slot 0
+     *                               alone, natural finish. PASS = the line was built and slot 0 finished under
+     *                               ZC_TOKYO_MAX_TICKS (TD5RE_AI_SMART_LINE=0 is the control, it must FAIL).
+     *   3 zc-smart-line-washington-rev: Washington REVERSE (config 14r, line ON by the list), full field,
+     *                               natural finish, default knobs. PASS = the line is on, slot 0 finished under
+     *                               ZC_WASH_MAX_TICKS, NO car stalled or spun. Controls: TD5RE_AI_SMART_LINE=0
+     *                               (line off: misses the tick limit) and the planted stop must FAIL. */
     int zc_check;
 } RaceScenario;
 
@@ -851,11 +854,17 @@ static const RaceScenario k_races[] = {
       .car_damage=0, .lane_assist=0, .auto_gearbox=1, .mp_mode=-1,
       .natural_finish=1, .end_checkpoint=1, .depth=ST_DEPTH_RUN_FINISH, .u_check=106 },
     /* [round Z ZC] SMART racing line rows (see RaceScenario.zc_check). SMART is the boot default AI model. */
-    { .name="zc-smart-line-newcastle",     .track=5,  .car=-1, .game_type=0, .player_is_ai=1,
+    /* [integ round Z] TEST WHAT SHIPS (Mariano 2026-12-03): Newcastle runs the SHIPPED config (line off by
+     * the list); Washington is a configuration the line ships ON; Tokyo forces a non-shipped config. */
+    { .name="zc-smart-newcastle-shipped",  .track=5,  .car=-1, .game_type=0, .player_is_ai=1,
       .traffic=0, .opponents=5, .difficulty=1, .checkpoint_timers=0,
       .car_damage=0, .lane_assist=0, .auto_gearbox=1, .mp_mode=-1,
       .natural_finish=1, .depth=ST_DEPTH_RUN_FINISH, .laps_menu=2, .zc_check=1 },
-    { .name="zc-smart-line-tokyo",         .track=9,  .car=-1, .game_type=0, .player_is_ai=1,
+    { .name="zc-smart-line-washington-rev", .track=14, .car=-1, .reverse=1, .game_type=0, .player_is_ai=1,
+      .traffic=0, .opponents=5, .difficulty=1, .checkpoint_timers=0,
+      .car_damage=0, .lane_assist=0, .auto_gearbox=1, .mp_mode=-1,
+      .natural_finish=1, .depth=ST_DEPTH_RUN_FINISH, .zc_check=3 },
+    { .name="zc-line-forced-tokyo",        .track=9,  .car=-1, .game_type=0, .player_is_ai=1,
       .traffic=0, .opponents=0, .difficulty=1, .checkpoint_timers=0,
       .car_damage=0, .lane_assist=0, .auto_gearbox=1, .mp_mode=-1,
       .natural_finish=1, .depth=ST_DEPTH_RUN_FINISH, .zc_check=2 },
@@ -1910,6 +1919,11 @@ static void st_yi_frame(const RaceScenario *sc)
 }
 
 /* [round Z ZC] zc-smart-line-* verdict: 0 = pass, 1 = fail; `out` gets the evidence. */
+/* [integ round Z] zc-smart-line-washington-rev, measured 2026-12-03 (final hash repeats): line on 6101 ticks,
+ * 0 stalls 0 spins; line off (TD5RE_AI_SMART_LINE=0) 7316, 1 stall 1 spin. Washington FORWARD (config 14) was
+ * the first choice but has a pile-up spot at span 2349-2350 near its end: line on 1 spin + 1 stall (slot 0),
+ * line off 6 spins + 5 stalls, so it cannot carry a 0-spin row. */
+#define ZC_WASH_MAX_TICKS 6700
 #define ZC_TOKYO_MAX_TICKS 8200   /* measured 2026-12-02: line on 8019, line off (TD5RE_AI_SMART_LINE=0) 8423 */
 static int st_zc_verdict(const RaceScenario *sc, char *out, size_t cap)
 {
@@ -1921,10 +1935,15 @@ static int st_zc_verdict(const RaceScenario *sc, char *out, size_t cap)
         if (s == 0) { fin0 = f; t0 = ft; }
         stalls += st; spins += sp;
     }
-    if (sc->zc_check == 1) {
+    if (sc->zc_check == 1) {   /* shipped config: no line requirement (off by the list), no stall, no spin */
         snprintf(out, cap, "line=%d laps=%d slot0_fin=%d tick=%d stalls=%d spins=%d (all cars)",
                  line, g_td5.circuit_lap_count, fin0, t0, stalls, spins);
-        return !(line && fin0 && stalls == 0 && spins == 0);
+        return !(fin0 && stalls == 0 && spins == 0);
+    }
+    if (sc->zc_check == 3) {   /* shipped ON: the line must be on, clean, and win time */
+        snprintf(out, cap, "line=%d slot0_fin=%d finish_tick=%d (max %d) stalls=%d spins=%d (all cars)",
+                 line, fin0, t0, ZC_WASH_MAX_TICKS, stalls, spins);
+        return !(line && fin0 && t0 > 0 && t0 < ZC_WASH_MAX_TICKS && stalls == 0 && spins == 0);
     }
     snprintf(out, cap, "line=%d slot0_fin=%d finish_tick=%d (max %d) stalls=%d spins=%d",
              line, fin0, t0, ZC_TOKYO_MAX_TICKS, stalls, spins);
@@ -2010,7 +2029,7 @@ static void st_reset_scenario_fields(void)
      *   3. mp_mode_config.mode — nothing else resets it: the AutoRace MP
      *      override only writes it when ini.mp_mode >= 0, which is -1 here. */
     _putenv("TD5RE_CHAOS_FAKE_SEATS=");
-    _putenv("TD5RE_AI_SMART_LINE_TRACKS=");   /* [round Z ZC] zc-smart-line-newcastle */
+    _putenv("TD5RE_AI_SMART_LINE_TRACKS=");   /* [round Z ZC] zc-line-forced-tokyo + the Newcastle control */
     _putenv("TD5RE_CHAOS_TRIGGER=");
     _putenv("TD5RE_CHAOS_PERIOD=");
     if (s_x12_drag_extra_set) { _putenv("TD5RE_DRAG_EXTRA="); s_x12_drag_extra_set = 0; }   /* [round X item 12] */
@@ -2855,7 +2874,13 @@ static void st_apply_scenario(const RaceScenario *sc)
         td5_ai_line_stats_force(1);
         /* [integ round Z] both rows force the line: Tokyo came off the default list in the check 3
          * re-measure, and the row tests the line itself (its control is TD5RE_AI_SMART_LINE=0) */
-        if (sc->zc_check == 1 || sc->zc_check == 2) _putenv("TD5RE_AI_SMART_LINE_TRACKS=all");
+        if (sc->zc_check == 2) _putenv("TD5RE_AI_SMART_LINE_TRACKS=all");   /* forced: Tokyo is off the list */
+        /* [integ round Z] control of zc-smart-newcastle-shipped: TD5RE_SELFTEST_ZC1_FORCE_LINE=1 forces the
+         * line on at Newcastle (the per-row reset clears TD5RE_AI_SMART_LINE_TRACKS, so it is set here) */
+        if (sc->zc_check == 1 && td5_env_flag_off("TD5RE_SELFTEST_ZC1_FORCE_LINE")) {
+            _putenv("TD5RE_AI_SMART_LINE_TRACKS=all");
+            TD5_LOG_I(LOG_TAG, "%s: CONTROL, line forced on (TD5RE_SELFTEST_ZC1_FORCE_LINE)", sc->name);
+        }
     }
     /* [round UB] u-rows: the RACE OPTIONS edit made after the race type was configured */
     s_u_cap = 0; s_u_max_traffic = 0;
@@ -2869,6 +2894,13 @@ static void st_apply_scenario(const RaceScenario *sc)
     if (sc->u_check == 303) _putenv("TD5RE_TD6_CP_TIMER=0");   /* yh2-rome-finish: TD6 timer off */
     st_zf_reset();                                   /* [round Z ZF] */
     s_inv_air_row = 0;
+    if (sc->zc_check == 3) {   /* [integ round Z] DEV: measure the shipped-line row on another configuration */
+        const int t = td5_env_int("TD5RE_SELFTEST_ZC3_TRACK", -1, -1, 99);
+        const int r = td5_env_int("TD5RE_SELFTEST_ZC3_REV", -1, -1, 1);
+        if (t >= 0) g_td5.ini.default_track = t;
+        if (r >= 0) g_td5.ini.default_reverse = r;
+        if (t >= 0 || r >= 0) TD5_LOG_I(LOG_TAG, "zc3 row: track %d reverse %d (DEV override)", t, r);
+    }
     if (sc->z_check == 602) {
         int t = td5_env_int("TD5RE_SELFTEST_ZF1_TRACK", sc->track, 0, 36);
         int d = td5_env_int("TD5RE_SELFTEST_ZF1_DIFF", sc->difficulty, 0, 2);
