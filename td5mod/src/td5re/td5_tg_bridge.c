@@ -2497,6 +2497,14 @@ static void tg_r12_median_gore_w(const TG_NodeList *nl, int si, int fi,
                      * tg_fork_br_wscale(fi, j) * 0.5;
     const double h1  = nl->v[si + 1].width
                      * tg_fork_br_wscale(fi, j + 1) * 0.5;
+    if (tg_fork_side(fi) > 0 && td5_env_flag_on("TD5RE_TG_LEFT_MEDIAN")) {
+        /* [round F FD item 1] LEFT corridor: its inner edge is sh - h (the corridor is on +lateral), so the gore
+         * width is sh - h. The right-only formula below gave a negative width (a "sliver") on every left span:
+         * no median, no median-width paving. TD5RE_TG_LEFT_MEDIAN=0 = the old right-only reading. */
+        *gw0 = sh0 - h0;
+        *gw1 = sh1 - h1;
+        return;
+    }
     *gw0 = -(sh0 + h0);
     *gw1 = -(sh1 + h1);
 }
