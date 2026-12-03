@@ -330,6 +330,20 @@ static int td5_ini_int(const char *section, const char *key, int fallback)
     return GetPrivateProfileIntA(section, key, fallback, s_ini_path);
 }
 
+/* [round F FC item 4] public readers for the lighting benchmark's stored result (td5_rt_bench.c) */
+int td5_ini_get_int(const char *section, const char *key, int fallback)
+{
+    return s_ini_path[0] ? (int)GetPrivateProfileIntA(section, key, fallback, s_ini_path) : fallback;
+}
+int td5_ini_get_str(const char *section, const char *key, const char *fallback, char *out, size_t out_n)
+{
+    DWORD n;
+    if (!out || !out_n) return 0;
+    if (!s_ini_path[0]) { snprintf(out, out_n, "%s", fallback ? fallback : ""); return 0; }
+    n = GetPrivateProfileStringA(section, key, fallback ? fallback : "", out, (DWORD)out_n, s_ini_path);
+    return n > 0;
+}
+
 static float td5_ini_float(const char *section, const char *key, float fallback)
 {
     char buf[32];
@@ -395,6 +409,11 @@ void td5_ini_write_str(const char *section, const char *key, const char *value)
  * wins; the tier is simply deferred to the next normal launch.
  * Declared HERE, above td5_auto_perf_preset, because that is the reader. */
 static int s_cli_gfx_override = 0;
+int td5_cli_gfx_overridden(void) { return s_cli_gfx_override; }   /* [round F FC item 4] */
+/* [round F FC item 4] 1 = this launch found no [Display] AutoPerfChecked: a new install (set below by
+ * td5_auto_perf_preset). The lighting benchmark runs by itself only then. */
+static int s_perf_fresh_install = 0;
+int td5_perf_fresh_install(void) { return s_perf_fresh_install; }
 
 /* ========================================================================
  * [PERF PRESETS 2026-09-29] Quality-tier tables — see the contract in td5re.h.
@@ -602,6 +621,14 @@ static void perf_probe_hw(unsigned *vendor, unsigned *vram_mb, int *dxr, int *co
     if (name && name_cap > 0) snprintf(name, (size_t)name_cap, "%s", s_name);
 }
 
+/* [round F FC item 4] the adapter name the probe read (stored with the lighting benchmark result) */
+const char *td5_perf_adapter_name(void)
+{
+    static char s_name[128];
+    perf_probe_hw(NULL, NULL, NULL, NULL, NULL, s_name, sizeof s_name);
+    return s_name;
+}
+
 int td5_perf_detect_graphics_tier(void)
 {
     unsigned vendor = 0, vram = 0; int cores = 0, ok = 0;
@@ -757,6 +784,7 @@ static void td5_auto_perf_preset(void)
         return;
     }
     checked = td5_ini_int("Display", "AutoPerfChecked", 0);
+    if (checked == 0) s_perf_fresh_install = 1;   /* [round F FC item 4] the lighting benchmark's first-boot gate */
     if (force != 2 && checked >= TD5_AUTOPERF_VERSION) return;
     if (force != 2 && checked > 0) {
         /* Upgrade path: only re-tier a machine still sitting on the shipped

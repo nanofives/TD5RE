@@ -361,6 +361,7 @@ comment — regenerate after adding/splitting modules with
 | `td5_light2.c` | Lighting rework v2 (P0 infrastructure) |
 | `td5_material.c` | Material identity table (lighting rework P0 / RT2-P5) |
 | `td5_rt.c` | game-side ray-traced lighting layer (LIGHTING QUALITY: HIGH). |
+| `td5_rt_bench.c` | LIGHTING tier from a measured ray-tracing benchmark (PORT-ONLY, round F FC item 4). |
 | `td5_damage.c` | GTA4-style car damage system (PORT-ONLY) |
 | `td5_tutorial.c` | First-race controller-tutorial overlay (PORT ENHANCEMENT). |
 | `td5_chaos.c` | CHAOS CO-OP: seat table, role map, rotation (PORT-ONLY) |

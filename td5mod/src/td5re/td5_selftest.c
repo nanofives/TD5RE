@@ -57,6 +57,7 @@
 #include "td5_i18n.h"   /* [I18N] catalog robustness check (st_i18n_verdict) */
 #include "td5_backend_capture.h"
 #include "td5_rt.h"   /* pin the harness to LOW (RT render-only; avoids 8x-FF TDR) */
+#include "td5_rt_bench.h"   /* [round F FC item 4] fc4-bench-rules */
 #include "td5_light2.h"   /* [round UG] ug-shadow-visible toggles the sun-shadow pass */
 #include "td5_chaos.h"   /* [CHAOS CO-OP] read-only rotation-step query + config reset */
 #include "td5_input.h"   /* [CHAOS CO-OP] packed-axis constants for the fold check */
@@ -4192,6 +4193,43 @@ static void st_rt_options_verdict(void)
     if (r->status == ST_FAIL) s_exit_code = 1;
 }
 
+/* [round F FC item 4] fc4-bench-rules: the lighting benchmark's tier pick and its first-boot gate
+ * (td5_rt_bench.c), as pure functions: the pick per measured RT p95 against the budget, and that the boot run
+ * fires only on an install never benchmarked, still on the auto tier, on a DXR GPU, outside tests and scripted
+ * boots (a new GPU or resolution is not an input, so it never re-runs by surprise). */
+static void st_rt_bench_rules_verdict(void)
+{
+    static const struct { float m, h; int want; } kp[] = {
+        { 1.8f, 7.4f, TD5_QTIER_HIGH }, { 2.1f, 10.9f, TD5_QTIER_MEDIUM }, { 9.0f, 25.0f, TD5_QTIER_LOW },
+        { -1.0f, -1.0f, -1 }, { 2.0f, -1.0f, TD5_QTIER_MEDIUM }, { -1.0f, 12.0f, -1 }, { 8.5f, 8.5f, TD5_QTIER_HIGH },
+    };
+    /* knob new-install dxr done now auto cli selftest scripted -> want */
+    static const int kb[][10] = {
+        { 1, 1, 1, 0, 2, 2, 0, 0, 0, 1 }, { 0, 1, 1, 0, 2, 2, 0, 0, 0, 0 }, { 1, 0, 1, 0, 2, 2, 0, 0, 0, 0 },
+        { 1, 1, 0, 0, 2, 2, 0, 0, 0, 0 }, { 1, 1, 1, 1, 2, 2, 0, 0, 0, 0 }, { 1, 1, 1, 2, 2, 2, 0, 0, 0, 0 },
+        { 1, 1, 1, 0, 3, 2, 0, 0, 0, 0 }, { 1, 1, 1, 0, 2, 2, 1, 0, 0, 0 }, { 1, 1, 1, 0, 2, 2, 0, 1, 0, 0 },
+        { 1, 1, 1, 0, 2, 2, 0, 0, 1, 0 },
+    };
+    StepRow *r = st_new_row("fc4-bench-rules", 'D');
+    int i, np = (int)(sizeof kp / sizeof kp[0]), nb = (int)(sizeof kb / sizeof kb[0]), okp = 0, okb = 0;
+    char bad[80] = "";
+    if (!r) return;
+    for (i = 0; i < np; i++) {
+        int got = td5_rt_bench_pick(kp[i].m, kp[i].h, 8.5f);
+        if (got == kp[i].want) okp++;
+        else if (!bad[0]) snprintf(bad, sizeof bad, " BAD pick %.1f/%.1f -> %d want %d", (double)kp[i].m, (double)kp[i].h, got, kp[i].want);
+    }
+    for (i = 0; i < nb; i++) {
+        const int *b = kb[i];
+        int got = td5_rt_bench_boot_wanted(b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7], b[8]);
+        if (got == b[9]) okb++;
+        else if (!bad[0]) snprintf(bad, sizeof bad, " BAD boot case %d -> %d", i, got);
+    }
+    snprintf(r->note, sizeof r->note, "pick %d/%d boot-gate %d/%d%s", okp, np, okb, nb, bad);
+    r->status = (okp == np && okb == nb) ? ST_PASS : ST_FAIL;
+    if (r->status == ST_FAIL) s_exit_code = 1;
+}
+
 static void st_write_report(void)
 {
     FILE *f;
@@ -4201,6 +4239,7 @@ static void st_write_report(void)
 
     st_degradation_verdicts();
     st_rt_options_verdict();   /* [round UA] u1-rt-options */
+    st_rt_bench_rules_verdict();   /* [round F FC item 4] fc4-bench-rules */
     st_i18n_verdict();
     st_chaos_pad_fold_verdict();   /* [CHAOS CO-OP] pad-seat input fold (no pads needed) */
     st_saveload_roundtrip_verdict();

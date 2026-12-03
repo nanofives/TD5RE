@@ -12,6 +12,7 @@
 #include "td5_mods.h"   /* [round F FF] MODS folder: td5_mods_fopen */
 #include "td5_track.h"
 #include "td5_rt.h"
+#include "td5_rt_bench.h"   /* [round F FC item 4] */
 #include "td5_track_registry.h"
 #include "td5_trackgen_stream.h" /* streamed scenery: completion passes + countdown hold */
 #include "td5_fmv.h"
@@ -1650,6 +1651,10 @@ int td5_game_tick(void) {
             g_td5.frontend_init_pending = 0;
         }
 
+        /* [round F FC item 4] lighting benchmark: launches its race through AutoRace below, lands the
+         * frontend back where it was afterwards, and arms the first-boot run */
+        td5_rt_bench_menu_tick();
+
         /* AutoRace: skip frontend, set up race from INI and go straight to loading */
         if (g_td5.ini.auto_race && !g_td5.race_requested) {
             td5_frontend_auto_race_setup();
@@ -1945,8 +1950,23 @@ TD5_GameState td5_game_get_state(void) {
     return g_td5.game_state;
 }
 
-#ifndef TD5RE_RELEASE
 static TD5_Actor *td5_game_local_player_actor(void);  /* defined below */
+
+/* [round F FC item 4] The pause-menu QUIT TO MENU sequence without the menu, in every build: the lighting
+ * benchmark (td5_rt_bench.c) leaves its measuring race with it. Same recipe as the selftest's exit below. */
+void td5_game_request_race_exit(void)
+{
+    if (g_td5.game_state != TD5_GAMESTATE_RACE) return;
+    if (s_pause_exit_pending) return;   /* exit already in flight */
+    TD5_Actor *pl = td5_game_local_player_actor();
+    s_pause_menu_active = 0;
+    s_pause_exit_pending = 1;
+    s_finish_position_display = pl ? (int)pl->race_position + 1 : 1;
+    td5_game_begin_fade_out(0);
+    TD5_LOG_I(LOG_TAG, "race exit requested by code (fade-out started)");
+}
+
+#ifndef TD5RE_RELEASE
 
 /* [SELFTEST 2026-07-02] Programmatic race exit for the self-test director:
  * the pause-menu QUIT TO MENU sequence without the menu (same recipe the

@@ -130,6 +130,7 @@ td5_light.c
 td5_light2.c
 td5_material.c
 td5_rt.c
+td5_rt_bench.c
 td5_damage.c
 td5_tutorial.c
 td5_chaos.c
