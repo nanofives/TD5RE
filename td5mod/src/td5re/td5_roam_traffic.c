@@ -42,6 +42,7 @@
 #include "td5_roam_traffic.h"
 #include "td5_roam_handoff.h"     /* [roam QA] TD5_RoamFreePrefs: the FREE ROAM setup's TRAFFIC row */
 #include "td5_roam_rebase.h"     /* [F9b] parked cars are held where they were parked */
+#include "td5_replay.h"           /* [round F FB] a roam replay answers alpha / parked from the posed frame */
 #include "td5_roam_cops.h"       /* [F10] the cop slots answer td5_roam_traffic_parked / _alpha */
 #include "td5_roam_stream.h"     /* [F8b] the soak logs the stream residency beside private bytes */
 #include "td5_replay.h"          /* [F8b] the soak's leak rule takes the replay record buffer out */
@@ -766,6 +767,7 @@ static void rt_world_shift(int32_t sx, int32_t sz)
     for (i = 0; i < T.pool; i++) {
         TD5_Actor *a;
         if (T.car[i].state == RT_LIVE) continue;
+        if (td5_replay_roam_alpha(T.car[i].slot) > 0) continue;   /* [round F FB] posed by a replay: on the road, moves with the world */
         a = td5_game_get_actor(T.car[i].slot);
         if (!a) continue;
         a->world_pos.x -= FP_SCALE(sx); a->world_pos.z -= FP_SCALE(sz);
@@ -826,6 +828,7 @@ int td5_roam_traffic_parked(int slot)
 {
     const RtCar *c = rt_car_of(slot);
     if (!c) return td5_roam_cops_parked(slot);    /* [F10] the cop slots after the pool answer for themselves */
+    if (td5_replay_roam_playing()) return td5_replay_roam_alpha(slot) <= 0;   /* [round F FB] the posed frame */
     return c->state == RT_PARKED;
 }
 
@@ -833,6 +836,7 @@ int td5_roam_traffic_alpha(int slot)
 {
     const RtCar *c = rt_car_of(slot);
     if (!c) return td5_roam_cops_alpha(slot);     /* [F10] */
+    if (td5_replay_roam_playing()) return td5_replay_roam_alpha(slot);         /* [round F FB] the posed frame */
     return c->state == RT_PARKED ? 0 : c->alpha;
 }
 

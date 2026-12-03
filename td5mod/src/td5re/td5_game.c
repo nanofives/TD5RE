@@ -1796,6 +1796,7 @@ int td5_game_tick(void) {
              * so the results / cup-standings screen shows the genuine outcome (not
              * the replay's partial result), and clear the replay flags so the next
              * race is treated as a normal race. */
+            const int was_replay = s_replay_mode;   /* [round F FB] a city race's replay goes back to its results */
             if (s_replay_results_saved) {
                 restore_replay_results_snapshot();
                 td5_game_set_replay_mode(0);
@@ -1809,7 +1810,7 @@ int td5_game_tick(void) {
             if (td5_roam_active()) {
                 /* [round VE] a FINISHED city race (roam_check_completion) ends like a normal race: the
                  * results screen and its post-race menu, which re-arms the route for RACE AGAIN */
-                const int roam_results = (result == 1 && s_roam_finish_results);
+                const int roam_results = (result == 1 && s_roam_finish_results) || was_replay;
                 s_roam_finish_results = 0;
                 td5_roam_end();
                 g_td5.game_state = TD5_GAMESTATE_MENU;
@@ -5222,9 +5223,15 @@ static void init_race_race_systems(void)
      * cardef/model pointers from td5_ai_init_traffic_actors() below regardless
      * of replay mode, so posed traffic still renders with a real model.
      * No-op when TD5RE_GHOST_REPLAY=0 (legacy input re-sim replay). */
-    if (s_replay_mode) td5_replay_begin_playback();
-    else if (td5_roam_armed() || td5_roam_active())
-        td5_replay_discard();   /* [roam F8b] free roam has no View Replay: 30 slots a tick: 135 MB at 9 min, 270 MB at the cap */
+    if (td5_roam_armed() || td5_roam_active()) {
+        /* [roam F8b] the strip recorder never runs in roam (30 slots a tick: 135 MB at 9 min, 270 MB at the cap).
+         * [round F FB item 1] the roam recorder writes the RACE only (from its GO, live slots only), and a View
+         * Replay of a city race is a new session on the same route posed from it (td5_replay.h). */
+        td5_replay_discard();
+        if (s_replay_mode && td5_replay_roam_enabled()) td5_replay_roam_begin_playback();
+        else if (!s_replay_mode)                        td5_replay_roam_begin_record();
+    }
+    else if (s_replay_mode) td5_replay_begin_playback();
     else               td5_replay_begin_record();
 
     /* [REPLAY FIX #18 2026-06-15] Replay correctness guard + diagnostic.
@@ -7341,7 +7348,10 @@ static void frame_check_completion_ex(uint32_t frame_accum)
     /* [GEO FREE ROAM F2-A] roam has no lap/checkpoint/finish detector of its own: free roam never
      * finishes. [round VE] A city RACE ends the normal way once every human is through its finish
      * (roam_check_completion: results tables, fade, place / star, then the results screen). */
-    if (td5_roam_active()) { roam_check_completion(); return; }
+    if (td5_roam_active()) {
+        if (!s_replay_mode) roam_check_completion();   /* [round F FB] a replay keeps the real results */
+        return;
+    }
     if (g_td5.race_end_fade_state == 0) {
         int pf;
         /* [INFECT 2026-06-25] Convert suspects arrested during last frame's sim
@@ -7830,11 +7840,13 @@ static int frame_run_sim_loop(int net_lockstep, int net_decoupled)
          * only for the ghost path (legacy input re-sim ends via its own buffer
          * running out + coast-to-finish). */
         if (!s_replay_abort_pending && g_td5.race_end_fade_state == 0 &&
-            s_replay_mode && !s_demo_mode && td5_replay_ghost_enabled() &&
-            td5_replay_playback_at_end((uint32_t)g_td5.simulation_tick_counter)) {
+            s_replay_mode && !s_demo_mode &&
+            (td5_roam_active() ? td5_replay_roam_at_end()     /* [round F FB item 1] the city race's frames */
+                               : (td5_replay_ghost_enabled() &&
+                                  td5_replay_playback_at_end((uint32_t)g_td5.simulation_tick_counter)))) {
             s_replay_abort_pending = 1;
             TD5_LOG_I(LOG_TAG, "Replay: reached end of recording (%d frames) -> fade out to results",
-                      td5_replay_frame_count());
+                      td5_roam_active() ? td5_replay_roam_frames() : td5_replay_frame_count());
             td5_game_begin_fade_out(0);
         }
         /* [FREE CAMERA 2026-08-04] Esc (fresh keyboard) or Start (fresh pad read)
@@ -8724,8 +8736,12 @@ static int frame_run_sim_loop(int net_lockstep, int net_decoupled)
          * spawned by the spawn logic -- so opponents AND traffic reproduce the
          * driven race exactly and cannot deviate. Otherwise run the normal sim
          * (this is also the legacy TD5RE_GHOST_REPLAY=0 input re-sim path). */
-        if (td5_game_is_replay_active() && td5_replay_ghost_enabled()) {
-            td5_replay_pose_tick((uint32_t)g_td5.simulation_tick_counter);
+        if (td5_roam_active() ? td5_replay_roam_playing()
+                              : (td5_game_is_replay_active() && td5_replay_ghost_enabled())) {
+            /* [round F FB item 1] a city-race replay poses AFTER td5_roam_race_tick (below): here only the
+             * check that last tick's posed actors came through this tick's rebase intact */
+            if (td5_roam_active()) td5_replay_roam_audit_tick();
+            else td5_replay_pose_tick((uint32_t)g_td5.simulation_tick_counter);
         } else {
         /* [GEO FREE ROAM F2-A] one human racer, no AI/traffic/rubber band/cops: gating the
          * whole tick also removes the phantom-peer search (every slot is span -1, dist 0) */
@@ -8821,8 +8837,10 @@ static int frame_run_sim_loop(int net_lockstep, int net_decoupled)
         /* --- Update race order (bubble sort by span position) --- */
         if (!td5_roam_active())    /* roam: one racer, nothing to order (all spans -1 tie) */
             update_race_order();
-        else
+        else {
             td5_roam_race_tick();  /* [GEO FREE ROAM F6-B] sprint progress on the route polyline */
+            td5_replay_roam_pose_tick();   /* [round F FB item 1] a city-race replay: frame k of the race (self-gated) */
+        }
 
         /* --- Per-viewport camera update (post-physics) ---
          * Must run AFTER physics + AI + track + update_race_order,
@@ -8864,6 +8882,7 @@ static int frame_run_sim_loop(int net_lockstep, int net_decoupled)
          * as a recorder. */
         if (td5_replay_is_recording())
             td5_replay_record_tick((uint32_t)g_td5.simulation_tick_counter);
+        td5_replay_roam_record_tick();   /* [round F FB item 1] the city race (self-gated: roam, RACING / FINISHED) */
 
         /* --- Per-actor race progression (sub-tick cadence) ---
          *
@@ -9558,9 +9577,11 @@ static void frame_render(void)
      * steering-direction arrow). Self-gated: no-op unless the optional aid is
      * enabled for the pane's player. */
     td5_hud_draw_laneassist_indicator();
-    td5_roam_route_ui_draw_hud();   /* [GEO FREE ROAM F5-A] route key hints + status; self-gated */
-    td5_roam_race_draw_hud();       /* [GEO FREE ROAM F6-B] sprint timer / checkpoints / results; self-gated */
-    td5_roam_cops_draw_hud();       /* [GEO FREE ROAM F10] pursuit panel, bust meter, toasts; self-gated */
+    if (!s_replay_mode) {           /* [round F FB] a replay hides the HUD, the city race's panels too */
+        td5_roam_route_ui_draw_hud();   /* [GEO FREE ROAM F5-A] route key hints + status; self-gated */
+        td5_roam_race_draw_hud();       /* [GEO FREE ROAM F6-B] sprint timer / checkpoints / results; self-gated */
+        td5_roam_cops_draw_hud();       /* [GEO FREE ROAM F10] pursuit panel, bust meter, toasts; self-gated */
+    }
     td5_police_draw_hud();          /* [round H HH] the same panel in the normal races, per pane; self-gated */
 
     /* [S27] Controller-disconnect modal: a semi-transparent "reconnect" panel
