@@ -32,11 +32,12 @@ nothing in this feature.
   a 60 fps frame). About 10-14 s including the load. The race leaves with QUIT TO MENU (new release-available
   `td5_game_request_race_exit`), the race setup (INI fields and the frontend selections, `td5_frontend_bench_snapshot`)
   is put back, the frontend returns to the screen it came from.
-- Where it runs: (1) a NEW install (no `AutoPerfChecked` at boot), once, the first time the main menu is
-  reached, on a DXR GPU, when the tier is still the auto-selected one, not under a selftest, AutoRace,
-  StartScreen or a command-line graphics override (`TD5RE_RT_BENCH_BOOT=0` = keep the name guess);
-  (2) PERFORMANCE > AUTO-SELECT on a DXR GPU (`TD5RE_RT_BENCH_BUTTON=0` = name guess only). An existing install,
-  a new GPU, a driver or a resolution change never start it.
+- Where it runs: PERFORMANCE > AUTO-SELECT on a DXR GPU (`TD5RE_RT_BENCH_BUTTON=0` = name guess only). A
+  new install keeps the name guess at first boot: the first-boot run is built but OFF by default
+  (`TD5RE_RT_BENCH_BOOT=1` turns it on: once, a NEW install with no `AutoPerfChecked` at boot, at the first main
+  menu, on a DXR GPU, tier still the auto one, not under a selftest, AutoRace, StartScreen or a command-line
+  graphics override), the conservative default until Mariano decides. A new GPU, a driver or a resolution
+  change never start it.
 - Stores `[Lighting] BenchDone` (1 measured, 2 could not finish), `BenchTier`, `BenchMediumMs`, `BenchHighMs`,
   `BenchRes`, `BenchGpu`. PERFORMANCE shows "LIGHTING MEASURED: <tier> (<medium> / <high> MS)" (es_AR entry).
 - A run that cannot finish keeps the previous tier. Dev knob `TD5RE_RT_BENCH_FORCE=1` runs it at the first main
@@ -51,19 +52,21 @@ nothing in this feature.
 | 2542x1333 | 1.27 / 2.13 | 8.52 / 10.89 | 3.46 / 12.35 | MEDIUM (HIGH) |
 
 - Boot to BenchDone 9.5-14.3 s (load + countdown + two windows), then back on the main menu (frames read).
-- New install: runs once at the main menu. Existing install, and the second boot of that new install: not run
+- New install with `TD5RE_RT_BENCH_BOOT=1` (then the default): runs once at the main menu. Existing install, and the second boot of that new install: not run
   ("new-install 0" in the log). Button: runs from PERFORMANCE and lands back there with the line drawn (frame read).
 - The INI after a button run differs from before only by the Bench keys and Width / Height (see below).
 
 ## Rows
 
 `fc4-bench-rules` (new 'D' step): the pick on 7 cases (both, one, none measured, boundary) and the boot gate on
-10 cases (each condition alone blocks it). PASS 3/3. The four RT rows, fc1 and fc3-pool-1..5 PASS 3/3 with
+10 cases (each condition alone blocks it), and that the first-boot knob defaults to off. PASS 3/3. The four RT rows, fc1 and fc3-pool-1..5 PASS 3/3 with
 identical hashes. The benchmark itself never runs in a selftest (gate), so it is checked by the real-boot runner.
 
 ## Out of scope / open
 
 - Budget 7 vs 8.5 ms and whether a first boot of a new install may start a race by itself are Mariano's calls.
-- Pre-existing, not from this feature: any options commit writes the live window size to `[Display] Width/Height`,
-  so a `--Width` command-line override ends up saved (round Z's CLI pin does not cover Width / Height).
+- Fixed after review: any options commit wrote the live window size to `[Display] Width/Height`, so a `--Width`
+  command-line override was saved. Now pinned like round Z's other overrides (main.c `s_cli_w_given`): while the
+  window keeps the size the launch opened at, the persist writes the INI's own value; a window the player resized
+  is saved. `cli-override-not-saved` checks it when the run has `--Width`.
 - RELEASE build compiles and links; the real-boot runner used the dev build (the force knob is dev-only).

@@ -4070,6 +4070,7 @@ static void st_cli_not_saved_verdict(void)
 {
     StepRow *r = st_new_row("cli-override-not-saved", 'D');
     int rec = -1, found, pinned, live_before, live_after, file_v;
+    int w_given, w_ini = 0, w_before = 0, w_after = 0, w_ok = 1;   /* [round F FC] --Width */
     char live_ini[MAX_PATH], tmp_ini[MAX_PATH + 32];
     if (!r) return;
     found  = td5_ini_cli_recorded(&g_td5.ini.music_volume, &rec);
@@ -4080,16 +4081,21 @@ static void st_cli_not_saved_verdict(void)
     snprintf(live_ini, sizeof live_ini, "%s", td5_ini_path());
     snprintf(tmp_ini, sizeof tmp_ini, "%s.selftest_cli.tmp", live_ini);
     CopyFileA(live_ini, tmp_ini, FALSE);
+    w_given  = td5_ini_cli_width(&w_ini);
+    w_before = (int)GetPrivateProfileIntA("Display", "Width", 0, tmp_ini);
     td5_ini_redirect(tmp_ini);
     td5_ini_persist_options();
     td5_ini_redirect(NULL);
     live_after = g_td5.ini.music_volume;
     file_v = (int)GetPrivateProfileIntA("Audio", "MusicVolume", -12345, tmp_ini);
+    w_after = (int)GetPrivateProfileIntA("Display", "Width", 0, tmp_ini);
     DeleteFileA(tmp_ini);
+    /* [round F FC] with --Width given, the persist leaves the INI's Width as it was */
+    if (w_given) w_ok = (w_after == w_before && (w_ini <= 0 || w_after == w_ini));
     snprintf(r->note, sizeof(r->note),
-             "MusicVolume: recorded INI %d, session %d (pinned %d), after persist file %d live %d",
-             rec, live_before, pinned, file_v, live_after);
-    r->status = (found && pinned && file_v == rec && live_after == live_before) ? ST_PASS : ST_FAIL;
+             "MusicVolume: INI %d, session %d (pinned %d), file %d live %d; Width %s %d->%d",
+             rec, live_before, pinned, file_v, live_after, w_given ? "cli" : "no-cli", w_before, w_after);
+    r->status = (found && pinned && file_v == rec && live_after == live_before && w_ok) ? ST_PASS : ST_FAIL;
     if (r->status == ST_FAIL) s_exit_code = 1;
 }
 
@@ -4225,8 +4231,13 @@ static void st_rt_bench_rules_verdict(void)
         if (got == b[9]) okb++;
         else if (!bad[0]) snprintf(bad, sizeof bad, " BAD boot case %d -> %d", i, got);
     }
-    snprintf(r->note, sizeof r->note, "pick %d/%d boot-gate %d/%d%s", okp, np, okb, nb, bad);
-    r->status = (okp == np && okb == nb) ? ST_PASS : ST_FAIL;
+    {   /* the first-boot run is OFF unless TD5RE_RT_BENCH_BOOT=1 (conservative default) */
+        const char *e = getenv("TD5RE_RT_BENCH_BOOT");
+        int def_off = (e && e[0]) ? 1 : (td5_rt_bench_boot_knob() == 0);
+        snprintf(r->note, sizeof r->note, "pick %d/%d boot-gate %d/%d boot-default %s%s", okp, np, okb, nb,
+                 (e && e[0]) ? "skip(env)" : (def_off ? "off" : "ON"), bad);
+        r->status = (okp == np && okb == nb && def_off) ? ST_PASS : ST_FAIL;
+    }
     if (r->status == ST_FAIL) s_exit_code = 1;
 }
 

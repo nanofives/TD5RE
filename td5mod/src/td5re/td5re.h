@@ -936,6 +936,7 @@ int td5_ini_cli_pinned(const int *target);
 void td5_ini_session_override(int *target, int value);
 int  td5_ini_cli_recorded(const int *target, int *ini_value);
 const char *td5_ini_path(void);
+int  td5_ini_cli_width(int *ini_width);   /* [round F FC] 1 = --Width given this launch; its INI value (0 = absent) */
 void td5_ini_redirect(const char *path);   /* test-only scratch INI (NULL restores) */
 
 /* ========================================================================
