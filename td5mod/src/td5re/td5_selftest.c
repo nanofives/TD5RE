@@ -2230,6 +2230,7 @@ static void st_ff_override(const char *root)
         "\"balance\":[{\"car\":\"vip\",\"field\":\"top_speed\",\"value\":777}]}");
     st_ff_write(root, "ovr/assets/frontend/lang/es_AR.txt", "# ff override");
     st_ff_write(root, "ovr/assets/frontend/ff_only.txt", "only-in-mod");
+    st_ff_write(root, "ovr/assets/frontend/lang/en.txt", "# ff English rewording\nOPTIONS=SETTINGS\n");
     st_ff_write(root, "ovr/assets/cars/custom_ffcar/himodel.bin", "not a real mesh");
     /* control: the base value with the layer OFF */
     _putenv("TD5RE_MODS=0");
@@ -2253,7 +2254,16 @@ static void st_ff_override(const char *root)
     if (nd != 1 || strcmp(names[0], "custom_ffcar") != 0) FF_FAIL("custom car dirs %d", nd);
     h = td5_mods_sim_hash();
     if (!h) FF_FAIL("sim hash 0 with a balance + a .bin mod");
-    snprintf(s_ff_note, sizeof s_ff_note, "es_AR overridden, vip top %d->%d, custom_ffcar, hash %016llx",
+    {   /* [round F FF] a mod's en.txt rewords English (the base game ships none) */
+        int saved = td5_i18n_language();
+        const char *t;
+        td5_i18n_set_language(TD5_LANG_ENGLISH);
+        t = td5_tr("OPTIONS");
+        if (strcmp(t, "SETTINGS") != 0) { td5_i18n_set_language(saved); FF_FAIL("en.txt: OPTIONS -> '%s'", t); }
+        if (strcmp(td5_tr("RACE MENU"), "RACE MENU") != 0) { td5_i18n_set_language(saved); FF_FAIL("en.txt miss not identity"); }
+        td5_i18n_set_language(saved);
+    }
+    snprintf(s_ff_note, sizeof s_ff_note, "es_AR overridden, en.txt OPTIONS->SETTINGS, vip top %d->%d, custom_ffcar, hash %016llx",
              top_off, top_on, (unsigned long long)h);
     s_ff_fail = 0;
 }
@@ -2658,6 +2668,7 @@ static void st_ff_disarm(void)
     _putenv("TD5RE_MODS_DIR=");
     _putenv("TD5RE_MODS=");
     td5_mods_reload();                                /* back to the real mods/ folder */
+    td5_i18n_set_language(td5_i18n_language());       /* drop a fixture's en.txt / catalog lines */
 }
 
 static void st_reset_scenario_fields(void)
