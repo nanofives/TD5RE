@@ -2314,7 +2314,7 @@ static void cop_chase_capture_outcomes(void)
         TD5_LOG_I(LOG_TAG,
                   "COP CHASE RESULT: slot=%d car=%d outcome=%s rams=%d damage_left=%d "
                   "arrest_time=%d arrests=%d points=%d finished=%d",
-                  s, td5_game_get_slot_car_index(s), td5_game_cop_chase_outcome_name(oc),
+                  s, td5_game_get_slot_driven_car(s), td5_game_cop_chase_outcome_name(oc),
                   (int)s_wanted_rams[s], (int)g_wanted_damage_state[s], (int)s_arrest_time[s],
                   td5_game_get_wanted_kills(s), (int)s_metrics[s].accumulated_score,
                   (int)s_slot_state[s].companion_1);
@@ -4379,6 +4379,7 @@ static void init_race_track_resources(void)
     memset(s_arrest_time, 0, sizeof(s_arrest_time));   /* [MP COP CHASE results] clear arrest times */
     memset(s_wanted_rams, 0, sizeof(s_wanted_rams));   /* [round VC] rams per suspect */
     memset(s_chase_outcome, 0, sizeof(s_chase_outcome));
+    td5_game_clear_slot_car_swaps();   /* [round F FB] no police-car swap carries into the next race */
     for (int i = 0; i < TD5_MAX_RACER_SLOTS; i++) {
         s_race_order[i] = (uint8_t)i;
     }
@@ -10352,6 +10353,7 @@ void td5_game_process_pending_infections(void) {
         ih ^= ih >> 15; ih *= 0x2C1B3C6Du; ih ^= ih >> 13;
         int pick = k_infect_cop_cars[ih % 4u];
         td5_asset_load_vehicle(pick, s, 0);
+        td5_game_note_slot_car_swap(s, pick);   /* [round F FB] the results name the police car */
 
         /* Flag as a cop and give it a fresh, healthy car. */
         s_infected_mask |= (1u << s);
@@ -10398,6 +10400,7 @@ void td5_game_roam_cop_chase(int on, int mp)
     g_td5.mp_mode_config.mode = mp ? TD5_MP_MODE_COP_CHASE : TD5_MP_MODE_RACE;
     td5_game_reset_infect_state();
     td5_ai_reset_wanted_state();
+    td5_game_clear_slot_car_swaps();
     memset(s_arrest_time, 0, sizeof(s_arrest_time));
     memset(s_wanted_rams, 0, sizeof(s_wanted_rams));
     memset(s_chase_outcome, 0, sizeof(s_chase_outcome));
@@ -10415,6 +10418,7 @@ void td5_game_roam_cop_chase(int on, int mp)
         ih ^= ih >> 15; ih *= 0x2C1B3C6Du; ih ^= ih >> 13;
         pick = k_infect_cop_cars[ih % 4u];
         td5_asset_load_vehicle(pick, s, 0);
+        td5_game_note_slot_car_swap(s, pick);   /* [round F FB] the results name the police car */
         TD5_LOG_I(LOG_TAG, "city cop chase: human cop slot %d drives police car %d", s, pick);
     }
     td5_sound_cop_chase_sirens_on();
@@ -14145,6 +14149,22 @@ int td5_game_get_slot_car_index(int slot) {
     if (slot < 0 || slot >= TD5_MAX_RACER_SLOTS) return -1;
     if (slot == 0 && !g_td5.network_active) return g_td5.car_index;
     return g_td5.ai_car_indices[slot];
+}
+
+/* [round F FB] The car a slot really DROVE this race: a mid-race swap to a police car (INFECT, the city cop chase's
+ * police car for a human cop) is recorded here, so the results tables and logs name the police car instead of the
+ * car picked in the menu. Names only: td5_game_get_slot_car_index (the menu / roster car) is unchanged for every
+ * sim reader. Cleared at race init and at a city chase start. */
+static int s_slot_driven_car[TD5_MAX_RACER_SLOTS];   /* 0 = no swap, else car index + 1 */
+void td5_game_note_slot_car_swap(int slot, int car_index) {
+    if (slot < 0 || slot >= TD5_MAX_RACER_SLOTS) return;
+    s_slot_driven_car[slot] = car_index >= 0 ? car_index + 1 : 0;
+}
+void td5_game_clear_slot_car_swaps(void) { memset(s_slot_driven_car, 0, sizeof s_slot_driven_car); }
+int td5_game_get_slot_driven_car(int slot) {
+    if (slot < 0 || slot >= TD5_MAX_RACER_SLOTS) return -1;
+    if (s_slot_driven_car[slot] > 0) return s_slot_driven_car[slot] - 1;
+    return td5_game_get_slot_car_index(slot);
 }
 
 /* [MP COP CHASE results 2026-06-25] True when a cop chase is running — the gate

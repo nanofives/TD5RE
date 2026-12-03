@@ -58,6 +58,9 @@ int  td5_game_cop_chase_is_suspect(int slot);
 int  td5_game_car_index_is_cop_car(int car_index);
 /* Roster car index driven by `slot`, or -1 if the slot is out of range. */
 int  td5_game_get_slot_car_index(int slot);
+int  td5_game_get_slot_driven_car(int slot);          /* [round F FB] names only: a mid-race police-car swap counts */
+void td5_game_note_slot_car_swap(int slot, int car_index);
+void td5_game_clear_slot_car_swaps(void);
 int  td5_game_get_cop_actor_index(void);
 int  td5_game_mp_traffic_fair(void);
 int  td5_game_battle_mode_active(void);
