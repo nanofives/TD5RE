@@ -2175,10 +2175,42 @@ void Screen_NetworkLobby(void) {
                 /* [MP GAME MODES 2026-06-22] Replicate the host's chosen game
                  * mode + per-mode options so every peer boots the same mode. */
                 cfg.mode_config = g_td5.mp_mode_config;
+#ifndef TD5RE_RELEASE
+                /* [round F FA] DEV, host only: force the replicated game mode for the
+                 * loopback harness (the clients adopt it from this config):
+                 * TD5RE_NET_FORCE_MODE=<TD5_MpMode>, TD5RE_NET_FORCE_COP_MASK=<slots>
+                 * (host-picked cop roles, cop_random off), TD5RE_NET_FORCE_INFECT=0|1. */
+                {
+                    const char *fm = getenv("TD5RE_NET_FORCE_MODE");
+                    const char *fc = getenv("TD5RE_NET_FORCE_COP_MASK");
+                    const char *fi = getenv("TD5RE_NET_FORCE_INFECT");
+                    if (fm && fm[0]) cfg.mode_config.mode = atoi(fm);
+                    if (fc && fc[0]) {
+                        cfg.mode_config.cop_random    = 0;
+                        cfg.mode_config.cop_is_ai     = 0;
+                        cfg.mode_config.cop_slot_mask = (int32_t)strtol(fc, NULL, 0);
+                    }
+                    if (fi && fi[0]) cfg.mode_config.cop_infect_enabled = atoi(fi) ? 1 : 0;
+                    {
+                        const char *fw = getenv("TD5RE_NET_FORCE_COP_WIN");
+                        if (fw && fw[0]) cfg.mode_config.cop_win_condition = atoi(fw);
+                    }
+                    if ((fm && fm[0]) || (fc && fc[0]) || (fi && fi[0]))
+                        TD5_LOG_I(LOG_TAG, "NET dev force: mode=%d cop_random=%d cop_mask=0x%X infect=%d",
+                                  cfg.mode_config.mode, cfg.mode_config.cop_random,
+                                  (unsigned)cfg.mode_config.cop_slot_mask,
+                                  cfg.mode_config.cop_infect_enabled);
+                }
+#endif
                 /* [round F FA, proto v5] the race roster rides the reliable START */
                 cfg.roster_mask = 0;
                 for (slot = 0; slot < 6; slot++)
                     if (td5_net_is_slot_active(slot)) cfg.roster_mask |= 1u << slot;
+                /* [round F FA item 3, proto v6] ...and so do the nicknames */
+                for (slot = 0; slot < 6; slot++)
+                    if (cfg.roster_mask & (1u << slot))
+                        snprintf(cfg.names[slot], sizeof cfg.names[slot], "%s",
+                                 td5_net_get_slot_name(slot));
                 /* [NET GAME MODES 2026-07-04] Net cup TEAMS: there is no per-slot
                  * team-pick screen over the net, so auto-assign the net players
                  * round-robin to the chosen number of teams. Rides mode_config to

@@ -246,8 +246,11 @@ void td5_physics_integrate_suspension(TD5_Actor *actor, int32_t accel_x, int32_t
     /* world_pos >> 8 with the original's round-to-zero bias (0x00403A7D-A85
      * and the symmetric one at 0x00403A9C-AA0). Plain SAR rounds toward -∞
      * for negatives. */
-    const int32_t wpx_scaled = sar8_rz(actor->world_pos.x);
-    const int32_t wpz_scaled = sar8_rz(actor->world_pos.z);
+    /* [round F FB] free roam: floor, not round-toward-zero, so the arm does not change when an origin move
+     * flips the sign of world_pos (TD5RE_ROAM_REL_BODY; strip tracks keep the original's SAR-RZ) */
+    const int rel = td5_roam_rel_body_active();
+    const int32_t wpx_scaled = rel ? FP_TRUNC(actor->world_pos.x) : sar8_rz(actor->world_pos.x);
+    const int32_t wpz_scaled = rel ? FP_TRUNC(actor->world_pos.z) : sar8_rz(actor->world_pos.z);
 
     /* [SUSPCONST 2026-05-27] Force-cascade root-cause: capture the spring
      * constants, lever arm, and accel so the suspension equilibrium can be
@@ -2385,9 +2388,8 @@ void integrate_traffic_pose(TD5_Actor *actor)
 
         float matrix[12];
         for (int j = 0; j < 9; j++) matrix[j] = actor->rotation_matrix.m[j];
-        matrix[9]  = actor->render_pos.x;
-        matrix[10] = actor->render_pos.y;
-        matrix[11] = actor->render_pos.z;
+        int32_t tb[3];   /* [round F FB] roam: integer part added after the floor */
+        td5_body_matrix_translation(actor, matrix, tb);
 
         int max_sp = td5_track_get_span_count();
         for (int i = 0; i < 4; i++) {
@@ -2397,7 +2399,7 @@ void integrate_traffic_pose(TD5_Actor *actor)
                 cardef_corners[i * 4 + 2],
             };
             int32_t world[3];
-            td5_transform_short_vec3_by_render_matrix_rounded(corner_off, world, matrix);
+            td5_transform_body_rounded(corner_off, world, matrix, tb);
             body_pos[i]->x = FP_SCALE(world[0]);
             body_pos[i]->y = FP_SCALE(world[1]);
             body_pos[i]->z = FP_SCALE(world[2]);
@@ -3726,6 +3728,41 @@ void td5_transform_short_vec3_by_render_matrix_rounded(
     }
 }
 
+/* [round F FB] see td5_physics_internal.h. */
+static int rel_body_on(void);
+int td5_roam_rel_body_active(void) { return td5_roam_active() && rel_body_on(); }
+
+static int rel_body_on(void)
+{
+    static int s = -1;
+    if (s < 0) {
+        s = td5_env_int("TD5RE_ROAM_REL_BODY", 1, 0, 1);
+        TD5_LOG_I(LOG_TAG, "roam body transform: TD5RE_ROAM_REL_BODY=%d (1 = car-relative, rebase-neutral; 0 = absolute float as on strip tracks)", s);
+    }
+    return s;
+}
+
+void td5_body_matrix_translation(const TD5_Actor *actor, float matrix[12], int32_t base[3])
+{
+    base[0] = base[1] = base[2] = 0;
+    matrix[9]  = actor->render_pos.x;
+    matrix[10] = actor->render_pos.y;
+    matrix[11] = actor->render_pos.z;
+    if (!td5_roam_active() || !rel_body_on()) return;
+    base[0] = FP_TRUNC(actor->world_pos.x);
+    base[2] = FP_TRUNC(actor->world_pos.z);
+    matrix[9]  = (float)(actor->world_pos.x - FP_SCALE(base[0])) * (1.0f / 256.0f);   /* 0..255/256, exact */
+    matrix[11] = (float)(actor->world_pos.z - FP_SCALE(base[2])) * (1.0f / 256.0f);
+}
+
+void td5_transform_body_rounded(const int16_t off[3], int32_t out[3], const float matrix[12], const int32_t base[3])
+{
+    td5_transform_short_vec3_by_render_matrix_rounded(off, out, matrix);
+    out[0] += base[0];
+    out[1] += base[1];
+    out[2] += base[2];
+}
+
 /* ========================================================================
  * RefreshVehicleWheelContactFrames (0x403720)
  *
@@ -3887,11 +3924,10 @@ void td5_physics_refresh_wheel_contacts(TD5_Actor *actor)
             };
             float matrix[12];
             for (int j = 0; j < 9; j++) matrix[j] = rot[j];
-            matrix[9]  = actor->render_pos.x;
-            matrix[10] = actor->render_pos.y;
-            matrix[11] = actor->render_pos.z;
+            int32_t tb[3];   /* [round F FB] roam: integer part added after the floor */
+            td5_body_matrix_translation(actor, matrix, tb);
             int32_t world[3];
-            td5_transform_short_vec3_by_render_matrix_rounded(body_off, world, matrix);
+            td5_transform_body_rounded(body_off, world, matrix, tb);
             actor->wheel_contact_pos[i].x = FP_SCALE(world[0]);
             actor->wheel_contact_pos[i].y = FP_SCALE(world[1]);
             actor->wheel_contact_pos[i].z = FP_SCALE(world[2]);
@@ -4256,11 +4292,10 @@ void td5_physics_refresh_wheel_contacts(TD5_Actor *actor)
             };
             float matrix[12];
             for (int j = 0; j < 9; j++) matrix[j] = rot[j];
-            matrix[9]  = actor->render_pos.x;
-            matrix[10] = actor->render_pos.y;
-            matrix[11] = actor->render_pos.z;
+            int32_t tb[3];   /* [round F FB] roam: integer part added after the floor */
+            td5_body_matrix_translation(actor, matrix, tb);
             int32_t hub[3];
-            td5_transform_short_vec3_by_render_matrix_rounded(body_off, hub, matrix);
+            td5_transform_body_rounded(body_off, hub, matrix, tb);
             /* NO <<8 -- the original (0x40388A-0x40388E) writes the rounded
              * world-unit value straight into actor+0x298. Comment above
              * documents this; previous version applied the shift in error,
@@ -4303,9 +4338,8 @@ void td5_physics_refresh_wheel_contacts(TD5_Actor *actor)
 
         float matrix[12];
         for (int j = 0; j < 9; j++) matrix[j] = rot[j];
-        matrix[9]  = actor->render_pos.x;
-        matrix[10] = actor->render_pos.y;
-        matrix[11] = actor->render_pos.z;
+        int32_t tb[3];   /* [round F FB] roam: integer part added after the floor */
+        td5_body_matrix_translation(actor, matrix, tb);
 
         for (int i = 0; i < 4; i++) {
             const int16_t corner_off[3] = {
@@ -4314,7 +4348,7 @@ void td5_physics_refresh_wheel_contacts(TD5_Actor *actor)
                 cardef_corners[i * 4 + 2],
             };
             int32_t world[3];
-            td5_transform_short_vec3_by_render_matrix_rounded(corner_off, world, matrix);
+            td5_transform_body_rounded(corner_off, world, matrix, tb);
             body_pos[i]->x = FP_SCALE(world[0]);
             body_pos[i]->y = FP_SCALE(world[1]);
             body_pos[i]->z = FP_SCALE(world[2]);

@@ -771,6 +771,8 @@ void td5_perf_auto_select(int live)
  * Re-tiers once an install still sitting on the shipped HIGH/HIGH defaults. */
 #define TD5_AUTOPERF_VERSION 3
 void td5_ini_persist_options(void);
+static int s_rt_migration_persist;   /* [round F FA] deferred RT-migration save (see WinMain) */
+
 static void td5_auto_perf_preset(void)
 {
     int force = td5_env_int("TD5RE_AUTO_PERF", 1, 0, 2);
@@ -948,7 +950,9 @@ static void td5_ini_persist_options_body(void)
      * so a relaunch reopens at the same size and mode. Refresh Width/Height from
      * the live window first so a drag-resize (no Resolution row any more) sticks. */
     { int cw = 0, ch = 0; td5_plat_get_chosen_resolution(&cw, &ch);
-      if (cw > 0 && ch > 0) { g_td5.ini.disp_width = cw; g_td5.ini.disp_height = ch; } }
+      /* [round F FA] only once a window exists: before it the platform reports its
+       * 640x480 placeholder, which the boot-time save wrote over a fresh INI's size */
+      if (cw > 0 && ch > 0 && td5_plat_get_native_window()) { g_td5.ini.disp_width = cw; g_td5.ini.disp_height = ch; } }
     td5_ini_write_int("Display", "WindowMode",    g_td5.ini.window_mode);
     td5_ini_write_int("Display", "VSync",         g_td5.ini.vsync);
     td5_ini_write_int("Display", "ShowFps",       g_td5.ini.show_fps);
@@ -1716,7 +1720,16 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
         g_td5.ini.rt_sun_probe      = 1;
         g_td5.ini.rt_light_quality  = 1;
         g_td5.ini.rt_opt_version    = RT_OPT_VERSION_CURRENT;
-        td5_ini_persist_options();   /* stick the safe values so it fires once */
+        /* [round F FA] Persist AFTER the whole INI is loaded (below, before the
+         * "td5re.ini loaded" log): persisting here wrote every option read LATER in
+         * this function as 0, so a fresh td5re.ini (no RtOptVersion yet: every new
+         * install) lost its car colours (TD6PaintColor/2 -> 0, black cars) and the
+         * other late-read options on its first boot. */
+        s_rt_migration_persist = 1;
+        if (td5_env_int("TD5RE_INI_MIGRATION_PERSIST_EARLY", 0, 0, 1)) {   /* A/B: old behaviour */
+            td5_ini_persist_options();
+            s_rt_migration_persist = 0;
+        }
         dbglog("[Lighting] RT options reset to TDR-safe defaults (opt version -> %d)",
                RT_OPT_VERSION_CURRENT);
     }
@@ -2342,6 +2355,23 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
     g_td5.ini.disp_width  = width;
     g_td5.ini.disp_height = height;
     s_cli_w_boot = width; s_cli_h_boot = height;   /* [round F FC] the size this launch opened at */
+    if (s_rt_migration_persist) {
+        td5_ini_persist_options();   /* [round F FA] the RT migration's save, now with every option loaded, the size included */
+        s_rt_migration_persist = 0;
+    }
+#ifndef TD5RE_RELEASE
+    /* [round F FA] DEV: TD5RE_INI_LOAD_CHECK=1 stops right after the INI load (and the
+     * save the load may make), before any window, device or socket. The selftest's
+     * fresh-ini-load row runs a copy of the exe this way from a scratch folder seeded
+     * with td5re.ini.default and compares the result with the default file. */
+    {
+        const char *ilc = getenv("TD5RE_INI_LOAD_CHECK");
+        if (ilc && ilc[0] == '1') {
+            dbglog("INI load check: done, exiting (%s)", s_ini_path);
+            return 0;
+        }
+    }
+#endif
 
     /* Set Windows timer resolution to 1ms so Sleep() and GetTickCount()
      * are accurate. Without this, Sleep(16) may sleep ~30ms (15.6ms default). */

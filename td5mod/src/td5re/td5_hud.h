@@ -208,6 +208,8 @@ void td5_hud_draw_net_pause_overlay(void);
  * -> "WAITING FOR <name>" + "ESC TO LEAVE"; a slot dropped from the race -> a
  * short "<name> LEFT THE RACE" line. No-op outside net races. */
 void td5_hud_draw_net_wait_overlay(void);
+/* [round F FA item 3] Net race positions list (names + car colours). */
+void td5_hud_draw_net_standings(void);
 /* [PAUSED-BY INDICATOR 2026-08-05] "PLAYER N PAUSED" label above the shared
  * split-screen pause panel. No-op outside local >1-human pause. PORT-ONLY. */
 void td5_hud_draw_pause_paused_by(void);

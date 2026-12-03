@@ -5802,9 +5802,8 @@ static uint32_t td5_physics_render_vehicle_actor_model(TD5_Actor *actor)
     /* Build a local 12-float matrix for transform helper. */
     float matrix[12];
     memcpy(matrix, actor->rotation_matrix.m, 9 * sizeof(float));
-    matrix[9]  = actor->render_pos.x;
-    matrix[10] = actor->render_pos.y;
-    matrix[11] = actor->render_pos.z;
+    int32_t tb[3];   /* [round F FB] roam: integer part added after the floor */
+    td5_body_matrix_translation(actor, matrix, tb);
 
     int max_sp = td5_track_get_span_count();
 
@@ -5826,7 +5825,7 @@ static uint32_t td5_physics_render_vehicle_actor_model(TD5_Actor *actor)
         actor->wheel_probes[i].sub_lane_index = sub_lane;
 
         /* First transform: chassis-frame wheel offset → world (FISTP-rounded). */
-        td5_transform_short_vec3_by_render_matrix_rounded(wheel_off, out, matrix);
+        td5_transform_body_rounded(wheel_off, out, matrix, tb);
 
         /* Compute body-corner short[1] = cardef[+0x42 + i*8] - (wheel_susp_pos[i] >> 8)
          * SAR_RZ_8 matches orig's CDQ;AND 0xFF;ADD;SAR 8 idiom. */
@@ -5839,7 +5838,7 @@ static uint32_t td5_physics_render_vehicle_actor_model(TD5_Actor *actor)
         };
 
         int32_t body_out[3];
-        td5_transform_short_vec3_by_render_matrix_rounded(body_corner_off, body_out, matrix);
+        td5_transform_body_rounded(body_corner_off, body_out, matrix, tb);
 
         /* Pre-shift << 8 to convert int32 → 24.8 fp before track probe lookup.
          * Orig stores wheel_world_positions_hires[i] (= probe ring at +0x298) with
@@ -5898,7 +5897,7 @@ static uint32_t td5_physics_render_vehicle_actor_model(TD5_Actor *actor)
         actor->body_probes[i].sub_lane_index = sub_lane;
 
         int32_t out[3];
-        td5_transform_short_vec3_by_render_matrix_rounded(corner_off, out, matrix);
+        td5_transform_body_rounded(corner_off, out, matrix, tb);
         int32_t wx_fp = FP_SCALE(out[0]);
         int32_t wy_fp = FP_SCALE(out[1]);
         int32_t wz_fp = FP_SCALE(out[2]);

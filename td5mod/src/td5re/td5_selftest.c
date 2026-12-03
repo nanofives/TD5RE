@@ -294,6 +294,11 @@ typedef struct {
      * (same hash + length) up to GO. Frontend frames of the table and the menu. Needs TD5RE_D3D12_CAPTURE=1
      * for the frames (the verdict does not). */
     int ve_check;
+    /* [round F FB] 1 = a despawned (parked, invisible) traffic car planted in the racer's path: race ticks 30..89
+     * 1500 raw units straight ahead of slot 0 (inside the slipstream cone), ticks 100..139 on top of slot 0 (an
+     * anti-tunnel overlap). PASS when it never gave slot 0 a draft and was never moved sideways (X/Z) by a depenetration.
+     * TD5RE_PHYS_SKIP_PARKED=0 is the control (it must FAIL). */
+    int fb_check;
     /* [round X item 12] strip surface overrides (ApplyTrackStripAttributeOverrides 0x0042FB40):
      *   1 = a list applies: the load's report names list `strip_list` and the FNV-1a of byte +0x01 over
      *       the strip's own span count is `strip_fnv_on` (scratchpad x12_check_a.py, from the exe + the
@@ -1046,6 +1051,23 @@ static const RaceScenario k_races[] = {
     { .name="f-fb-roam-replay-field",      .track=0,  .car=-1, .game_type=0, .player_is_ai=0,
       .traffic=0, .opponents=0, .difficulty=0, .checkpoint_timers=0, .mp_mode=-1,
       .car_damage=0, .lane_assist=0, .auto_gearbox=1, .ff=1, .roam=12, .depth=ST_DEPTH_ROAM_SPRINT, .ve_check=15 },
+    /* [round F FB item 2] TIME TRIAL on a planned route. Run the three together, in this order: -first deletes the
+     * route's routes/tt files and sets the first time (+ ghost), -again races the same route against it (the same
+     * scripted drive: NOT BEATEN +0.00, the ghost on the player every tick), -circuit is a 2-lap circuit from no best. */
+    { .name="f-fb-tt-first",               .track=0,  .car=-1, .game_type=0, .player_is_ai=0,
+      .traffic=0, .opponents=0, .difficulty=0, .checkpoint_timers=0, .mp_mode=-1,
+      .car_damage=0, .lane_assist=0, .auto_gearbox=1, .ff=1, .roam=4, .depth=ST_DEPTH_ROAM_SPRINT, .ve_check=16 },
+    { .name="f-fb-tt-again",               .track=0,  .car=-1, .game_type=0, .player_is_ai=0,
+      .traffic=0, .opponents=0, .difficulty=0, .checkpoint_timers=0, .mp_mode=-1,
+      .car_damage=0, .lane_assist=0, .auto_gearbox=1, .ff=1, .roam=4, .depth=ST_DEPTH_ROAM_SPRINT, .ve_check=17 },
+    { .name="f-fb-tt-circuit",             .track=0,  .car=-1, .game_type=0, .player_is_ai=0,
+      .traffic=0, .opponents=0, .difficulty=0, .checkpoint_timers=0, .mp_mode=-1,
+      .car_damage=0, .lane_assist=0, .auto_gearbox=1, .ff=1, .roam=8, .depth=ST_DEPTH_ROAM_SPRINT, .ve_check=16 },
+    /* [round F FB] a hidden parked traffic car in the racer's path neither pushes it nor gives it a slipstream
+     * (Moscow, AI-driven player, traffic on, dynamic spawner). Full suite only. */
+    { .name="f-fb-parked-hidden",          .track=0,  .car=-1, .game_type=0, .player_is_ai=1,
+      .traffic=4, .opponents=0, .difficulty=0, .checkpoint_timers=0, .mp_mode=-1,
+      .car_damage=0, .lane_assist=0, .auto_gearbox=1, .depth=ST_DEPTH_RUN_5S, .fb_check=1 },
     /* a 2-lap circuit with 3 AI, the world origin rebased at every tile (as the cops rows): frames in many origins */
     { .name="f-fb-roam-replay-circuit",    .track=0,  .car=-1, .game_type=0, .player_is_ai=0,
       .traffic=0, .opponents=0, .difficulty=0, .checkpoint_timers=0, .mp_mode=-1,
@@ -3120,6 +3142,10 @@ static void st_roam_arm(const RaceScenario *sc)
         if (sc->roam >= 18 && sc->roam <= 21) td5_roam_sprint_test_set_humans(1 + sc->mp_ai_players);   /* [roam RA] */
         if (sc->ve_check) td5_roam_sprint_test_set_natural_end(1);   /* [round VE] the normal race end at once */
         if (sc->ve_check == 15 && sc->roam == 12) td5_roam_sprint_test_set_cops(1);   /* [round F FB] the replay field row */
+        if (sc->ve_check == 16 || sc->ve_check == 17) {   /* [round F FB item 2] time trial rows */
+            td5_roam_sprint_test_set_time_trial(1);
+            if (sc->ve_check == 16) td5_roam_race_dev_tt_reset(1);
+        }
         if (!td5_roam_selftest_arm(ll[0][0], ll[0][1])) {
             s_roam_captured = 1;
             s_roam_status = ST_FAIL;
@@ -4324,6 +4350,102 @@ static void st_cli_not_saved_verdict(void)
     if (r->status == ST_FAIL) s_exit_code = 1;
 }
 
+/* [round F FA] fresh-ini-load: a fresh td5re.ini must come out of the load path exactly
+ * as td5re.ini.default went in. Seed log/ini_fresh_check/td5re.ini from the default
+ * file, run a COPY of this exe there with TD5RE_INI_LOAD_CHECK=1 (the INI and the logs
+ * are exe-relative, so nothing of this session is touched; it exits right after the
+ * load: no window, no device, no socket), then compare every key of the default file
+ * with the result. The RT options migration used to save halfway through the load and
+ * zero every later key (Traffic, Cops, Difficulty, damage, car colours ...). */
+static int st_ini_value(const char *line, char *key, size_t kn, char *val, size_t vn)
+{
+    const char *eq = strchr(line, '=');
+    size_t i, n;
+    if (!eq || line[0] == ';' || line[0] == '[') return 0;
+    n = (size_t)(eq - line);
+    while (n && (line[n - 1] == ' ' || line[n - 1] == '\t')) n--;
+    if (!n || n >= kn) return 0;
+    memcpy(key, line, n); key[n] = 0;
+    eq++;
+    while (*eq == ' ' || *eq == '\t') eq++;
+    for (i = 0; eq[i] && eq[i] != ';' && eq[i] != '\r' && eq[i] != '\n' && i + 1 < vn; i++) val[i] = eq[i];
+    while (i && (val[i - 1] == ' ' || val[i - 1] == '\t')) i--;
+    val[i] = 0;
+    return 1;
+}
+
+static void st_fresh_ini_verdict(void)
+{
+    StepRow *r = st_new_row("fresh-ini-load", 'D');
+    char exe[MAX_PATH], dir[MAX_PATH], def_ini[MAX_PATH + 32], dst_exe[MAX_PATH + 32],
+         dst_ini[MAX_PATH + 32], cmd[MAX_PATH * 2], sect[64] = "", line[512], key[96], val[256],
+         got[256], first_bad[160] = "";
+    char *slash;
+    STARTUPINFOA si;
+    PROCESS_INFORMATION pi;
+    DWORD code = 1;
+    FILE *f;
+    int keys = 0, bad = 0, started;
+    if (!r) return;
+    GetModuleFileNameA(NULL, exe, MAX_PATH);
+    snprintf(def_ini, sizeof def_ini, "%s", td5_ini_path());
+    slash = strrchr(def_ini, '\\');
+    if (!slash) slash = strrchr(def_ini, '/');
+    if (slash) snprintf(slash + 1, sizeof def_ini - (size_t)(slash + 1 - def_ini), "td5re.ini.default");
+    CreateDirectoryA("log", NULL);
+    CreateDirectoryA("log/ini_fresh_check", NULL);
+    GetFullPathNameA("log/ini_fresh_check", MAX_PATH, dir, NULL);
+    snprintf(dst_exe, sizeof dst_exe, "%s\\td5re.exe", dir);
+    snprintf(dst_ini, sizeof dst_ini, "%s\\td5re.ini", dir);
+    DeleteFileA(dst_ini);
+    if (!CopyFileA(exe, dst_exe, FALSE) || !CopyFileA(def_ini, dst_ini, FALSE)) {
+        snprintf(r->note, sizeof r->note, "could not seed %.40s from %.40s", dir, def_ini);
+        r->status = ST_FAIL; s_exit_code = 1;
+        return;
+    }
+    memset(&si, 0, sizeof si); si.cb = sizeof si;
+    memset(&pi, 0, sizeof pi);
+    snprintf(cmd, sizeof cmd, "\"%s\"", dst_exe);
+    SetEnvironmentVariableA("TD5RE_INI_LOAD_CHECK", "1");
+    started = CreateProcessA(dst_exe, cmd, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, dir, &si, &pi);
+    SetEnvironmentVariableA("TD5RE_INI_LOAD_CHECK", NULL);
+    if (!started) {
+        snprintf(r->note, sizeof r->note, "could not start the load check (%lu)", GetLastError());
+        r->status = ST_FAIL; s_exit_code = 1;
+        return;
+    }
+    if (WaitForSingleObject(pi.hProcess, 30000) != WAIT_OBJECT_0) TerminateProcess(pi.hProcess, 2);
+    GetExitCodeProcess(pi.hProcess, &code);
+    CloseHandle(pi.hProcess); CloseHandle(pi.hThread);
+    f = fopen(def_ini, "r");
+    while (f && fgets(line, sizeof line, f)) {
+        char *p = line;
+        while (*p == ' ' || *p == '\t') p++;
+        if (*p == '[') {
+            char *e = strchr(p, ']');
+            if (e) { *e = 0; snprintf(sect, sizeof sect, "%s", p + 1); }
+            continue;
+        }
+        if (!sect[0] || !st_ini_value(p, key, sizeof key, val, sizeof val)) continue;
+        keys++;
+        GetPrivateProfileStringA(sect, key, "<missing>", got, sizeof got, dst_ini);
+        {   /* GetPrivateProfileString keeps an inline "; comment": cut it like the default value */
+            size_t i;
+            for (i = 0; got[i]; i++) if (got[i] == ';') { got[i] = 0; break; }
+            while (i && (got[i - 1] == ' ' || got[i - 1] == '\t' || got[i - 1] == 0)) { if (got[i - 1]) got[i - 1] = 0; i--; }
+        }
+        if (strcmp(got, val) != 0) {
+            if (!bad) snprintf(first_bad, sizeof first_bad, "[%.24s] %.32s %.32s -> %.32s", sect, key, val, got);
+            bad++;
+        }
+    }
+    if (f) fclose(f);
+    snprintf(r->note, sizeof r->note, "exit %lu, %d keys of td5re.ini.default, %d changed%s%.30s",
+             code, keys, bad, bad ? ", first: " : "", first_bad);
+    r->status = (code == 0 && keys > 20 && bad == 0) ? ST_PASS : ST_FAIL;
+    if (r->status == ST_FAIL) s_exit_code = 1;
+}
+
 static void st_saveload_roundtrip_verdict(void)
 {
     static const char *k_temp_path = "log/selftest_cup_roundtrip.ini";
@@ -4480,6 +4602,7 @@ static void st_write_report(void)
     st_chaos_pad_fold_verdict();   /* [CHAOS CO-OP] pad-seat input fold (no pads needed) */
     st_saveload_roundtrip_verdict();
     st_cli_not_saved_verdict();
+    st_fresh_ini_verdict();   /* [round F FA] */
     /* net-loopback REMOVED 2026-09-29 on purpose: its INADDR_ANY bind raised the
      * Windows firewall prompt every run. Network is out of selftest scope --
      * do not reintroduce socket-opening checks here. */
@@ -4567,6 +4690,12 @@ void td5_selftest_boot(void)
     td5_ini_session_override(&g_td5.ini.sfx_volume, 0);
     td5_ini_session_override(&g_td5.ini.music_volume, 0);
     td5_ini_session_override(&g_td5.ini.radio_volume, 0);
+    /* [round F FA] No outbound connection either (standing "no network in tests"):
+     * the radio is not even initialised (a muted radio no longer connects anyway),
+     * and the free-roam / geo map tile client starts no worker (cache only). Session
+     * values: nothing is written to td5re.ini. */
+    td5_ini_session_override(&g_td5.ini.radio_enabled, 0);
+    _putenv("TD5RE_GEO_TILES_OFFLINE=1");
     g_td5.ini.debug_overlay  = 1;
     g_td5.ini.auto_throttle  = 1;      /* slot-0 synthetic driver */
     g_td5.ini.tutorial_overlay = 0;    /* would block on "press to start" w/ a pad */
@@ -4863,6 +4992,11 @@ static struct {
     uint32_t rep_t0;
     int      rep_shots;
     int      need_rebase;      /* the circuit row: the recording must span origin moves */
+    /* [round F FB item 2] 16 / 17: time trial */
+    TD5_RoamTTInfo tti;
+    TD5_ReplayGhostStats gst;
+    int      tt_line;          /* the results screen carried the verdict line */
+    uint32_t rec_hash;         /* the race's place-frame hash (the sim never sees the ghost) */
     TD5_ReplayRoamStats rs;
 } s_ve;
 
@@ -4880,7 +5014,8 @@ static void st_ve_reset(const RaceScenario *sc)
     memset(&s_ve, 0, sizeof s_ve);
     s_ve.check = sc ? sc->ve_check : 12;
     s_ve.need_rebase = sc && sc->ve_check == 15 && sc->roam == 8;
-    snprintf(s_ve.tag, sizeof s_ve.tag, "%s", s_ve.check == 15 ? (sc && sc->roam == 12 ? "rep_field" : sc && sc->roam == 18 ? "rep_mp2" : sc && sc->roam == 8 ? "rep_circ" : "rep_solo")
+    snprintf(s_ve.tag, sizeof s_ve.tag, "%s", s_ve.check == 16 ? (sc && sc->roam == 8 ? "tt_circ" : "tt_first")
+             : s_ve.check == 17 ? "tt_again" : s_ve.check == 15 ? (sc && sc->roam == 12 ? "rep_field" : sc && sc->roam == 18 ? "rep_mp2" : sc && sc->roam == 8 ? "rep_circ" : "rep_solo")
              : sc && sc->roam == 18 ? "mp2" : sc && sc->roam == 6 ? "field"
              : sc && sc->roam == 8 ? "circuit" : s_ve.check == 13 ? "newcar" : s_ve.check == 14 ? "quit" : "solo");
 }
@@ -4900,6 +5035,12 @@ static void st_ve_race_frame(const RaceScenario *sc, uint32_t now)
         s_ve.car0 = g_td5.car_index;
         TD5_LOG_I(LOG_TAG, "v12: race finished, %ld ticks, route %08X %.1f m, place %d", s_ve.ticks,
                   (unsigned)s_ve.hash, s_ve.len, s_ve.rank);
+    }
+    if (s_ve.check == 16 || s_ve.check == 17) {   /* [round F FB] the ghost's stats go with the session: keep the last */
+        TD5_ReplayRoamStats rs;
+        td5_replay_ghost_stats(&s_ve.gst);
+        td5_replay_roam_stats(&rs);
+        s_ve.rec_hash = rs.rec_hash;
     }
     if (!s_ve.fin_ms) return;
     for (i = 0; i < 5; i++)
@@ -4946,6 +5087,14 @@ static int st_ve_tick(uint32_t now)
         if (td5_frontend_get_screen() == TD5_SCREEN_RACE_RESULTS) {
             if (!strcmp(s_ve.tag, "mp2") || !strcmp(s_ve.tag, "rep_mp2")) frontend_ve_mark_lobby_flow();   /* the lobby's state (AutoRace skips it) */
             s_ve.prim = td5_game_get_result_primary(0);
+            if (s_ve.check == 16 || s_ve.check == 17) {   /* [round F FB] */
+                char ttl[96];
+                td5_roam_race_tt_info(&s_ve.tti);
+                s_ve.tt_line = td5_roam_race_tt_verdict_text(ttl, sizeof ttl);
+                TD5_LOG_I(LOG_TAG, "v12: time trial %08X verdict %d ticks %ld best before %ld delta %ld ghost loaded %d saved %d, "
+                          "results line '%s'", (unsigned)s_ve.tti.id, s_ve.tti.verdict, s_ve.tti.ticks, s_ve.tti.prev_best,
+                          s_ve.tti.delta, s_ve.tti.ghost_frames, s_ve.tti.ghost_saved, s_ve.tt_line ? ttl : "-");
+            }
             s_ve.fpos = td5_game_get_finish_position(0);
             TD5_LOG_I(LOG_TAG, "v12: RESULTS screen %u ms after the race: slot 0 time %d (race %ld), place %d (race %d)",
                       (unsigned)(now - s_ve.t0), (int)s_ve.prim, s_ve.ticks, s_ve.fpos + 1, s_ve.rank);
@@ -5022,7 +5171,29 @@ static int st_ve_tick(uint32_t now)
                              (!s_ve.need_rebase || (rs->rec_rebases > 0 && rs->play_rebases > 0)));
             st_ve_shot("8_again_go");
             s_ve.status = (okt && okp && okm && okc && okr) ? ST_PASS : ST_FAIL;
-            if (s_ve.check == 15) {
+            if (s_ve.check == 16 || s_ve.check == 17) {   /* [round F FB item 2] */
+                static long s_first_ticks; static uint32_t s_first_id, s_first_hash;
+                const TD5_RoamTTInfo *ti = &s_ve.tti;
+                const TD5_ReplayGhostStats *gs = &s_ve.gst;
+                char nb[400];
+                int okv;
+                if (s_ve.check == 16) {
+                    okv = ti->active && ti->verdict == TD5_TT_FIRST && ti->prev_best == 0 && ti->ghost_saved > 0 &&
+                          ti->ticks == s_ve.ticks && s_ve.tt_line;
+                    if (s_ve.tag[3] == 'f') { s_first_ticks = ti->ticks; s_first_id = ti->id; s_first_hash = s_ve.rec_hash; }
+                } else {
+                    okv = ti->active && ti->id == s_first_id && ti->prev_best == s_first_ticks && ti->ghost_frames > 0 &&
+                          ti->verdict == TD5_TT_SLOWER && ti->delta == 0 && s_ve.tt_line &&
+                          gs->posed > 0 && gs->same == gs->posed && gs->max_gap_m == 0.0 && gs->skipped == 0 &&
+                          s_ve.rec_hash == s_first_hash;
+                }
+                s_ve.status = (okt && okm && okv) ? ST_PASS : ST_FAIL;
+                snprintf(nb, sizeof nb, "%s: t %d/%ld%s %08X v%d best %ld d%+ld gh %d/%d same %ld gap %.2f skip %ld, %s%s, hash %08X",
+                         s_ve.tag, (int)s_ve.prim, s_ve.ticks, okt ? "" : " BAD", (unsigned)ti->id, ti->verdict, ti->prev_best,
+                         ti->delta, gs->posed, ti->ghost_frames ? ti->ghost_frames : ti->ghost_saved, gs->same, gs->max_gap_m,
+                         gs->skipped, s_ve.tt_line ? "line" : "NO LINE", okm ? "" : " BAD MENU", (unsigned)s_ve.rec_hash);
+                snprintf(s_ve.note, sizeof s_ve.note, "%.119s", nb);
+            } else if (s_ve.check == 15) {
                 char nb[400];
                 snprintf(nb, sizeof nb, "%s: t %d/%ld%s, %d btn%s, replay %d/%d fr%s hash %s miss %ld tile %ld, "
                          "t after %d%s, %.2f MB/min, cam %ld, rebase %d/%d, AGAIN GO",
@@ -5260,6 +5431,74 @@ static void st_fb_forced_rebase(void)
     }
 }
 
+/* [round F FB] f-fb-parked-hidden: the planted car and what it did (td5_selftest_sim_tick, end of every race tick) */
+static struct {
+    int     slot;                 /* the traffic slot planted, -1 = none found */
+    int     a_valid, b_valid;     /* window ticks where the slot stayed parked through the tick */
+    int     draft_hits;           /* ticks slot 0's slipstream came from the planted car */
+    int     push_hits;            /* ticks the planted car was moved by a pass (a depenetration) */
+    int     unparked;             /* ticks the spawner had taken the slot back */
+    int32_t px, py, pz;           /* where it was put at the end of the last tick */
+    int     planted;
+} s_fbp;
+
+static void st_fb_park_tick(const RaceScenario *sc, int rel)
+{
+    TD5_Actor *pl, *pk;
+    static int s_start = -1;
+    if (!sc || sc->fb_check != 1) return;
+    if (s_start != s_race_start_tick) { s_start = s_race_start_tick; memset(&s_fbp, 0, sizeof s_fbp); s_fbp.slot = -1; }
+    if (rel <= 0) return;
+    pl = td5_game_get_actor(0);
+    if (s_fbp.slot < 0) {   /* the last traffic slot of the field */
+        int s = td5_game_get_total_actor_count() - 1;
+        if (s >= TD5_MAX_TOTAL_ACTORS) s = TD5_MAX_TOTAL_ACTORS - 1;
+        for (; s >= g_traffic_slot_base; s--) {
+            TD5_Actor *a = td5_game_get_actor(s);
+            if (a && a->car_definition_ptr) { s_fbp.slot = s; break; }
+        }
+        if (s_fbp.slot < 0) return;
+        TD5_LOG_I(LOG_TAG, "f-fb-parked: planting traffic slot %d", s_fbp.slot);
+    }
+    pk = td5_game_get_actor(s_fbp.slot);
+    if (!pl || !pk) return;
+    /* 1. judge the tick that just ran with last tick's plant */
+    if (s_fbp.planted) {
+        const int still = td5_ai_traffic_dynamic_parked(s_fbp.slot);
+        if (!still) s_fbp.unparked++;
+        else if (rel <= 90) {
+            s_fbp.a_valid++;
+            if (td5_physics_draft_source(0) == s_fbp.slot) s_fbp.draft_hits++;
+        } else {
+            s_fbp.b_valid++;
+            /* a push is horizontal: Y is the ground settle the parked car gets anyway */
+            if (pk->world_pos.x != s_fbp.px || pk->world_pos.z != s_fbp.pz) {
+                if (s_fbp.push_hits++ < 3)
+                    TD5_LOG_I(LOG_TAG, "f-fb-parked: planted car moved by (%d, %d, %d) (24.8) at rel %d",
+                              (int)(pk->world_pos.x - s_fbp.px), (int)(pk->world_pos.y - s_fbp.py),
+                              (int)(pk->world_pos.z - s_fbp.pz), rel);
+            }
+        }
+        s_fbp.planted = 0;
+    }
+    /* 2. plant for the next tick: parked + invisible (as the spawner leaves a despawned car), in the path */
+    if ((rel >= 30 && rel < 90) || (rel >= 100 && rel < 140)) {
+        const int h = (pl->euler_accum.yaw >> 8) & 0xFFF;
+        const int32_t ahead = rel < 90 ? 1500 : 0;   /* raw units: inside the draft cone / right on top */
+        td5_ai_traffic_replay_force(s_fbp.slot, 0);
+        pk->world_pos.x = pl->world_pos.x + (int32_t)lround(sin(h * (6.283185307179586 / 4096.0)) * ahead) * 256;
+        pk->world_pos.z = pl->world_pos.z + (int32_t)lround(cos(h * (6.283185307179586 / 4096.0)) * ahead) * 256;
+        pk->world_pos.y = pl->world_pos.y;
+        pk->euler_accum = pl->euler_accum;
+        pk->rotation_matrix = pl->rotation_matrix;
+        pk->linear_velocity_x = pk->linear_velocity_y = pk->linear_velocity_z = 0;
+        pk->vehicle_mode = 0;              /* not a scripted car: the anti-tunnel pass would skip it anyway */
+        pk->wheel_contact_bitmask = 0;
+        s_fbp.px = pk->world_pos.x; s_fbp.py = pk->world_pos.y; s_fbp.pz = pk->world_pos.z;
+        s_fbp.planted = 1;
+    }
+}
+
 void td5_selftest_sim_tick(void)
 {
     const RaceScenario *sc;
@@ -5271,6 +5510,7 @@ void td5_selftest_sim_tick(void)
     if (!sc) return;
     tick = g_td5.simulation_tick_counter;
     st_sim_sample(sc, tick);
+    st_fb_park_tick(sc, tick - s_race_start_tick);   /* [round F FB] */
     /* [integ round Z] DEV control of the zc rows' stall measure: TD5RE_SELFTEST_ZC_PLANT_STOP=<slot>
      * holds that car still (speed and velocity zeroed at the end of every sim tick) for 150 ticks
      * from race tick 600, a planted real stop: the row must FAIL with a stall. */
@@ -5439,6 +5679,16 @@ static void st_tick_races(uint32_t now)
                     snprintf(note, sizeof(note), "%s", s_ve.note);
                 }
                 /* [round UB] u-row verdicts */
+                if (sc->fb_check == 1) {   /* [round F FB] f-fb-parked-hidden */
+                    const int ok = s_fbp.slot >= 0 && s_fbp.a_valid >= 30 && s_fbp.b_valid >= 20 &&
+                                   s_fbp.draft_hits == 0 && s_fbp.push_hits == 0;
+                    char fn[120];
+                    snprintf(fn, sizeof fn, "slot %d draft %d/%d push %d/%d unparked %d (%s)", s_fbp.slot, s_fbp.draft_hits,
+                             s_fbp.a_valid, s_fbp.push_hits, s_fbp.b_valid, s_fbp.unparked, ok ? "hidden car inert" : "BAD");
+                    TD5_LOG_I(LOG_TAG, "f-fb-parked: %s", fn);
+                    if (!ok && status < ST_FAIL) status = ST_FAIL;
+                    snprintf(note, sizeof note, "%s", fn);
+                }
                 if (sc->u_check && status < ST_FAIL) {
                     char un[220];
                     int fail = 0;
