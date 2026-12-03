@@ -1,0 +1,209 @@
+#!/usr/bin/env python3
+"""[round F FD] Auto-track (slot 60) seed sweep: generation audits + one selftest race per seed.
+
+Per seed, ONE launch of the dev exe in the worktree root:
+  * --mode gen  : generate level090 (STREAM=0, REUSE=0) and quit a few ticks into the race;
+  * --mode race : run selftest row(s) (--rows) on that seed (the row generates the level).
+Afterwards the level files (STRIP.DAT, NETWORK.JSON, MODELS.DAT, MESHTAG.BIN, GENSTAMP.TXT),
+race.log / engine.log and the selftest report are copied to <out>/<tag>_<seed>/, and the
+generator's own audits are run on them:
+  re/tools/tg_strip_audit.py STRIP.DAT, re/tools/tg_network_audit.py NETWORK.JSON,
+  plus counts of the race.log audit lines (on-road guard rejects, over-water rejects,
+  R14COAST straddles, YF water audit) and the fork lines (side L/R).
+One summary row per seed goes to <out>/<tag>_summary.tsv and stdout as "[N/M] seed STATUS".
+
+Every TD5RE_* variable of the caller is dropped first (they persist in a shell); pass knobs
+with --env KEY=VAL (repeatable). Audio is muted, graphics minimal, the window sent to the back.
+Run it through the machine test slot.
+
+    py -3.12 verify/fd_sweep.py --out <dir> --seeds 1,2,3 --tag left --env TD5RE_TG_NET_LEFT=1
+    py -3.12 verify/fd_sweep.py --mode race --rows fd1-left-race --out <dir> --seeds 1,2 ...
+"""
+from __future__ import annotations
+
+import argparse
+import ctypes
+import ctypes.wintypes as wt
+import hashlib
+import os
+import re
+import shutil
+import subprocess
+import sys
+import time
+
+GFX = ["--Windowed=1", "--Lighting=0", "--Quality=0", "--SunShadows=0",
+       "--Reflections=0", "--WetRoads=0", "--StreetLights=0", "--CarLights=0",
+       "--LegacyShadows=0", "--GIQuality=0", "--ShadowRays=0",
+       "--ReflectionQuality=0", "--CarShadows=0", "--VFX=0",
+       "--WorldBillboards=0", "--FoliageAA=0", "--RenderScale=50"]
+MUTE = ["--SFXVolume=0", "--MusicVolume=0", "--RadioVolume=0"]
+LEVEL_FILES = ("STRIP.DAT", "NETWORK.JSON", "MODELS.DAT", "MESHTAG.BIN", "GENSTAMP.TXT")
+
+
+def send_to_back(pid: int) -> None:
+    user32 = ctypes.windll.user32
+    found = []
+    PROC = ctypes.WINFUNCTYPE(wt.BOOL, wt.HWND, wt.LPARAM)
+
+    def cb(hwnd, _lp):
+        p = wt.DWORD()
+        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(p))
+        if p.value == pid and user32.IsWindowVisible(hwnd):
+            found.append(hwnd)
+        return True
+    user32.EnumWindows(PROC(cb), 0)
+    for h in found:
+        user32.SetWindowPos(h, 1, 0, 0, 0, 0, 0x13)
+
+
+def sha_md5(path: str) -> tuple[str, str]:
+    b = open(path, "rb").read()
+    return hashlib.sha256(b).hexdigest()[:8].upper(), hashlib.md5(b).hexdigest()[:8].upper()
+
+
+def run_audit(script: str, arg: str, root: str) -> tuple[int, str]:
+    if not os.path.exists(arg):
+        return -1, "missing"
+    p = subprocess.run([sys.executable, "-I", os.path.join(root, script), arg],
+                       capture_output=True, text=True, cwd=root)
+    out = (p.stdout + p.stderr).strip().splitlines()
+    bad = [ln for ln in out if re.search(r"FAIL|VIOL|ERROR", ln, re.I)]
+    return p.returncode, ("; ".join(bad[:3]) if bad else (out[-1] if out else ""))
+
+
+def count(text: str, pat: str) -> int:
+    return len(re.findall(pat, text, re.M))
+
+
+def run_seed(root: str, seed: str, out: str, extra: dict, a, idx: int, total: int) -> dict:
+    env = {k: v for k, v in os.environ.items() if not k.upper().startswith("TD5RE_")}
+    env.update({
+        "TD5RE_AUTOTRACK_SEED": seed,
+        "TD5RE_AUTOTRACK_REUSE": "0",
+        "TD5RE_RT": "0",
+        "TD5RE_WINDOW_TITLE": "TD5RE fd-sweep %s %s" % (a.tag, seed),
+    })
+    if a.mode == "gen":
+        env["TD5RE_AUTOTRACK_STREAM"] = "0"
+    else:
+        env["TD5RE_SELFTEST_ROWS"] = a.rows
+    env.update(extra)
+    logd = os.path.join(root, "log")
+    os.makedirs(logd, exist_ok=True)
+    for f in ("race.log", "engine.log", "frontend.log", "selftest_report.csv", "selftest_report.md", "tickhash.csv"):
+        p = os.path.join(logd, f)
+        if os.path.exists(p):
+            os.remove(p)
+    lvl = os.path.join(root, "re", "assets", "levels", "level090")
+    if os.path.isdir(lvl):
+        shutil.rmtree(lvl)
+    exe = os.path.join(root, a.exe)
+    if a.mode == "gen":
+        args = [exe, "--AutoRace=1", "--SkipIntro=1", "--DefaultTrack=60", "--VSync=0",
+                "--RaceTraceMaxSimTicks=%d" % a.ticks] + GFX + MUTE
+    else:
+        args = [exe, "--SelfTest=1", "--Windowed=1"] + MUTE
+    args += a.arg
+    t0 = time.time()
+    p = subprocess.Popen(args, cwd=root, env=env)
+    for _ in range(20):
+        time.sleep(0.5)
+        send_to_back(p.pid)
+    try:
+        rc = p.wait(timeout=a.timeout)
+    except subprocess.TimeoutExpired:
+        p.kill()            # PID-scoped: only the process this script started
+        rc = "TIMEOUT"
+    dt = time.time() - t0
+    dst = os.path.join(out, "%s_%s" % (a.tag, seed))
+    os.makedirs(dst, exist_ok=True)
+    for f in ("race.log", "engine.log", "selftest_report.csv", "selftest_report.md", "tickhash.csv"):
+        q = os.path.join(logd, f)
+        if os.path.exists(q):
+            shutil.copy(q, os.path.join(dst, f))
+    for f in LEVEL_FILES:
+        q = os.path.join(lvl, f)
+        if os.path.exists(q):
+            shutil.copy(q, os.path.join(dst, f))
+    race = ""
+    for f in ("race.log", "engine.log"):
+        q = os.path.join(dst, f)
+        if os.path.exists(q):
+            race += open(q, encoding="utf-8", errors="replace").read()
+    forks = re.findall(r"trackgen: fork \d+ (\w+) F=(\d+) len=(\d+) .*side=([LR])", race)
+    row = {
+        "seed": seed, "rc": rc, "secs": int(dt),
+        "forks": len(forks),
+        "left": sum(1 for f in forks if f[3] == "L"),
+        "left_list": " ".join("%s:%s+%s" % (f[0], f[1], f[2]) for f in forks if f[3] == "L"),
+        "guard_rej": count(race, r"on-road guard: rejected"),
+        "water_rej": count(race, r"over-water audit: rejected"),
+        "coast": (re.findall(r"R14COAST: (\d+) meshes straddle", race) or ["0"])[-1],
+        "mesh_cap": count(race, r"(?i)mesh.*(cap|clamp).*256|256.*mesh"),
+        "eng_left": count(race, r"corridor on the LEFT"),
+    }
+    sd = os.path.join(dst, "STRIP.DAT")
+    nj = os.path.join(dst, "NETWORK.JSON")
+    row["strip_audit"] = run_audit("re/tools/tg_strip_audit.py", sd, root)[0]
+    row["net_audit"], row["net_note"] = run_audit("re/tools/tg_network_audit.py", nj, root)
+    md = os.path.join(dst, "MODELS.DAT")
+    row["models"] = "%s/%s" % sha_md5(md) if os.path.exists(md) else "-"
+    if a.mode == "race":
+        rep = os.path.join(dst, "selftest_report.csv")
+        verdicts = []
+        if os.path.exists(rep):
+            import csv
+            with open(rep, encoding="utf-8", errors="replace", newline="") as fh:
+                for r in csv.DictReader(fh):
+                    if r.get("kind") == "R":
+                        verdicts.append("%s=%s" % (r.get("name"), r.get("status")))
+        row["rows"] = " ".join(verdicts) if verdicts else "NO-REPORT"
+        notes = re.findall(r"^.*fd\d-[\w-]+: (.*) -> (PASS|FAIL)\s*$", race, re.M)
+        row["note"] = notes[-1][0][:300] if notes else ""
+        thp = os.path.join(dst, "tickhash.csv")
+        th = re.findall(r"^# end race \d+ row=(\S+) ticks=(\d+) final=([0-9A-F]+)",
+                        open(thp, encoding="utf-8", errors="replace").read(), re.M) if os.path.exists(thp) else []
+        row["tick_hash"] = " ".join("%s:%s@%s" % (r, f, t) for r, t, f in th) if th else "-"
+    ok = (row["strip_audit"] == 0 and row["net_audit"] == 0 and rc in (0, "0"))
+    if a.mode == "race":
+        ok = ok and "FAIL" not in row.get("rows", "") and row.get("rows") != "NO-REPORT"
+    row["status"] = "PASS" if ok else "FAIL"
+    print("[%d/%d] seed %s %s (rc=%s %ds forks=%d left=%d guard=%d water=%d net=%s strip=%s %s %s)" % (
+        idx, total, seed, row["status"], rc, dt, row["forks"], row["left"], row["guard_rej"],
+        row["water_rej"], row["net_audit"], row["strip_audit"], row.get("rows", ""), row.get("tick_hash", "")), flush=True)
+    return row
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--out", required=True)
+    ap.add_argument("--seeds", required=True)
+    ap.add_argument("--env", action="append", default=[])
+    ap.add_argument("--tag", default="run")
+    ap.add_argument("--mode", choices=("gen", "race"), default="gen")
+    ap.add_argument("--rows", default="")
+    ap.add_argument("--timeout", type=int, default=900)
+    ap.add_argument("--ticks", type=int, default=30)
+    ap.add_argument("--exe", default="td5re.exe")
+    ap.add_argument("--arg", action="append", default=[], help="extra CLI arg for the exe (repeatable)")
+    a = ap.parse_args()
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    extra = dict(kv.split("=", 1) for kv in a.env)
+    seeds = [s for s in a.seeds.split(",") if s]
+    os.makedirs(a.out, exist_ok=True)
+    rows = []
+    for i, s in enumerate(seeds):
+        rows.append(run_seed(root, s, a.out, extra, a, i + 1, len(seeds)))
+    keys = list(rows[0].keys()) if rows else []
+    with open(os.path.join(a.out, "%s_summary.tsv" % a.tag), "w", encoding="utf-8") as f:
+        f.write("\t".join(keys) + "\n")
+        for r in rows:
+            f.write("\t".join(str(r.get(k, "")) for k in keys) + "\n")
+    npass = sum(1 for r in rows if r["status"] == "PASS")
+    print("summary: %d/%d PASS -> %s" % (npass, len(rows), os.path.join(a.out, "%s_summary.tsv" % a.tag)))
+    return 0 if npass == len(rows) else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

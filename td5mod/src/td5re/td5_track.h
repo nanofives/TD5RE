@@ -211,6 +211,10 @@ uint32_t         td5_track_dev_median_drive_bits(const TD5_Actor *a); /* [1030 E
 #endif
 int              td5_track_loop_side(int span);      /* [1019 V] 1 = the loop departing at span D leaves on the LEFT */
 int              td5_track_fork_is_left(int span);   /* [1019 V] 1 = the fork span's corridor is on the LEFT */
+int              td5_track_corridor_side(int span);   /* [round F FD] 1 LEFT / 2 RIGHT fork corridor span, 0 other */
+void             td5_track_fork_lane_audit(unsigned out[4]);   /* [round F FD] predictive fork lane continuity */
+int              td5_track_left_fork_count(void);   /* [round F FD] ring forks whose corridor is on the LEFT */
+int              td5_track_lane_at_world(int span, int32_t x, int32_t z);   /* [round F FD] lane quad under a 24.8 point, -1 */
 int              td5_track_corr_variable_count(void);
 int              td5_track_corr_ratio(int span, int *n, int *m);
 int              td5_track_corridor_count(void);
