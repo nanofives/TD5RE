@@ -213,6 +213,7 @@ small file instead of a fan-out over ~145k LOC:
 | Auto track: road walk, steering, bridge/tunnel detection, grade profile | `td5_tg_road.c` (`[STRUCT]`/`[STEER]` log lines; `TD5RE_TG_BRIDGE_MAX`/`_TUNNEL_MAX`) |
 | Auto track: side streets, back streets, loops, bypass corridors, NETWORK.JSON | `td5_tg_network.c` (mouth table; audit `re/tools/tg_network_audit.py`) |
 | Asset loading (zips, TGA, levels, cars) | `td5_asset.c` (+ `td5_assetsrc.c` pack-on-load) |
+| Mods folder (mods/, load order, MODS screen, netplay mod hash) | `td5_mods.c` + `td5_fe_mods.c` (docs/MODDING.md) |
 | Sound / music / internet radio | `td5_sound.c` / `td5_music.c` / `td5_radio.c` |
 | "Is this behavior a bug?" | `EXPECTED_BEHAVIOR.md` |
 | "What did the ORIGINAL do?" | grep `re/ghidra_export/` (see RE section below) |
@@ -262,6 +263,7 @@ comment — regenerate after adding/splitting modules with
 | `td5_roam_rails.c` | GEO FREE ROAM: RAILWAYS of one tile (PORT-ONLY, roam ID). |
 | `td5_roam_plaza.c` | GEO FREE ROAM: PLAZA FURNITURE AND MONUMENTS of one tile (PORT-ONLY, roam LD). |
 | `td5_roam_stadium.c` | GEO FREE ROAM: STADIUMS and SPORTS PITCHES of one tile (PORT-ONLY, roam PB). |
+| `td5_roam_landmark.c` | GEO FREE ROAM: the LANDMARK LIBRARY (Tier B, PORT-ONLY, round F FE). |
 | `td5_roam_cut.c` | GEO FREE ROAM: CUTTINGS, the walls of a road that runs under the ground (PORT-ONLY, roam NC). |
 | `td5_roam_shops.c` | GEO FREE ROAM: shopfronts and the ground-floor identity of a footprint |
 | `td5_roam_muni.c` | GEO FREE ROAM: the MUNICIPAL LINE of a block (PORT-ONLY, roam NA). See td5_roam_muni.h. |
@@ -323,6 +325,7 @@ comment — regenerate after adding/splitting modules with
 | `td5_fe_mp_setup.c` | Multiplayer setup: split layouts, car-select grid, |
 | `td5_fe_carstats.c` | Car stat bars + physics-derived MORE STATS panel |
 | `td5_fe_devscreens.c` | CHANGELOG + PENDING TO TEST dev screens |
+| `td5_fe_mods.c` | frontend screen: MODS (OPTIONS > MODS) (PORT-ONLY, round F FF). |
 | `td5_fe_chaos.c` | CHAOS CO-OP frontend: the CHAOS TEAMS seat/role board |
 | `td5_fe_geo.c` | GEOSPATIAL TRACK GENERATOR: the in-game map + route builder |
 | `td5_font.c` | runtime TTF glyph cache (stb_truetype). See td5_font.h. |
@@ -336,6 +339,7 @@ comment — regenerate after adding/splitting modules with
 | `td5_asset.c` | ZIP archive reading, TGA decoding, mesh parsing, asset loading |
 | `td5_assetsrc.c` | Editable-source "pack-on-load" asset layer. |
 | `td5_carbalance.c` | tracked per-car carparam corrections (PORT-ONLY). |
+| `td5_mods.c` | the MODS folder: drop-in mods with a manifest and a load order (PORT-ONLY). |
 | `td5_customcar.c` | drop-in custom-car discovery (see td5_customcar.h). |
 | `td5_horns.c` | selectable car-horn catalogue (see td5_horns.h). |
 | `cJSON.c` | (vendored third-party) |

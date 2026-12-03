@@ -9,6 +9,7 @@
 #include <windows.h>
 
 #include "td5_game.h"
+#include "td5_mods.h"   /* [round F FF] MODS folder: td5_mods_fopen */
 #include "td5_track.h"
 #include "td5_rt.h"
 #include "td5_track_registry.h"
@@ -1340,7 +1341,7 @@ static const SSW_NavStep k_ssw_hiscore[]    = { { TD5_SCREEN_MAIN_MENU, 5 } };
 static const SSW_NavStep k_ssw_mp_lobby[]   = { { TD5_SCREEN_MAIN_MENU, 2 } };
 static const SSW_NavStep k_ssw_changelog[]  = { { TD5_SCREEN_MAIN_MENU, 7 } };
 /* Options hub rows, as actually created by Screen_OptionsHub:
- *   0=Control 1=Sound 2=Graphics 3=Multiplayer 4=Language 5=OK
+ *   0=Control 1=Sound 2=Graphics 3=Multiplayer 4=Language 5=Mods 6=OK  ([round F FF] row 5)
  *
  * [STARTSCREEN OFF-BY-ONE FIX 2026-09-08] These four routes were all one row
  * too high. [CONSOLIDATION 2026-07-21] retired GAME OPTIONS (then hub row 0)
@@ -1359,6 +1360,8 @@ static const SSW_NavStep k_ssw_disp_opts[]  = { { TD5_SCREEN_MAIN_MENU, 4 },
                                                 { TD5_SCREEN_OPTIONS_HUB, 2 } };
 static const SSW_NavStep k_ssw_2p_opts[]    = { { TD5_SCREEN_MAIN_MENU, 4 },
                                                 { TD5_SCREEN_OPTIONS_HUB, 3 } };
+static const SSW_NavStep k_ssw_mods[]       = { { TD5_SCREEN_MAIN_MENU, 4 },     /* [round F FF] */
+                                                { TD5_SCREEN_OPTIONS_HUB, 5 } };
 /* [LOW-END PERF 2026-09-12] PERFORMANCE sub-screen: hub row 2 = GRAPHICS OPTIONS,
  * then Display row 6 = the "PERFORMANCE ->" nav row (rows: 0 Display Mode, 1 VSync,
  * 2 Fogging, 3 Speed Readout, 4 Show FPS, 5 Camera Damping, 6 PERFORMANCE, 7 OK;
@@ -1444,6 +1447,7 @@ static const SSW_NavStep *startscreen_route(int target, int *out_len)
     case TD5_SCREEN_LIGHTING_OPTIONS:    SSW_ROUTE(k_ssw_light_opts); /* [round UA] */
     case TD5_SCREEN_PERFORMANCE_CUSTOM: SSW_ROUTE(k_ssw_perf_custom); /* [PERF PRESETS] */
     case TD5_SCREEN_TWO_PLAYER_OPTIONS: SSW_ROUTE(k_ssw_2p_opts);
+    case TD5_SCREEN_MODS:               SSW_ROUTE(k_ssw_mods);      /* [round F FF] */
     case TD5_SCREEN_CAR_SELECTION:      SSW_ROUTE(k_ssw_car_sel);
     case TD5_SCREEN_HIGH_SCORE:         SSW_ROUTE(k_ssw_hiscore);
     case TD5_SCREEN_MP_LOBBY:           SSW_ROUTE(k_ssw_mp_lobby);
@@ -5534,7 +5538,7 @@ static void init_race_viewports_and_hud(void)
             char probe[256];
             snprintf(probe, sizeof(probe),
                      "re/assets/levels/level%03d/BACKSKY.png", level_num);
-            FILE *bf = fopen(probe, "rb");
+            FILE *bf = td5_mods_fopen(probe, "rb");   /* [round F FF] */
             if (bf) { fclose(bf); sky_name = "BACKSKY"; }
         }
         snprintf(sky_path, sizeof(sky_path),

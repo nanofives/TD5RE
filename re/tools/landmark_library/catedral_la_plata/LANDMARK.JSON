@@ -1,0 +1,23 @@
+{
+ "format": 1,
+ "place": "la_plata_partido",
+ "id": "catedral_la_plata",
+ "title": "Catedral de La Plata (Plaza Moreno)",
+ "note": "Tier A wins: OSM models the cathedral as 25 building:parts (GEO_LANDMARKS.md 2.2). The entry keeps them (replace none) and adds nothing yet; spire needles are round F FE feature 4.",
+ "match": {
+  "osm": [
+   "w119950663"
+  ],
+  "wikidata": [
+   "Q1050663"
+  ],
+  "name": [
+   "Iglesia Catedral Nuestra Señora de los Dolores"
+  ]
+ },
+ "replace": "none",
+ "base": {
+  "civic": 0
+ },
+ "pieces": []
+}

@@ -1,0 +1,43 @@
+{
+ "format": 1,
+ "place": "la_plata_partido",
+ "id": "planetario_observatorio",
+ "title": "Planetario / Observatorio (Paseo del Bosque)",
+ "match": {
+  "osm": [
+   "w576113603"
+  ],
+  "name": [
+   "Entrada al Planetario/Observatorio de La Plata"
+  ]
+ },
+ "replace": "parts",
+ "base": {
+  "height_m": 8,
+  "roof": "flat",
+  "wall_rgb": "E6E2DA",
+  "civic": 1
+ },
+ "pieces": [
+  {
+   "kind": "cyl",
+   "at": [
+    0,
+    0
+   ],
+   "y_m": [
+    8,
+    19
+   ],
+   "cap": "dome",
+   "sides": 24,
+   "page": "metal",
+   "cap_m": 10,
+   "tint": "D8DCE0",
+   "size": [
+    0.85,
+    0.85
+   ]
+  }
+ ]
+}
