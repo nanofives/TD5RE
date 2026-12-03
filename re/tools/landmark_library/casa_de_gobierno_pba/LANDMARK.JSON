@@ -1,0 +1,23 @@
+{
+ "format": 1,
+ "place": "la_plata_partido",
+ "id": "casa_de_gobierno_pba",
+ "title": "Casa de Gobierno de la Provincia (Plaza San Martin)",
+ "match": {
+  "osm": [
+   "r19835072"
+  ],
+  "wikidata": [
+   "Q5754862"
+  ],
+  "name": [
+   "Casa de Gobierno de la Provincia de Buenos Aires"
+  ]
+ },
+ "replace": "none",
+ "base": {
+  "civic": 0
+ },
+ "pieces": [],
+ "note": "Tier A wins: 6 OSM building:parts (30 m mansard pavilions). Kept (replace none)."
+}

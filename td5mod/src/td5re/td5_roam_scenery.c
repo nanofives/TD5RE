@@ -187,6 +187,7 @@ typedef struct {
     unsigned char *pool;    /* [roam LE] AREAS: 1 = kind swimming_pool                      */
     unsigned char *kf;      /* [roam PC] SC_KF_*: BUILDINGS class greenhouse; AREAS greenhouse_horticulture / wetland */
     unsigned char *spt, *srf;   /* [roam PB] AREAS: TD5_RPS_* sport (TD5_RPS_STADIUM = leisure=stadium) + TD5_RPF_* surface */
+    uint32_t *nmh, *wdq;    /* [round F FE] BUILDINGS + relations: name hash (td5_roam_lmlib_name_hash) + wikidata Q */
     int64_t  *own;          /* owner tile key per record (b, a)          */
     int      *order;        /* record indices sorted by (own, id, cx, cz) */
     double   *px, *pz;      /* ring / way points                          */
@@ -264,9 +265,23 @@ struct TD5_RoamScnSource {
     int       shore_on;       /* [roam PC] TD5RE_ROAM_SHORE: no city lot on a shore cell (the render draws the bank) */
     int       muni_cut;           /* [roam PE] TD5RE_ROAM_MUNI_CUT: the line keeps off NC's cutting bands */
     double    muni_max, muni_protrude, ochava;
+    TD5_RoamLmLib *lmlib;     /* [round F FE] the landmark library (td5_roam_landmark.c); NULL = off / empty */
 };
 
 static int64_t sc_tkey(int tx, int tz) { return ((int64_t)tx << 32) | (uint32_t)tz; }
+
+/* [round F FE] a record's library keys: its name (accent-folded hash) and its wikidata Q number, from the record or
+ * its tags (BUILDINGS records and S3D_RELATIONS.JSON relations carry both the same way) */
+static void sc_lm_keys(const cJSON *e, uint32_t *nmh, uint32_t *wdq)
+{
+    const cJSON *t = cJSON_GetObjectItem(e, "tags");
+    const char *nm = cJSON_GetStringValue(cJSON_GetObjectItem(e, "name"));
+    const char *wd = cJSON_GetStringValue(cJSON_GetObjectItem(e, "wikidata"));
+    if (!nm && t) nm = cJSON_GetStringValue(cJSON_GetObjectItem(t, "name"));
+    if (!wd && t) wd = cJSON_GetStringValue(cJSON_GetObjectItem(t, "wikidata"));
+    *nmh = td5_roam_lmlib_name_hash(nm);
+    *wdq = td5_roam_lmlib_qid(wd);
+}
 
 static char *sc_slurp(const char *path, size_t *len)
 {
@@ -290,6 +305,7 @@ static void sc_cache_free(ScCache *c)
     free(c->b); free(c->a); free(c->f); free(c->id); free(c->own); free(c->order); free(c->lot); free(c->pool);
     free(c->kf);
     free(c->spt); free(c->srf);
+    free(c->nmh); free(c->wdq);
     free(c->px); free(c->pz);
     memset(c, 0, sizeof *c);
 }
@@ -448,6 +464,10 @@ static int sc_cache_load_body(TD5_RoamScnSource *s, ScCache *c, int layer, int i
         if (layer == SC_L_AREA) c->lot = (unsigned char *)calloc((size_t)cap_rec, 1);
         if (layer == SC_L_AREA) c->pool = (unsigned char *)calloc((size_t)cap_rec, 1);   /* [roam LE] */
         if (layer != SC_L_FOOT) c->kf = (unsigned char *)calloc((size_t)cap_rec, 1);     /* [roam PC] */
+        if (layer == SC_L_BLD && s->lmlib) {                                             /* [round F FE] */
+            c->nmh = (uint32_t *)calloc((size_t)cap_rec, sizeof(uint32_t));
+            c->wdq = (uint32_t *)calloc((size_t)cap_rec, sizeof(uint32_t));
+        }
         if (layer == SC_L_AREA) c->spt = (unsigned char *)calloc((size_t)cap_rec, 1);    /* [roam PB] */
         if (layer == SC_L_AREA) c->srf = (unsigned char *)calloc((size_t)cap_rec, 1);
         if (layer == SC_L_FOOT) c->f = (ScFoot *)calloc((size_t)cap_rec, sizeof(ScFoot));
@@ -469,6 +489,7 @@ static int sc_cache_load_body(TD5_RoamScnSource *s, ScCache *c, int layer, int i
                 const char *cls = cJSON_GetStringValue(cJSON_GetObjectItem(e, "class"));
                 c->kf[c->n] = (unsigned char)(cls && !strcmp(cls, "greenhouse") ? SC_KF_GH : 0u);
             }
+            if (c->nmh && c->wdq) sc_lm_keys(e, &c->nmh[c->n], &c->wdq[c->n]);   /* [round F FE] */
             roam_grid_tile_of(&s->grid, b->cx, b->cz, &tx, &tz);
         } else if (layer == SC_L_AREA) {
             TD5_GeoArea *a = &c->a[c->n];
@@ -660,6 +681,10 @@ static void sc_rel_load(TD5_RoamScnSource *s)
         c->id = (double *)calloc((size_t)cap, sizeof(double));
         c->own = (int64_t *)calloc((size_t)cap, sizeof(int64_t));
         s->relx = (ScRelX *)calloc((size_t)cap, sizeof(ScRelX));
+        if (s->lmlib) {                                                                  /* [round F FE] */
+            c->nmh = (uint32_t *)calloc((size_t)cap, sizeof(uint32_t));
+            c->wdq = (uint32_t *)calloc((size_t)cap, sizeof(uint32_t));
+        }
     }
     for (r = arr ? arr->child : NULL; r && c->b && c->id && c->own && s->relx; r = r->next) {
         const cJSON *outer = cJSON_GetObjectItem(r, "outer"), *inner = cJSON_GetObjectItem(r, "inner");
@@ -703,6 +728,7 @@ static void sc_rel_load(TD5_RoamScnSource *s)
             b->rel = 1;
             b->area_m2 = fabs(td5_geob_ring_area(rx, rz, n)) / (s->upm * s->upm);
             c->id[c->n] = id;
+            if (c->nmh && c->wdq) sc_lm_keys(r, &c->nmh[c->n], &c->wdq[c->n]);   /* [round F FE] */
             roam_grid_tile_of(&s->grid, b->cx, b->cz, &tx, &tz);
             c->own[c->n] = sc_tkey(tx, tz);
             /* the inner rings this outer holds (first point inside), CW */
@@ -1844,7 +1870,53 @@ typedef struct {
     double storey_m;           /* its file's storey height      */
     const ScRelX *rx;          /* [JC2] courtyards (a relation outline), else NULL */
     const ScCache *rc;         /*   ... and the pool they live in */
+    int lm;                    /* [round F FE] library entry it places (>= 0), -1 none, SC_LM_HIDDEN */
 } ScBld;
+
+/* [round F FE] THE LANDMARK LIBRARY over the halo set (td5_roam_landmark.c). Each record is matched (osm id, then
+ * wikidata / name). One model per entry: the largest matched ring places it, the other rings of the same entry are
+ * its parts. A record whose centroid is inside a placing outline whose entry replaces what stands in it (replace
+ * "parts" / "all") is HIDDEN: a building:part, an Overture / Open Buildings blob, a duplicate footprint. Every
+ * answer keys off the records, never off the order the halo set was gathered in (it is sorted first). */
+#define SC_LM_HIDDEN (-2)
+static void sc_lm_prepass(const TD5_RoamScnSource *s, ScBld *set, int nset)
+{
+    int i, j;
+    for (i = 0; i < nset; i++) {
+        const ScCache *rc = set[i].rc;
+        const int ri = (int)(set[i].b - rc->b);
+        const int is_rel = rc == &s->rel;
+        const double osm = is_rel ? floor((set[i].id - SC_REL_ID_BASE) / 8.0 + 1e-6) : set[i].id;
+        set[i].lm = s->lmlib ? td5_roam_lmlib_match(s->lmlib, osm, is_rel, rc->nmh ? rc->nmh[ri] : 0u,
+                                                    rc->wdq ? rc->wdq[ri] : 0u) : -1;
+    }
+    for (i = 0; i < nset; i++) {               /* siblings of one entry: the largest ring places it */
+        if (set[i].lm < 0) continue;
+        for (j = 0; j < nset; j++)
+            if (j != i && set[j].lm == set[i].lm &&
+                (set[j].b->area_m2 > set[i].b->area_m2 || (set[j].b->area_m2 == set[i].b->area_m2 && j < i))) break;
+        if (j < nset) set[i].lm = -100 - set[i].lm;
+    }
+    for (i = 0; i < nset; i++) {
+        TD5_RoamLmBase b;
+        if (set[i].lm >= 0) continue;
+        if (set[i].lm <= -100) {               /* a sibling ring: hidden when its entry replaces, else built as it is */
+            td5_roam_lmlib_base(s->lmlib, -100 - set[i].lm, &b);
+            set[i].lm = b.replace == TD5_LMLIB_KEEP ? -1 : SC_LM_HIDDEN;
+            if (set[i].lm == SC_LM_HIDDEN) continue;
+        }
+        for (j = 0; j < nset; j++) {
+            const TD5_GeoBuilding *a = set[j].b, *q = set[i].b;
+            if (set[j].lm < 0) continue;
+            td5_roam_lmlib_base(s->lmlib, set[j].lm, &b);
+            if (b.replace == TD5_LMLIB_KEEP) continue;
+            if ((q->cx - a->cx) * (q->cx - a->cx) + (q->cz - a->cz) * (q->cz - a->cz) > a->radius * a->radius) continue;
+            if (!td5_geob_point_in_ring(set[j].px, set[j].pz, a->n, q->cx, q->cz)) continue;
+            set[i].lm = SC_LM_HIDDEN;
+            break;
+        }
+    }
+}
 
 typedef struct {
     const TD5_GeoArea *a;
@@ -1852,6 +1924,62 @@ typedef struct {
     double id;
     unsigned char spt, srf;    /* [roam PB] the cache's sport / surface codes (sc_sport_codes) */
 } ScArea;
+
+/* [round F FE] the direction a landmark faces (tile-local units): toward the nearest point of the nearest plaza
+ * outline within SC_LM_PLAZA_M (rule 0), else toward its street (rule 1, the host edge point), else none (1, 0/0) */
+#define SC_LM_PLAZA_M 150.0
+static int sc_lm_facing(const TG_TileCtx *c, const ScArea *ar, int nar, double cx, double cz, const RoamFrame *f,
+                        int host, double *pd, double *sd)
+{
+    const double px = cx + (double)c->org_x, pz = cz + (double)c->org_z;
+    double best = SC_LM_PLAZA_M * SC_UPM, bx = 0.0, bz = 0.0;
+    int k, j, hit = 0;
+    for (k = 0; k < nar; k++) {
+        const TD5_GeoArea *a = ar[k].a;
+        if (!td5_geob_area_is_plaza(a) || a->n < 3) continue;
+        if (hypot(a->cx - px, a->cz - pz) - a->radius > best) continue;
+        for (j = 0; j < a->n; j++) {
+            const int j2 = (j + 1) % a->n;
+            const double ax = ar[k].px[j], az = ar[k].pz[j], ex = ar[k].px[j2] - ax, ez = ar[k].pz[j2] - az;
+            const double L2 = ex * ex + ez * ez;
+            double t = L2 > 1e-9 ? ((px - ax) * ex + (pz - az) * ez) / L2 : 0.0, qx, qz, d;
+            if (t < 0.0) t = 0.0;
+            if (t > 1.0) t = 1.0;
+            qx = ax + ex * t; qz = az + ez * t;
+            d = hypot(qx - px, qz - pz);
+            if (d < best) { best = d; bx = qx; bz = qz; hit = 1; }
+        }
+    }
+    /* bit 0: a plaza direction in pd, bit 1: a street direction in sd */
+    if (hit) { pd[0] = bx - px; pd[1] = bz - pz; }
+    if (host) { sd[0] = f->px - cx; sd[1] = f->pz - cz; }
+    return (hit ? 1 : 0) | (host ? 2 : 0);
+}
+
+
+/* [round F FE] a "none" (keep) entry whose outline OSM replaced by its building:parts: the outline is not built, its
+ * pieces (if any) stand on the unshifted ring, at the core's base height rule (ground at the centroid + kerb) */
+static int sc_lm_keep_pieces(TD5_RoamScnSource *s, TG_TileCtx *c, const ScArea *ar, int nar, const ScBld *sb_, int lm_e)
+{
+    double rx[TD5_GEOB_RING_MAX], rz[TD5_GEOB_RING_MAX], cx = 0.0, cz = 0.0, pd[2], sd[2], along = 0.0, lat = 0.0, by;
+    const int n = sb_->b->n;
+    int k, edge = -1, side = 1, host, got;
+    RoamFrame f;
+    if (n < 3 || n > TD5_GEOB_RING_MAX) return 1;
+    for (k = 0; k < n; k++) {
+        rx[k] = sb_->px[k] - (double)c->org_x; rz[k] = sb_->pz[k] - (double)c->org_z;
+        cx += rx[k]; cz += rz[k];
+    }
+    cx /= n; cz /= n;
+    memset(&f, 0, sizeof f);
+    host = roam_nearest_edge(c, cx, cz, SC_HOST_MAX_M * SC_UPM, &edge, &side, &along, &lat)
+        && roam_edge_frame(c, edge, side, along, &f);
+    got = sc_lm_facing(c, ar, nar, cx, cz, &f, host, pd, sd);
+    by = sc_ground(c, cx, cz) + tg_city_kerb_h(&k_biomes[0]);
+    if (host && by > f.py + tg_city_kerb_h(&k_biomes[0]) + 400.0) by = f.py + tg_city_kerb_h(&k_biomes[0]) + 400.0;
+    return td5_roam_lmlib_emit(c, s->lmlib, lm_e, rx, rz, n, by, (got & 1) ? pd : NULL, (got & 2) ? sd : NULL,
+                               sc_sb_of(c, cx, cz), &c->st.lmlib);
+}
 
 typedef struct {
     TG_TileCtx *c;
@@ -2591,6 +2719,8 @@ static int sc_emit_buildings(TD5_RoamScnSource *s, TG_TileCtx *c, ScCache **bc, 
     }
     fc = (ScHull *)malloc(SC_FC_MAX * sizeof(ScHull));
     nfc = fc ? sc_forecourts(set, nset, fc) : 0;
+    for (i = 0; i < nset; i++) set[i].lm = -1;
+    if (s->lmlib) sc_lm_prepass(s, set, nset);       /* [round F FE] */
     if (s->gh_on) {                                   /* [roam PC] greenhouses: batched here, flushed after the pass */
         gh = td5_roam_gh_begin();
         if (!gh) { free(set); free(fc); return 0; }
@@ -2653,7 +2783,9 @@ static int sc_emit_buildings(TD5_RoamScnSource *s, TG_TileCtx *c, ScCache **bc, 
         double pseg[128 * 5];                          /* [integ J] 128 (was 16): a palace has dozens of drive segments */
         double s3d_cover = 0.0, s3d_low = 1e300, hx[TG_S3D_HOLES_MAX * TD5_GEOB_RING_MAX], hz[TG_S3D_HOLES_MAX * TD5_GEOB_RING_MAX];
         TD5_GeoBuilding gloc;
-        int ghost = 0;
+        int ghost = 0, lm_e = -1, lm_rep = 0, lm_skip_core = 0;   /* [round F FE] the library entry this record places,
+                                                                   * and whether it REPLACES (parts / all) */
+        TD5_RoamLmBase lmb;
         if (ghost_prev) { c->st = *st_save; ghost_prev = 0; }
         roam_grid_tile_of(c->grid, gb->cx, gb->cz, &tx, &tz);
         if (sc_tkey(tx, tz) != self) {
@@ -2671,6 +2803,11 @@ static int sc_emit_buildings(TD5_RoamScnSource *s, TG_TileCtx *c, ScCache **bc, 
             ghost = ghost_prev = 1;
         }
         c->st.bld_seen++;
+        if (set[i].lm == SC_LM_HIDDEN) {                                    /* [round F FE] */
+            c->st.lmlib.hidden++;
+            sc_bld_note(s, c, &set[i], "inside a library landmark");
+            continue;
+        }
         if (n < 3 || n > TD5_GEOB_RING_MAX) { c->st.bld_drop_ring++; sc_bld_note(s, c, &set[i], "bad ring"); continue; }
         /* [JC2] an Overture / Open Buildings blob under an OSM relation outline: the outline is the building */
         if (s->s3d && gb->fsrc == TD5_GEOB_FSRC_OVERTURE && sc_rel_covers(s, gb->cx, gb->cz)) {
@@ -2707,16 +2844,39 @@ static int sc_emit_buildings(TD5_RoamScnSource *s, TG_TileCtx *c, ScCache **bc, 
             const int h = sc_s3d_host(set, nset, i);
             if (h >= 0 && set[h].b->civic) gloc.civic = 1;
         }
+        memset(&lmb, 0, sizeof lmb);
+        if (set[i].lm >= 0) {
+            /* [round F FE] a library landmark: its BASE override (height, roof, colours, civic facade) on the outline,
+             * which still goes through the S3D core (courtyards, civic pages, carriage arches); the pieces follow it */
+            lm_e = set[i].lm;
+            td5_roam_lmlib_base(s->lmlib, lm_e, &lmb);
+            c->st.lmlib.matched++;
+            lm_rep = lmb.replace != TD5_LMLIB_KEEP;
+            if (!lm_rep) memset(&lmb, 0, sizeof lmb);   /* "none": OSM's own mass, parts and vetoes, byte for byte */
+            if (lmb.has_h || lmb.has_roof || lmb.wall_rgb || lmb.roof_rgb) c->st.lmlib.base_override++;
+            if (lmb.has_h) {
+                gloc.height = lmb.height_m * s->upm;
+                gloc.min_height = 0.0;
+                gloc.levels = (unsigned short)(lmb.height_m / 4.5 + 0.5);
+            }
+            if (lmb.has_roof) { gloc.roof3d = (unsigned char)lmb.roof3d; gloc.roof_height = lmb.roof_h_m * s->upm; gloc.roof_only = 0; }
+            if ((lmb.has_h || lmb.has_roof || lmb.civic) && gloc.roof3d == TD5_GEOB_R3_NONE)
+                gloc.roof3d = TD5_GEOB_R3_FLAT;    /* the S3D path, whose civic pages the base wants */
+            if (lmb.wall_rgb) gloc.wall_rgb = lmb.wall_rgb;
+            if (lmb.roof_rgb) gloc.roof_rgb = lmb.roof_rgb;
+            if (lmb.civic) gloc.civic = 1;
+            lm_skip_core = lmb.replace == TD5_LMLIB_ALL;
+        }
         gb = &gloc;
         /* the plaza veto: most of the outline in a plaza, not a landmark, not a small OSM building. [JC] Nor a
          * building:part: a mapper modelled it in 3D, it stands. MEASURED: 6 of the 7 parts of the civic palace at Avenida 7 / 51 / 53 (Plaza San Martin) stand
          * on a mapped grass polygon (AREAS 176337780) and were vetoed, leaving its roof-only canopy alone as a box. */
-        if (!(s->s3d && (gb->part || gb->rel)) && sc_bld_plaza_veto(ar, nar, gb, set[i].px, set[i].pz)) {
+        if (!lm_rep && !(s->s3d && (gb->part || gb->rel)) && sc_bld_plaza_veto(ar, nar, gb, set[i].px, set[i].pz)) {
             c->st.bld_veto_plaza++;
             sc_bld_note(s, c, &set[i], "plaza veto");
             continue;
         }
-        if (!gb->rel && sc_bld_green_veto(c, gb, set[i].px, set[i].pz)) {   /* [IC] park / ring plaza / avenue median */
+        if (!lm_rep && !gb->rel && sc_bld_green_veto(c, gb, set[i].px, set[i].pz)) {   /* [IC] park / ring plaza / avenue median */
             c->st.bld_veto_green++;
             sc_bld_note(s, c, &set[i], "green veto");
             continue;
@@ -2733,6 +2893,7 @@ static int sc_emit_buildings(TD5_RoamScnSource *s, TG_TileCtx *c, ScCache **bc, 
         }
         sc_lm_info(set, nset, i, &kind, &anchor, &veto);
         s3d_hide = s->s3d && sc_s3d_hidden(set, nset, i, &s3d_cover, &s3d_low, &s3d_pciv, &s3d_prgb);
+        if (lm_rep) s3d_hide = 0;                   /* [round F FE] its parts are hidden instead (sc_lm_prepass) */
         /* [JC2] parts that leave gaps: the outline stays as a flat BASE lower than every part (Mariano, 2026-10-21:
          * the Legislatura "stands on bare lawn" between its parts) */
         if (s3d_hide && s3d_cover < SC_S3D_BASE_COVER && s3d_low < 1e300) {
@@ -2751,6 +2912,9 @@ static int sc_emit_buildings(TD5_RoamScnSource *s, TG_TileCtx *c, ScCache **bc, 
         if (s3d_hide && !s3d_base && !(anchor && kind == TD5_GEOB_LMK_WORSHIP)) {   /* a worship anchor still lays its apron */
             c->st.bld_s3d_hidden++;
             sc_bld_note(s, c, &set[i], "outline replaced by its building:parts");
+            if (lm_e >= 0 && !ghost && !sc_lm_keep_pieces(s, c, ar, nar, &set[i], lm_e)) {   /* [round F FE] "none" */
+                free(set); free(fc); return 0;
+            }
             continue;
         }
         if (!veto && nfc > 0 && !gb->landmark && !gb->part && kind == TD5_GEOB_LMK_NONE) {
@@ -2761,6 +2925,7 @@ static int sc_emit_buildings(TD5_RoamScnSource *s, TG_TileCtx *c, ScCache **bc, 
                 for (f = 0; f < nfc && !veto; f++)
                     if (sc_hull_dist(&fc[f], set[i].px[k], set[i].pz[k]) <= clear) veto = 1;
         }
+        if (lm_rep) veto = 0;                                               /* [round F FE] */
         if (veto) { c->st.bld_veto_lm++; sc_bld_note(s, c, &set[i], "landmark veto"); continue; }
         for (k = 0; k < n; k++) { rx[k] = set[i].px[k] - (double)c->org_x; rz[k] = set[i].pz[k] - (double)c->org_z; }
         if (su.skip && su.skip[i]) {
@@ -2807,7 +2972,7 @@ static int sc_emit_buildings(TD5_RoamScnSource *s, TG_TileCtx *c, ScCache **bc, 
         u.gap = mu_on_line ? MU_SNAP_GAP : s->gap;
         r = sc_bld_clear(c, &u, mu_on_line ? MU_SNAP_GAP : s->gap, rx, rz, n, &shift,
                          !s->lm_wins ? 0 : (s->s3d && (gb->part || gb->rel)) ? 2
-                                         : (gb->landmark || kind != TD5_GEOB_LMK_NONE) ? 1 : 0);
+                                         : (gb->landmark || kind != TD5_GEOB_LMK_NONE || lm_rep) ? 1 : 0);
         if (gb->landmark && !gb->part && !ghost)   /* one line per landmark outline: what became of it */
             TD5_LOG_I(LOG_TAG, "[ROAM LM] tile %d,%d way_hash=%08x kind=%d anchor=%d host=%d half=%.0f minout=%.0f "
                       "area=%.0fm2 h=%.0f: %s (shift %.0f)", c->tx, c->tz, gb->id_hash, kind, anchor, u.host,
@@ -2898,8 +3063,17 @@ static int sc_emit_buildings(TD5_RoamScnSource *s, TG_TileCtx *c, ScCache **bc, 
             long how0[6];
             const long s3d0 = c->bst.s3d_n, shaped0 = c->bst.roof_shaped;
             memcpy(how0, c->bst.s3d_how, sizeof how0);
-            if (!tg_geo_emit_building_core(&e, gb, rx, rz, n, cx, cz, shift) || b->blk.oom) {
+            if (!lm_skip_core && (!tg_geo_emit_building_core(&e, gb, rx, rz, n, cx, cz, shift) || b->blk.oom)) {
                 td5_roam_gh_end(gh); free(set); free(fc); return 0;
+            }
+            if (lm_e >= 0) {                                                  /* [round F FE] the library pieces */
+                double lby = sc_ground_u(&u, cx, cz) + tg_city_kerb_h(e.b), pd[2], sd[2];
+                const int got = sc_lm_facing(c, ar, nar, cx, cz, &u.f, u.host, pd, sd);
+                if (e.have_ceiling && lby > e.ceiling_y) lby = e.ceiling_y;
+                if (!td5_roam_lmlib_emit(c, s->lmlib, lm_e, rx, rz, n, lby, (got & 1) ? pd : NULL, (got & 2) ? sd : NULL,
+                                         sb, &c->st.lmlib)) {
+                    td5_roam_gh_end(gh); free(set); free(fc); return 0;
+                }
             }
             if (gb->part || gb->roof3d != TD5_GEOB_R3_NONE || gb->roof_only) {
                 /* [JC] every footprint OSM models in 3D, by either builder: what its roof became */
@@ -9756,6 +9930,7 @@ TD5_RoamScnSource *td5_roam_scn_open(const char *place, const RoamGrid *g, TD5_R
     s->grid = *g;
     s->build = build; s->build_u = u;
     s->upm = sc_place_upm(place);
+    s->lmlib = td5_roam_lmlib_open(place);    /* [round F FE] before any BUILDINGS cache: they keep its keys */
     /* knob caches, read once here (design 4.1 class d) */
     s->tag_lm = td5_env_flag_on("TD5RE_GEO_LM_TAGS");
     s->area_wide = td5_env_flag_on("TD5RE_GEO_AREA_TAGS");
@@ -9856,6 +10031,7 @@ void td5_roam_scn_close(TD5_RoamScnSource *s)
     td5_roam_furn_close(s->furn);
     td5_roam_rails_close(s->rails);
     td5_roam_plaza_close(s->plaza);
+    td5_roam_lmlib_close(s->lmlib);           /* [round F FE] */
     td5_roam_shops_close(s->shops);
     td5_roam_out_close(s->outsk);
     if (s->hc) { if (s->hc_open) td5_roam_height_close(s->hc); free(s->hc); }
@@ -10590,6 +10766,31 @@ int td5_roam_scn_dev_cli(const char *cmdline)
                  sp_t.by_surface[TD5_RPF_ACRYLIC], sp_t.by_surface[TD5_RPF_TURF], sp_t.by_surface[TD5_RPF_SAND], sp_t.courts,
                  sp_t.goals, sp_t.nets, sp_t.hoops, sp_t.line_quads, sp_t.skip_small, sp_t.skip_sport, sp_t.skip_none,
                  sp_t.drop_road, sp_t.meshes, sp_t.guard_hits, td5_roam_stadium_enabled(), td5_roam_pitch_enabled());
+        TD5_LOG_I(LOG_TAG, "%s", ln);
+        if (f) fprintf(f, "# %s\n", ln);
+        fprintf(stderr, "%s\n", ln);
+    }
+    {   /* [round F FE] the landmark library: one census line over the tiles (+ the combined tile hash) */
+        char ln[900];
+        TD5_RoamLmLibStats L;
+        uint32_t hall = 2166136261u;
+        int q, guard = 0;
+        memset(&L, 0, sizeof L);
+        for (q = 0; q < j.n; q++) {
+            const TD5_RoamLmLibStats *r = &j.rows[q].lmlib;
+            if (!j.ok[q]) continue;
+            L.matched += r->matched; L.placed += r->placed; L.by_mesh += r->by_mesh; L.pieces += r->pieces;
+            L.piece_road += r->piece_road; L.detail_drop += r->detail_drop; L.cap_warn += r->cap_warn;
+            L.hidden += r->hidden; L.meshes += r->meshes; L.quads += r->quads; L.base_override += r->base_override;
+            L.facing_plaza += r->facing_plaza; L.facing_road += r->facing_road; L.facing_fixed += r->facing_fixed;
+            guard += j.rows[q].guard_overlaps;
+            hall = sc_fnv(hall, &j.rows[q].hash, 4);
+        }
+        snprintf(ln, sizeof ln, "roam landmark library [round F FE]: matched %d, placed %d (mesh %d), base overrides %d, pieces %d, "
+                 "pieces on a road %d, detail dropped %d, cap warnings %d, hidden inside %d, meshes %d, quads %d, front by plaza %d "
+                 "/ street %d / entry %d | guard_overlaps %d | tiles hash %08X (TD5RE_ROAM_LM_LIB=%d)",
+                 L.matched, L.placed, L.by_mesh, L.base_override, L.pieces, L.piece_road, L.detail_drop, L.cap_warn, L.hidden,
+                 L.meshes, L.quads, L.facing_plaza, L.facing_road, L.facing_fixed, guard, hall, td5_roam_lmlib_enabled());
         TD5_LOG_I(LOG_TAG, "%s", ln);
         if (f) fprintf(f, "# %s\n", ln);
         fprintf(stderr, "%s\n", ln);

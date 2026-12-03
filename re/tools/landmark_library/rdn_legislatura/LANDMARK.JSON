@@ -1,0 +1,62 @@
+{
+ "format": 1,
+ "place": "la_plata_partido",
+ "id": "rdn_legislatura",
+ "title": "Republica de los Ninos: Legislatura",
+ "match": {
+  "osm": [
+   "w207204614"
+  ]
+ },
+ "replace": "parts",
+ "base": {
+  "height_m": 6,
+  "roof": "flat",
+  "wall_rgb": "F2E8D8",
+  "civic": 1
+ },
+ "pieces": [
+  {
+   "kind": "cyl",
+   "at": [
+    0,
+    0
+   ],
+   "y_m": [
+    6,
+    14
+   ],
+   "cap": "dome",
+   "sides": 16,
+   "page": "stone",
+   "cap_m": 5,
+   "cap_page": "slate",
+   "cap_tint": "4A6A5A",
+   "size_m": [
+    9,
+    9
+   ]
+  },
+  {
+   "kind": "portico",
+   "at": [
+    0,
+    1
+   ],
+   "y_m": [
+    0,
+    6
+   ],
+   "size_m": [
+    10,
+    3
+   ],
+   "columns": 6,
+   "page": "stone",
+   "align": "back",
+   "cap_m": 1.5,
+   "detail": true
+  }
+ ],
+ "front": "long"
+}
