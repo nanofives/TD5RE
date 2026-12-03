@@ -1048,13 +1048,12 @@ void td5_roam_race_tt_info(TD5_RoamTTInfo *out) { if (out) *out = s_tt; }
 
 int td5_roam_race_tt_verdict_text(char *buf, size_t cap)
 {
-    char t[32];
     const long d = s_tt.delta < 0 ? -s_tt.delta : s_tt.delta;
     if (!buf || cap < 2 || !s_tt.active || !s_tt.verdict) return 0;
-    rr_fmt_time(t, sizeof t, s_tt.ticks);
-    if (s_tt.verdict == TD5_TT_FIRST) snprintf(buf, cap, "TIME TRIAL %s  FIRST TIME SET", t);
-    else if (s_tt.verdict == TD5_TT_NEW_BEST) snprintf(buf, cap, "TIME TRIAL %s  NEW BEST -%ld.%02ld", t, d / 30, (d % 30) * 100 / 30);
-    else snprintf(buf, cap, "TIME TRIAL %s  +%ld.%02ld OFF THE BEST", t, d / 30, (d % 30) * 100 / 30);
+    /* no time here: the results table above prints the race time with its own rounding */
+    if (s_tt.verdict == TD5_TT_FIRST) snprintf(buf, cap, "TIME TRIAL: FIRST TIME SET");
+    else if (s_tt.verdict == TD5_TT_NEW_BEST) snprintf(buf, cap, "TIME TRIAL: NEW BEST -%ld.%02ld", d / 30, (d % 30) * 100 / 30);
+    else snprintf(buf, cap, "TIME TRIAL: +%ld.%02ld OFF THE BEST", d / 30, (d % 30) * 100 / 30);
     return 1;
 }
 
