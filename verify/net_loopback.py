@@ -83,17 +83,19 @@ ROWS = {
     "ffa-cc-random-4p":     dict(peers=4, host_env={"TD5RE_NET_FORCE_MODE": "3"}, cc=1),
     # host-picked roles: slots 1+2 cops, 0+3 suspects; both suspects arrested -> race ends
     "ffa-cc-roles-4p":      dict(peers=4, host_env={"TD5RE_NET_FORCE_MODE": "3", "TD5RE_NET_FORCE_COP_WIN": "0", "TD5RE_NET_FORCE_COP_MASK": "6"},
-                                 all_env={"TD5RE_TEST_ARREST": "300:0,420:3"}, cc=1, ends=1,
+                                 all_env={"TD5RE_TEST_ARREST": "300:0,420:3", "TD5RE_TRACE_CAP_QUIT_ON_FINISH": "0"}, cc=1, ends=1, max_wall=75,
                                  expect=["net cop roles from the host: cops 0x6", "wanted_arrest: suspect slot=0",
                                          "wanted_arrest: suspect slot=3", "suspects arrested -> race end"]),
     # INFECT: slot 0 cop, the three suspects arrested one by one -> converted -> cops win
     "ffa-cc-infect-4p":     dict(peers=4, host_env={"TD5RE_NET_FORCE_MODE": "3", "TD5RE_NET_FORCE_COP_WIN": "0", "TD5RE_NET_FORCE_COP_MASK": "1",
                                                     "TD5RE_NET_FORCE_INFECT": "1"},
-                                 all_env={"TD5RE_TEST_ARREST": "300:1,360:2,420:3"}, cc=1, ends=1,
+                                 all_env={"TD5RE_TEST_ARREST": "300:1,360:2,420:3", "TD5RE_TRACE_CAP_QUIT_ON_FINISH": "0"}, cc=1, ends=1, max_wall=75,
                                  expect=["INFECT: slot=1 converted", "INFECT: slot=2 converted",
                                          "INFECT: slot=3 converted", "all suspects converted to cops -> race end"]),
     # results screen: the suspect is arrested, the race ends and both peers stay on the
     # COPS / SUSPECTS results (no quit on finish); frames are dumped for a look
+    # (ending rows stay on the results screen: a host that quit the moment its results were built
+    #  left a client under burst loss short of the last rounds, a harness artifact, not the game)
     "ffa-cc-results-2p":    dict(peers=2, host_env={"TD5RE_NET_FORCE_MODE": "3", "TD5RE_NET_FORCE_COP_WIN": "0",
                                                     "TD5RE_NET_FORCE_COP_MASK": "1"},
                                  all_env={"TD5RE_TEST_ARREST": "300:1", "TD5RE_TRACE_CAP_QUIT_ON_FINISH": "0"},
@@ -102,7 +104,7 @@ ROWS = {
     "ffa-cc-infect-burst20-4p": dict(peers=4, loss=20, burst=4, ref="ffa-cc-infect-4p",
                                  host_env={"TD5RE_NET_FORCE_MODE": "3", "TD5RE_NET_FORCE_COP_WIN": "0", "TD5RE_NET_FORCE_COP_MASK": "1",
                                            "TD5RE_NET_FORCE_INFECT": "1"},
-                                 all_env={"TD5RE_TEST_ARREST": "300:1,360:2,420:3"}, cc=1, ends=1,
+                                 all_env={"TD5RE_TEST_ARREST": "300:1,360:2,420:3", "TD5RE_TRACE_CAP_QUIT_ON_FINISH": "0"}, cc=1, ends=1, max_wall=75,
                                  expect=["INFECT: slot=3 converted", "all suspects converted to cops -> race end"]),
 }
 # The clean run of the same peer count is the reference for the impaired rows.
