@@ -91,3 +91,34 @@ Shipped as measured (Mariano, 2026-12-02): ON for 7 Courmayeur, 11r San Francisc
 Washington, 15 / 15r Munich, 16 Cheddar Cheese, 60 the auto track; off everywhere else. Extending the
 list (tuning the line on the 9 that came off, measuring the TD6 slots and the reverse tracks that
 were never run) is a later task.
+
+## Known issue for the extend-the-line task
+
+**Line forced on at Newcastle forward + the faithful per-car order (TD5RE_ACTOR_ORDER_FAITHFUL=1,
+round Z ZE) = slot 5 hits the right-hand wall at span 276 at ~217 u/t** and grinds along it for about
+40 ticks (ticks 810-900 of the 2-lap selftest race, 48 wall responses on slot 5, brake off, throttle
+rising). It does not happen with the old order (TD5RE_ACTOR_ORDER_FAITHFUL=0) or with the line off
+(the shipped config: Newcastle is not on the list). Both stall rules count it (speed rule: tick 891;
+progress rule: tick 919, span 277).
+
+Per-tick trace (TD5RE_AI_LINE_TRACE=5, every 8th tick):
+
+| tick | span | speed (u/t) | brake | throttle |
+|---|---|---|---|---|
+| 808 | 274 | 195 | 0 | 191 |
+| 816 | 275 | 217 | 0 | 191 |
+| 824 | 275 | 130 | 0 | 192 |
+| 832 | 276 | 80 | 0 | 201 |
+| 848 | 276 | 19 | 0 | 202 |
+| 856-880 | 276 | 10-14 | 0 | 203-204 |
+| 888 | 277 | 14 | 0 | 221 |
+| 904 | 277 | 57 | 0 | 221 |
+| 960 | 280 | 145 | 0 | 251 |
+
+The selftest keeps it on record: zc-smart-newcastle-shipped runs the shipped config (PASS) and its
+control TD5RE_SELFTEST_ZC1_FORCE_LINE=1 forces the line on and FAILS on this wall hit.
+
+Second spot for the same task: Washington FORWARD (config 14, on the list) spans 2349-2350 near the
+end: with the line on slot 0 spins and stalls there once (selftest race, default seed), with it off
+the field piles up (6 spins, 5 stalls). The shipped-line selftest row therefore uses Washington
+REVERSE (config 14r), which is clean with the line on (6101 ticks, 0/0) and 20% slower without it.
