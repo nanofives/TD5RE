@@ -55,6 +55,9 @@ void  d3d12_priv_frame_begin(void);
 /* Deferred-release a COM resource once the in-flight frame's fence passes
  * (routes to the backend's retire queue; identical policy to d3d12_retire). */
 void  d3d12_priv_retire(void *res);
+/* [round F FC item 3] The fence value the current in-flight frame will signal (what d3d12_priv_retire waits
+ * for) and the value the GPU has completed. Sub-allocated ranges freed now are reusable once done >= next. */
+void  d3d12_priv_fence(UINT64 *next_signal, UINT64 *completed);
 /* Bump-allocate a 256-aligned CB slice from the current frame's upload ring and
  * copy `data` in; returns the GPU VA (0 on overflow / no ring). */
 D3D12_GPU_VIRTUAL_ADDRESS d3d12_priv_ring_cb(const void *data, UINT size);

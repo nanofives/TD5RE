@@ -172,6 +172,9 @@ typedef struct {
     int    used;                   /* slot occupied                             */
     int    built;                  /* BLAS built (else pending)                 */
     int    needs_copy;             /* VB/IB not yet copied into the pools        */
+    /* [round F FC item 3] pooled placement (0 = not pooled; else chunk index + 1) */
+    int    blas_c1;  UINT blas_off, blas_size;   /* BLAS in the BLAS arena            */
+    int    stage_c1; UINT stage_off;             /* VB+IB staging in the staging arena */
 } DxrMesh;
 
 typedef struct {
@@ -942,6 +945,189 @@ static void dxr_ra_free(struct DxrRangeAlloc *a, UINT off, UINT size)
     }
 }
 
+/* ---- [round F FC item 3] BLAS + staging POOLS (RT_OLDER_GPU_PLAN step R4) ---------------------------
+ * Before: every BLAS was its own committed DEFAULT buffer and every mesh upload its own committed UPLOAD
+ * buffer, created on the main thread at feed time and released (fence-deferred) when the mesh went away.
+ * A race load created ~one of each per scenery entry, the race track window and the roam tiles kept
+ * creating and releasing them as the player moved, and a new race released the lot and created it again.
+ *
+ * Now both come from ARENAS of large chunks that live for the device's lifetime (across races, across
+ * roam tiles), sub-allocated first-fit (the same range allocator as the VB / IB pools):
+ *   - BLAS arena: DEFAULT chunks of DXR_BLAS_CHUNK_BYTES, created in RAYTRACING_ACCELERATION_STRUCTURE
+ *     state with ALLOW_UNORDERED_ACCESS, exactly how each BLAS buffer was created before (an AS buffer is
+ *     never transitioned), 256-byte aligned offsets (D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BYTE_ALIGNMENT).
+ *     The post-build UAV barrier names the chunk instead of the per-BLAS buffer.
+ *   - staging arena: UPLOAD chunks of DXR_STAGE_CHUNK_BYTES, GENERIC_READ, persistently mapped; the copy
+ *     into the VB / IB pools reads from the chunk at the mesh's offset.
+ * A freed range goes back to its allocator only once the GPU has passed the fence of the frame that freed
+ * it (the same rule d3d12_priv_retire applies to a whole resource). A request larger than a chunk, or with
+ * every chunk full and DXR_*_CHUNKS_MAX reached, falls back to the old committed resource, so the pool
+ * never refuses a mesh the old code would have built. No new resource state, transition, dispatch or root
+ * signature. TD5RE_RT_BLAS_POOL=0 = the old per-mesh committed resources (A/B). */
+#define DXR_BLAS_CHUNK_BYTES   (16u * 1024u * 1024u)
+#define DXR_BLAS_CHUNKS_MAX    32
+#define DXR_STAGE_CHUNK_BYTES  (16u * 1024u * 1024u)
+#define DXR_STAGE_CHUNKS_MAX   8
+#define DXR_ARENA_CHUNKS_MAX   32
+#define DXR_PEND_MAX           16384
+enum { DXR_ARENA_BLAS = 0, DXR_ARENA_STAGE = 1 };
+
+typedef struct {
+    ID3D12Resource           *res;
+    D3D12_GPU_VIRTUAL_ADDRESS va;
+    unsigned char            *map;      /* staging chunks only */
+    struct DxrRangeAlloc      ra;
+    UINT                      live;     /* bytes allocated (stats) */
+} DxrArenaChunk;
+
+typedef struct {
+    DxrArenaChunk c[DXR_ARENA_CHUNKS_MAX];
+    int           n, maxc;
+    UINT          chunk_bytes;
+} DxrArena;
+
+static DxrArena s_arena[2];
+static struct { unsigned char arena, chunk; UINT off, size; UINT64 fence; } s_pend[DXR_PEND_MAX];
+static int s_npend;
+static BackendRTAllocStats s_as;   /* counters (Backend_RTAllocStats) */
+
+static double dxr_now_ms(void)
+{
+    LARGE_INTEGER f, t;
+    QueryPerformanceFrequency(&f); QueryPerformanceCounter(&t);
+    return (double)t.QuadPart * 1000.0 / (double)f.QuadPart;
+}
+
+static int dxr_pool_on(void)
+{
+    static int v = -1;
+    if (v < 0) {
+        const char *e = getenv("TD5RE_RT_BLAS_POOL");
+        v = (e && e[0] == '0') ? 0 : 1;
+        dxr_log("BLAS/staging pool: %s (TD5RE_RT_BLAS_POOL)", v ? "ON" : "OFF (one committed resource per mesh)");
+    }
+    return v;
+}
+
+/* Give back every pending range the GPU is done with. */
+static void dxr_arena_reclaim(void)
+{
+    UINT64 next = 0, done = 0;
+    int i = 0;
+    if (!s_npend) return;
+    d3d12_priv_fence(&next, &done);
+    while (i < s_npend) {
+        if (s_pend[i].fence <= done) {
+            DxrArenaChunk *c = &s_arena[s_pend[i].arena].c[s_pend[i].chunk];
+            dxr_ra_free(&c->ra, s_pend[i].off, s_pend[i].size);
+            c->live -= s_pend[i].size;
+            s_pend[i] = s_pend[--s_npend];
+        } else {
+            i++;
+        }
+    }
+}
+
+static void dxr_arena_free_later(int arena, int chunk, UINT off, UINT size)
+{
+    UINT64 next = 0, done = 0;
+    if (!size) return;
+    if (s_npend >= DXR_PEND_MAX) {      /* cannot track it: leak the range rather than reuse it early */
+        dxr_log("arena pending list full -- %u bytes held until shutdown", size);
+        return;
+    }
+    d3d12_priv_fence(&next, &done);
+    s_pend[s_npend].arena = (unsigned char)arena; s_pend[s_npend].chunk = (unsigned char)chunk;
+    s_pend[s_npend].off = off; s_pend[s_npend].size = size; s_pend[s_npend].fence = next;
+    s_npend++;
+}
+
+static int dxr_arena_new_chunk(int arena)
+{
+    DxrArena *A = &s_arena[arena];
+    DxrArenaChunk *c;
+    double t0 = dxr_now_ms();
+    if (!A->chunk_bytes) {
+        A->chunk_bytes = arena == DXR_ARENA_BLAS ? DXR_BLAS_CHUNK_BYTES : DXR_STAGE_CHUNK_BYTES;
+        A->maxc = arena == DXR_ARENA_BLAS ? DXR_BLAS_CHUNKS_MAX : DXR_STAGE_CHUNKS_MAX;
+    }
+    if (A->n >= A->maxc) return -1;
+    c = &A->c[A->n];
+    ZeroMemory(c, sizeof(*c));
+    if (arena == DXR_ARENA_BLAS) {
+        c->res = dxr_default_buffer(A->chunk_bytes, D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE,
+                                    D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
+    } else {
+        D3D12_HEAP_PROPERTIES hp; D3D12_RESOURCE_DESC bd;
+        ZeroMemory(&hp, sizeof(hp)); hp.Type = D3D12_HEAP_TYPE_UPLOAD;
+        ZeroMemory(&bd, sizeof(bd));
+        bd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER; bd.Width = A->chunk_bytes; bd.Height = 1;
+        bd.DepthOrArraySize = 1; bd.MipLevels = 1; bd.Format = DXGI_FORMAT_UNKNOWN;
+        bd.SampleDesc.Count = 1; bd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+        if (FAILED(ID3D12Device_CreateCommittedResource((ID3D12Device *)g_dxr.device5, &hp, D3D12_HEAP_FLAG_NONE, &bd,
+                D3D12_RESOURCE_STATE_GENERIC_READ, NULL, &IID_ID3D12Resource, (void **)&c->res))) c->res = NULL;
+        if (c->res) {
+            D3D12_RANGE r; r.Begin = 0; r.End = 0;
+            ID3D12Resource_Map(c->res, 0, &r, (void **)&c->map);
+            if (!c->map) { ID3D12Resource_Release(c->res); c->res = NULL; }
+        }
+    }
+    if (!c->res) { dxr_log("arena %d chunk alloc FAILED", arena); return -1; }
+    c->va = ID3D12Resource_GetGPUVirtualAddress(c->res);
+    dxr_ra_init(&c->ra, A->chunk_bytes);
+    s_as.chunk_ms += dxr_now_ms() - t0;
+    if (arena == DXR_ARENA_BLAS) s_as.blas_chunks++; else s_as.stage_chunks++;
+    dxr_log("arena %s: chunk %d created (%u MB)", arena == DXR_ARENA_BLAS ? "BLAS" : "staging", A->n, A->chunk_bytes >> 20);
+    return A->n++;
+}
+
+/* First-fit over the chunks, a new chunk when none fits. 1 = got (chunk, off). */
+static int dxr_arena_alloc(int arena, UINT size, UINT align, int *chunk, UINT *off)
+{
+    DxrArena *A = &s_arena[arena];
+    int k;
+    if (!dxr_pool_on() || size == 0) return 0;
+    if (!A->chunk_bytes) { A->chunk_bytes = arena == DXR_ARENA_BLAS ? DXR_BLAS_CHUNK_BYTES : DXR_STAGE_CHUNK_BYTES;
+                           A->maxc = arena == DXR_ARENA_BLAS ? DXR_BLAS_CHUNKS_MAX : DXR_STAGE_CHUNKS_MAX; }
+    if (size > A->chunk_bytes) return 0;
+    dxr_arena_reclaim();
+    for (k = 0; k < A->n; k++)
+        if (dxr_ra_alloc(&A->c[k].ra, size, align, off)) { *chunk = k; A->c[k].live += size; return 1; }
+    k = dxr_arena_new_chunk(arena);
+    if (k < 0 || !dxr_ra_alloc(&A->c[k].ra, size, align, off)) return 0;
+    *chunk = k; A->c[k].live += size;
+    return 1;
+}
+
+static void dxr_arena_shutdown(void)
+{
+    int a, k;
+    for (a = 0; a < 2; a++) {
+        for (k = 0; k < s_arena[a].n; k++)
+            if (s_arena[a].c[k].res) ID3D12Resource_Release(s_arena[a].c[k].res);
+        ZeroMemory(&s_arena[a], sizeof(s_arena[a]));
+    }
+    s_npend = 0;
+}
+
+void Backend_RTAllocStats(BackendRTAllocStats *out)
+{
+    int k;
+    UINT64 live = 0;
+    if (!out) return;
+    s_as.blas_pool_mb = (unsigned)(((UINT64)s_arena[DXR_ARENA_BLAS].n * DXR_BLAS_CHUNK_BYTES) >> 20);
+    s_as.stage_pool_mb = (unsigned)(((UINT64)s_arena[DXR_ARENA_STAGE].n * DXR_STAGE_CHUNK_BYTES) >> 20);
+    for (k = 0; k < s_arena[DXR_ARENA_BLAS].n; k++) live += s_arena[DXR_ARENA_BLAS].c[k].live;
+    s_as.blas_live_mb = (unsigned)(live >> 20);
+    *out = s_as;
+}
+void Backend_RTAllocStatsReset(void)
+{
+    unsigned bc = s_as.blas_chunks, sc = s_as.stage_chunks;
+    ZeroMemory(&s_as, sizeof(s_as));
+    s_as.blas_chunks = bc; s_as.stage_chunks = sc;   /* chunks are the pool's lifetime state, not a counter */
+}
+
 static int dxr_ensure_pools(void)
 {
     if (g_dxr.vb_pool && g_dxr.ib_pool) return 1;
@@ -1013,6 +1199,9 @@ static void dxr_free_mesh(DxrMesh *m)
 {
     if (m->blas)    { d3d12_priv_retire(m->blas); m->blas = NULL; }
     if (m->staging) { d3d12_priv_retire(m->staging); m->staging = NULL; }
+    /* [round F FC item 3] pooled ranges go back after the GPU passes this frame */
+    if (m->blas_c1)  { dxr_arena_free_later(DXR_ARENA_BLAS, m->blas_c1 - 1, m->blas_off, m->blas_size); m->blas_c1 = 0; }
+    if (m->stage_c1) { dxr_arena_free_later(DXR_ARENA_STAGE, m->stage_c1 - 1, m->stage_off, m->vb_bytes + m->ib_bytes); m->stage_c1 = 0; }
     if (m->vb_bytes) { dxr_ra_free(&g_dxr.vb_alloc, m->vb_offset, m->vb_bytes); g_dxr.vb_used -= m->vb_bytes; }
     if (m->ib_bytes) { dxr_ra_free(&g_dxr.ib_alloc, m->ib_offset, m->ib_bytes); g_dxr.ib_used -= m->ib_bytes; }
     if (m->nranges)  dxr_ra_free(&g_dxr.geo_alloc, m->geo_base, m->nranges);
@@ -1064,27 +1253,48 @@ int Backend_RTMeshCreate(const BackendRTVertex *verts, unsigned nverts,
         i = geo_base;
     }
 
-    /* Staging UPLOAD buffer: [verts | indices], copied into the pools at build. */
-    ZeroMemory(&hp, sizeof(hp)); hp.Type = D3D12_HEAP_TYPE_UPLOAD;
-    ZeroMemory(&bd, sizeof(bd));
-    bd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER; bd.Width = vb_bytes + ib_bytes; bd.Height = 1;
-    bd.DepthOrArraySize = 1; bd.MipLevels = 1; bd.Format = DXGI_FORMAT_UNKNOWN;
-    bd.SampleDesc.Count = 1; bd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
-    if (FAILED(ID3D12Device_CreateCommittedResource((ID3D12Device *)g_dxr.device5, &hp, D3D12_HEAP_FLAG_NONE, &bd,
-            D3D12_RESOURCE_STATE_GENERIC_READ, NULL, &IID_ID3D12Resource, (void **)&staging))) {
-        dxr_log("mesh staging alloc FAILED"); goto fail_ranges;
+    /* Staging UPLOAD: [verts | indices], copied into the pools at build. [round F FC item 3] From the
+     * staging arena when it can (no driver allocation), else its own committed buffer as before. */
+    {
+        int sc = -1; UINT soff = 0;
+        double t0 = dxr_now_ms();
+        if (dxr_arena_alloc(DXR_ARENA_STAGE, vb_bytes + ib_bytes, 16u, &sc, &soff)) {
+            map = s_arena[DXR_ARENA_STAGE].c[sc].map + soff;
+            memcpy(map, verts, vb_bytes);
+            memcpy(map + vb_bytes, idx, ib_bytes);
+            s_as.stage_pool++;
+            s_as.pool_ms += dxr_now_ms() - t0;
+            m = &g_dxr.meshes[slot];
+            ZeroMemory(m, sizeof(*m));
+            m->ranges = (BackendRTRange *)malloc((size_t)nranges * sizeof(BackendRTRange));
+            if (!m->ranges) { dxr_arena_free_later(DXR_ARENA_STAGE, sc, soff, vb_bytes + ib_bytes); goto fail_ranges; }
+            memcpy(m->ranges, ranges, (size_t)nranges * sizeof(BackendRTRange));
+            m->stage_c1 = sc + 1; m->stage_off = soff;
+            staging = NULL;
+        } else {
+            ZeroMemory(&hp, sizeof(hp)); hp.Type = D3D12_HEAP_TYPE_UPLOAD;
+            ZeroMemory(&bd, sizeof(bd));
+            bd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER; bd.Width = vb_bytes + ib_bytes; bd.Height = 1;
+            bd.DepthOrArraySize = 1; bd.MipLevels = 1; bd.Format = DXGI_FORMAT_UNKNOWN;
+            bd.SampleDesc.Count = 1; bd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+            if (FAILED(ID3D12Device_CreateCommittedResource((ID3D12Device *)g_dxr.device5, &hp, D3D12_HEAP_FLAG_NONE, &bd,
+                    D3D12_RESOURCE_STATE_GENERIC_READ, NULL, &IID_ID3D12Resource, (void **)&staging))) {
+                dxr_log("mesh staging alloc FAILED"); goto fail_ranges;
+            }
+            { D3D12_RANGE r; r.Begin = 0; r.End = 0; ID3D12Resource_Map(staging, 0, &r, (void **)&map); }
+            if (!map) { ID3D12Resource_Release(staging); goto fail_ranges; }
+            memcpy(map, verts, vb_bytes);
+            memcpy(map + vb_bytes, idx, ib_bytes);
+            { D3D12_RANGE wr; wr.Begin = 0; wr.End = vb_bytes + ib_bytes; ID3D12Resource_Unmap(staging, 0, &wr); }
+            s_as.stage_commit++;
+            s_as.stage_commit_ms += dxr_now_ms() - t0;
+            m = &g_dxr.meshes[slot];
+            ZeroMemory(m, sizeof(*m));
+            m->ranges = (BackendRTRange *)malloc((size_t)nranges * sizeof(BackendRTRange));
+            if (!m->ranges) { ID3D12Resource_Release(staging); goto fail_ranges; }
+            memcpy(m->ranges, ranges, (size_t)nranges * sizeof(BackendRTRange));
+        }
     }
-    { D3D12_RANGE r; r.Begin = 0; r.End = 0; ID3D12Resource_Map(staging, 0, &r, (void **)&map); }
-    if (!map) { ID3D12Resource_Release(staging); goto fail_ranges; }
-    memcpy(map, verts, vb_bytes);
-    memcpy(map + vb_bytes, idx, ib_bytes);
-    { D3D12_RANGE wr; wr.Begin = 0; wr.End = vb_bytes + ib_bytes; ID3D12Resource_Unmap(staging, 0, &wr); }
-
-    m = &g_dxr.meshes[slot];
-    ZeroMemory(m, sizeof(*m));
-    m->ranges = (BackendRTRange *)malloc((size_t)nranges * sizeof(BackendRTRange));
-    if (!m->ranges) { ID3D12Resource_Release(staging); goto fail_ranges; }
-    memcpy(m->ranges, ranges, (size_t)nranges * sizeof(BackendRTRange));
     m->staging = staging;
     m->vb_offset = vb_off; m->ib_offset = ib_off;
     m->vb_bytes = vb_bytes; m->ib_bytes = ib_bytes;
@@ -1144,7 +1354,15 @@ static void dxr_build_pending(ID3D12GraphicsCommandList *cl, ID3D12GraphicsComma
         g_dxr.vb_state = g_dxr.ib_state = D3D12_RESOURCE_STATE_COPY_DEST;
         for (i = 0; i < DXR_MAX_MESHES; i++) {
             DxrMesh *m = &g_dxr.meshes[i];
-            if (!m->used || !m->needs_copy || !m->staging) continue;
+            if (!m->used || !m->needs_copy || (!m->staging && !m->stage_c1)) continue;
+            if (m->stage_c1) {   /* [round F FC item 3] pooled staging: same copies, from the chunk */
+                ID3D12Resource *src = s_arena[DXR_ARENA_STAGE].c[m->stage_c1 - 1].res;
+                ID3D12GraphicsCommandList_CopyBufferRegion(cl, g_dxr.vb_pool, m->vb_offset, src, m->stage_off, m->vb_bytes);
+                ID3D12GraphicsCommandList_CopyBufferRegion(cl, g_dxr.ib_pool, m->ib_offset, src, m->stage_off + m->vb_bytes, m->ib_bytes);
+                dxr_arena_free_later(DXR_ARENA_STAGE, m->stage_c1 - 1, m->stage_off, m->vb_bytes + m->ib_bytes);
+                m->stage_c1 = 0; m->needs_copy = 0;
+                continue;
+            }
             ID3D12GraphicsCommandList_CopyBufferRegion(cl, g_dxr.vb_pool, m->vb_offset, m->staging, 0, m->vb_bytes);
             ID3D12GraphicsCommandList_CopyBufferRegion(cl, g_dxr.ib_pool, m->ib_offset, m->staging, m->vb_bytes, m->ib_bytes);
             d3d12_priv_retire(m->staging);   /* freed after this frame's GPU work */
@@ -1209,17 +1427,32 @@ static void dxr_build_pending(ID3D12GraphicsCommandList *cl, ID3D12GraphicsComma
                     D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
             g_dxr.blas_scratch_cap = g_dxr.blas_scratch ? pi.ScratchDataSizeInBytes : 0;
         }
-        m->blas = dxr_default_buffer(pi.ResultDataMaxSizeInBytes,
-                    D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
-        if (!m->blas || !g_dxr.blas_scratch) { if (m->blas){d3d12_priv_retire(m->blas);m->blas=NULL;} free(geo); continue; }
-        m->blas_va = ID3D12Resource_GetGPUVirtualAddress(m->blas);
+        {   /* [round F FC item 3] the BLAS arena first (same state + flags, 256-aligned), else committed */
+            int bc = -1; UINT boff = 0;
+            double t0 = dxr_now_ms();
+            UINT bsize = (UINT)((pi.ResultDataMaxSizeInBytes + 255u) & ~(UINT64)255u);
+            if (pi.ResultDataMaxSizeInBytes <= 0xFFFFFF00ull && g_dxr.blas_scratch &&
+                dxr_arena_alloc(DXR_ARENA_BLAS, bsize, D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BYTE_ALIGNMENT, &bc, &boff)) {
+                m->blas_c1 = bc + 1; m->blas_off = boff; m->blas_size = bsize;
+                m->blas_va = s_arena[DXR_ARENA_BLAS].c[bc].va + boff;
+                s_as.blas_pool++;
+                s_as.pool_ms += dxr_now_ms() - t0;
+            } else {
+                m->blas = dxr_default_buffer(pi.ResultDataMaxSizeInBytes,
+                            D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
+                if (!m->blas || !g_dxr.blas_scratch) { if (m->blas){d3d12_priv_retire(m->blas);m->blas=NULL;} free(geo); continue; }
+                m->blas_va = ID3D12Resource_GetGPUVirtualAddress(m->blas);
+                s_as.blas_commit++;
+                s_as.blas_commit_ms += dxr_now_ms() - t0;
+            }
+        }
 
         ZeroMemory(&build, sizeof(build));
         build.DestAccelerationStructureData    = m->blas_va;
         build.Inputs                           = inputs;
         build.ScratchAccelerationStructureData = ID3D12Resource_GetGPUVirtualAddress(g_dxr.blas_scratch);
         ID3D12GraphicsCommandList4_BuildRaytracingAccelerationStructure(cl4, &build, 0, NULL);
-        dxr_uav_barrier(cl, m->blas);
+        dxr_uav_barrier(cl, m->blas_c1 ? s_arena[DXR_ARENA_BLAS].c[m->blas_c1 - 1].res : m->blas);
         dxr_uav_barrier(cl, g_dxr.blas_scratch);   /* shared scratch reuse fence */
         free(geo);
 
@@ -2430,6 +2663,7 @@ void d3d12_dxr_shutdown(void)
     if (g_dxr.blas_scratch) { ID3D12Resource_Release(g_dxr.blas_scratch); g_dxr.blas_scratch = NULL; }
     if (g_dxr.vb_pool)      { ID3D12Resource_Release(g_dxr.vb_pool);      g_dxr.vb_pool = NULL; }
     if (g_dxr.ib_pool)      { ID3D12Resource_Release(g_dxr.ib_pool);      g_dxr.ib_pool = NULL; }
+    dxr_arena_shutdown();   /* [round F FC item 3] the BLAS / staging chunks (device idle here) */
     g_dxr.vb_cap = g_dxr.ib_cap = g_dxr.vb_used = g_dxr.ib_used = 0;
     g_dxr.blas_scratch_cap = g_dxr.tlas_scratch_cap = g_dxr.tlas_cap = 0;
     g_dxr.tlas_parity = 0; g_dxr.tlas_valid = 0;
