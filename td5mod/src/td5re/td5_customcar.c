@@ -8,6 +8,7 @@
  */
 #include "td5_customcar.h"
 #include "td5_platform.h"
+#include "td5_mods.h"   /* [round F FF] custom cars shipped by mods */
 
 #include <dirent.h>
 #include <stdio.h>
@@ -49,17 +50,15 @@ int td5_customcar_init(void)
     s_count = 0;
 
     DIR *d = opendir("re/assets/cars");
-    if (!d) {
+    if (!d)
         TD5_LOG_I(LOG_TAG, "custom car scan: re/assets/cars not found");
-        return 0;
-    }
 
     /* Gather valid folder names, then sort, so the slot index of a given custom
      * car is identical on every machine (netplay/replay determinism). */
     char names[TD5_CUSTOM_CAR_MAX][64];
     int  n = 0;
     struct dirent *e;
-    while ((e = readdir(d)) != NULL && n < TD5_CUSTOM_CAR_MAX) {
+    while (d && (e = readdir(d)) != NULL && n < TD5_CUSTOM_CAR_MAX) {
         if (strncmp(e->d_name, "custom_", 7) != 0) continue;
         /* The zip->dir resolver (build_extracted_asset_path) strips at the first
          * '.', so a dotted folder name would not resolve -- skip it. */
@@ -75,7 +74,26 @@ int td5_customcar_init(void)
         names[n][sizeof(names[n]) - 1] = '\0';
         n++;
     }
-    closedir(d);
+    if (d) closedir(d);
+
+    /* [round F FF] custom cars that enabled mods ship under assets/cars/custom_<name>/.
+     * Their files resolve through the mod index (td5_plat_file_exists / _open), so the
+     * same mesh check and the same zip->dir resolver apply. */
+    {
+        char mod_names[TD5_CUSTOM_CAR_MAX][64];
+        int  mn = td5_mods_list_dirs("cars", "custom_", mod_names, TD5_CUSTOM_CAR_MAX);
+        for (int k = 0; k < mn && n < TD5_CUSTOM_CAR_MAX; k++) {
+            int dup = 0;
+            for (int j = 0; j < n; j++)
+                if (_stricmp(names[j], mod_names[k]) == 0) { dup = 1; break; }
+            if (dup || strchr(mod_names[k], '.') || customcar_is_template(mod_names[k])) continue;
+            char dir[256];
+            snprintf(dir, sizeof(dir), "re/assets/cars/%s", mod_names[k]);
+            if (!customcar_has_mesh(dir)) continue;
+            strcpy(names[n++], mod_names[k]);
+            TD5_LOG_I(LOG_TAG, "custom car scan: %s from a mod", mod_names[k]);
+        }
+    }
 
     /* Stable insertion sort by name (deterministic ordering). */
     for (int i = 1; i < n; i++) {

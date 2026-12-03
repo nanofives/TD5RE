@@ -1,0 +1,15 @@
+{
+  "format": 1,
+  "id": "example_car_pack",
+  "name": "EXAMPLE CAR PACK",
+  "version": "1.0",
+  "author": "TD5RE",
+  "description": "Adds one custom car, EXAMPLE GT, and tunes it.",
+  "priority": 0,
+  "load_after": ["viper_gold_hubs"],
+  "provides": ["cars", "balance"],
+  "balance": [
+    { "car": "custom_example_gt", "field": "top_speed",    "value": 820 },
+    { "car": "custom_example_gt", "field": "drive_torque", "value": 60 }
+  ]
+}

@@ -1,0 +1,9 @@
+{
+  "format": 1,
+  "id": "viper_gold_hubs",
+  "name": "VIPER GOLD HUBS",
+  "version": "1.0",
+  "author": "TD5RE",
+  "description": "Gold five-spoke wheel hubs on the Viper.",
+  "provides": ["textures"]
+}

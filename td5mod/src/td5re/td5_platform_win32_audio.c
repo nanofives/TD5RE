@@ -21,6 +21,7 @@
 #include <math.h>
 
 #include "td5_platform.h"
+#include "td5_mods.h"   /* [round F FF] MODS folder: td5_mods_fopen */
 #include "td5_platform_internal.h"
 #include "td5_config.h"
 
@@ -1065,7 +1066,7 @@ int td5_plat_audio_stream_play(const char *wav_path, int loop)
 
     td5_plat_audio_stream_stop();
 
-    fp = fopen(wav_path, "rb");
+    fp = td5_mods_fopen(wav_path, "rb");   /* [round F FF] */
     if (!fp) {
         return 0;
     }
