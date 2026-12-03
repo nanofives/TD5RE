@@ -118,4 +118,62 @@ static const unsigned short k_pffill[][2] = {
     { 68, 0 },   /* L23.lm23 */
 };
 
+/* [feature 3] may the piece stand ALONE in a free-roam park (re/tools/tg_prefab_fill.py standalone): depth
+ * >= 8 m and no unsupported part >= 20 m2 floating over its floor; read with the parking audit */
+static const unsigned char k_pfcity_ok[] = {
+    1,   /* L23.lm00: depth 22.7 m, no floating part */
+    1,   /* L23.lm01: depth 31.4 m, no floating part */
+    1,   /* L23.lm02: depth 35.0 m, no floating part */
+    1,   /* L23.lm03: depth 33.4 m, no floating part */
+    0,   /* L23.lm04: floating part 60 m2 at 11.0 m */
+    0,   /* L23.lm05: floating part 192 m2 at 14.3 m */
+    1,   /* L23.lm06: depth 33.3 m, no floating part */
+    1,   /* L23.lm07: depth 28.5 m, no floating part */
+    1,   /* L23.lm08: depth 28.1 m, no floating part */
+    1,   /* L23.lm09: depth 37.7 m, no floating part */
+    0,   /* L23.lm10: facade sheet: 5.0 m deep */
+    1,   /* L23.lm11: depth 15.2 m, no floating part */
+    1,   /* L23.lm12: depth 17.8 m, no floating part */
+    1,   /* L23.lm13: depth 27.2 m, no floating part */
+    1,   /* L23.lm14: depth 26.2 m, no floating part */
+    0,   /* L23.lm15: floating part 58 m2 at 25.0 m */
+    1,   /* L23.lm16: depth 14.9 m, no floating part */
+    1,   /* L23.lm17: depth 28.3 m, no floating part */
+    1,   /* L23.lm18: depth 44.9 m, no floating part */
+    1,   /* L23.lm19: depth 20.7 m, no floating part */
+    1,   /* L23.lm20: depth 14.4 m, no floating part */
+    1,   /* L23.lm21: depth 37.2 m, no floating part */
+    1,   /* L23.lm22: depth 48.0 m, no floating part */
+    1,   /* L23.lm23: depth 31.6 m, no floating part */
+};
+
+/* [feature 3] the piece's GROUND LEVEL, local y (ground_level: the height of its biggest horizontal plate
+ * within 3 m of the floor): in a park it is lowered by this so the plate meets the lawn, and the plate is dropped */
+static const float k_pfcity_ground[] = {
+    924.8f,   /* L23.lm00 */
+    0.0f,   /* L23.lm01 */
+    205.5f,   /* L23.lm02 */
+    513.8f,   /* L23.lm03 */
+    0.0f,   /* L23.lm04 */
+    0.0f,   /* L23.lm05 */
+    0.0f,   /* L23.lm06 */
+    0.0f,   /* L23.lm07 */
+    308.2f,   /* L23.lm08 */
+    0.0f,   /* L23.lm09 */
+    0.0f,   /* L23.lm10 */
+    102.8f,   /* L23.lm11 */
+    0.0f,   /* L23.lm12 */
+    0.0f,   /* L23.lm13 */
+    616.5f,   /* L23.lm14 */
+    0.0f,   /* L23.lm15 */
+    0.0f,   /* L23.lm16 */
+    0.0f,   /* L23.lm17 */
+    0.0f,   /* L23.lm18 */
+    0.0f,   /* L23.lm19 */
+    0.0f,   /* L23.lm20 */
+    0.0f,   /* L23.lm21 */
+    0.0f,   /* L23.lm22 */
+    0.0f,   /* L23.lm23 */
+};
+
 #endif
