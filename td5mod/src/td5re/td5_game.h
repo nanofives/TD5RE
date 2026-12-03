@@ -294,6 +294,12 @@ int  td5_game_cop_chase_infect_enabled(void);
 void td5_game_infect_request(int suspect_slot);
 void td5_game_process_pending_infections(void);
 void td5_game_reset_infect_state(void);
+/* [round F FA item 2] 1 = INFECT conversions at a sim tick (TD5RE_INFECT_PER_TICK). */
+int  td5_game_infect_per_tick(void);
+#ifndef TD5RE_RELEASE
+/* [round F FA] DEV: TD5RE_TEST_ARREST scripted arrests, called at each race tick. */
+void td5_game_test_arrest_tick(void);
+#endif
 /* [MP COP CHASE results 2026-06-25] Per-suspect "time of arrest" (race-timer
  * ticks). set() stamps the elapsed time once at the bust transition; get()
  * returns 0 for a suspect that was never arrested (results screen shows '-').

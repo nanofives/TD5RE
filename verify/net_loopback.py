@@ -75,6 +75,37 @@ ROWS = {
     "ffa-ls-mods-sim-2p":   dict(peers=2, host_mods=["example_car_pack"], refuse=6),
     # only a cosmetic mod differs (hub textures): the join goes through, the race matches the clean run
     "ffa-ls-mods-cos-2p":   dict(peers=2, host_mods=["viper_gold_hubs"], ref="ffa-ls-clean-2p"),
+    # ---- feature 2: COP CHASE over the net (mode 3). host_env reaches the host only (it composes
+    # the replicated config); all_env reaches every peer (sim-affecting, part of the knob hash).
+    # Each row also requires the cop-chase log lines (roles, arrests, infections, results) to be
+    # IDENTICAL on every peer, and the race to end the same way everywhere.
+    "ffa-cc-random-2p":     dict(peers=2, host_env={"TD5RE_NET_FORCE_MODE": "3"}, cc=1),
+    "ffa-cc-random-4p":     dict(peers=4, host_env={"TD5RE_NET_FORCE_MODE": "3"}, cc=1),
+    # host-picked roles: slots 1+2 cops, 0+3 suspects; both suspects arrested -> race ends
+    "ffa-cc-roles-4p":      dict(peers=4, host_env={"TD5RE_NET_FORCE_MODE": "3", "TD5RE_NET_FORCE_COP_WIN": "0", "TD5RE_NET_FORCE_COP_MASK": "6"},
+                                 all_env={"TD5RE_TEST_ARREST": "300:0,420:3", "TD5RE_TRACE_CAP_QUIT_ON_FINISH": "0"}, cc=1, ends=1, max_wall=75,
+                                 expect=["net cop roles from the host: cops 0x6", "wanted_arrest: suspect slot=0",
+                                         "wanted_arrest: suspect slot=3", "suspects arrested -> race end"]),
+    # INFECT: slot 0 cop, the three suspects arrested one by one -> converted -> cops win
+    "ffa-cc-infect-4p":     dict(peers=4, host_env={"TD5RE_NET_FORCE_MODE": "3", "TD5RE_NET_FORCE_COP_WIN": "0", "TD5RE_NET_FORCE_COP_MASK": "1",
+                                                    "TD5RE_NET_FORCE_INFECT": "1"},
+                                 all_env={"TD5RE_TEST_ARREST": "300:1,360:2,420:3", "TD5RE_TRACE_CAP_QUIT_ON_FINISH": "0"}, cc=1, ends=1, max_wall=75,
+                                 expect=["INFECT: slot=1 converted", "INFECT: slot=2 converted",
+                                         "INFECT: slot=3 converted", "all suspects converted to cops -> race end"]),
+    # results screen: the suspect is arrested, the race ends and both peers stay on the
+    # COPS / SUSPECTS results (no quit on finish); frames are dumped for a look
+    # (ending rows stay on the results screen: a host that quit the moment its results were built
+    #  left a client under burst loss short of the last rounds, a harness artifact, not the game)
+    "ffa-cc-results-2p":    dict(peers=2, host_env={"TD5RE_NET_FORCE_MODE": "3", "TD5RE_NET_FORCE_COP_WIN": "0",
+                                                    "TD5RE_NET_FORCE_COP_MASK": "1"},
+                                 all_env={"TD5RE_TEST_ARREST": "300:1", "TD5RE_TRACE_CAP_QUIT_ON_FINISH": "0"},
+                                 cc=1, ends=1, framedump=1, max_wall=75, gfx_full=1,
+                                 expect=["wanted_arrest: suspect slot=1", "suspects arrested -> race end"]),
+    "ffa-cc-infect-burst20-4p": dict(peers=4, loss=20, burst=4, ref="ffa-cc-infect-4p",
+                                 host_env={"TD5RE_NET_FORCE_MODE": "3", "TD5RE_NET_FORCE_COP_WIN": "0", "TD5RE_NET_FORCE_COP_MASK": "1",
+                                           "TD5RE_NET_FORCE_INFECT": "1"},
+                                 all_env={"TD5RE_TEST_ARREST": "300:1,360:2,420:3", "TD5RE_TRACE_CAP_QUIT_ON_FINISH": "0"}, cc=1, ends=1, max_wall=75,
+                                 expect=["INFECT: slot=3 converted", "all suspects converted to cops -> race end"]),
 }
 # The clean run of the same peer count is the reference for the impaired rows.
 REF_OF = {"2": "ffa-ls-clean-2p", "3": None, "4": "ffa-ls-clean-4p"}
@@ -227,6 +258,7 @@ def peer_env(i, title, hashfile, seed, role, autostart, extra):
         "TD5RE_RACE_SEED": str(seed),
         "TD5RE_NET_TEST_INPUT": "1",
         "TD5RE_NET_DROP_MS": "4000",
+        "TD5RE_NET_BIND_ADDR": "127.0.0.1",   # loopback-only sockets: no firewall prompt
         "TD5RE_NET_LOBBY": "1" if role == "host" else "join",
     })
     if role == "host":
@@ -256,6 +288,80 @@ def read_hash_rows(path):
     return rows, heads
 
 
+PEERS = os.path.join(OUT, "net_peers")
+
+
+def prepare_peer_dir(pdir, exe_src, ini_src):
+    """Reset a fixed peer folder for a new run. Returns an error text, or "" on success."""
+    os.makedirs(pdir, exist_ok=True)
+    try:
+        exe = os.path.join(pdir, "td5re.exe")
+        shutil.copy2(exe_src, exe)   # same path every run: the firewall has seen it
+        shutil.copy2(ini_src, os.path.join(pdir, "td5re.ini.default"))
+        for name in os.listdir(pdir):
+            full = os.path.join(pdir, name)
+            if name in ("td5re.exe", "td5re.ini.default"):
+                continue
+            if os.path.isdir(full):
+                shutil.rmtree(full)
+            else:
+                os.remove(full)
+        os.makedirs(os.path.join(pdir, "mods"))   # each peer's own (empty) mods folder
+    except OSError as ex:
+        return "cannot reset %s: %s" % (pdir, ex)
+    return ""
+
+
+def collect_peer_dir(pdir, dest):
+    """Copy a finished peer's log/, tickhash.csv and framedumps to the row folder."""
+    os.makedirs(dest, exist_ok=True)
+    for name in os.listdir(pdir):
+        full = os.path.join(pdir, name)
+        if name == "log" and os.path.isdir(full):
+            shutil.copytree(full, os.path.join(dest, "log"), dirs_exist_ok=True)
+        elif name == "tickhash.csv" or (name.startswith("fd_") and name.endswith(".png")):
+            shutil.copy2(full, os.path.join(dest, name))
+    if not os.path.exists(os.path.join(dest, "tickhash.csv")):
+        open(os.path.join(dest, "tickhash.csv"), "w").close()   # read as EMPTY-HASH, never as a pass
+    return dest
+
+
+def stale_processes(rdir):
+    """PIDs of td5re.exe processes whose command line points into rdir (an earlier run's leftovers)."""
+    try:
+        out = subprocess.run(["powershell", "-NoProfile", "-Command",
+                              "Get-CimInstance Win32_Process -Filter \"Name='td5re.exe'\" | "
+                              "ForEach-Object { \"$($_.ProcessId)`t$($_.CommandLine)\" }"],
+                             capture_output=True, text=True, timeout=30).stdout
+    except Exception:
+        return []
+    key = os.path.normcase(os.path.abspath(rdir))
+    pids = []
+    for ln in out.splitlines():
+        if "\t" in ln:
+            pid, cmd = ln.split("\t", 1)
+            if key in os.path.normcase(cmd):
+                pids.append(pid.strip())
+    return pids
+
+
+CC_KEYS = ("RANDOM COP assigned", "net cop roles", "COP CHASE RESULT", "wanted_arrest:",
+           "INFECT: slot=", "Cop chase", "TEST ARREST: tick")
+
+
+def cclog(peerdir):
+    """Cop-chase decisions in race.log, in order: must be identical on every peer."""
+    out = []
+    try:
+        with open(os.path.join(peerdir, "log", "race.log"), "r", encoding="utf-8", errors="replace") as f:
+            for ln in f:
+                if any(k in ln for k in CC_KEYS) and "queued" not in ln:
+                    out.append(ln.strip())
+    except FileNotFoundError:
+        pass
+    return out
+
+
 def netstat(peerdir):
     out = []
     try:
@@ -279,8 +385,16 @@ def stat_fields(line):
 def run_once(cfg, tag, k, args):
     peers = cfg["peers"]
     rdir = os.path.join(OUT, "net_" + tag, "r%d" % k)
+    # A game process from an earlier (killed) run that still holds this folder would make the new
+    # run's files unreadable or empty: refuse to run instead of producing a pass or a guess.
+    stale = stale_processes(rdir) + stale_processes(PEERS)
+    if stale:
+        return dict(verdict="STALE-PROCESS", detail="pids %s still run from %s" % (stale, rdir))
     if os.path.isdir(rdir):
-        shutil.rmtree(rdir)
+        try:
+            shutil.rmtree(rdir)
+        except OSError as ex:
+            return dict(verdict="STALE-FOLDER", detail="cannot clear %s: %s" % (rdir, ex))
     os.makedirs(rdir)
     exe_src = os.path.join(WT, args.exe)
     ini_src = os.path.join(WT, "td5re.ini.default")
@@ -291,12 +405,14 @@ def run_once(cfg, tag, k, args):
     ticks = args.ticks
     t0 = time.time()
     try:
+        # FIXED exe folders, the same paths every run (verify/out/net_peers/p0..p5): a new exe
+        # path per run is what made Windows ask about the firewall again and again. The run's
+        # artifacts are copied to the row folder (rdir/p<i>) afterwards.
         for i in range(peers):
-            pdir = os.path.join(rdir, "p%d" % i)
-            os.makedirs(pdir)
-            shutil.copy2(exe_src, os.path.join(pdir, "td5re.exe"))
-            shutil.copy2(ini_src, os.path.join(pdir, "td5re.ini.default"))
-            os.makedirs(os.path.join(pdir, "mods"))   # each peer's own (empty) mods folder
+            pdir = os.path.join(PEERS, "p%d" % i)
+            prep = prepare_peer_dir(pdir, exe_src, ini_src)
+            if prep:
+                return dict(verdict="STALE-FOLDER", detail=prep)
             if i == 0:
                 for mname in cfg.get("host_mods", []):
                     shutil.copytree(os.path.join(WT, "docs", "examples", "mods", mname),
@@ -321,9 +437,14 @@ def run_once(cfg, tag, k, args):
             argv = [os.path.join(pdirs[i], "td5re.exe"), "--Windowed=1", "--Width=480", "--Height=270",
                     "--SkipIntro=1", "--StartScreen=11", "--GamePort=%d" % port,
                     "--RaceTraceMaxSimTicks=%d" % cap] + GFX + MUTE
+            if cfg.get("gfx_full"):   # frontend framedumps crop below RenderScale 100
+                argv = [a for a in argv if not a.startswith("--RenderScale")] + ["--RenderScale=100"]
             extra = dict(x.split("=", 1) for x in args.extra if "=" in x)
             if role == "client":
                 extra.update(cfg.get("client_env", {}))
+            if role == "host":
+                extra.update(cfg.get("host_env", {}))
+            extra.update(cfg.get("all_env", {}))
             if cfg.get("framedump"):
                 extra["TD5RE_FRAMEDUMP"] = os.path.join(pdirs[i], "fd_%05d.png")
                 extra["TD5RE_FRAMEDUMP_EVERY"] = "20"
@@ -352,6 +473,8 @@ def run_once(cfg, tag, k, args):
                 first_exit = time.time()
             if not any(alive):
                 break
+            if cfg.get("max_wall") and time.time() - t0 > cfg["max_wall"] and first_exit is None:
+                first_exit = time.time() - args.grace - 1   # close every window now
             if first_exit and time.time() - first_exit > args.grace:
                 for j, p in enumerate(procs):
                     if p.poll() is None:
@@ -376,15 +499,19 @@ def run_once(cfg, tag, k, args):
             r.close()
     wall = time.time() - t0
 
+    pdirs = [collect_peer_dir(d, os.path.join(rdir, "p%d" % i)) for i, d in enumerate(pdirs)]
     hashes = [read_hash_rows(os.path.join(d, "tickhash.csv")) for d in pdirs]
     stats = [netstat(d) for d in pdirs]
     shim = [dict(r.st) for r in relays]
-    return dict(rdir=rdir, hashes=hashes, stats=stats, shim=shim, wall=wall, killed=killed)
+    cc = [cclog(d) for d in pdirs]
+    return dict(rdir=rdir, hashes=hashes, stats=stats, shim=shim, wall=wall, killed=killed, cc=cc)
 
 
 def compare(res, cfg, args, ref_rows=None):
     """-> (ok, message, rows_of_host)"""
     peers = cfg["peers"]
+    if res.get("verdict"):
+        return False, "%s: %s" % (res["verdict"], res["detail"]), []
     if cfg.get("refuse"):
         code = cfg["refuse"]
         want = {5: "Join rejected: sim knob hash", 6: "Join rejected: mods hash"}[code]
@@ -414,11 +541,18 @@ def compare(res, cfg, args, ref_rows=None):
                     r = int(m.group(1))
         rounds.append(r)
     msgs.append("rounds=%s" % rounds)
+    # A peer that played rounds but left an EMPTY hash file is a harness/IO failure, never a pass.
+    for j in range(peers):
+        if rounds[j] and not res["hashes"][j][0] and not res["hashes"][j][1] and j != res["killed"]:
+            ok = False
+            msgs.append("EMPTY-HASH: p%d played %d rounds but its tickhash.csv is empty" % (j, rounds[j]))
     for j in range(peers):
         if rounds[j] is not None:
             rows[j] = rows[j][:rounds[j]]
     # every survivor (a leaver / killed peer is not one) must finish the race IN lockstep
     need = args.ticks - 4
+    if cfg.get("ends"):
+        need = 1   # the race ends early (all suspects caught / infected): every peer equally
     for j in survivors:
         race_rows = [r for r in rows[j] if r[2] == "R"]
         if len(race_rows) < need:
@@ -439,6 +573,25 @@ def compare(res, cfg, args, ref_rows=None):
                 ok = False
                 msgs.append("p%d DESYNC at row %d: host %s vs %s" % (j, x, host[x], other[x]))
                 break
+    if cfg.get("cc"):
+        base = res["cc"][0]
+        if not base or not any("COP" in x or "Cop" in x for x in base):
+            ok = False
+            msgs.append("CC: host logged no cop-chase decision")
+        for j in range(1, peers):
+            if res["cc"][j] != base:
+                ok = False
+                diff = next((x for x in range(min(len(base), len(res["cc"][j])))
+                             if base[x] != res["cc"][j][x]), min(len(base), len(res["cc"][j])))
+                msgs.append("CC MISMATCH p%d at line %d: %s | %s" % (
+                    j, diff, (base[diff] if diff < len(base) else "-")[:90],
+                    (res["cc"][j][diff] if diff < len(res["cc"][j]) else "-")[:90]))
+        for e in cfg.get("expect", []):
+            if not any(e in x for x in base):
+                ok = False
+                msgs.append("CC: missing '%s'" % e)
+        res_lines = [x for x in base if "COP CHASE RESULT" in x]
+        msgs.append("cc lines=%d results=%d" % (len(base), len(res_lines)))
     if cfg.get("leave") or cfg.get("kill"):
         hostlog = " ".join(res["stats"][0])
         dropped = "lockstep: dropping slot %d" % (peers - 1) in hostlog
@@ -513,7 +666,7 @@ def main():
                     print("   (no clean reference run for %s yet: run it first)" % refname)
             ok, msg, host = compare(res, cfg, args, ref_rows)
             if host:
-                finals.append(host[-1][3])
+                finals.append(host)
             all_ok &= ok
             line = "[%d/%d] %s r%d %s %s (%.0f s)" % (n, total, name, k, "PASS" if ok else "FAIL", msg, res["wall"])
             print(line, flush=True)
@@ -526,9 +679,14 @@ def main():
                 print("      shim c%d %s" % (j + 1, sh), flush=True)
             summary.append(line)
         if args.repeat > 1 and not (cfg.get("kill") or cfg.get("leave") or cfg.get("refuse")):
-            same = len(set(finals)) == 1 and len(finals) == args.repeat
-            print("   %s: final tick hash over %d runs: %s -> %s" %
-                  (name, args.repeat, ",".join(finals), "REPEATS" if same else "DIFFERS"), flush=True)
+            # Compare every run's lockstep rows up to their COMMON length: after a race ends the
+            # lockstep ticks on through the results fade until each process quits (wall clock),
+            # so the last row differs run to run while every shared row must be identical.
+            L = min(len(h) for h in finals) if len(finals) == args.repeat else 0
+            same = L > 0 and all(h[:L] == finals[0][:L] for h in finals)
+            print("   %s: %d runs identical on their common %d rows (hash at row %d: %s) -> %s" %
+                  (name, args.repeat, L, L - 1, finals[0][L - 1][3] if L else "-",
+                   "REPEATS" if same else "DIFFERS"), flush=True)
             all_ok &= same
     print("ALL PASS" if all_ok else "SOME FAILED", flush=True)
     return 0 if all_ok else 1

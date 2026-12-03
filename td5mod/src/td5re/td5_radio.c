@@ -67,6 +67,33 @@ static volatile LONG s_rate;        /* PCM format of the live stream        */
 static volatile LONG s_channels;
 static volatile LONG s_bits;
 
+/* [round F FA] Music asked the radio to play (td5_music_play). The stream is only
+ * OPENED while that is true AND the radio is audible (RadioVolume > 0): a muted
+ * radio used to stream ~128 kbit/s for nothing (and in every selftest run). The
+ * connection starts the moment the volume goes above 0 and stops when it goes back
+ * to 0. TD5RE_RADIO_CONNECT_MUTED=1 restores the old always-connect behaviour. */
+static int           s_want_play;
+static volatile LONG s_aborted;
+static unsigned __stdcall radio_worker(void *arg);
+
+static int radio_connect_muted(void)
+{
+    static int v = -1;
+    if (v < 0) v = td5_env_int("TD5RE_RADIO_CONNECT_MUTED", 0, 0, 1);
+    return v;
+}
+
+/* Start the decode worker if it should run and is not running. */
+static void radio_start_worker(const char *why)
+{
+    if (!s_inited || s_aborted || s_thread || !s_want_play) return;
+    if (s_volume <= 0 && !radio_connect_muted()) return;
+    InterlockedExchange(&s_stop, 0);
+    s_thread = (HANDLE)_beginthreadex(NULL, 0, radio_worker, NULL, 0, NULL);
+    if (!s_thread) TD5_LOG_E(LOG_TAG, "radio: worker thread start failed");
+    else           TD5_LOG_I(LOG_TAG, "radio: connecting to %s (%s)", s_url, why);
+}
+
 /* ========================================================================
  * Helpers
  * ======================================================================== */
@@ -329,17 +356,16 @@ static void radio_play(void *user, int track)
     (void)user; (void)track;
     if (!s_inited || s_aborted) return;   /* a faulted radio stays off */
     td5_plat_radio_set_playing(1);
-    if (!s_thread) {
-        InterlockedExchange(&s_stop, 0);
-        s_thread = (HANDLE)_beginthreadex(NULL, 0, radio_worker, NULL, 0, NULL);
-        if (!s_thread) TD5_LOG_E(LOG_TAG, "radio: worker thread start failed");
-        else           TD5_LOG_I(LOG_TAG, "radio: connecting to %s", s_url);
-    }
+    s_want_play = 1;
+    if (!s_thread && s_volume <= 0 && !radio_connect_muted())
+        TD5_LOG_I(LOG_TAG, "radio: muted (RadioVolume 0), not connecting until it is audible");
+    radio_start_worker("play");
 }
 
 static void radio_stop(void *user)
 {
     (void)user;
+    s_want_play = 0;
     td5_plat_radio_set_playing(0);
 }
 
@@ -355,6 +381,16 @@ static void radio_set_volume(void *user, int volume)
 static void radio_tick(void *user)
 {
     (void)user;
+    /* [round F FA] a worker told to stop because the radio went silent: reap it
+     * without blocking the frame, then reconnect if it became audible again */
+    if (s_thread && s_stop && WaitForSingleObject(s_thread, 0) == WAIT_OBJECT_0) {
+        CloseHandle(s_thread);
+        s_thread = NULL;
+        InterlockedExchange(&s_connected, 0);
+        InterlockedExchange(&s_stop, 0);
+        TD5_LOG_I(LOG_TAG, "radio: disconnected (muted)");
+    }
+    radio_start_worker("unmuted");
     td5_plat_radio_pump();
 }
 
@@ -482,6 +518,13 @@ void td5_radio_set_volume_pct(int volume)
 {
     s_volume = (volume < 0) ? 0 : (volume > 100 ? 100 : volume);
     td5_plat_radio_set_volume(s_volume);
+    /* [round F FA] silent -> drop the stream (reaped in radio_tick); audible ->
+     * connect now if music wants the radio playing */
+    if (s_volume <= 0 && s_thread && !radio_connect_muted()) {
+        InterlockedExchange(&s_stop, 1);
+        TD5_LOG_I(LOG_TAG, "radio: muted, closing the stream");
+    }
+    radio_start_worker("unmuted");
 }
 
 /* ========================================================================

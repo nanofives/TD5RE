@@ -769,6 +769,8 @@ static int net_knob_is_local_only(const char *e)
         "TD5RE_CLI_PERSIST", "TD5RE_HITCH", "TD5RE_PROFILE", "TD5RE_ALLOC_LOG", "TD5RE_LOG",
         "TD5RE_TRACE_CAP_QUIT_ON_FINISH", "TD5RE_SELFTEST_",
         "TD5RE_MODS",   /* + TD5RE_MODS_DIR: a local path; the mods hash covers the content */
+        "TD5RE_NET_FORCE_",   /* host-only dev overrides of the replicated race config */
+        "TD5RE_NET_BIND_ADDR",
     };
     size_t i;
     for (i = 0; i < sizeof(k_local) / sizeof(k_local[0]); i++)
@@ -1874,6 +1876,36 @@ static int ws2_transport_init(void)
     return 1;
 }
 
+/* [round F FA] TD5RE_NET_BIND_ADDR: the local address EVERY netplay socket binds
+ * (game, LAN browse, LAN discovery). Unset = all interfaces (real LAN / internet
+ * play, unchanged). 127.0.0.1 = loopback only: Windows never asks to let the exe
+ * through the firewall for a loopback-only socket, so the loopback harness (a new
+ * exe path per run) raised no dialog; broadcasts go to 127.0.0.1 instead of the LAN
+ * and UPnP is skipped. Read once; local-only (not in the join knob hash). */
+static u_long net_bind_addr(void)
+{
+    static int init = 0;
+    static u_long a = 0;   /* network order; 0 = INADDR_ANY */
+    if (!init) {
+        const char *e = getenv("TD5RE_NET_BIND_ADDR");
+        init = 1;
+        a = htonl(INADDR_ANY);
+        if (e && e[0]) {
+            u_long v = inet_addr(e);
+            if (v != INADDR_NONE) a = v;
+            else TD5_LOG_W(NET_LOG, "TD5RE_NET_BIND_ADDR '%s' is not an IPv4 address: all interfaces", e);
+        }
+        TD5_LOG_I(NET_LOG, "netplay sockets bind %s%s",
+                  a == htonl(INADDR_ANY) ? "all interfaces" : e,
+                  (a == htonl(INADDR_LOOPBACK)) ? " (loopback only: no LAN broadcast, no UPnP)" : "");
+    }
+    return a;
+}
+static int net_bind_loopback(void)
+{
+    return net_bind_addr() == htonl(INADDR_LOOPBACK);
+}
+
 static int ws2_bind_socket(u_short port)
 {
     SOCKADDR_IN local_addr;
@@ -1887,7 +1919,7 @@ static int ws2_bind_socket(u_short port)
 
     memset(&local_addr, 0, sizeof(local_addr));
     local_addr.sin_family = AF_INET;
-    local_addr.sin_addr.s_addr = htonl(INADDR_ANY);
+    local_addr.sin_addr.s_addr = net_bind_addr();   /* [round F FA] */
     local_addr.sin_port = htons(port);
 
     if (bind(s_ws2_socket, (const struct sockaddr *)&local_addr, sizeof(local_addr)) == SOCKET_ERROR) {
@@ -2082,7 +2114,7 @@ static int ws2_browse_init(void)
     ioctlsocket(s_ws2_browse_socket, FIONBIO, &nonblocking);
     memset(&bind_addr, 0, sizeof(bind_addr));
     bind_addr.sin_family = AF_INET;
-    bind_addr.sin_addr.s_addr = htonl(INADDR_ANY);
+    bind_addr.sin_addr.s_addr = net_bind_addr();   /* [round F FA] */
     bind_addr.sin_port = 0;   /* ephemeral: replies come back uniquely to us */
     if (bind(s_ws2_browse_socket, (const struct sockaddr *)&bind_addr,
              (int)sizeof(bind_addr)) == SOCKET_ERROR) {
@@ -2107,8 +2139,9 @@ static void ws2_send_disc_query(void)
     bcast_addr.sin_family = AF_INET;
     bcast_addr.sin_addr.s_addr = htonl(INADDR_BROADCAST);
     bcast_addr.sin_port = htons(WS2_DISCOVERY_PORT);
-    sendto(s_ws2_browse_socket, (const char *)&query, sizeof(query), 0,
-           (const struct sockaddr *)&bcast_addr, (int)sizeof(bcast_addr));
+    if (!net_bind_loopback())   /* [round F FA] loopback-only: no LAN broadcast */
+        sendto(s_ws2_browse_socket, (const char *)&query, sizeof(query), 0,
+               (const struct sockaddr *)&bcast_addr, (int)sizeof(bcast_addr));
 
     memset(&lo_addr, 0, sizeof(lo_addr));
     lo_addr.sin_family = AF_INET;
@@ -2533,7 +2566,7 @@ static int ws2_discovery_init(void)
 
     memset(&bind_addr, 0, sizeof(bind_addr));
     bind_addr.sin_family = AF_INET;
-    bind_addr.sin_addr.s_addr = htonl(INADDR_ANY);
+    bind_addr.sin_addr.s_addr = net_bind_addr();   /* [round F FA] */
     bind_addr.sin_port = htons(WS2_DISCOVERY_PORT);
 
     if (bind(s_ws2_disc_socket, (const struct sockaddr *)&bind_addr,
@@ -3503,7 +3536,9 @@ void td5_net_tick(void)
         announce.proto_version = (uint32_t)TD5_NET_PROTO_VERSION;
         memset(&bcast, 0, sizeof(bcast));
         bcast.sin_family = AF_INET;
-        bcast.sin_addr.s_addr = htonl(INADDR_BROADCAST);
+        /* [round F FA] loopback-only: the beacon goes to 127.0.0.1, not the LAN */
+        bcast.sin_addr.s_addr = net_bind_loopback() ? htonl(INADDR_LOOPBACK)
+                                                    : htonl(INADDR_BROADCAST);
         bcast.sin_port = htons(WS2_DISCOVERY_PORT);
         sendto(s_ws2_disc_socket, (const char *)&announce, sizeof(announce), 0,
                (const struct sockaddr *)&bcast, (int)sizeof(bcast));
@@ -3711,6 +3746,10 @@ int td5_net_create_session_ex(const char *name, const char *player_name,
     /* S10: the transport host path reads s_game_port / s_enable_upnp. */
     s_game_port = (game_port > 0 && game_port <= 65535) ? game_port : WS2_GAME_PORT;
     s_enable_upnp = enable_upnp ? 1 : 0;
+    if (s_enable_upnp && net_bind_loopback()) {   /* [round F FA] loopback-only: no router mapping */
+        TD5_LOG_I(NET_LOG, "UPnP skipped: netplay bound to loopback (TD5RE_NET_BIND_ADDR)");
+        s_enable_upnp = 0;
+    }
     s_upnp_status = TD5_NET_UPNP_IDLE;
 
     /* [SEC 2026-06-15] Mint this session's auth token. Sent to each client in
