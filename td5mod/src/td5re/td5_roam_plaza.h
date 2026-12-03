@@ -52,5 +52,10 @@ TD5_RoamPlazaSource *td5_roam_plaza_open(const char *place);   /* NULL: knob off
 void td5_roam_plaza_close(TD5_RoamPlazaSource *p);
 /* Append the plaza furniture the ctx's tile owns to its sub-block buffers. 1 on success, 0 on OOM. */
 int  td5_roam_plaza_emit(TD5_RoamPlazaSource *p, TG_TileCtx *c, TD5_RoamPlazaStats *st);
+/* [round F FE] 1 when a drawn plaza item (statue, monument, fountain, bench, ...) stands within r of the PLACE-frame
+ * point (x, z), units. Loads the file on first use (the source is the calling thread's). */
+int  td5_roam_plaza_item_near(TD5_RoamPlazaSource *p, double x, double z, double r);
+/* [round F FE] 1 when a drawn statue / monument / memorial / fountain stands inside the PLACE-frame ring */
+int  td5_roam_plaza_monument_in(TD5_RoamPlazaSource *p, const double *px, const double *pz, int n);
 
 #endif /* TD5_ROAM_PLAZA_H */
