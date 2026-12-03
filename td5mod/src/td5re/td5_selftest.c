@@ -2265,6 +2265,7 @@ static int st_fc_verdict(const RaceScenario *sc, char *out, size_t cap)
         td5_plat_rt_alloc_stats(&a);
         fail = !(s_fc_ticks > 0 && s_fc_rt_ticks == s_fc_ticks && a.blas_pool > 0 &&
                  a.blas_commit == 0 && a.stage_commit == 0);
+        TD5_LOG_I(LOG_TAG, "fc3 %s: early-reuse-prevented %u (cumulative)", sc->name, a.early_prevented);
         snprintf(out, cap, "rt=%d/%d blas pool %u commit %u (%.1f ms) up pool %u commit %u (%.1f ms) chunks %u/%u "
                  "%u+%u MB live %u MB pool_ms %.1f vram %llu MB",
                  s_fc_rt_ticks, s_fc_ticks, a.blas_pool, a.blas_commit, a.blas_commit_ms, a.stage_pool, a.stage_commit,
@@ -2289,8 +2290,9 @@ static int st_fc_verdict(const RaceScenario *sc, char *out, size_t cap)
         TD5_RTAllocStats a;
         td5_plat_rt_alloc_stats(&a);
         TD5_LOG_I(LOG_TAG, "fc1 allocations: blas pool %u commit %u (%.1f ms) up pool %u commit %u (%.1f ms) "
-                  "chunks %u/%u live %u MB pool_ms %.1f", a.blas_pool, a.blas_commit, a.blas_commit_ms, a.stage_pool,
-                  a.stage_commit, a.stage_commit_ms, a.blas_chunks, a.stage_chunks, a.blas_live_mb, a.pool_ms + a.chunk_ms);
+                  "chunks %u/%u live %u MB pool_ms %.1f early-reuse-prevented %u", a.blas_pool, a.blas_commit,
+                  a.blas_commit_ms, a.stage_pool, a.stage_commit, a.stage_commit_ms, a.blas_chunks, a.stage_chunks,
+                  a.blas_live_mb, a.pool_ms + a.chunk_ms, a.early_prevented);
     }
     TD5_LOG_I(LOG_TAG, "fc1 verdict: %s verts=%u tris=%u fallback_why='%s'", out, r.verts_fed, r.tris_fed, r.fallback_why);
     return fail;

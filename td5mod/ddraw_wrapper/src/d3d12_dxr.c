@@ -987,7 +987,8 @@ typedef struct {
 } DxrArena;
 
 static DxrArena s_arena[2];
-static struct { unsigned char arena, chunk; UINT off, size; UINT64 fence; } s_pend[DXR_PEND_MAX];
+static struct { unsigned char arena, chunk; UINT off, size; UINT64 serial, old_fence; } s_pend[DXR_PEND_MAX];
+static unsigned s_early_prevented[2];   /* [round F FC] reclaims the old rule (fence s_fence_val+1) would have done too early */
 static int s_npend;
 static BackendRTAllocStats s_as;   /* counters (Backend_RTAllocStats) */
 
@@ -1021,7 +1022,18 @@ static void dxr_arena_reclaim(void)
     if (!s_npend) return;
     d3d12_priv_fence(&next, &done);
     while (i < s_npend) {
-        if (s_pend[i].fence <= done) {
+        /* [round F FC] the frame that freed it must be PRESENTED and its own fence passed (see d3d12_priv_frame_serial) */
+        UINT64 f = d3d12_priv_serial_fence(s_pend[i].serial);
+        if (!(f && f <= done) && s_pend[i].old_fence && s_pend[i].old_fence <= done) {
+            /* the old rule would have handed this range out now, before its frame was even presented */
+            s_early_prevented[s_pend[i].arena]++;
+            if (s_early_prevented[0] + s_early_prevented[1] <= 8)
+                dxr_log("arena %d: early reuse PREVENTED (freed in frame %llu, not yet presented; old fence %llu done %llu)",
+                        s_pend[i].arena, (unsigned long long)s_pend[i].serial,
+                        (unsigned long long)s_pend[i].old_fence, (unsigned long long)done);
+            s_pend[i].old_fence = 0;   /* count each range once */
+        }
+        if (f && f <= done) {
             DxrArenaChunk *c = &s_arena[s_pend[i].arena].c[s_pend[i].chunk];
             dxr_ra_free(&c->ra, s_pend[i].off, s_pend[i].size);
             c->live -= s_pend[i].size;
@@ -1041,8 +1053,9 @@ static void dxr_arena_free_later(int arena, int chunk, UINT off, UINT size)
         return;
     }
     d3d12_priv_fence(&next, &done);
+    s_pend[s_npend].old_fence = next;   /* diagnostic only: what the old rule waited for */
     s_pend[s_npend].arena = (unsigned char)arena; s_pend[s_npend].chunk = (unsigned char)chunk;
-    s_pend[s_npend].off = off; s_pend[s_npend].size = size; s_pend[s_npend].fence = next;
+    s_pend[s_npend].off = off; s_pend[s_npend].size = size; s_pend[s_npend].serial = d3d12_priv_frame_serial();
     s_npend++;
 }
 
@@ -1158,6 +1171,7 @@ void Backend_RTAllocStats(BackendRTAllocStats *out)
     s_as.stage_pool_mb = (unsigned)(((UINT64)s_arena[DXR_ARENA_STAGE].n * DXR_STAGE_CHUNK_BYTES) >> 20);
     for (k = 0; k < s_arena[DXR_ARENA_BLAS].n; k++) live += s_arena[DXR_ARENA_BLAS].c[k].live;
     s_as.blas_live_mb = (unsigned)(live >> 20);
+    s_as.early_prevented = s_early_prevented[0] + s_early_prevented[1];
     *out = s_as;
 }
 void Backend_RTAllocStatsReset(void)

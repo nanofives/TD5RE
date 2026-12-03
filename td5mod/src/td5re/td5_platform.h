@@ -1042,6 +1042,7 @@ typedef struct {
     unsigned blas_live_mb;                   /* BLAS bytes in use in the arena                            */
     double   blas_commit_ms, stage_commit_ms;/* CPU ms in those creations                                 */
     double   pool_ms, chunk_ms;              /* CPU ms placing in the arenas / creating chunks            */
+    unsigned early_prevented;                /* ranges the pre-fix rule would have reused too early       */
 } TD5_RTAllocStats;
 void td5_plat_rt_alloc_stats(TD5_RTAllocStats *out);
 void td5_plat_rt_alloc_stats_reset(void);

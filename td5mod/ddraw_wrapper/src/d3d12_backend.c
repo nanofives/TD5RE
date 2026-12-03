@@ -1308,6 +1308,15 @@ static void d3d12_wait_value(UINT64 v)
 }
 
 /* Queue a signal of the next monotonic value and return it. */
+/* [round F FC] FRAME SERIALS. s_fence_val + 1 is NOT "the end of the frame being recorded": a texture-upload
+ * flush (d3d12_flush_uploads) executes the copy list and signals ++s_fence_val in the MIDDLE of a frame, before the
+ * frame's own list is submitted. So a range freed "behind s_fence_val + 1" can be seen as done while the frame that
+ * still reads it has not even been submitted (the 2026-12-03 GPU hang: a pooled staging range reused while its copy
+ * was pending, the BLAS built from the overwritten bytes). A frame serial names the frame being recorded; its fence
+ * is known only once that frame is presented (d3d12_frame_present records it). */
+static UINT64 s_frame_serial;          /* presents so far = serial of the frame being recorded */
+static UINT64 s_serial_fence[16];      /* fence signalled at the present of serial % 16 */
+
 static UINT64 d3d12_signal(void)
 {
     UINT64 v = ++s_fence_val;
@@ -1589,6 +1598,8 @@ static void d3d12_frame_present(int sync)
      * submitted, advance to the next backbuffer, and wait for THAT slot's prior
      * frame to finish before we reuse its allocator/upload ring (2 in flight). */
     g_d3d12.fence_values[idx] = d3d12_signal();
+    s_serial_fence[s_frame_serial % 16u] = g_d3d12.fence_values[idx];   /* [round F FC] this frame's own fence */
+    s_frame_serial++;
     g_d3d12.frame_index = IDXGISwapChain3_GetCurrentBackBufferIndex(g_d3d12.swapchain);
     d3d12_wait_value(g_d3d12.fence_values[g_d3d12.frame_index]);
 
@@ -3628,6 +3639,13 @@ void d3d12_priv_env(d3d12_dxr_env *out)
 
 void d3d12_priv_frame_begin(void) { d3d12_frame_begin(); }
 void d3d12_priv_retire(void *res) { d3d12_retire(res); }
+UINT64 d3d12_priv_frame_serial(void) { return s_frame_serial; }
+UINT64 d3d12_priv_serial_fence(UINT64 serial)
+{
+    if (serial >= s_frame_serial) return 0;                 /* not presented yet: no fence covers it */
+    if (s_frame_serial - serial > 16u) return 1;            /* older than the ring: long complete     */
+    return s_serial_fence[serial % 16u];
+}
 void d3d12_priv_fence(UINT64 *next_signal, UINT64 *completed)
 {
     if (next_signal) *next_signal = s_fence_val + 1;
