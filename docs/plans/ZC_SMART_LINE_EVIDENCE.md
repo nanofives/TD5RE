@@ -190,8 +190,10 @@ its old forced-line control passes. Line off and CLASSIC are tick-identical to t
 ## Proposal: a sturdier ship rule (not applied; the list above stays as measured)
 
 Why the current rule is fragile, from the round F FF data:
-- One stall episode flips a verdict. 9 of the 23 off configurations fail on an added stall count of
-  3 or less summed over 3 seeds (7, 14r, 15r, 11r, 13r, 2, 17 ...), with the time 2-15% better.
+- One stall episode flips a verdict. Of the 23 off configurations (new line, table above), 6 fail ONLY
+  on an added stall count of 3 or less summed over 3 seeds while faster at both traffic settings
+  (2, 8, 11r, 14, 14r, 15r), and 5 fail ONLY on a time loss under +2% with no added stalls
+  (0r +0.9, 9r +0.6, 10 +0.7, 12 +1.6, 13r +0.7 / +1.4).
 - On tracks 10-16 the 3 seeds give the same race (the round Z note: the seed does not perturb them;
   confirmed here: every stall / spin count there is a multiple of 3). One event is counted 3 times and
   the "3 seeds" are really 1 sample.
