@@ -257,10 +257,25 @@ static int8_t          *s_fork_divider = NULL;
 static int8_t          *s_fork_left = NULL;
 
 static void fork_left_compute(void);
+static int  s_corr_side_valid = 0;   /* [round F FD] td5_track_corridor_side cache, reset per load */
 
 static inline int fork_is_left(int span_idx)
 {
     return s_fork_left && span_idx >= 0 && span_idx < s_span_count && s_fork_left[span_idx];
+}
+
+/* [round F FD item 1] CORRIDOR END of a LEFT corridor. A corridor's end spans step onto the full-width
+ * road: type 10 (corridor end) -> link_next = the rejoin span R (type 11), type 9 (corridor start, driven
+ * backward) -> link_prev = the fork span F (type 8). The original remap is sub_lane += dest_lanes -
+ * cur_lanes [CONFIRMED @ 0x004440F0], which puts the corridor's lanes on the HIGH (right) lanes of the
+ * wide span: right for a right corridor. A LEFT corridor owns the LOW lanes of F and R (the type-8 / 11
+ * mirror rule below already says so), so its lane index carries over unchanged. Without this a car
+ * leaving a left corridor was put main_lanes lanes to the right of where it physically is (round Y YE,
+ * by reading; measured by the fd1-left-race row). `dest` is the wide span the step lands on. Shipped
+ * tracks have no left forks, so this is always 0 there. TD5RE_TRACK_LEFT_CORR_END=0 = the old shift. */
+static inline int corr_end_keeps_lane(int dest)
+{
+    return fork_is_left(dest) && td5_env_flag_on("TD5RE_TRACK_LEFT_CORR_END");
 }
 
 /** [task#15] TD6 per-lane SURFACE GRID (strip header[6]): 8 cells/row; a span's
@@ -1402,6 +1417,7 @@ static void sl_pair_forks(void)
 static void fork_left_compute(void)
 {
     int i, ring;
+    s_corr_side_valid = 0;   /* [round F FD] td5_track_corridor_side rebuilds on the next query */
     free(s_fork_left);
     s_fork_left = NULL;
     if (g_active_td6_level != 0 || s_span_count <= 0 || !s_span_array || !s_vertex_table) return;
@@ -3539,7 +3555,8 @@ static int laneassist_step_forward(int span_idx, int sub_lane, int fork_commit,
         int b = (int)sp->link_next;
         if (b >= 0 && b < s_span_count) {
             int bl = span_lane_count(&s_span_array[b]);
-            sub_lane += bl - cur_lanes;
+            if (!corr_end_keeps_lane(b))         /* [round F FD] a left corridor keeps its lane */
+                sub_lane += bl - cur_lanes;
             new_span = b;
         }
         break;
@@ -5629,6 +5646,15 @@ int td5_track_traffic_fork_ahead(int span_idx, int forward, int maxscan,
         }
         if (!forward && sp->span_type == 11) {
             int base = span_height_offset(sp), n = span_lane_count(sp), nm;
+            if (fork_is_left(span) && span - 1 >= 0 && td5_env_flag_on("TD5RE_TRAFFIC_LEFT_FORK") &&
+                td5_env_flag_on("TD5RE_TRACK_LEFT_CORR_END") && !g_td5.reverse_direction) {
+                /* [round F FD] oncoming car at a LEFT rejoin: the corridor is the LOW lanes (walker mirror rule) */
+                nm = span_lane_count(&s_span_array[span - 1]);
+                if (nm < 1 || nm >= n) return -1;
+                *br_lo = base; *br_hi = base + (n - nm) - 1;
+                *main_lo = base + (n - nm); *main_hi = base + n - 1;
+                return span;
+            }
             if (fork_is_left(span) || span - 1 < 0) return -1;
             nm = span_lane_count(&s_span_array[span - 1]);
             if (nm < 1 || nm >= n) return -1;
@@ -5696,6 +5722,23 @@ int td5_track_traffic_next_span(int span_idx, int sub_lane, int forward, int *ou
     } else {
         if (sp->span_type == 11) {
             int prev_idx = span_idx - 1;
+            if (fork_is_left(span_idx) && prev_idx >= 0 && td5_env_flag_on("TD5RE_TRAFFIC_LEFT_FORK") &&
+                td5_env_flag_on("TD5RE_TRACK_LEFT_CORR_END") && !g_td5.reverse_direction) {
+                /* [round F FD] oncoming at a LEFT rejoin: the low lanes lead into the corridor, lane kept;
+                 * the main half's lane index drops by the corridor's lanes (walker mirror rule) */
+                int bl, d2 = (int)sp->link_prev;
+                if (d2 < 0 || d2 >= s_span_count) return -1;
+                bl = span_lane_count(&s_span_array[d2]);
+                if (sub_lane >= bl) {
+                    int sl = sub_lane - bl, ml = span_lane_count(&s_span_array[prev_idx]);
+                    if (sl < 0) sl = 0;
+                    if (ml > 0 && sl >= ml) sl = ml - 1;
+                    if (out_sub_lane) *out_sub_lane = sl;
+                    return prev_idx;
+                }
+                if (out_sub_lane) *out_sub_lane = sub_lane;
+                return d2;
+            }
             if (fork_is_left(span_idx) || prev_idx < 0) return -1;
             if (sub_lane < span_lane_count(&s_span_array[prev_idx])) return -1; /* main */
             dst = (int)sp->link_prev;
@@ -5708,7 +5751,9 @@ int td5_track_traffic_next_span(int span_idx, int sub_lane, int forward, int *ou
     if (dst < 0 || dst >= s_span_count) return -1;
     dst_lanes = span_lane_count(&s_span_array[dst]);
     if (out_sub_lane) {
-        int sl = sub_lane + dst_lanes - cur_lanes;
+        /* [round F FD] corridor end / start onto a LEFT fork's wide span: lane index kept (walker rule) */
+        const int keep = (sp->span_type == 10 || sp->span_type == 9) && corr_end_keeps_lane(dst);
+        int sl = keep ? sub_lane : sub_lane + dst_lanes - cur_lanes;
         if (sl < 0) sl = 0;
         if (dst_lanes > 0 && sl >= dst_lanes) sl = dst_lanes - 1;
         *out_sub_lane = sl;
@@ -5811,7 +5856,12 @@ static int resolve_neighbor(int span_idx, int *sub_lane, uint8_t crossing_bit,
             new_span = (int)sp->link_next;
             if (new_span >= 0 && new_span < s_span_count) {
                 int dest_lanes = span_lane_count(&s_span_array[new_span]);
-                *sub_lane += dest_lanes - cur_lane_count;
+                if (corr_end_keeps_lane(new_span)) {   /* [round F FD] left corridor: lane kept */
+                    TD5_LOG_I(LOG_TAG, "jend_left: span=%d sl=%d -> span=%d sl=%d (kept, left corridor)",
+                              span_idx, *sub_lane, new_span, *sub_lane);
+                } else {
+                    *sub_lane += dest_lanes - cur_lane_count;
+                }
             }
             break;
         default:
@@ -5874,6 +5924,7 @@ static int resolve_neighbor(int span_idx, int *sub_lane, uint8_t crossing_bit,
             new_span = (int)sp->link_next;
             if (new_span >= 0 && new_span < s_span_count) {
                 int dest_lanes = span_lane_count(&s_span_array[new_span]);
+                if (!corr_end_keeps_lane(new_span))   /* [round F FD] left corridor: lane kept */
                 *sub_lane += dest_lanes - cur_lane_count;
             }
             break;
@@ -5943,6 +5994,7 @@ static int resolve_neighbor(int span_idx, int *sub_lane, uint8_t crossing_bit,
             new_span = (int)sp->link_prev;
             if (new_span >= 0 && new_span < s_span_count) {
                 int dest_lanes = span_lane_count(&s_span_array[new_span]);
+                if (!corr_end_keeps_lane(new_span))   /* [round F FD] left corridor: lane kept */
                 *sub_lane += dest_lanes - cur_lane_count;
             }
             break;
@@ -5997,6 +6049,7 @@ static int resolve_neighbor(int span_idx, int *sub_lane, uint8_t crossing_bit,
             new_span = (int)sp->link_prev;
             if (new_span >= 0 && new_span < s_span_count) {
                 int dest_lanes = span_lane_count(&s_span_array[new_span]);
+                if (!corr_end_keeps_lane(new_span))   /* [round F FD] left corridor: lane kept */
                 *sub_lane += dest_lanes - cur_lane_count;
             }
             break;
@@ -10562,6 +10615,125 @@ int td5_track_loop_side(int span)
 int td5_track_fork_is_left(int span)
 {
     return fork_is_left(span) ? 1 : 0;
+}
+
+/* [round F FD item 1] Which side of the road the corridor holding `span` lies on: 1 LEFT, 2 RIGHT, 0 not a
+ * fork corridor span (main ring, pad, block loop, TD6). Walks the type-8 spans of the ring once per load. */
+int td5_track_corridor_side(int span)
+{
+    static int8_t *s_cs = NULL;
+    int q, j, ring = g_td5.track_span_ring_length;
+    if (!s_span_array || span < 0 || span >= s_span_count) return 0;
+    if (!s_corr_side_valid) {
+        free(s_cs);
+        s_cs = (int8_t *)calloc((size_t)s_span_count, 1);
+        s_corr_side_valid = 1;
+        if (ring <= 0 || ring > s_span_count) ring = s_span_count;
+        for (q = 0; s_cs && q < ring; q++)
+            if (s_span_array[q].span_type == 8) {
+                const int b = (int)s_span_array[q].link_next, c = fork_is_left(q) ? 1 : 2;
+                if (b < ring) continue;
+                for (j = b; j >= 0 && j < s_span_count && j < b + 1200; j++) {
+                    s_cs[j] = (int8_t)c;
+                    if (s_span_array[j].span_type == 10) break;
+                }
+            }
+        for (q = 0; s_cs && q < s_span_count; q++)
+            if (td5_track_loop_of_corridor(q) >= 0) s_cs[q] = 0;
+    }
+    return s_cs ? s_cs[span] : 0;
+}
+
+/* [round F FD item 1] FORK LANE CONTINUITY audit (static, deterministic). For every lane of every fork-related
+ * span -- F (type 8, forward, committed), a corridor end (type 10, forward), a corridor start (type 9, backward)
+ * and R (type 11, backward = oncoming) -- ask the two PREDICTIVE lane steps that do not re-walk the quads, the
+ * lane-assist look-ahead (laneassist_step_forward, forward only) and the traffic target
+ * (td5_track_traffic_next_span), where the car lands, and measure how far the lane it is given starts from where
+ * the lane it left ends: the midpoint of the source lane's exit edge against the midpoint of the destination
+ * lane's entry edge (raw strip rows: near row left_vertex_index, far row right_vertex_index). More than 60 % of
+ * the destination lane's width apart = a jump across lanes. Counted separately for LEFT and RIGHT forks.
+ * out[0..3] = left steps, left jumps, right steps, right jumps. Logs the first jumps of each side. */
+static int fla_edge_mid(int span, int lane, int far_row, double *x, double *z, double *w)
+{
+    const TD5_StripSpan *sp;
+    const TD5_StripVertex *a, *b;
+    int n, base;
+    if (span < 0 || span >= s_span_count) return 0;
+    sp = &s_span_array[span];
+    n = span_lane_count(sp);
+    if (lane < 0 || lane >= n) return 0;
+    base = far_row ? (int)sp->right_vertex_index : (int)sp->left_vertex_index;
+    a = vertex_at(base + lane); b = vertex_at(base + lane + 1);
+    if (!a || !b) return 0;
+    *x = sp->origin_x + 0.5 * ((double)a->x + (double)b->x);
+    *z = sp->origin_z + 0.5 * ((double)a->z + (double)b->z);
+    *w = sqrt(((double)a->x - b->x) * ((double)a->x - b->x) + ((double)a->z - b->z) * ((double)a->z - b->z));
+    return 1;
+}
+static void fla_check(int src, int lane, int fwd, int dst, int dsub, int left, const char *who, unsigned out[4])
+{
+    double sx, sz, sw, dx, dz, dw, d;
+    if (dst < 0) return;
+    if (!fla_edge_mid(src, lane, fwd, &sx, &sz, &sw) || !fla_edge_mid(dst, dsub, !fwd, &dx, &dz, &dw)) return;
+    d = sqrt((sx - dx) * (sx - dx) + (sz - dz) * (sz - dz));
+    out[left ? 0 : 2]++;
+    if (d > 0.6 * (dw > 1.0 ? dw : 1.0)) {
+        out[left ? 1 : 3]++;
+        if (out[left ? 1 : 3] <= 4u)
+            TD5_LOG_I(LOG_TAG, "[FORKLANE] %s fork: %s step span %d lane %d (type %d, %s) -> span %d lane %d starts %.0f "
+                      "from where it left (lane width %.0f)", left ? "LEFT" : "right", who, src, lane,
+                      s_span_array[src].span_type, fwd ? "forward" : "backward", dst, dsub, d, dw);
+    }
+}
+void td5_track_fork_lane_audit(unsigned out[4])
+{
+    int q, j, ring = g_td5.track_span_ring_length;
+    out[0] = out[1] = out[2] = out[3] = 0;
+    if (!s_span_array || !s_vertex_table) return;
+    if (ring <= 0 || ring > s_span_count) ring = s_span_count;
+    for (q = 0; q < s_span_count; q++) {
+        const int t = s_span_array[q].span_type;
+        const int n = span_lane_count(&s_span_array[q]);
+        int wide = -1, loop = 0, k;
+        if (t == 8 && q < ring) wide = q;
+        else if (t == 11 && q < ring) wide = q;
+        else if (t == 10 && q >= ring) wide = (int)s_span_array[q].link_next;   /* corridors only: the ring's */
+        else if (t == 9 && q >= ring) wide = (int)s_span_array[q].link_prev;    /* 0 / ring-1 are sentinels */
+        if (wide < 0 || wide >= s_span_count) continue;
+        for (k = 0; k < s_sl_n; k++) if (s_sl[k].D == wide || s_sl[k].A == wide) loop = 1;
+        if (loop) continue;                     /* block-loop mouths cross by containment, not by lanes */
+        for (j = 0; j < n; j++) {
+            const int left = fork_is_left(wide);
+            int ds = -1, dsub = 0, ns = 0, nsub = 0;
+            if (t == 8 || t == 10) {
+                if (laneassist_step_forward(q, j, 1, &ns, &nsub)) fla_check(q, j, 1, ns, nsub, left, "lane-assist", out);
+                ds = td5_track_traffic_next_span(q, j, 1, &dsub);
+                if (ds >= 0) fla_check(q, j, 1, ds, dsub, left, "traffic", out);
+            } else {
+                ds = td5_track_traffic_next_span(q, j, 0, &dsub);
+                if (ds >= 0) fla_check(q, j, 0, ds, dsub, left, "traffic", out);
+            }
+        }
+    }
+    TD5_LOG_I(LOG_TAG, "[FORKLANE] fork lane continuity: LEFT forks %u steps / %u lane jumps, right forks %u / %u",
+              out[0], out[1], out[2], out[3]);
+}
+
+/* [round F FD item 1] How many forks of the ring (type 8) have their corridor on the LEFT. */
+int td5_track_left_fork_count(void)
+{
+    int q, n = 0, ring = g_td5.track_span_ring_length;
+    if (!s_span_array) return 0;
+    if (ring <= 0 || ring > s_span_count) ring = s_span_count;
+    for (q = 0; q < ring; q++) if (s_span_array[q].span_type == 8 && fork_is_left(q)) n++;
+    return n;
+}
+
+/* [round F FD item 1] The lane quad of `span` that holds the world point (24.8 x/z), -1 when outside. */
+int td5_track_lane_at_world(int span, int32_t x, int32_t z)
+{
+    if (!s_span_array || span < 0 || span >= s_span_count) return -1;
+    return sl_lane_at(span, FP_TRUNC(x), FP_TRUNC(z), 0);
 }
 
 /* ===== [R1023 D] median gaps (see the MedGap note at the top of the file) ====== */
