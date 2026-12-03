@@ -20,6 +20,7 @@
 #include "../../../re/include/td5_actor_struct.h"  /* TD5_Actor field layout */
 
 #include <stdlib.h>
+#include <stdio.h>
 #include <string.h>
 #include <math.h>
 
@@ -653,6 +654,37 @@ void td5_replay_roam_record_tick(void)
         s->siren = (uint8_t)(td5_roam_cops_pursuing(slot) ? 1 : 0);
         s->_pad = 0;
             fh = rr_hash_actor(fh, slot, a, ox, oz);
+#ifndef TD5RE_RELEASE
+            {   /* DEV: TD5RE_ROAM_REPLAY_CSV=<path> dumps every recorded slot in the PLACE frame (rebase A/B) */
+                static FILE *s_csv; static int s_csv_init;
+                if (!s_csv_init) { const char *e = getenv("TD5RE_ROAM_REPLAY_CSV"); s_csv_init = 1;
+                    if (e && e[0]) { s_csv = fopen(e, "w"); if (s_csv) fprintf(s_csv, "k,slot,px,py,pz,vx,vy,vz,yaw,pitch,roll,speed,ox,oz,w0x,w0y,w0z,w1x,w1y,w1z,w2x,w2y,w2z,w3x,w3y,w3z,p0x,p0y,p0z,p1x,p1y,p1z,p2x,p2y,p2z,p3x,p3y,p3z,s0,s1,s2,s3,h0x,h0y,h0z,h1x,h1y,h1z,h2x,h2y,h2z,h3x,h3y,h3z,rx,rz,srx,srz\n"); } }
+                if (s_csv)
+                    fprintf(s_csv, "%d,%d,%lld,%d,%lld,%d,%d,%d,%d,%d,%d,%d,%d,%d", RR.nfr, slot,
+                            (long long)a->world_pos.x + (long long)ox * 256, (int)a->world_pos.y,
+                            (long long)a->world_pos.z + (long long)oz * 256, (int)a->linear_velocity_x,
+                            (int)a->linear_velocity_y, (int)a->linear_velocity_z, (int)a->euler_accum.yaw,
+                            (int)a->euler_accum.pitch, (int)a->euler_accum.roll, (int)a->longitudinal_speed, ox, oz);
+                if (s_csv) {
+                    const TD5_Vec3_Fixed *pr[4] = { &a->probe_FL, &a->probe_FR, &a->probe_RL, &a->probe_RR };
+                    int w;
+                    /* place frame for the 24.8 world points; the hires points are written in both units:
+                     * printed raw with the origin so the analyser can tell */
+                    for (w = 0; w < 4; w++)
+                        fprintf(s_csv, ",%lld,%d,%lld", (long long)a->wheel_contact_pos[w].x + (long long)ox * 256,
+                                (int)a->wheel_contact_pos[w].y, (long long)a->wheel_contact_pos[w].z + (long long)oz * 256);
+                    for (w = 0; w < 4; w++)
+                        fprintf(s_csv, ",%lld,%d,%lld", (long long)pr[w]->x + (long long)ox * 256, (int)pr[w]->y,
+                                (long long)pr[w]->z + (long long)oz * 256);
+                    for (w = 0; w < 4; w++) fprintf(s_csv, ",%d", (int)a->wheel_suspension_pos[w]);
+                    for (w = 0; w < 4; w++)
+                        fprintf(s_csv, ",%d,%d,%d", (int)a->wheel_world_positions_hires[w].x, (int)a->wheel_world_positions_hires[w].y,
+                                (int)a->wheel_world_positions_hires[w].z);
+                    fprintf(s_csv, ",%.6f,%.6f,%.6f,%.6f\n", (double)a->render_pos.x + ox, (double)a->render_pos.z + oz,
+                            (double)a->saved_render_pos.x + ox, (double)a->saved_render_pos.z + oz);
+                }
+            }
+#endif
             if (slot >= g_traffic_slot_base) tr++;
             if (s->siren) sir = 1;
             RR.nsnap++;
