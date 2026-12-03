@@ -106,19 +106,34 @@ void frontend_render_mods_overlay(float sx, float sy)
                 snprintf(line, sizeof line, "%s: %s  %s: %d", TR("PROVIDES"),
                          m->provides[0] ? m->provides : "-", TR("FILES"), m->file_count);
                 fe_draw_small_text(FE_MENU_BTN_X * sx, (MODS_INFO_Y + 16) * sy, line, 0xFFC0C0C0u, sx, sy);
-                if (m->files_lost > 0)
+                uint32_t col3 = 0xFFC0C0C0u;
+                if (m->script_error[0]) {          /* [round F FF item 2] script switched off */
+                    snprintf(line, sizeof line, "%s: %s", TR("SCRIPT OFF"), m->script_error);
+                    col3 = 0xFFFF7070u;
+                } else if (m->files_lost > 0) {
                     snprintf(line, sizeof line, "%s %d: %s", TR("OVERRIDDEN BY A LATER MOD"),
                              m->files_lost, m->first_conflict);
-                else
+                    col3 = 0xFFFFD060u;
+                } else {
                     snprintf(line, sizeof line, "%s", m->description);
-                fe_draw_small_text(FE_MENU_BTN_X * sx, (MODS_INFO_Y + 32) * sy, line,
-                                   m->files_lost > 0 ? 0xFFFFD060u : 0xFFC0C0C0u, sx, sy);
+                }
+                fe_draw_small_text(FE_MENU_BTN_X * sx, (MODS_INFO_Y + 32) * sy, line, col3, sx, sy);
             }
         }
     }
 
-    fe_draw_small_text(FE_MENU_BTN_X * sx, (MODS_INFO_Y + 52) * sy,
-                       TR("ENTER: ON/OFF   LEFT/RIGHT: LOAD ORDER (LOWER WINS)"), 0xFFC0C0C0u, sx, sy);
+    {   /* [round F FF] the mod's own load_after rule beats the order set here: say which one */
+        char dep[64];
+        int sel = (s_selected_button >= 0 && s_selected_button < s_mods_rows)
+                  ? td5_mods_ui_at(s_mods_page * MODS_ROWS + s_selected_button) : -1;
+        if (sel >= 0 && td5_mods_ui_load_after_conflict(sel, dep, sizeof dep)) {
+            snprintf(line, sizeof line, "%s %s", TR("STILL LOADS AFTER (ITS LOAD_AFTER RULE):"), dep);
+            fe_draw_small_text(FE_MENU_BTN_X * sx, (MODS_INFO_Y + 52) * sy, line, 0xFFFFD060u, sx, sy);
+        } else {
+            fe_draw_small_text(FE_MENU_BTN_X * sx, (MODS_INFO_Y + 52) * sy,
+                               TR("ENTER: ON/OFF   LEFT/RIGHT: LOAD ORDER (LOWER WINS)"), 0xFFC0C0C0u, sx, sy);
+        }
+    }
     if (td5_mods_ui_dirty())
         fe_draw_small_text(FE_MENU_BTN_X * sx, 444.0f * sy, TR("CHANGES APPLY ON THE NEXT START"),
                            0xFFE3D708u, sx, sy);

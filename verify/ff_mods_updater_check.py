@@ -55,6 +55,16 @@ meta = re.search(r"META_FILES=\(([^)]*)\)", dep)
 check("published meta files exclude mods/", bool(meta) and "mods" not in meta.group(1).lower(),
       f"META_FILES=({meta.group(1).strip() if meta else '?'})")
 
+# [round F FF item 2] THIRD_PARTY_NOTICES (licences of Lua, cJSON, stb, tinfl) must reach players.
+check("THIRD_PARTY_NOTICES exists at the repo root", os.path.exists(os.path.join(WT, "THIRD_PARTY_NOTICES")), "root file")
+check("deploy publishes THIRD_PARTY_NOTICES", bool(meta) and "THIRD_PARTY_NOTICES" in meta.group(1), "META_FILES")
+top = re.search(r"\$topLevel\s*=\s*@\(([^)]*)\)", man)
+if top and "THIRD_PARTY_NOTICES" in top.group(1):
+    check("manifest lists THIRD_PARTY_NOTICES", True, "$topLevel")
+else:
+    print("[WARN] manifest builder does not list THIRD_PARTY_NOTICES yet: add it to $topLevel in "
+          "scripts/make_release_manifest.ps1 (one line; .ps1 edits are off-limits on this account)")
+
 mp = os.path.join(WT, "manifest.json")
 if os.path.exists(mp):
     with open(mp, encoding="utf-8-sig") as f:

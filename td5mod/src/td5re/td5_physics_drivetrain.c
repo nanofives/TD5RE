@@ -35,6 +35,7 @@
 /* Include the full actor struct for field-level access.
  * The build system must add TD5RE/re/include to the include path (-I). */
 #include "../../../re/include/td5_actor_struct.h"
+#include "td5_script.h"   /* [round F FF item 2] mod script effects / events */
 
 #include <string.h>  /* memset, memcpy */
 #include <math.h>    /* cos, sin */
@@ -969,6 +970,16 @@ int32_t td5_physics_compute_drive_torque(TD5_Actor *actor)
         int32_t df = td5_physics_draft_mult((int)actor->slot_index);
         if (df != 0x100) {
             int64_t scaled = (int64_t)torque * (int64_t)df;
+            torque = (int32_t)((scaled + ((scaled >> 63) & 0xFF)) >> 8);
+        }
+    }
+
+    /* [round F FF item 2] MOD SCRIPT boost(): a script's drive multiplier for this racer.
+     * 1.0 (no-op) unless a live script set one, so races without scripts are unchanged. */
+    if (actor->slot_index < TD5_MAX_RACER_SLOTS) {   /* uint8_t: no >= 0 test */
+        int32_t sb = td5_script_drive_q8((int)actor->slot_index);
+        if (sb != 0x100) {
+            int64_t scaled = (int64_t)torque * (int64_t)sb;
             torque = (int32_t)((scaled + ((scaled >> 63) & 0xFF)) >> 8);
         }
     }
