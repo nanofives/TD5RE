@@ -1334,6 +1334,20 @@ static void handle_start(uint32_t sender, const void *data, int size)
      * -- adopt it so this machine launches the same track/cars/seed. */
     if (data && size >= 4 + (int)sizeof(TD5_NetRaceConfig)) {
         race_config_publish((const uint8_t *)data + 4);
+        /* [round F FA, proto v5] Adopt the host's race roster (see roster_mask
+         * in td5_net.h): the slots every peer marks human at InitRace. */
+        if (!s_is_host && s_race_config.proto_version == (uint32_t)TD5_NET_PROTO_VERSION) {
+            uint32_t m = s_race_config.roster_mask;
+            int i, n = 0;
+            for (i = 0; i < TD5_NET_MAX_PLAYERS; i++) {
+                int on = (m >> i) & 1u;
+                if (on && s_roster[i].id == 0) s_roster[i].id = (uint32_t)(i + 1);
+                s_roster[i].active = on ? 1u : 0u;
+                n += on;
+            }
+            s_player_count = n;
+            TD5_LOG_I(NET_LOG, "DXPSTART roster: mask 0x%X (%d players)", (unsigned)m, n);
+        }
         TD5_LOG_I(NET_LOG, "DXPSTART config: seed=0x%08X track=%d dir=%d",
                   s_race_config.rng_seed, s_race_config.track_index,
                   s_race_config.reverse_direction);
@@ -1511,6 +1525,13 @@ static void handle_roster(uint32_t sender, const void *data, int size)
 
     if (size < (int)sizeof(TD5_NetRoster))
         return;
+
+    /* [round F FA] The race roster came with DXPSTART; a late (delayed or
+     * re-ordered) lobby roster must not change it under the sim. */
+    if (net_ls_reliable() && !s_is_host && (s_active || s_ls_cl_start_acked)) {
+        TD5_LOG_W(NET_LOG, "DXPROSTER ignored: race starting or running");
+        return;
+    }
 
     roster = (const TD5_NetRoster *)data;
 
@@ -2914,8 +2935,11 @@ static void ws2_handle_game_control(const void *buf, int size, const SOCKADDR_IN
         if (!s_is_host && size >= (int)sizeof(RosterInfoMsg)) {
             const RosterInfoMsg *ri = (const RosterInfoMsg *)buf;
             int i;
+            /* [round F FA] names + latency only once the race roster is set */
+            int roster_frozen = net_ls_reliable() && (s_active || s_ls_cl_start_acked);
             for (i = 0; i < TD5_NET_MAX_PLAYERS; i++) {
-                s_roster[i].active = ri->active[i] ? 1 : 0;
+                if (!roster_frozen)
+                    s_roster[i].active = ri->active[i] ? 1 : 0;
                 s_slot_latency[i] = (int)ri->latency_ms[i];
                 /* [SEC 2026-06-15] Bound the read: ri->names[i] is wire data
                  * and may not be NUL-terminated within its 32 bytes; a bare

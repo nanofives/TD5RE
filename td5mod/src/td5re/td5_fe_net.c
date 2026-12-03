@@ -2175,6 +2175,10 @@ void Screen_NetworkLobby(void) {
                 /* [MP GAME MODES 2026-06-22] Replicate the host's chosen game
                  * mode + per-mode options so every peer boots the same mode. */
                 cfg.mode_config = g_td5.mp_mode_config;
+                /* [round F FA, proto v5] the race roster rides the reliable START */
+                cfg.roster_mask = 0;
+                for (slot = 0; slot < 6; slot++)
+                    if (td5_net_is_slot_active(slot)) cfg.roster_mask |= 1u << slot;
                 /* [NET GAME MODES 2026-07-04] Net cup TEAMS: there is no per-slot
                  * team-pick screen over the net, so auto-assign the net players
                  * round-robin to the chosen number of teams. Rides mode_config to
