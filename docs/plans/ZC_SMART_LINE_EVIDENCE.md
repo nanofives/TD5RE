@@ -122,3 +122,98 @@ Second spot for the same task: Washington FORWARD (config 14, on the list) spans
 end: with the line on slot 0 spins and stalls there once (selftest race, default seed), with it off
 the field piles up (6 spins, 5 stalls). The shipped-line selftest row therefore uses Washington
 REVERSE (config 14r), which is clean with the line on (6101 ticks, 0/0) and 20% slower without it.
+
+## Round F FF item 3: extended line (2026-12-03)
+
+Runner verify/zc_smart_line.py, 36 configurations x traffic 0 / 3 x seeds default / 11 / 22 (14 000-tick cap),
+A = line off, B = the round Z line forced on (RREF 34000), C = the new line forced on (RREF 80000 +
+PAD_SPEED 1). Verdict by verify/ff_line_shiplist.py (same rule as round Z). Whole field, A > B > C:
+stalls 1095 / 1154 / 947, spins 546 / 410 / 263, mean d% B -4.32, C -2.52.
+
+Causes found (per-tick aim trace, TD5RE_AI_LINE_TRACE=<slot>):
+- RREF 34000 let the line plan ~960 u/t at R 30000; at Jarash 223-229 slot 0 ran 620-640 u/t at full
+  steering lock, slid onto the rail and spun, and 3 cars piled into it (stalls at 239-242). The planned
+  speed almost never capped anything. RREF 80000 (tested 34k / 80k / 140k on seed default: 140k made the
+  line slower on average, +0.66%).
+- Inside the 12-span pad around a road discontinuity the planned speed was forced to full speed whatever
+  the radius (Newcastle 263-285, R down to 9164). PAD_SPEED 1 plans it from the radius of the path the car
+  drives there (the line blended with the authored route by the weight).
+- Rejected: LANES (each car keeps its own route offset around the line): stalls 357 -> 377 on seed default.
+- Newcastle span 276 (forced line, per-car order): the corner is clean with the new line (row 0/0); the
+  trace showed an under-steering car accelerating out of a braking event, not overspeed.
+
+| config | B (old line) | C (new line) | ship |
+|---|---|---|---|
+| 0 | off: tr0  +1.5% st 15>17 sp 11>10 X | tr3  +3.4% st 12>15 sp 11>14 X | off: tr0  +0.3% st 13>13 sp 10>8 X | tr3  +3.7% st 12>10 sp 11>2 X | off |
+| 0r | off: tr0  -3.1% st 22>22 sp 9>1 | tr3  -0.1% st 11>14 sp 4>1 X | off: tr0  -5.1% st 22>9 sp 9>6 | tr3  +0.9% st 11>7 sp 4>3 X | off |
+| 1 | off: tr0  -6.1% st 5>5 sp 2>2 | tr3  -1.4% st 6>9 sp 4>2 X | off: tr0  -0.3% st 5>2 sp 2>0 | tr3  +2.7% st 6>13 sp 4>5 X | off |
+| 1r | off: tr0  -6.6% st 9>10 sp 1>0 X | tr3  +1.6% st 16>13 sp 3>5 X | ON: tr0  -6.5% st 9>8 sp 1>1 | tr3  -2.3% st 16>12 sp 3>1 | ON |
+| 2 | off: tr0  -1.7% st 2>6 sp 5>5 X | tr3  -1.1% st 7>5 sp 8>7 | off: tr0  -4.5% st 2>4 sp 5>0 X | tr3  -1.5% st 7>6 sp 8>4 | off |
+| 2r | ON: tr0  -3.3% st 2>0 sp 2>1 | tr3  -2.6% st 5>1 sp 4>1 | ON: tr0  -3.6% st 2>0 sp 2>0 | tr3  -3.8% st 5>3 sp 4>3 | ON |
+| 3 | off: tr0  -3.8% st 17>46 sp 7>8 X | tr3  +1.4% st 18>46 sp 6>6 X | off: tr0  -0.4% st 17>46 sp 7>0 X | tr3  -0.3% st 18>56 sp 6>5 X | off |
+| 3r | ON: tr0  -4.4% st 36>10 sp 4>0 | tr3  -2.4% st 20>18 sp 4>2 | ON: tr0  -2.4% st 36>15 sp 4>1 | tr3  -3.5% st 20>8 sp 4>1 | ON |
+| 4 | off: tr0  +3.3% st 0>12 sp 0>12 X | tr3  -1.1% st 0>0 sp 0>0 | ON: tr0  -6.3% st 0>0 sp 0>0 | tr3  -4.0% st 0>0 sp 0>0 | ON |
+| 5 | ON: tr0 -18.5% st 3>1 sp 1>0 | tr3  -1.5% st 15>15 sp 0>6 | ON: tr0 -19.2% st 3>0 sp 1>0 | tr3  -7.5% st 15>1 sp 0>0 | ON |
+| 6 | ON: tr0  -2.6% st 2>1 sp 2>0 | tr3 -10.6% st 4>4 sp 2>2 | ON: tr0  -5.7% st 2>1 sp 2>0 | tr3 -13.0% st 4>1 sp 2>0 | ON |
+| 7 | off: tr0  -1.9% st 0>6 sp 0>2 X | tr3  -3.8% st 1>5 sp 0>1 X | off: tr0  -5.7% st 0>3 sp 0>0 X | tr3  +2.0% st 1>4 sp 0>0 X | off |
+| 8 | off: tr0  -6.3% st 2>6 sp 0>3 X | tr3  -6.3% st 2>4 sp 1>3 X | off: tr0  -7.3% st 2>1 sp 0>0 | tr3  -4.0% st 2>4 sp 1>0 X | off |
+| 8r | off: tr0  +0.7% st 14>29 sp 0>3 X | tr3  -5.4% st 7>15 sp 0>4 X | off: tr0  -2.9% st 14>19 sp 0>0 X | tr3 +10.0% st 7>22 sp 0>4 X | off |
+| 9 | off: tr0  +0.4% st 17>14 sp 8>9 X | tr3  -3.7% st 29>9 sp 6>0 | off: tr0  +2.5% st 17>26 sp 8>7 X | tr3  +0.7% st 29>30 sp 6>4 X | off |
+| 9r | off: tr0  +2.7% st 22>20 sp 1>0 X | tr3  -5.0% st 16>29 sp 0>2 X | off: tr0  +0.6% st 21>19 sp 1>2 X | tr3  -1.7% st 15>15 sp 0>0 | off |
+| 10 | ON: tr0  -6.4% st 6>0 sp 9>0 | tr3  -1.2% st 6>0 sp 6>0 | off: tr0  -6.5% st 6>0 sp 9>3 | tr3  +0.7% st 6>6 sp 6>3 X | off |
+| 10r | off: tr0  -5.8% st 6>0 sp 6>0 | tr3  +1.3% st 0>0 sp 3>3 X | ON: tr0  -5.9% st 6>0 sp 6>0 | tr3  -0.1% st 0>0 sp 3>0 | ON |
+| 11 | ON: tr0  -7.7% st 9>9 sp 9>3 | tr3 -12.3% st 9>9 sp 9>18 | ON: tr0  -2.6% st 9>9 sp 9>9 | tr3  -7.8% st 9>9 sp 9>21 | ON |
+| 11r | ON: tr0 -10.9% st 0>0 sp 0>0 | tr3 -11.1% st 0>0 sp 0>0 | off: tr0  -5.8% st 0>3 sp 0>3 X | tr3  -3.3% st 0>0 sp 0>0 | off |
+| 12 | off: tr0  -7.2% st 6>3 sp 6>3 | tr3  -0.0% st 6>15 sp 9>12 X | off: tr0  -7.3% st 6>6 sp 6>3 | tr3  +1.6% st 6>6 sp 9>0 X | off |
+| 12r | off: tr0  -5.4% st 6>15 sp 6>6 X | tr3  -4.8% st 6>6 sp 6>3 | ON: tr0  -7.4% st 6>0 sp 6>0 | tr3  -9.1% st 6>0 sp 6>0 | ON |
+| 13 | ON: tr0  -4.6% st 0>0 sp 0>3 | tr3  -4.0% st 6>0 sp 3>3 | ON: tr0  -1.8% st 0>0 sp 0>0 | tr3  -3.0% st 6>0 sp 3>3 | ON |
+| 13r | off: tr0  -6.2% st 0>3 sp 0>3 X | tr3  -2.5% st 0>0 sp 0>0 | off: tr0  +0.7% st 0>0 sp 0>0 X | tr3  +1.4% st 0>0 sp 0>0 X | off |
+| 14 | ON: tr0 -14.5% st 9>3 sp 9>3 | tr3  -8.2% st 6>6 sp 6>3 | off: tr0 -12.5% st 9>0 sp 9>0 | tr3  -2.9% st 6>9 sp 6>12 X | off |
+| 14r | ON: tr0 -15.1% st 3>0 sp 3>0 | tr3 -13.1% st 0>0 sp 0>0 | off: tr0  -9.4% st 3>0 sp 3>0 | tr3  -9.8% st 0>3 sp 0>6 X | off |
+| 15 | ON: tr0  -8.6% st 3>3 sp 3>6 | tr3  -2.9% st 3>3 sp 3>3 | ON: tr0  -5.7% st 3>3 sp 3>3 | tr3  -0.6% st 3>0 sp 3>0 | ON |
+| 15r | off: tr0  -4.4% st 0>3 sp 0>0 X | tr3  -7.3% st 3>0 sp 3>0 | off: tr0  -1.3% st 0>3 sp 0>3 X | tr3  -3.9% st 3>3 sp 3>3 | off |
+| 16 | ON: tr0 -14.8% st 3>0 sp 3>0 | tr3  -5.3% st 0>0 sp 3>0 | ON: tr0 -15.1% st 3>0 sp 3>0 | tr3  -4.8% st 0>0 sp 3>0 | ON |
+| 17 | off: tr0  -6.9% st 0>3 sp 0>3 X | tr3  -4.1% st 0>3 sp 0>0 X | off: tr0  +0.7% st 0>2 sp 0>1 X | tr3  +5.4% st 0>1 sp 0>0 X | off |
+| 18 | off: tr0  +3.4% st 9>20 sp 4>25 X | tr3  +0.9% st 14>16 sp 7>17 X | off: tr0  +5.2% st 9>12 sp 4>8 X | tr3  +0.4% st 14>12 sp 7>5 X | off |
+| 26 | off: tr0  +1.1% st 0>1 sp 0>1 X | tr3  +2.5% st 1>1 sp 1>2 X | off: tr0 +12.4% st 0>2 sp 0>3 X | tr3 +13.5% st 1>0 sp 1>1 X | off |
+| 28 | off: tr0  +2.3% st 10>14 sp 1>5 X | tr3  -4.1% st 14>12 sp 6>2 | off: tr0  +1.3% st 10>7 sp 1>0 X | tr3  -9.4% st 13>7 sp 5>0 | off |
+| 32 | ON: tr0  -1.1% st 53>44 sp 29>19 | tr3  -1.9% st 53>42 sp 31>15 | off: tr0  +4.2% st 53>21 sp 29>5 X | tr3  +5.3% st 53>36 sp 31>1 X | off |
+| 33 | off: tr0  -2.9% st 43>37 sp 35>24 | tr3  +1.5% st 39>43 sp 34>29 X | off: tr0  +5.4% st 43>9 sp 35>5 X | tr3 +11.2% st 39>14 sp 34>5 X | off |
+| 60 | off: tr0 -11.2% st 217>210 sp 92>45 | tr3 -19.5% st 214>223 sp 97>39 X | ON: tr0 -12.0% st 217>197 sp 92>47 | tr3 -14.8% st 214>209 sp 97>53 | ON |
+
+New ON list (k_line_tracks_default): 1r,2r,3r,4,5,6,10r,11,12r,13,15,16,60 (13; was 8).
+Off now: 7 (stalls 0>3 and 1>4, +2.0% with traffic), 14 (traffic 3: stalls 6>9), 14r (traffic 3: 0>3), 15r (0>3). The shipped-ON
+selftest row moved from Washington reverse to Bern reverse (zc-smart-line-bern-rev). Newcastle is ON and
+its old forced-line control passes. Line off and CLASSIC are tick-identical to the pre-change exe
+(race-r1/r2, zc-smart-newcastle-shipped, zc-line-forced-tokyo, same final hashes).
+
+## Proposal: a sturdier ship rule (not applied; the list above stays as measured)
+
+Why the current rule is fragile, from the round F FF data:
+- One stall episode flips a verdict. Of the 23 off configurations (new line, table above), 6 fail ONLY
+  on an added stall count of 3 or less summed over 3 seeds while faster at both traffic settings
+  (2, 8, 11r, 14, 14r, 15r), and 5 fail ONLY on a time loss under +2% with no added stalls
+  (0r +0.9, 9r +0.6, 10 +0.7, 12 +1.6, 13r +0.7 / +1.4).
+- On tracks 10-16 the 3 seeds give the same race (the round Z note: the seed does not perturb them;
+  confirmed here: every stall / spin count there is a multiple of 3). One event is counted 3 times and
+  the "3 seeds" are really 1 sample.
+- Stall and spin counts on the busy configs are large and noisy (60: 214 vs 223 over 3 seeds), so
+  "B <= A" is a coin flip when the true difference is near 0.
+
+Proposed rule, in order of value:
+1. Seeds that actually vary the race. Before counting a seed, check that its race differs: drop a seed
+   whose final tick hash equals another seed's for the same config/variant (the runner keeps the hash
+   with --keep-hash). Where the race seed does not perturb a track, vary something that does and that
+   both A and B share: the grid order (TD5RE_* start-order knob, or rotate the cars across slots) or a
+   per-seed start-span offset of 1-2 spans. Report the number of distinct races per config.
+2. More samples: 5 distinct races per config and traffic setting (10 per config) instead of 3.
+3. Stalls with a margin instead of strict "no more": ship when B's stall episodes <= A's + max(1, 10% of
+   A's), counted over distinct races, AND B has no stall that A never has at the same span on 2 or more
+   races (a repeatable new trouble spot is what really matters; a one-off pile-up is noise).
+4. Time with a margin: mean d% <= +0.5 (not > 0), and judged per traffic setting as now.
+5. Report a confidence column: per config the per-race d% spread; a config whose verdict would flip by
+   removing one race is marked "marginal" and stays at its previous state (ON stays ON, off stays off)
+   until more races decide it. This stops the list oscillating between rounds (round Z: 8 ON, round F:
+   4 of those 8 off and 9 new ON, on the same rule).
+
+Cost: 5 races x 2 traffic x 2 variants x 36 configs = 720 races, about 2.5 h on MARIANO-PA at 12 jobs.

@@ -229,7 +229,7 @@ Rows (c46d151c):
 - zc-smart-newcastle-shipped PASS `line=0 laps=2 slot0_fin=1 tick=4457 stalls=0 spins=0`; control
   TD5RE_SELFTEST_ZC1_FORCE_LINE=1 FAIL `line=1 ... tick=4307 stalls=1 spins=0` (slot 5, span 277,
   tick 919: the known issue in ZC_SMART_LINE_EVIDENCE.md).
-- zc-smart-line-washington-rev PASS `line=1 finish_tick=6101 (max 6700) stalls=0 spins=0`; controls
+- zc-smart-line-washington-rev (renamed zc-smart-line-bern-rev in round F FF, now Bern reverse) PASS `line=1 finish_tick=6101 (max 6700) stalls=0 spins=0`; controls
   TD5RE_AI_SMART_LINE=0 FAIL (7316 ticks, 1 stall 1 spin), planted stop FAIL (3 stalls, 6 spins).
 - zc-line-forced-tokyo (renamed: forces a config that does not ship) PASS `finish_tick=8019 (max 8200)`;
   control TD5RE_AI_SMART_LINE=0 FAIL (8250).

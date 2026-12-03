@@ -1,0 +1,538 @@
+"""net_loopback.py -- round F FA: loopback netplay harness (host + N clients on 127.0.0.1).
+
+    py -3.12 -I verify/net_loopback.py --row ffa-ls-clean-2p
+    py -3.12 -I verify/net_loopback.py --row ffa-ls-burst20-4p --repeat 3
+    py -3.12 -I verify/net_loopback.py --rows all --repeat 3
+    py -3.12 -I verify/net_loopback.py --peers 3 --loss 5 --jitter 100 --dup 2 --tag custom
+
+(A PowerShell runner would be the house style, but writing .ps1 is blocked by the managed policy on
+this account, so the launch recipe lives here.)
+
+What one run does
+  * Copies td5re.exe + td5re.ini.default into verify/out/net_<tag>/r<k>/p<i>/ per peer, so INI and
+    log/ are per peer (the game reads both next to its exe). The CWD stays the worktree (re/assets).
+  * Host: TD5RE_NET_LOBBY=1 + TD5RE_NET_AUTOSTART=<peers> (fires START once every client joined).
+    Clients: TD5RE_NET_LOBBY=join, Direct IP 127.0.0.1:<port>. With an impairment, every client
+    dials its own UDP relay (below) instead of the host, so each client<->host path is impaired.
+  * Every peer: TD5RE_NET_TEST_INPUT=1 (input = f(lockstep round, slot)), TD5RE_RACE_SEED pinned,
+    TD5RE_TICK_HASH=1 to p<i>/tickhash.csv, --RaceTraceMaxSimTicks=<ticks> (quits after the cap),
+    windowed, sent to the back, RT off, minimum graphics, all audio muted.
+  * Verdict: every peer's tick-hash rows identical on their common prefix (>= ticks - 2 rows), and,
+    with --ref, identical to the reference run's rows (loss/jitter must not change the sim at all).
+    Reads the [NETSTAT] line of each peer's log/engine.log (worst round wait, re-sends, ...).
+
+The relay ("shim"): one UDP socket the client dials + one upstream socket to the host. Per
+direction: Bernoulli loss (--loss %), or Gilbert-Elliott burst loss (--loss % with --burst <mean
+burst length>), fixed --delay ms + uniform --jitter ms per datagram (so datagrams reorder), and
+--dup % duplicates sent again after a further random delay. Seeded (--shim-seed).
+
+Prints one line per row as it finishes: "[N/M] <row> PASS|FAIL ...".
+Exit code 0 = every row passed.
+"""
+import argparse
+import ctypes
+import heapq
+import os
+import random
+import re
+import select
+import shutil
+import socket
+import subprocess
+import sys
+import threading
+import time
+
+WT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+OUT = os.path.join(WT, "verify", "out")
+GFX = ["--Lighting=0", "--Quality=0", "--SunShadows=0", "--Reflections=0", "--WetRoads=0",
+       "--StreetLights=0", "--CarLights=0", "--LegacyShadows=0", "--GIQuality=0",
+       "--ShadowRays=0", "--ReflectionQuality=0", "--CarShadows=0", "--VFX=0",
+       "--WorldBillboards=0", "--FoliageAA=0", "--RenderScale=50"]
+MUTE = ["--SFXVolume=0", "--MusicVolume=0", "--RadioVolume=0"]
+
+# name -> (peers, loss %, burst, delay ms, jitter ms, dup %, extra)
+ROWS = {
+    "ffa-ls-clean-2p":      dict(peers=2),
+    "ffa-ls-clean-4p":      dict(peers=4),
+    "ffa-ls-loss5-2p":      dict(peers=2, loss=5),
+    "ffa-ls-loss5-4p":      dict(peers=4, loss=5),
+    "ffa-ls-burst20-2p":    dict(peers=2, loss=20, burst=4),
+    "ffa-ls-burst20-4p":    dict(peers=4, loss=20, burst=4),
+    "ffa-ls-jitter100-2p":  dict(peers=2, delay=5, jitter=100),
+    "ffa-ls-jitter100-4p":  dict(peers=4, delay=5, jitter=100),
+    "ffa-ls-dup-2p":        dict(peers=2, dup=10, jitter=20),
+    "ffa-ls-mix-4p":        dict(peers=4, loss=10, burst=3, jitter=60, dup=5),
+    # one client quits cleanly at half the race (DXPDISCONNECT path) / is killed (silence path)
+    "ffa-ls-leave-3p":      dict(peers=3, leave=1),
+    "ffa-ls-kill-3p":       dict(peers=3, kill=1),
+    # the client runs a sim knob the host does not: the join must be refused (JOIN_NAK 5), no race
+    # every datagram both ways lost for 3 s mid-race (under the 4 s drop): the race must resume and
+    # still equal the clean run; frames are dumped so the WAITING FOR overlay can be looked at
+    "ffa-ls-blackout3s-2p": dict(peers=2, blackout=(22.0, 3.0), framedump=1),
+    "ffa-ls-knobs-2p":      dict(peers=2, client_env={"TD5RE_ACTOR_ORDER_FAITHFUL": "0"}, refuse=5),
+    # the host runs a race-affecting mod (car + tuning) the client lacks: refused (JOIN_NAK 6)
+    "ffa-ls-mods-sim-2p":   dict(peers=2, host_mods=["example_car_pack"], refuse=6),
+    # only a cosmetic mod differs (hub textures): the join goes through, the race matches the clean run
+    "ffa-ls-mods-cos-2p":   dict(peers=2, host_mods=["viper_gold_hubs"], ref="ffa-ls-clean-2p"),
+}
+# The clean run of the same peer count is the reference for the impaired rows.
+REF_OF = {"2": "ffa-ls-clean-2p", "3": None, "4": "ffa-ls-clean-4p"}
+
+
+def send_to_back(title, deadline):
+    u = ctypes.windll.user32
+    while time.time() < deadline:
+        h = u.FindWindowW(None, title)
+        if h:
+            u.SetWindowPos(h, 1, 0, 0, 0, 0, 0x0013)   # HWND_BOTTOM | NOSIZE|NOMOVE|NOACTIVATE
+            return True
+        time.sleep(0.2)
+    return False
+
+
+def close_window(title):
+    u = ctypes.windll.user32
+    h = u.FindWindowW(None, title)
+    if h:
+        u.PostMessageW(h, 0x0010, 0, 0)   # WM_CLOSE
+        return True
+    return False
+
+
+def free_udp_port(start):
+    for p in range(start, start + 400):
+        ok = True
+        for _ in range(1):
+            s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            try:
+                s.bind(("127.0.0.1", p))
+            except OSError:
+                ok = False
+            finally:
+                s.close()
+        if ok:
+            return p
+    raise RuntimeError("no free UDP port")
+
+
+class Impair:
+    def __init__(self, loss=0.0, burst=0.0, delay=0.0, jitter=0.0, dup=0.0, seed=1, blackout=None):
+        self.loss, self.burst, self.delay, self.jitter, self.dup = loss, burst, delay, jitter, dup
+        self.blackout = blackout          # (start s, length s) after the relay starts: lose everything
+        self.t0 = time.time()
+        self.rng = random.Random(seed)
+        self.bad = {"up": False, "down": False}
+
+    def active(self):
+        return self.loss > 0 or self.delay > 0 or self.jitter > 0 or self.dup > 0 or self.blackout
+
+    def lost(self, d):
+        if self.blackout:
+            t = time.time() - self.t0
+            if self.blackout[0] <= t < self.blackout[0] + self.blackout[1]:
+                return True
+        p = self.loss / 100.0
+        if p <= 0:
+            return False
+        if self.burst and self.burst > 1:
+            # Gilbert-Elliott: everything in BAD is lost; mean bad run = burst; bad share = p.
+            p_bg = 1.0 / self.burst
+            p_gb = p * p_bg / max(1e-9, 1.0 - p)
+            if self.bad[d]:
+                if self.rng.random() < p_bg:
+                    self.bad[d] = False
+            elif self.rng.random() < p_gb:
+                self.bad[d] = True
+            return self.bad[d]
+        return self.rng.random() < p
+
+    def delay_s(self):
+        return (self.delay + self.rng.uniform(0, self.jitter)) / 1000.0
+
+
+class Relay(threading.Thread):
+    """UDP relay between ONE client and the host, impairing both directions."""
+
+    def __init__(self, listen_port, host_port, imp):
+        super().__init__(daemon=True)
+        self.imp = imp
+        self.ls = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self.ls.bind(("127.0.0.1", listen_port))
+        self.us = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self.us.bind(("127.0.0.1", 0))
+        self.host = ("127.0.0.1", host_port)
+        self.client = None
+        self.q = []
+        self.seq = 0
+        self.stop = False
+        self.st = {"up": 0, "down": 0, "up_lost": 0, "down_lost": 0, "dups": 0}
+
+    def _sched(self, sock, data, addr, d):
+        self.st[d] += 1
+        if self.imp.lost(d):
+            self.st[d + "_lost"] += 1
+            return
+        now = time.perf_counter()
+        self.seq += 1
+        heapq.heappush(self.q, (now + self.imp.delay_s(), self.seq, sock, data, addr))
+        if self.imp.dup > 0 and self.imp.rng.random() < self.imp.dup / 100.0:
+            self.seq += 1
+            self.st["dups"] += 1
+            heapq.heappush(self.q, (now + self.imp.delay_s() + self.imp.rng.uniform(0, 0.03),
+                                    self.seq, sock, data, addr))
+
+    def run(self):
+        while not self.stop:
+            now = time.perf_counter()
+            while self.q and self.q[0][0] <= now:
+                _, _, sock, data, addr = heapq.heappop(self.q)
+                if addr:
+                    try:
+                        sock.sendto(data, addr)
+                    except OSError:
+                        pass
+            to = 0.005
+            if self.q:
+                to = max(0.0, min(to, self.q[0][0] - now))
+            try:
+                r, _, _ = select.select([self.ls, self.us], [], [], to)
+            except OSError:
+                break
+            for s in r:
+                try:
+                    data, src = s.recvfrom(4096)
+                except OSError:
+                    continue   # WSAECONNRESET from an ICMP port-unreachable
+                if s is self.ls:
+                    self.client = src
+                    self._sched(self.us, data, self.host, "up")
+                else:
+                    self._sched(self.ls, data, self.client, "down")
+
+    def close(self):
+        self.stop = True
+        self.join(2)
+        self.ls.close()
+        self.us.close()
+
+
+def peer_env(i, title, hashfile, seed, role, autostart, extra):
+    e = {k: v for k, v in os.environ.items() if not k.startswith("TD5RE_")}
+    e.update({
+        "TD5RE_RT": "0",
+        "TD5RE_WINDOW_TITLE": title,
+        "TD5RE_TICK_HASH": "1",
+        "TD5RE_TICK_HASH_FILE": hashfile,
+        "TD5RE_RACE_SEED": str(seed),
+        "TD5RE_NET_TEST_INPUT": "1",
+        "TD5RE_NET_DROP_MS": "4000",
+        "TD5RE_NET_LOBBY": "1" if role == "host" else "join",
+    })
+    if role == "host":
+        e["TD5RE_NET_AUTOSTART"] = str(autostart)
+    for k, v in extra.items():
+        e[k if k.startswith("TD5RE_") else "TD5RE_" + k] = v
+    return e
+
+
+def read_hash_rows(path):
+    rows, heads = [], []
+    try:
+        with open(path, "r", encoding="utf-8", errors="replace") as f:
+            for ln in f:
+                ln = ln.strip()
+                if not ln:
+                    continue
+                if ln.startswith("#"):
+                    heads.append(ln)
+                    continue
+                p = ln.split(",")
+                if len(p) >= 6:
+                    # seq, simtick, phase, hash (cam + rand columns are render-side, not compared)
+                    rows.append((p[0], p[1], p[2], p[5]))
+    except FileNotFoundError:
+        pass
+    return rows, heads
+
+
+def netstat(peerdir):
+    out = []
+    try:
+        with open(os.path.join(peerdir, "log", "engine.log"), "r", encoding="utf-8", errors="replace") as f:
+            for ln in f:
+                if "[NETSTAT]" in ln or "lockstep: dropping" in ln or "connection lost" in ln \
+                        or "Join rejected" in ln or "JOIN_NAK" in ln or "sim knob hash" in ln                         or "mods:" in ln:
+                    out.append(ln.strip())
+    except FileNotFoundError:
+        pass
+    return out
+
+
+def stat_fields(line):
+    d = {}
+    for m in re.finditer(r"(\w+)=([0-9.]+)", line):
+        d[m.group(1)] = m.group(2)
+    return d
+
+
+def run_once(cfg, tag, k, args):
+    peers = cfg["peers"]
+    rdir = os.path.join(OUT, "net_" + tag, "r%d" % k)
+    if os.path.isdir(rdir):
+        shutil.rmtree(rdir)
+    os.makedirs(rdir)
+    exe_src = os.path.join(WT, args.exe)
+    ini_src = os.path.join(WT, "td5re.ini.default")
+    base = free_udp_port(37150 + (os.getpid() % 40) * 10)
+    host_port = base
+    imp_on = any(cfg.get(x, 0) for x in ("loss", "delay", "jitter", "dup", "blackout"))
+    relays, procs, titles, pdirs = [], [], [], []
+    ticks = args.ticks
+    t0 = time.time()
+    try:
+        for i in range(peers):
+            pdir = os.path.join(rdir, "p%d" % i)
+            os.makedirs(pdir)
+            shutil.copy2(exe_src, os.path.join(pdir, "td5re.exe"))
+            shutil.copy2(ini_src, os.path.join(pdir, "td5re.ini.default"))
+            os.makedirs(os.path.join(pdir, "mods"))   # each peer's own (empty) mods folder
+            if i == 0:
+                for mname in cfg.get("host_mods", []):
+                    shutil.copytree(os.path.join(WT, "docs", "examples", "mods", mname),
+                                    os.path.join(pdir, "mods", mname))
+            pdirs.append(pdir)
+        for i in range(peers):
+            role = "host" if i == 0 else "client"
+            port = host_port
+            if role == "client" and imp_on:
+                lp = free_udp_port(host_port + 1 + i)
+                imp = Impair(cfg.get("loss", 0), cfg.get("burst", 0), cfg.get("delay", 0),
+                             cfg.get("jitter", 0), cfg.get("dup", 0), seed=args.shim_seed * 100 + i,
+                             blackout=cfg.get("blackout"))
+                r = Relay(lp, host_port, imp)
+                r.start()
+                relays.append(r)
+                port = lp
+            title = "ffa_%s_r%d_p%d" % (tag, k, i)
+            cap = ticks
+            if cfg.get("leave") and i == peers - 1:
+                cap = ticks // 2
+            argv = [os.path.join(pdirs[i], "td5re.exe"), "--Windowed=1", "--Width=480", "--Height=270",
+                    "--SkipIntro=1", "--StartScreen=11", "--GamePort=%d" % port,
+                    "--RaceTraceMaxSimTicks=%d" % cap] + GFX + MUTE
+            extra = dict(x.split("=", 1) for x in args.extra if "=" in x)
+            if role == "client":
+                extra.update(cfg.get("client_env", {}))
+            if cfg.get("framedump"):
+                extra["TD5RE_FRAMEDUMP"] = os.path.join(pdirs[i], "fd_%05d.png")
+                extra["TD5RE_FRAMEDUMP_EVERY"] = "20"
+            env = peer_env(i, title, os.path.join(pdirs[i], "tickhash.csv"), args.seed, role, peers, extra)
+            p = subprocess.Popen(argv, cwd=WT, env=env)
+            procs.append(p)
+            titles.append(title)
+            threading.Thread(target=send_to_back, args=(title, time.time() + 30), daemon=True).start()
+            time.sleep(1.5 if i == 0 else 0.4)
+        # kill row: terminate one client mid-race (no DXPDISCONNECT -> host must notice the silence)
+        killed = None
+        if cfg.get("kill"):
+            time.sleep(args.kill_after)
+            victim = procs[peers - 1]
+            if victim.poll() is None:
+                victim.terminate()
+                killed = peers - 1
+        # wait for the first exit (tick cap), then let the rest finish and close them cleanly
+        deadline = t0 + (30 if cfg.get("refuse") else args.timeout)
+        first_exit = None
+        while time.time() < deadline:
+            alive = [p.poll() is None for p in procs]
+            live_needed = [a for j, a in enumerate(alive) if j != killed and
+                           not (cfg.get("leave") and j == peers - 1)]
+            if first_exit is None and not all(live_needed):
+                first_exit = time.time()
+            if not any(alive):
+                break
+            if first_exit and time.time() - first_exit > args.grace:
+                for j, p in enumerate(procs):
+                    if p.poll() is None:
+                        close_window(titles[j])
+                end = time.time() + 20
+                while time.time() < end and any(p.poll() is None for p in procs):
+                    time.sleep(0.3)
+                break
+            time.sleep(0.5)
+        if cfg.get("refuse"):   # nothing quits by itself: close every window cleanly
+            for j, p in enumerate(procs):
+                if p.poll() is None:
+                    close_window(titles[j])
+            end = time.time() + 20
+            while time.time() < end and any(p.poll() is None for p in procs):
+                time.sleep(0.3)
+        for p in procs:   # only the PIDs this run started
+            if p.poll() is None:
+                p.kill()
+    finally:
+        for r in relays:
+            r.close()
+    wall = time.time() - t0
+
+    hashes = [read_hash_rows(os.path.join(d, "tickhash.csv")) for d in pdirs]
+    stats = [netstat(d) for d in pdirs]
+    shim = [dict(r.st) for r in relays]
+    return dict(rdir=rdir, hashes=hashes, stats=stats, shim=shim, wall=wall, killed=killed)
+
+
+def compare(res, cfg, args, ref_rows=None):
+    """-> (ok, message, rows_of_host)"""
+    peers = cfg["peers"]
+    if cfg.get("refuse"):
+        code = cfg["refuse"]
+        want = {5: "Join rejected: sim knob hash", 6: "Join rejected: mods hash"}[code]
+        hostlog = " ".join(res["stats"][0])
+        clog = " ".join(res["stats"][1])
+        rows = sum(len(h[0]) for h in res["hashes"])
+        nak = "JOIN_NAK: reason=%d" % code
+        ok = (want in hostlog) and (nak in clog) and rows == 0
+        return ok, "host refused=%s client NAK%d=%s race rows=%d" % (want in hostlog, code, nak in clog, rows), []
+    rows = [h[0] for h in res["hashes"]]
+    lens = [len(r) for r in rows]
+    msgs = ["rows=%s" % lens]
+    ok = True
+    survivors = [j for j in range(peers) if j != res["killed"]]
+    if cfg.get("leave"):
+        survivors = [j for j in survivors if j != peers - 1]
+    # Only LOCKSTEP ticks are compared: one row per completed round ([NETSTAT] rounds=). A peer
+    # whose lockstep ended (the host quit, it was dropped) keeps ticking locally through its exit
+    # fade with no merged input; those rows are not shared state.
+    rounds = []
+    for st in res["stats"]:
+        r = None
+        for s in st:
+            if "[NETSTAT]" in s:
+                m = re.search(r"rounds=(\d+)", s)
+                if m:
+                    r = int(m.group(1))
+        rounds.append(r)
+    msgs.append("rounds=%s" % rounds)
+    for j in range(peers):
+        if rounds[j] is not None:
+            rows[j] = rows[j][:rounds[j]]
+    # every survivor (a leaver / killed peer is not one) must finish the race IN lockstep
+    need = args.ticks - 4
+    for j in survivors:
+        race_rows = [r for r in rows[j] if r[2] == "R"]
+        if len(race_rows) < need:
+            ok = False
+            msgs.append("p%d only %d lockstep race ticks (< %d)" % (j, len(race_rows), need))
+    host = rows[0]
+    for j in range(1, peers):
+        other = rows[j]
+        n = min(len(host), len(other))
+        if n == 0:
+            if j == res["killed"]:
+                continue          # killed by the harness: its buffered hash file never reached disk
+            ok = False
+            msgs.append("p%d no tick-hash rows" % j)
+            continue
+        for x in range(n):
+            if host[x] != other[x]:
+                ok = False
+                msgs.append("p%d DESYNC at row %d: host %s vs %s" % (j, x, host[x], other[x]))
+                break
+    if cfg.get("leave") or cfg.get("kill"):
+        hostlog = " ".join(res["stats"][0])
+        dropped = "lockstep: dropping slot %d" % (peers - 1) in hostlog
+        msgs.append("host dropped p%d=%s" % (peers - 1, dropped))
+        ok = ok and dropped
+    if ref_rows is not None:
+        n = min(len(host), len(ref_rows))
+        same = all(host[x] == ref_rows[x] for x in range(n))
+        if not same or n < need:
+            ok = False
+            msgs.append("differs from the clean reference (common %d rows)" % n)
+        else:
+            msgs.append("== clean ref on %d rows" % n)
+    final = host[-1][3] if host else "-"
+    msgs.append("final=%s" % final)
+    return ok, "; ".join(msgs), host
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--row", default="")
+    ap.add_argument("--rows", default="", help="comma list or 'all'")
+    ap.add_argument("--tag", default="")
+    ap.add_argument("--peers", type=int, default=2)
+    ap.add_argument("--loss", type=float, default=0)
+    ap.add_argument("--burst", type=float, default=0)
+    ap.add_argument("--delay", type=float, default=0)
+    ap.add_argument("--jitter", type=float, default=0)
+    ap.add_argument("--dup", type=float, default=0)
+    ap.add_argument("--ticks", type=int, default=900)
+    ap.add_argument("--seed", type=int, default=24680)
+    ap.add_argument("--shim-seed", type=int, default=7)
+    ap.add_argument("--repeat", type=int, default=1)
+    ap.add_argument("--exe", default="td5re.exe")
+    ap.add_argument("--extra", action="append", default=[], help="KNOB=value (TD5RE_ prefix optional)")
+    ap.add_argument("--timeout", type=int, default=300)
+    ap.add_argument("--grace", type=int, default=12)
+    ap.add_argument("--kill-after", type=float, default=15)
+    ap.add_argument("--no-ref", action="store_true")
+    args = ap.parse_args()
+
+    if args.rows == "all":
+        names = list(ROWS)
+    elif args.rows:
+        names = [x.strip() for x in args.rows.split(",") if x.strip()]
+    elif args.row:
+        names = [args.row]
+    else:
+        names = [args.tag or "custom"]
+        ROWS[names[0]] = dict(peers=args.peers, loss=args.loss, burst=args.burst, delay=args.delay,
+                              jitter=args.jitter, dup=args.dup)
+    total = len(names) * args.repeat
+    n = 0
+    all_ok = True
+    ref_cache = {}
+    summary = []
+    for name in names:
+        cfg = ROWS[name]
+        finals = []
+        for k in range(args.repeat):
+            n += 1
+            res = run_once(cfg, name, k, args)
+            ref_rows = None
+            refname = cfg.get("ref") or REF_OF.get(str(cfg["peers"]))
+            imp = any(cfg.get(x, 0) for x in ("loss", "delay", "jitter", "dup", "blackout", "ref"))
+            if imp and refname and not args.no_ref:
+                if refname not in ref_cache:
+                    rr = read_hash_rows(os.path.join(OUT, "net_" + refname, "r0", "p0", "tickhash.csv"))[0]
+                    ref_cache[refname] = rr if rr else None
+                ref_rows = ref_cache[refname]
+                if ref_rows is None:
+                    print("   (no clean reference run for %s yet: run it first)" % refname)
+            ok, msg, host = compare(res, cfg, args, ref_rows)
+            if host:
+                finals.append(host[-1][3])
+            all_ok &= ok
+            line = "[%d/%d] %s r%d %s %s (%.0f s)" % (n, total, name, k, "PASS" if ok else "FAIL", msg, res["wall"])
+            print(line, flush=True)
+            for j, st in enumerate(res["stats"]):
+                for s in st:
+                    if "[NETSTAT]" in s or "dropping" in s or "connection lost" in s or "rejected" in s:
+                        print("      p%d %s" % (j, s[s.find("]") + 1:].strip() if "[NETSTAT]" not in s
+                                                    else s[s.find("[NETSTAT]"):]), flush=True)
+            for j, sh in enumerate(res["shim"]):
+                print("      shim c%d %s" % (j + 1, sh), flush=True)
+            summary.append(line)
+        if args.repeat > 1 and not (cfg.get("kill") or cfg.get("leave") or cfg.get("refuse")):
+            same = len(set(finals)) == 1 and len(finals) == args.repeat
+            print("   %s: final tick hash over %d runs: %s -> %s" %
+                  (name, args.repeat, ",".join(finals), "REPEATS" if same else "DIFFERS"), flush=True)
+            all_ok &= same
+    print("ALL PASS" if all_ok else "SOME FAILED", flush=True)
+    return 0 if all_ok else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

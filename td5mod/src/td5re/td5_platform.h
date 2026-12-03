@@ -1045,6 +1045,9 @@ typedef struct {
 } TD5_RTAllocStats;
 void td5_plat_rt_alloc_stats(TD5_RTAllocStats *out);
 void td5_plat_rt_alloc_stats_reset(void);
+/* [round F FC item 4] lighting benchmark GPU window (see Backend_RTBenchWindow) */
+void td5_plat_rt_bench_window(int on);
+int  td5_plat_rt_bench_stats(float *rt_p50, float *rt_p95, float *total_p95);
 
 /** Upload a texture page to the GPU. Returns 0 on failure. */
 int td5_plat_render_upload_texture(int page_index, const void *pixels, int width, int height, int format);

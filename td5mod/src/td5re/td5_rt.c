@@ -27,6 +27,7 @@
 #include "td5_input.h"      /* td5_input_is_playback_active (chassis-lift parity) */
 #include "td5_roam_mode.h"  /* [round UA] td5_roam_active: no RT world feed in roam */
 #include "td5_roam_render.h" /* [round F FC] the resident roam tiles feed the TLAS */
+#include "td5_rt_bench.h"   /* [round F FC item 4] the lighting benchmark rides the RT frame */
 #include "../../../re/include/td5_actor_struct.h"
 
 #include <math.h>
@@ -1660,6 +1661,8 @@ void td5_rt_frame(int vp, int pane_x, int pane_y, int pane_w, int pane_h)
 {
     float cam[3], right[3], up[3], fwd[3], basis9[9];
     unsigned gen;
+
+    if (vp == 0) td5_rt_bench_race_frame();   /* [round F FC item 4] lighting benchmark phases */
 
     if (!td5_rt_available()) return;
 

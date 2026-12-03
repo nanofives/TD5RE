@@ -1,0 +1,7 @@
+# round F FC item 4: PERFORMANCE > AUTO-SELECT runs the lighting benchmark and lands back on PERFORMANCE.
+# Launch with --StartScreen=53 (PERFORMANCE).
+sync menu
+240 log FC4 on performance
++10 focus AUTO-SELECT
++5 key enter press
++5 log FC4 auto-select pressed

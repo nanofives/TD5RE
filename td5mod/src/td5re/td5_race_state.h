@@ -40,6 +40,7 @@ int  td5_game_get_slot_state(int slot);
 int  td5_game_slot_is_empty_racer(int slot);
 int  td5_game_get_racer_count(void);
 int  td5_game_get_player_slot(int viewport);
+void td5_game_request_race_exit(void);   /* [round F FC item 4] QUIT TO MENU without the menu (td5_game.c) */
 int  td5_game_get_view_pan(int vp);
 
 /* --- Mode queries ------------------------------------------------------- */
