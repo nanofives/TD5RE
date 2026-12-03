@@ -338,6 +338,19 @@ unsigned Backend_RTGeneration(void);
  * mesh count, for the game's scene-feed diag line. Any pointer may be NULL. */
 void Backend_RTPoolStats(unsigned *vb_used, unsigned *vb_cap, unsigned *ib_used,
                          unsigned *ib_cap, unsigned *meshes);
+/* [round F FC item 3] BLAS / staging allocation counters (d3d12_dxr.c pools). Reset clears the counters,
+ * not the pools. */
+typedef struct BackendRTAllocStats {
+    unsigned blas_commit, stage_commit;      /* committed-resource creations (one per BLAS / per upload) */
+    unsigned blas_pool, stage_pool;          /* placements served by the arenas instead                  */
+    unsigned blas_chunks, stage_chunks;      /* arena chunks created (lifetime of the device)             */
+    unsigned blas_pool_mb, stage_pool_mb;    /* arena sizes                                               */
+    unsigned blas_live_mb;                   /* BLAS bytes in use in the arena                            */
+    double   blas_commit_ms, stage_commit_ms;/* CPU ms in those creations                                 */
+    double   pool_ms, chunk_ms;              /* CPU ms placing in the arenas / creating chunks            */
+} BackendRTAllocStats;
+void Backend_RTAllocStats(BackendRTAllocStats *out);
+void Backend_RTAllocStatsReset(void);
 
 /* [RT WARMUP 2026-08-08] Loading-screen pre-warm so the FIRST race frame never
  * pays the RT first-frame cost stack that TDR'd slower GPUs (e.g. RTX 3070 froze
