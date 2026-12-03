@@ -217,3 +217,19 @@ Final exe = build_all of 175629c3 (lint 3/3, 23/23, 83/83). Full x3: 131 PASS / 
    Not changed: a fresh INI copied from td5re.ini.default is normalised at first boot (keys added,
    some values rewritten, e.g. Width/Height 2560x1351 -> 640x480) by the load-time migration that runs
    BEFORE the command line is parsed; that is template/reader drift, not a CLI value.
+
+## Final: test what ships (2026-12-03) - GREEN
+
+build_all of 5fc751c7: dev + release OK, lint 3/3, 23/23, 83/83, smoke shader headers unchanged.
+Full x3: 133 R rows (168 report rows), **133 PASS / 0 FAIL each**, 138 rows with identical verdict +
+final tick hash across the 3 runs. Smoke x3: 14/14 each, identical. z/y/x12 rows in one launch:
+35/35 PASS. Seed 99991: MODELS sha256 63F4D047 / md5 20E55F6F.
+
+Rows (c46d151c):
+- zc-smart-newcastle-shipped PASS `line=0 laps=2 slot0_fin=1 tick=4457 stalls=0 spins=0`; control
+  TD5RE_SELFTEST_ZC1_FORCE_LINE=1 FAIL `line=1 ... tick=4307 stalls=1 spins=0` (slot 5, span 277,
+  tick 919: the known issue in ZC_SMART_LINE_EVIDENCE.md).
+- zc-smart-line-washington-rev PASS `line=1 finish_tick=6101 (max 6700) stalls=0 spins=0`; controls
+  TD5RE_AI_SMART_LINE=0 FAIL (7316 ticks, 1 stall 1 spin), planted stop FAIL (3 stalls, 6 spins).
+- zc-line-forced-tokyo (renamed: forces a config that does not ship) PASS `finish_tick=8019 (max 8200)`;
+  control TD5RE_AI_SMART_LINE=0 FAIL (8250).
