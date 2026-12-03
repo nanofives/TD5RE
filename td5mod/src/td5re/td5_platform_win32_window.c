@@ -965,11 +965,34 @@ void td5_plat_present(int vsync)
             s_fd_every = (ev && atoi(ev) > 0) ? atoi(ev) : 30;
         }
         static int s_fd_tick = -2;
+        /* [round F FC 2026-12-03] TD5RE_FRAMEDUMP_TICKS="450,700,1000": one dump per listed sim tick (ascending),
+         * TD5RE_FRAMEDUMP a printf format with one %d (the tick), so an A/B pair of runs gives several matched
+         * moments from one launch each. */
+        static int s_fd_ticks[16], s_fd_nticks = -1, s_fd_tick_i;
+        if (s_fd_nticks < 0) {
+            const char *t = getenv("TD5RE_FRAMEDUMP_TICKS");
+            s_fd_nticks = 0;
+            while (t && *t && s_fd_nticks < 16) {
+                s_fd_ticks[s_fd_nticks++] = atoi(t);
+                t = strchr(t, ',');
+                if (t) t++;
+            }
+        }
         if (s_fd_tick == -2) {
             const char *t = getenv("TD5RE_FRAMEDUMP_TICK");
             s_fd_tick = (t && t[0]) ? atoi(t) : -1;
         }
-        if (s_fd_on && s_fd_tick >= 0) {
+        if (s_fd_on && s_fd_nticks > 0) {
+            if (s_fd_tick_i < s_fd_nticks && g_td5.game_state == TD5_GAMESTATE_RACE &&
+                (int)g_td5.simulation_tick_counter >= s_fd_ticks[s_fd_tick_i]) {
+                char buf[320];
+                snprintf(buf, sizeof(buf), s_fd_path, s_fd_ticks[s_fd_tick_i]);
+                td5_plat_dump_frame_png(buf);
+                TD5_LOG_I("plat", "frame dumped at sim tick %d (target %d) -> %s",
+                          (int)g_td5.simulation_tick_counter, s_fd_ticks[s_fd_tick_i], buf);
+                s_fd_tick_i++;
+            }
+        } else if (s_fd_on && s_fd_tick >= 0) {
             if (g_td5.game_state == TD5_GAMESTATE_RACE &&
                 (int)g_td5.simulation_tick_counter >= s_fd_tick) {
                 td5_plat_dump_frame_png(s_fd_path);

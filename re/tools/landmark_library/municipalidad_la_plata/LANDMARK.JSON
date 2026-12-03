@@ -1,0 +1,23 @@
+{
+ "format": 1,
+ "place": "la_plata_partido",
+ "id": "municipalidad_la_plata",
+ "title": "Palacio Municipal (Plaza Moreno)",
+ "match": {
+  "osm": [
+   "r11309986"
+  ],
+  "wikidata": [
+   "Q6464475"
+  ],
+  "name": [
+   "Municipalidad de La Plata"
+  ]
+ },
+ "replace": "none",
+ "base": {
+  "civic": 0
+ },
+ "pieces": [],
+ "note": "Tier A wins: OSM models the palace as 11 building:parts (40 m mansard tower, hipped wings), drawn by roam JC. The entry keeps them (replace none). To drop in a hand model: add MODEL.OBJ, set replace \"all\" and mesh \"MODEL.OBJ\"."
+}

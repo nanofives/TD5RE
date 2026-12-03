@@ -46,6 +46,7 @@
 
 #include "td5_ai_internal.h"
 #include "td5_roam_mode.h"   /* [GEO FREE ROAM F3-B] td5_roam_active: one-actor roam layout */
+#include "td5_script.h"   /* [round F FF item 2] mod script effects / events */
 
 int32_t *g_route_state_base;     /* 0x4AFB60 */
 char    *g_actor_base = NULL;    /* 0x4AB108 -- the one definition; declared in td5_ai.h */
@@ -2806,8 +2807,9 @@ void td5_ai_compute_rubber_band(void) {
                 modifier = smod;
         }
 
-        /* [0x00432E32-39] MOV ECX,0x100; SUB ECX,EAX; MOV [EDI],ECX */
-        g_actor_route_steer_bias[i] = 0x100 - modifier;
+        /* [0x00432E32-39] MOV ECX,0x100; SUB ECX,EAX; MOV [EDI],ECX
+         * [round F FF item 2] + a MOD SCRIPT's ai_aggression (0 unless a live script set one). */
+        g_actor_route_steer_bias[i] = 0x100 - modifier + td5_script_ai_bias_delta(i);
     }
 }
 

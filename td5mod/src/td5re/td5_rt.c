@@ -26,8 +26,10 @@
 #include "td5_ai.h"
 #include "td5_input.h"      /* td5_input_is_playback_active (chassis-lift parity) */
 #include "td5_roam_mode.h"  /* [round UA] td5_roam_active: no RT world feed in roam */
+#include "td5_roam_render.h" /* [round F FC] the resident roam tiles feed the TLAS */
 #include "../../../re/include/td5_actor_struct.h"
 
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
@@ -53,6 +55,7 @@ static void rt_diag(const char *fmt, ...)
  * is a dev A/B override that wins when set. td5_rt_set_quality (menu toggle)
  * overwrites it at runtime for an instant LOW<->HIGH switch. */
 static int s_quality_high = -1;
+static int rt_roam_fallen(void);   /* [round F FC] FREE ROAM feed, below */
 
 static int rt_quality_seed(void)
 {
@@ -240,11 +243,10 @@ int td5_rt_active(void)
      * screen-space sun shadows with an empty-scene result. Until the roam tiles
      * are fed (docs/plans/RT_OLDER_GPU_PLAN.md, step R3), roam runs the LOW
      * lighting stack. TD5RE_RT_ROAM=1 restores the old behaviour for A/B. */
-    if (td5_roam_active()) {
-        static int s_roam_rt = -1;
-        if (s_roam_rt < 0) s_roam_rt = td5_env_int("TD5RE_RT_ROAM", 0, 0, 1);
-        if (!s_roam_rt) return 0;
-    }
+    /* [round F FC 2026-12-03] step R3 done: the roam tiles ARE fed now (FREE ROAM feed below), so roam runs RT
+     * by default. TD5RE_RT_ROAM=0 = round UA's LOW stack in roam (A/B); a session whose budget could not be met
+     * fell back to LOW (rt_roam_fallen, see the FREE ROAM feed). */
+    if (td5_roam_active() && (!td5_rt_roam_wanted() || rt_roam_fallen())) return 0;
     /* "in a race, not frontend/FMV" is guaranteed by the sole caller: td5_rt_frame
      * runs only from the in-race per-pane deferred site, and the RT passes it
      * arms (shadow/light/SSR) are dispatched only during race rendering -- so the
@@ -416,6 +418,8 @@ void td5_rt_level_build(void)
      * calls this unconditionally; in LOW it must not build the ASes (td5_rt_frame
      * lazily rebuilds on a later LOW->HIGH switch). See td5_rt_frame. */
     if (!td5_rt_active()) return;
+    /* [round F FC] free roam: the strip is the HOST level's, not drawn; the roam tiles are the world */
+    if (td5_roam_active()) return;
 
     /* [TDR FIX 2026-09-07] Probe the guards BEFORE tearing anything down. This
      * used to destroy every track/scenery/actor BLAS and only then discover it
@@ -503,12 +507,25 @@ void td5_rt_level_build(void)
     }
 }
 
-void td5_rt_level_unload(void)
+static void rt_roam_destroy_all(void);   /* [round F FC] FREE ROAM feed, below */
+
+static void rt_unload_all(void)
 {
     rt_destroy_meshes();
+    rt_roam_destroy_all();
     /* A new level (or a HIGH->LOW->HIGH round trip) gets a fresh retry budget. */
     s_track_built = 0;
     s_track_build_tries = 0;
+}
+
+static void rt_roam_session_reset(void);  /* [round F FC] */
+
+void td5_rt_level_unload(void)
+{
+    /* Called at InitRace (a new race, a restart): also the start of a new free-roam session, whose budget
+     * gets a fresh chance (a fallback to LOW lasts one session). */
+    rt_unload_all();
+    rt_roam_session_reset();
 }
 
 /* ---- actor mesh feed: TD5_MeshHeader (object space) -> RT mesh ------------- */
@@ -987,6 +1004,476 @@ static void rt_scene_update(int budget)
     }
 }
 
+/* ======================================================================== *
+ *  [round F FC 2026-12-03] FREE ROAM feed (RT_OLDER_GPU_PLAN step R3)
+ * ======================================================================== *
+ * The free-roam city is not in MODELS.DAT: its streets, ground and scenery are
+ * roam tiles baked by td5_roam_render.c and streamed in and out round the
+ * players. Round UA ran roam at LIGHTING LOW because the TLAS held the cars
+ * only. Now every resident tile within TD5RE_RT_ROAM_RADIUS_M of a player (or
+ * the pane 0 camera) becomes BLAS, built when it comes into range and released
+ * when it leaves (or the stream drops / replaces it):
+ *   - two LAYERS per tile, each split at the u16 vertex limit: 0 = road /
+ *     junction / ground / skirt / water meshes, 1 = scenery (buildings, walls,
+ *     furniture, trees as static crossed cutout quads like the race tracks);
+ *   - inside a chunk the triangles are grouped by (page, material) so a whole
+ *     tile is a few dozen geometry ranges (one GeoRecord each), not one per mesh;
+ *   - vertices are stored relative to the tile's sphere centre at feed time
+ *     (small floats, full precision) and the INSTANCE carries the translation.
+ *     A world-origin rebase (td5_roam_rebase.c) moves every resident tile by the
+ *     same shift, so it only changes instance transforms: no BLAS is rebuilt;
+ *   - the feed is budgeted per frame (TD5RE_RT_ROAM_FEED_VERTS, nearest tile
+ *     first, at least one tile a frame) and the wrapper builds the BLAS within
+ *     its own per-frame triangle budget; the TLAS is rebuilt every frame as on
+ *     the race tracks (~0.03 ms);
+ *   - commands the ray tracer must not see as solid are left out: a vertex
+ *     offset pointer (not resolvable on a runtime header copy), opcode 4
+ *     (camera-facing sprites), translucent / additive pages (glass, glows), and
+ *     billboard tag 2 (additive).
+ * FALLBACK: when the budget cannot be met the session falls back to LIGHTING
+ * LOW (td5_rt_active returns 0 in roam until the next race init) and says why
+ * once in the log: a BLAS allocation failed (RT pools or mesh registry full),
+ * local VRAM passed TD5RE_RT_ROAM_VRAM_PCT of the OS budget, or a frame's feed
+ * took more than TD5RE_RT_ROAM_FEED_MS_MAX ms of CPU three times. Rendering
+ * only: nothing here touches simulation state. */
+
+#define RT_ROAM_MAX_TILES  256
+#define RT_ROAM_CHUNKS     24
+#define RT_ROAM_KEYS       256
+#define RT_ROAM_TRI_CAP    65536
+
+typedef struct {
+    uint32_t serial;
+    int      tx, tz;
+    int      handle[RT_ROAM_CHUNKS];
+    uint8_t  layer[RT_ROAM_CHUNKS];
+    int      nh;
+    float    anchor[3];        /* render frame at feed time                 */
+    int32_t  sdx0, sdz0;       /* rebase shift at feed time                 */
+    int      verts, tris;
+    int      seen;             /* resident in this frame's tile list        */
+} RTRoamTile;
+
+static RTRoamTile s_roam[RT_ROAM_MAX_TILES];
+static int        s_roam_n;
+static unsigned   s_roam_gen;
+static int        s_roam_mat_done;
+static int        s_roam_fallback;
+static int        s_roam_slow;            /* feed frames over the CPU budget       */
+static unsigned   s_roam_frame;
+static TD5_RTRoamStats s_rs;
+
+/* accumulator: vertices in s_acc_verts, keyed triangles here, flushed into
+ * s_acc_idx (grouped by key) + s_acc_ranges */
+typedef struct { unsigned short a, b, c, key; } RTRoamTri;
+static RTRoamTri s_ra_tri[RT_ROAM_TRI_CAP];
+static int       s_ra_ntri;
+static struct { int page; unsigned matid; int count, first; } s_ra_key[RT_ROAM_KEYS];
+static int       s_ra_nkey;
+
+int td5_rt_roam_wanted(void)
+{
+    static int v = -1;
+    if (v < 0) {
+        v = td5_env_int("TD5RE_RT_ROAM", 1, 0, 1);
+        TD5_LOG_I("rt", "free roam ray tracing: %s (TD5RE_RT_ROAM=%d)",
+                  v ? "ON: city tiles feed the TLAS" : "OFF: roam runs LIGHTING LOW", v);
+    }
+    return v;
+}
+static int rt_roam_radius_units(void)
+{   static int v = -1; if (v < 0) v = td5_env_int("TD5RE_RT_ROAM_RADIUS_M", 700, 100, 4000); return v * 430; }
+static int rt_roam_feed_verts(void)
+{   static int v = -1; if (v < 0) v = td5_env_int("TD5RE_RT_ROAM_FEED_VERTS", 160000, 1000, 4000000); return v; }
+static int rt_roam_ground_mask(void)
+{   /* 1 = the road / ground layer casts sun shadows (bridges, decks, hills); 0 = receiver only (A/B) */
+    static int v = -1; if (v < 0) v = td5_env_int("TD5RE_RT_ROAM_GROUND_CAST", 1, 0, 1); return v ? 0xFF : 0xFE; }
+static double rt_roam_feed_ms_max(void)
+{   static int v = -1; if (v < 0) v = td5_env_int("TD5RE_RT_ROAM_FEED_MS_MAX", 16, 0, 1000); return (double)v; }
+static int rt_roam_vram_pct(void)
+{   static int v = -1; if (v < 0) v = td5_env_int("TD5RE_RT_ROAM_VRAM_PCT", 92, 10, 100); return v; }
+
+static void rt_roam_trigger_fallback(const char *why)
+{
+    if (s_roam_fallback) return;
+    s_roam_fallback = 1;
+    s_rs.fallback = 1;
+    snprintf(s_rs.fallback_why, sizeof s_rs.fallback_why, "%s", why);
+    TD5_LOG_W("rt", "free roam RT FALLBACK to LIGHTING LOW for this session: %s", why);
+}
+
+static void rt_roam_release(RTRoamTile *T)
+{
+    int c;
+    for (c = 0; c < T->nh; c++) if (T->handle[c]) td5_plat_rt_mesh_destroy(T->handle[c]);
+    memset(T, 0, sizeof *T);
+}
+
+static void rt_roam_destroy_all(void)
+{
+    int i;
+    for (i = 0; i < s_roam_n; i++) rt_roam_release(&s_roam[i]);
+    s_roam_n = 0;
+    s_roam_mat_done = 0;
+}
+
+static void rt_roam_reset_acc(void) { s_acc_nv = 0; s_ra_ntri = 0; s_ra_nkey = 0; }
+
+static void rt_roam_flush(RTRoamTile *T, int layer)
+{
+    int k, t, ni = 0, nr = 0, h;
+    if (s_acc_nv < 3 || s_ra_ntri < 1) { rt_roam_reset_acc(); return; }
+    for (k = 0; k < s_ra_nkey; k++) s_ra_key[k].count = 0;
+    for (t = 0; t < s_ra_ntri; t++) s_ra_key[s_ra_tri[t].key].count++;
+    for (k = 0; k < s_ra_nkey; k++) {
+        if (!s_ra_key[k].count) continue;
+        s_ra_key[k].first = ni;
+        s_acc_ranges[nr].first_index = (unsigned)ni;
+        s_acc_ranges[nr].index_count = (unsigned)s_ra_key[k].count * 3u;
+        s_acc_ranges[nr].texture_id  = (unsigned)s_ra_key[k].page;
+        s_acc_ranges[nr].matid_flags = s_ra_key[k].matid;
+        ni += s_ra_key[k].count * 3;
+        nr++;
+    }
+    for (k = 0; k < s_ra_nkey; k++) s_ra_key[k].count = 0;   /* reuse as a cursor */
+    for (t = 0; t < s_ra_ntri; t++) {
+        const RTRoamTri *tr = &s_ra_tri[t];
+        int at = s_ra_key[tr->key].first + s_ra_key[tr->key].count * 3;
+        s_acc_idx[at + 0] = tr->a; s_acc_idx[at + 1] = tr->b; s_acc_idx[at + 2] = tr->c;
+        s_ra_key[tr->key].count++;
+    }
+    if (T->nh >= RT_ROAM_CHUNKS) {
+        static int s_warned;
+        if (!s_warned) { s_warned = 1; TD5_LOG_W("rt", "RT ROAM: tile %d,%d needs more than %d chunks: extra geometry dropped", T->tx, T->tz, RT_ROAM_CHUNKS); }
+        rt_roam_reset_acc(); return;
+    }
+    h = td5_plat_rt_mesh_create(s_acc_verts, (unsigned)s_acc_nv, s_acc_idx, (unsigned)ni, s_acc_ranges, (unsigned)nr);
+    if (h) {
+        T->handle[T->nh] = h; T->layer[T->nh] = (uint8_t)layer; T->nh++;
+        T->verts += s_acc_nv; T->tris += s_ra_ntri;
+        s_rs.verts_fed += (unsigned)s_acc_nv; s_rs.tris_fed += (unsigned)s_ra_ntri;
+    } else {
+        s_rs.fail++;
+        TD5_LOG_W("rt", "RT ROAM: tile %d,%d chunk mesh_create FAILED (verts=%d tris=%d ranges=%d)",
+                  T->tx, T->tz, s_acc_nv, s_ra_ntri, nr);
+        rt_roam_trigger_fallback("a BLAS allocation failed (RT vertex/index pool or mesh registry full)");
+    }
+    rt_roam_reset_acc();
+}
+
+static int rt_roam_key(int page, unsigned matid)
+{
+    int k;
+    for (k = s_ra_nkey - 1; k >= 0; k--)
+        if (s_ra_key[k].page == page && s_ra_key[k].matid == matid) return k;
+    if (s_ra_nkey >= RT_ROAM_KEYS) return -1;
+    s_ra_key[s_ra_nkey].page = page; s_ra_key[s_ra_nkey].matid = matid;
+    return s_ra_nkey++;
+}
+
+/* Room for `nv` vertices and `nt` triangles of key (page, matid) in the open chunk: flush when not. */
+static int rt_roam_room(RTRoamTile *T, int layer, int nv, int nt, int page, unsigned matid)
+{
+    int key;
+    if (s_acc_nv + nv > RT_ACC_VERT_CAP || s_ra_ntri + nt > RT_ROAM_TRI_CAP) rt_roam_flush(T, layer);
+    key = rt_roam_key(page, matid);
+    if (key < 0) { rt_roam_flush(T, layer); key = rt_roam_key(page, matid); }
+    return key;
+}
+
+/* One mesh's commands, vertex v at v + origin/256 (render frame) minus the tile anchor. */
+static void rt_roam_add_mesh(RTRoamTile *T, int layer, const TD5_MeshHeader *m)
+{
+    const TD5_PrimitiveCmd *cmds = m->commands;
+    const TD5_MeshVertex   *base = m->vertices;
+    const double ox = (double)m->origin_x / 256.0 - (double)T->anchor[0];
+    const double oy = (double)m->origin_y / 256.0 - (double)T->anchor[1];
+    const double oz = (double)m->origin_z / 256.0 - (double)T->anchor[2];
+    int c, cursor = 0;
+    for (c = 0; c < m->command_count; c++) {
+        const TD5_PrimitiveCmd *cmd = &cmds[c];
+        const int tris = cmd->triangle_count, quads = cmd->quad_count, need = tris * 3 + quads * 4;
+        const TD5_MeshVertex *v;
+        int page, tp, key, j, vb, t, q;
+        unsigned matid;
+        if (need <= 0) continue;
+        if (cmd->vertex_data_ptr != 0) { s_rs.skip_ptr++; continue; }   /* the renderer's cursor does not move either */
+        if (cursor + need > m->total_vertex_count) break;
+        v = base + cursor; cursor += need;
+        if (cmd->dispatch_type == 4 || cmd->dispatch_type < 0 || cmd->dispatch_type > 6) { s_rs.skip_bb4++; continue; }
+        page = cmd->texture_page_id;
+        tp = td5_asset_get_page_transparency(page);
+        if (tp == 2 || tp == 3) {
+            static unsigned char s_said[1024];
+            s_rs.skip_blend++;
+            if (page >= 0 && page < 1024 && !s_said[page]) {   /* once per page per process */
+                s_said[page] = 1;
+                TD5_LOG_I("rt", "RT ROAM: page %d (%s) is left out of the ray-traced scene", page,
+                          tp == 2 ? "translucent" : "additive");
+            }
+            continue;
+        }
+        matid = td5_material_id_for_page(page);
+        if (tp == 1 && !rt_cutout_opaque()) matid |= RT_MATID_CUTOUT;
+        if (need > RT_ACC_VERT_CAP) continue;
+        key = rt_roam_room(T, layer, need, tris + quads * 2, page, matid);
+        if (key < 0) continue;
+        vb = s_acc_nv;
+        for (j = 0; j < need; j++) {
+            TD5_RTVertex *o = &s_acc_verts[s_acc_nv++];
+            o->pos[0] = (float)((double)v[j].pos_x + ox);
+            o->pos[1] = (float)((double)v[j].pos_y + oy);
+            o->pos[2] = (float)((double)v[j].pos_z + oz);
+            o->uv[0] = v[j].tex_u; o->uv[1] = v[j].tex_v;
+            o->color = v[j].lighting;
+        }
+        for (t = 0; t < tris; t++) {
+            RTRoamTri *r = &s_ra_tri[s_ra_ntri++];
+            r->a = (unsigned short)(vb + t * 3); r->b = (unsigned short)(vb + t * 3 + 1);
+            r->c = (unsigned short)(vb + t * 3 + 2); r->key = (unsigned short)key;
+        }
+        for (q = 0; q < quads; q++) {
+            const int a = vb + tris * 3 + q * 4;
+            RTRoamTri *r = &s_ra_tri[s_ra_ntri++];
+            r->a = (unsigned short)a; r->b = (unsigned short)(a + 1); r->c = (unsigned short)(a + 2); r->key = (unsigned short)key;
+            r = &s_ra_tri[s_ra_ntri++];
+            r->a = (unsigned short)a; r->b = (unsigned short)(a + 2); r->c = (unsigned short)(a + 3); r->key = (unsigned short)key;
+        }
+    }
+}
+
+/* A camera-facing billboard (tag 1): two static crossed cutout quads at its bounding centre, the race-track
+ * rule (rt_acc_add_billboard), so the shadow does not swing with the camera. */
+static void rt_roam_add_billboard(RTRoamTile *T, const TD5_MeshHeader *m)
+{
+    static const unsigned char k_q[4][3] = { {0,1,2}, {0,2,3}, {4,5,6}, {4,6,7} };
+    const float cx = m->bounding_center_x - T->anchor[0], cy = m->bounding_center_y - T->anchor[1];
+    const float cz = m->bounding_center_z - T->anchor[2], e = m->bounding_radius * 0.7071f;
+    int page, key, vb, i;
+    TD5_RTVertex *v;
+    if (!(m->bounding_radius > 1.0f) || cx != cx || cy != cy || cz != cz) return;
+    page = (m->command_count > 0 && m->commands) ? m->commands[0].texture_page_id : 0;
+    if (page <= 2) return;
+    key = rt_roam_room(T, 1, 8, 4, page, td5_material_id_for_page(page) | (rt_cutout_opaque() ? 0u : RT_MATID_CUTOUT));
+    if (key < 0) return;
+    vb = s_acc_nv; v = &s_acc_verts[vb];
+    v[0].pos[0]=cx-e; v[0].pos[1]=cy-e; v[0].pos[2]=cz;  v[0].uv[0]=0; v[0].uv[1]=0;
+    v[1].pos[0]=cx-e; v[1].pos[1]=cy+e; v[1].pos[2]=cz;  v[1].uv[0]=0; v[1].uv[1]=1;
+    v[2].pos[0]=cx+e; v[2].pos[1]=cy+e; v[2].pos[2]=cz;  v[2].uv[0]=1; v[2].uv[1]=1;
+    v[3].pos[0]=cx+e; v[3].pos[1]=cy-e; v[3].pos[2]=cz;  v[3].uv[0]=1; v[3].uv[1]=0;
+    v[4].pos[0]=cx; v[4].pos[1]=cy-e; v[4].pos[2]=cz-e;  v[4].uv[0]=0; v[4].uv[1]=0;
+    v[5].pos[0]=cx; v[5].pos[1]=cy+e; v[5].pos[2]=cz-e;  v[5].uv[0]=0; v[5].uv[1]=1;
+    v[6].pos[0]=cx; v[6].pos[1]=cy+e; v[6].pos[2]=cz+e;  v[6].uv[0]=1; v[6].uv[1]=1;
+    v[7].pos[0]=cx; v[7].pos[1]=cy-e; v[7].pos[2]=cz+e;  v[7].uv[0]=1; v[7].uv[1]=0;
+    for (i = 0; i < 8; i++) v[i].color = 0xFF808080u;
+    s_acc_nv += 8;
+    for (i = 0; i < 4; i++) {
+        RTRoamTri *r = &s_ra_tri[s_ra_ntri++];
+        r->a = (unsigned short)(vb + k_q[i][0]); r->b = (unsigned short)(vb + k_q[i][1]);
+        r->c = (unsigned short)(vb + k_q[i][2]); r->key = (unsigned short)key;
+    }
+}
+
+static int rt_roam_mesh_ok(const TD5_MeshHeader *m)
+{
+    if (!m || (uintptr_t)m < 0x10000u) return 0;
+    if (m->command_count <= 0 || m->command_count > 4096) return 0;
+    if (m->total_vertex_count <= 0 || m->total_vertex_count > 131072) return 0;
+    if (!m->commands || !m->vertices) return 0;
+    return 1;
+}
+
+static void rt_roam_feed(RTRoamTile *T, const TD5_RoamRTTile *t, int32_t sdx, int32_t sdz)
+{
+    int k;
+    uint32_t i;
+    memset(T, 0, sizeof *T);
+    T->serial = t->serial; T->tx = t->tx; T->tz = t->tz;
+    T->anchor[0] = t->cx; T->anchor[1] = t->cy; T->anchor[2] = t->cz;
+    T->sdx0 = sdx; T->sdz0 = sdz;
+    rt_roam_reset_acc();
+    for (k = 0; k < t->nmesh; k++)
+        if (rt_roam_mesh_ok(t->mesh[k])) rt_roam_add_mesh(T, 0, t->mesh[k]);
+    rt_roam_flush(T, 0);
+    for (i = 0; i < t->nscn; i++) {
+        const TD5_MeshHeader *m = &t->smesh[i];
+        if (!rt_roam_mesh_ok(m)) continue;
+        if (m->texture_page_id == 1) { if (rt_billboards_on()) rt_roam_add_billboard(T, m); }
+        else if (m->texture_page_id == 2) continue;          /* additive glow billboard */
+        else if (rt_scenery_on()) rt_roam_add_mesh(T, 1, m);
+    }
+    rt_roam_flush(T, 1);
+    s_rs.tiles_fed_total++;
+}
+
+/* The free-roam pages whose class the generator knows: water reflects, asphalt gets the wet-road response. */
+static void rt_roam_materials(void)
+{
+    int road, cls[3], ground, water, k;
+    static int s_on = -1;
+    if (s_roam_mat_done) return;
+    s_roam_mat_done = 1;
+    if (s_on < 0) s_on = td5_env_int("TD5RE_RT_ROAM_MATERIALS", 1, 0, 1);
+    if (!s_on) return;
+    td5_roam_render_rt_pages(&road, cls, &ground, &water);
+    if (water >= 0) td5_material_force_page_class(water, TD5_MAT_WATER);
+    if (road >= 0)  td5_material_force_page_class(road, TD5_MAT_WETROAD);
+    for (k = 0; k < 3; k++) if (cls[k] >= 0) td5_material_force_page_class(cls[k], TD5_MAT_WETROAD);
+    TD5_LOG_I("rt", "free roam RT materials: water page %d -> WATER, road pages %d/%d/%d/%d -> WETROAD "
+              "(TD5RE_RT_ROAM_MATERIALS=1)", water, road, cls[0], cls[1], cls[2]);
+}
+
+/* Least distance from (x, z) to a player car or the pane 0 camera, minus the tile radius. */
+static double rt_roam_dist(float x, float z, float tr)
+{
+    int views = (g_td5.viewport_count > 0) ? g_td5.viewport_count : 1, v;
+    double best, d;
+    float cam[3];
+    td5_camera_get_position(&cam[0], &cam[1], &cam[2]);
+    best = sqrt((double)(x - cam[0]) * (x - cam[0]) + (double)(z - cam[2]) * (z - cam[2])) - tr;
+    if (views > TD5_MAX_VIEWPORTS) views = TD5_MAX_VIEWPORTS;
+    for (v = 0; v < views; v++) {
+        TD5_Actor *a = td5_game_get_actor(td5_game_get_player_slot(v));
+        double ax, az;
+        if (!a) continue;
+        ax = (double)a->world_pos.x * RT_INV256; az = (double)a->world_pos.z * RT_INV256;
+        d = sqrt((x - ax) * (x - ax) + (z - az) * (z - az)) - tr;
+        if (d < best) best = d;
+    }
+    return best;
+}
+
+static void rt_roam_update(int unbounded)
+{
+    static struct { int i; double d; } cand[RT_ROAM_MAX_TILES];
+    int n, i, j, nc = 0, budget = rt_roam_feed_verts(), fed_verts = 0, fed_tiles = 0, chunks = 0;
+    const double R = (double)rt_roam_radius_units(), margin = 150.0 * 430.0;
+    int32_t sdx, sdz;
+    uint64_t t0;
+    unsigned gen = td5_plat_rt_generation();
+
+    if (gen != s_roam_gen) { rt_roam_destroy_all(); s_roam_gen = gen; }
+    if (!td5_roam_render_began()) { if (s_roam_n) rt_roam_destroy_all(); return; }
+    rt_roam_materials();
+    s_roam_frame++;
+    td5_roam_render_rt_shift(&sdx, &sdz);
+    for (j = 0; j < s_roam_n; j++) s_roam[j].seen = 0;
+    n = td5_roam_render_rt_count();
+    for (i = 0; i < n; i++) {
+        TD5_RoamRTTile t;
+        double d;
+        int fed = -1;
+        if (!td5_roam_render_rt_tile(i, &t)) continue;
+        d = rt_roam_dist(t.cx, t.cz, t.r);
+        for (j = 0; j < s_roam_n; j++) if (s_roam[j].serial == t.serial) { fed = j; break; }
+        if (fed >= 0) {
+            if (d <= R + margin) s_roam[fed].seen = 1;     /* else: left the range -> evicted below */
+        } else if (d <= R && nc < RT_ROAM_MAX_TILES) {
+            cand[nc].i = i; cand[nc].d = d; nc++;
+        }
+    }
+    /* evict: out of range, dropped by the stream, or replaced (new serial) */
+    for (j = 0; j < s_roam_n; ) {
+        if (s_roam[j].seen) { j++; continue; }
+        rt_roam_release(&s_roam[j]);
+        s_rs.tiles_evicted++;
+        s_roam[j] = s_roam[--s_roam_n];
+        memset(&s_roam[s_roam_n], 0, sizeof s_roam[0]);
+    }
+    /* feed nearest first */
+    for (i = 1; i < nc; i++) {
+        int k = i;
+        while (k > 0 && cand[k - 1].d > cand[k].d) {
+            const int ti = cand[k].i; const double td = cand[k].d;
+            cand[k] = cand[k - 1]; cand[k - 1].i = ti; cand[k - 1].d = td; k--;
+        }
+    }
+    t0 = td5_plat_time_us();
+    for (i = 0; i < nc && s_roam_n < RT_ROAM_MAX_TILES && !s_roam_fallback; i++) {
+        TD5_RoamRTTile t;
+        if (!unbounded && fed_tiles > 0 && fed_verts >= budget) break;
+        if (!td5_roam_render_rt_tile(cand[i].i, &t)) continue;
+        rt_roam_feed(&s_roam[s_roam_n], &t, sdx, sdz);
+        s_roam[s_roam_n].seen = 1;
+        fed_verts += s_roam[s_roam_n].verts;
+        s_roam_n++;
+        fed_tiles++;
+    }
+    if (fed_tiles) {
+        const double ms = (double)(td5_plat_time_us() - t0) / 1000.0;
+        s_rs.feed_frames++;
+        s_rs.feed_ms_sum += ms;
+        if (ms > s_rs.feed_ms_max) s_rs.feed_ms_max = ms;
+        rt_diag("ROAM_FEED frame=%u tiles+%d verts=%d ms=%.2f resident=%d cand=%d", s_roam_frame, fed_tiles, fed_verts, ms, n, nc);
+        if (!unbounded && ms > rt_roam_feed_ms_max() && ++s_roam_slow >= 3) {
+            char why[96];
+            snprintf(why, sizeof why, "the tile feed took over %.0f ms of CPU in 3 frames (last %.1f ms)", rt_roam_feed_ms_max(), ms);
+            rt_roam_trigger_fallback(why);
+        }
+    }
+    for (j = 0; j < s_roam_n; j++) chunks += s_roam[j].nh;
+    s_rs.tiles_fed_now = s_roam_n;
+    s_rs.chunks_now = chunks;
+    if (s_roam_n > s_rs.max_tiles_now) s_rs.max_tiles_now = s_roam_n;
+    {
+        unsigned vbu = 0, vbc = 0, ibu = 0, ibc = 0, nm = 0;
+        td5_plat_rt_pool_stats(&vbu, &vbc, &ibu, &ibc, &nm);
+        if ((vbu >> 20) > s_rs.vb_peak_mb) s_rs.vb_peak_mb = vbu >> 20;
+        if ((ibu >> 20) > s_rs.ib_peak_mb) s_rs.ib_peak_mb = ibu >> 20;
+    }
+    if ((s_roam_frame % 120u) == 1u) {
+        unsigned long long use = 0, bud = 0;
+        if (td5_plat_vram_info(&use, &bud) && bud) {
+            if (!s_rs.vram_first_mb) s_rs.vram_first_mb = use >> 20;
+            if ((use >> 20) > s_rs.vram_peak_mb) s_rs.vram_peak_mb = use >> 20;
+            s_rs.vram_budget_mb = bud >> 20;
+            if (use * 100ull > bud * (unsigned long long)rt_roam_vram_pct()) {
+                char why[96];
+                snprintf(why, sizeof why, "local VRAM %llu MB passed %d%% of the %llu MB budget",
+                         use >> 20, rt_roam_vram_pct(), bud >> 20);
+                rt_roam_trigger_fallback(why);
+            }
+        }
+    }
+}
+
+/* TLAS instances of the fed tiles: identity rotation, translation = anchor + the rebase shift since the feed. */
+static int rt_roam_instances(void)
+{
+    int j, c, n = 0;
+    int32_t sdx, sdz;
+    const unsigned gm = (unsigned)rt_roam_ground_mask();
+    td5_roam_render_rt_shift(&sdx, &sdz);
+    for (j = 0; j < s_roam_n; j++) {
+        const RTRoamTile *T = &s_roam[j];
+        float m[12] = { 1,0,0,0, 0,1,0,0, 0,0,1,0 };
+        m[3]  = T->anchor[0] + (float)(sdx - T->sdx0);
+        m[7]  = T->anchor[1];
+        m[11] = T->anchor[2] + (float)(sdz - T->sdz0);
+        for (c = 0; c < T->nh; c++)
+            if (T->handle[c]) { td5_plat_rt_scene_instance(T->handle[c], m, T->layer[c] == 0 ? gm : 0xFFu); n++; }
+    }
+    return n;
+}
+
+void td5_rt_roam_stats(TD5_RTRoamStats *out) { if (out) *out = s_rs; }
+void td5_rt_roam_stats_reset(void)
+{
+    memset(&s_rs, 0, sizeof s_rs);
+    s_rs.fallback = s_roam_fallback;
+    if (s_roam_fallback) snprintf(s_rs.fallback_why, sizeof s_rs.fallback_why, "%s", "(earlier this session)");
+}
+
+static void rt_roam_session_reset(void)
+{
+    if (s_roam_fallback) TD5_LOG_I("rt", "free roam RT: new race, the LOW fallback of the last session is cleared");
+    s_roam_fallback = 0;
+    s_roam_slow = 0;
+    s_roam_frame = 0;
+}
+
+static int rt_roam_fallen(void) { return s_roam_fallback; }
+
 /* ---- per-frame driver ----------------------------------------------------- */
 
 static void rt_build_tlas(void)
@@ -997,7 +1484,12 @@ static void rt_build_tlas(void)
     int i, slot, total;
 
     td5_plat_rt_scene_begin();
-    if (!td5_env_int("TD5RE_RT_ONLYCARS", 0, 0, 1)) {
+    if (td5_roam_active()) {
+        /* [round F FC] free roam: the city tiles (the strip / MODELS feed belongs to the host level, not drawn) */
+        int ni = td5_env_int("TD5RE_RT_ONLYCARS", 0, 0, 1) ? 0 : rt_roam_instances();
+        ni += td5_game_get_total_actor_count();
+        if (ni > s_rs.max_instances) s_rs.max_instances = ni;
+    } else if (!td5_env_int("TD5RE_RT_ONLYCARS", 0, 0, 1)) {
         /* [ROAD-CAST FIX 2026-08-03] The synthetic per-span road lane quads are
          * fed with InstanceMask 0xFE (bit 0 = "sun-shadow caster" CLEARED): a flat
          * road is a shadow RECEIVER, not an occluder, and these per-span quads
@@ -1095,6 +1587,12 @@ int td5_rt_warmup_prepare(void)
      * Returns 1 when RT is HIGH-active (caller should run the warmup pump), else 0
      * (LOW / unavailable -> nothing to warm). */
     if (!td5_rt_active()) return 0;
+    if (td5_roam_active()) {
+        /* [round F FC] free roam: feed every tile in range that is already resident (no frame budget on the
+         * loading screen); the pump then drains the BLAS wave as for a race track. */
+        rt_roam_update(1);
+        return 1;
+    }
     /* Track lane quads: normally built at the MODELS.DAT-parse hook; ensure they
      * exist here in case that hook ran before RT went active. */
     if (!s_track_built && s_track_build_tries < RT_TRACK_BUILD_MAX_TRIES)
@@ -1178,7 +1676,7 @@ void td5_rt_frame(int vp, int pane_x, int pane_y, int pane_w, int pane_h)
             td5_plat_rt_set_mode(0);
             /* [TDR FIX 2026-09-07] Keyed on s_track_built, not the chunk count: a
              * built-but-empty feed still owns scenery/actor meshes to reclaim. */
-            if (s_track_built || s_track_chunk_count > 0) td5_rt_level_unload();  /* HIGH->LOW: reclaim BLAS/meshes */
+            if (s_track_built || s_track_chunk_count > 0 || s_roam_n > 0) rt_unload_all();  /* HIGH->LOW: reclaim BLAS/meshes */
         }
         return;
     }
@@ -1190,7 +1688,7 @@ void td5_rt_frame(int vp, int pane_x, int pane_y, int pane_w, int pane_h)
     /* [TDR FIX 2026-09-07] A device-lost generation bump invalidates everything and
      * earns a fresh retry budget; otherwise build only until one has completed. */
     if (gen != s_rt_generation) { s_track_built = 0; s_track_build_tries = 0; }
-    if (!s_track_built && s_track_build_tries < RT_TRACK_BUILD_MAX_TRIES) {
+    if (!td5_roam_active() && !s_track_built && s_track_build_tries < RT_TRACK_BUILD_MAX_TRIES) {
         td5_rt_level_build();
     }
 
@@ -1202,8 +1700,10 @@ void td5_rt_frame(int vp, int pane_x, int pane_y, int pane_w, int pane_h)
      * behind, feed the ones coming into reach (a few per frame; the wrapper
      * chunks their BLAS builds by tri budget). Also the lazy first feed after a
      * LOW->HIGH switch or device-lost rebuild (the entry table is empty then). */
-    if (vp == 0)
-        rt_scene_update(rt_feed_budget());
+    if (vp == 0) {
+        if (td5_roam_active()) rt_roam_update(0);   /* [round F FC] the streamed city tiles */
+        else rt_scene_update(rt_feed_budget());
+    }
 
     /* TLAS is world-space and shared across panes: build once per frame (vp 0). */
     if (vp == 0) {

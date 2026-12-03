@@ -13,6 +13,7 @@
  * ======================================================================== */
 
 #include "td5_render.h"
+#include "td5_mods.h"   /* [round F FF] MODS folder: td5_mods_fopen */
 #include "td5_rt.h"
 #include "td5_camera.h"
 #include "td5_platform.h"
@@ -3623,7 +3624,7 @@ void td5_render_load_sky(const char *path)
      * and forces texture page to 0x0403. We load from extracted re/assets. */
     if (!s_sky_mesh) {
         const char *prr_path = "re/assets/static/sky.prr";
-        FILE *f = fopen(prr_path, "rb");
+        FILE *f = td5_mods_fopen(prr_path, "rb");   /* [round F FF] */
         if (f) {
             fseek(f, 0, SEEK_END);
             long sz = ftell(f);

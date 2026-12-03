@@ -35,7 +35,7 @@ if (-not $Root) {
 if (-not $OutFile) { $OutFile = Join-Path $Root "manifest.json" }
 $rootFull = (Resolve-Path $Root).Path.TrimEnd('\')
 
-$topLevel = @('td5re_release.exe','td5re_release.ini','td5re_update.ps1','update.bat','pending_to_test.csv','td5re.exe','td5re.ini.default')
+$topLevel = @('td5re_release.exe','td5re_release.ini','td5re_update.ps1','update.bat','pending_to_test.csv','td5re.exe','td5re.ini.default','THIRD_PARTY_NOTICES')
 $entries  = New-Object System.Collections.Generic.List[object]
 
 # Stage the pending-to-test checklist next to the exe from its tracked source of

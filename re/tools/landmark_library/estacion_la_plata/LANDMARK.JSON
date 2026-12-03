@@ -1,0 +1,105 @@
+{
+ "format": 1,
+ "place": "la_plata_partido",
+ "id": "estacion_la_plata",
+ "title": "Estacion La Plata (1 y 44)",
+ "match": {
+  "osm": [
+   "w540088678"
+  ]
+ },
+ "replace": "parts",
+ "base": {
+  "height_m": 13,
+  "roof": "flat",
+  "wall_rgb": "E0D2BC",
+  "civic": 1
+ },
+ "pieces": [
+  {
+   "kind": "box",
+   "at": [
+    0,
+    1
+   ],
+   "y_m": [
+    0,
+    19
+   ],
+   "cap": "gable",
+   "page": "stone",
+   "cap_m": 5,
+   "cap_page": "slate",
+   "cap_tint": "34373C",
+   "size_m": [
+    18,
+    10
+   ],
+   "align": "front",
+   "axis": "u"
+  },
+  {
+   "kind": "box",
+   "at": [
+    -0.46,
+    1
+   ],
+   "y_m": [
+    0,
+    26
+   ],
+   "cap": "pyramid",
+   "page": "stone",
+   "cap_m": 6,
+   "cap_page": "slate",
+   "cap_tint": "34373C",
+   "size_m": [
+    7,
+    7
+   ],
+   "align": "front"
+  },
+  {
+   "kind": "box",
+   "at": [
+    0.46,
+    1
+   ],
+   "y_m": [
+    0,
+    26
+   ],
+   "cap": "pyramid",
+   "page": "stone",
+   "cap_m": 6,
+   "cap_page": "slate",
+   "cap_tint": "34373C",
+   "size_m": [
+    7,
+    7
+   ],
+   "align": "front"
+  },
+  {
+   "kind": "box",
+   "at": [
+    0,
+    -0.4
+   ],
+   "y_m": [
+    9,
+    19
+   ],
+   "cap": "barrel",
+   "page": "metal",
+   "cap_m": 6,
+   "tint": "8C9298",
+   "size": [
+    0.9,
+    0.5
+   ]
+  }
+ ],
+ "front": "long",
+ "facing": "street"
+}

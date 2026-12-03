@@ -62,11 +62,12 @@
 #include "td5_roam_cut.h"
 #include "td5_roam_greenhouse.h"
 #include "td5_roam_stadium.h"
+#include "td5_roam_landmark.h"   /* [round F FE] */
 
 /* Bumped BY HAND when a scenery rule changes (the determinism hash includes it).
  * 2: F4b pavement (slab, kerb, back face, fence, junction corners, medians) and the
  *    landmark set that is cleared off the drivable surface only (no pavement gap). */
-#define TD5_ROAM_SCENERY_RULES  23u  /* F4b pavement + F4c furniture combined; 4 = G4b ground lowered under the road;
+#define TD5_ROAM_SCENERY_RULES  24u  /* F4b pavement + F4c furniture combined; 4 = G4b ground lowered under the road;
                                      * 5 = G5 ground lowered per road triangle, footpaths on top of slabs / islands / lawns
                                      * 6 = roam HC verge: the ground beside every kerb rises at most 8 % from the road edge
                                      *     (HD: city lots paved (concrete) off the OSM greens + infill buildings on the frontage)
@@ -142,7 +143,10 @@
                                      *      drive along the outline, plaza lawns cut exactly at the road, a lawn
                                      *      leaves out what a larger plaza lawn draws, place-frame lawn UVs
                                      * 23 = round Q integration: roam QC + QB combined (each bumped 21 -> 22 on its own,
-                                     *      23 so no tile cached by a single branch is reused) */
+                                     *      23 so no tile cached by a single branch is reused)
+                                     * 24 = round F FE: the LANDMARK LIBRARY (td5_roam_landmark.c): matched footprints
+                                     *      take their library base + pieces, what stands inside a replaced outline
+                                     *      is hidden (TD5RE_ROAM_LM_LIB=0: the round Z blob bytes) */
 
 #define TD5_ROAM_SCN_SUB   4                    /* sub-blocks per tile side (64 m) */
 #define TD5_ROAM_SCN_NSB   (TD5_ROAM_SCN_SUB * TD5_ROAM_SCN_SUB)
@@ -349,6 +353,7 @@ typedef struct {
      * [2] / [3] of them moved by the municipal line; line pieces left off a cutting zone */
     int  muni_cut_over[4], muni_cut_skip;
     int  shop_inf_guard;           /* [roam PE] infill lot tests refused by a shop's footprint (full quad, no 0.5 m lap) */
+    TD5_RoamLmLibStats lmlib;      /* [round F FE] the landmark library (td5_roam_landmark.h) */
 } TD5_RoamScnStats;
 
 /* The scenery layer of one tile. Owned by the caller; free with td5_roam_scn_free. */

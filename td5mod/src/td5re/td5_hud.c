@@ -22,6 +22,7 @@
  */
 
 #include "td5_hud.h"
+#include "td5_mods.h"   /* [round F FF] MODS folder: td5_mods_fopen */
 #include "td5_page_map.h"   /* HUD_WHITE_TEX_PAGE + shared D3D page layout */
 #include "td5_math_util.h"
 #include "td5_platform.h"
@@ -55,6 +56,7 @@
 #include "td5_roam_mode.h"   /* GEO FREE ROAM: speedo-only HUD, relabelled pause row */
 #include "td5_roam_race.h"     /* [HF] route-driven WRONG WAY */
 #include "td5_roam_route_ui.h" /* GEO FREE ROAM F5-A: roam minimap (street map + route) */
+#include "td5_script.h"   /* [round F FF item 2] mod script effects / events */
 
 #include <stdlib.h>
 #include <string.h>
@@ -1181,7 +1183,7 @@ void td5_hud_init_font_atlas(void)
                 char tpage_path[128];
                 snprintf(tpage_path, sizeof(tpage_path),
                          "re/assets/static/tpage%d.dat", tpage_slot);
-                FILE *tf = fopen(tpage_path, "rb");
+                FILE *tf = td5_mods_fopen(tpage_path, "rb");   /* [round F FF] */
                 if (tf) {
                     fread(s_font_page_buf, 1, sizeof(s_font_page_buf), tf);
                     fclose(tf);
@@ -3878,6 +3880,12 @@ void td5_hud_draw_status_text(int player_slot, int view_index)
      * HUD overlay pass, alongside the speedo / wrecks tally / lane-assist chip --
      * which is where the original draws its general per-pane HUD (RenderRaceHud-
      * Overlays under the full-screen clip rect, RunRaceFrame @ 0x0042B580). */
+
+    /* [round F FF item 2] MOD SCRIPT hud_text(): one centred line under the top of the pane. */
+    {
+        const char *st = td5_script_hud_text();
+        if (st) td5_hud_queue_text(0, (int)vp_half_w, (int)(vp_top + 64.0f), 1, "%s", st);
+    }
 
     /* Wanted mode messages — the suspect's "SUSPECT IS WANTED FOR <crime>" objective.
      * [COP-CHASE 2026-06-21] Moved to the UPPER-THIRD and drawn MUCH larger so it

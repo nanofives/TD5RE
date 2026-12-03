@@ -60,6 +60,7 @@
 /* Include the full actor struct for field-level access.
  * The build system must add TD5RE/re/include to the include path (-I). */
 #include "../../../re/include/td5_actor_struct.h"
+#include "td5_script.h"   /* [round F FF item 2] mod script effects / events */
 
 #include <string.h>  /* memset, memcpy */
 #include <math.h>    /* cos, sin */
@@ -1972,6 +1973,11 @@ static void td5_physics_player_phase_grip(TD5_Actor *actor,
         if (grip[i] > TD5_PLAYER_GRIP_MAX) grip[i] = TD5_PLAYER_GRIP_MAX;
         grip[i] = phys_td6_grass_slide(grip[i], surface_wheel[i]);  /* [#15] verge slide */
     }
+    {   /* [round F FF item 2] MOD SCRIPT grip(): 1.0 unless a live script set one */
+        int32_t gq = td5_script_grip_q8((int)actor->slot_index);
+        if (gq != 0x100)
+            for (i = 0; i < 4; i++) grip[i] = SAR_RZ_8(grip[i] * gq);
+    }
 
     if (actor->slot_index == 0 && (actor->frame_counter % 120u) == 0u) {
         TD5_LOG_I(LOG_TAG,
@@ -3521,6 +3527,13 @@ void td5_physics_update_ai(TD5_Actor *actor)
     if (grip_rear > TD5_AI_GRIP_MAX) grip_rear = TD5_AI_GRIP_MAX;
     grip_front = phys_td6_grass_slide(grip_front, surface);  /* [#15] verge slide */
     grip_rear  = phys_td6_grass_slide(grip_rear,  surface);
+    {   /* [round F FF item 2] MOD SCRIPT grip(): 1.0 unless a live script set one */
+        int32_t gq = td5_script_grip_q8((int)actor->slot_index);
+        if (gq != 0x100) {
+            grip_front = SAR_RZ_8(grip_front * gq);
+            grip_rear  = SAR_RZ_8(grip_rear * gq);
+        }
+    }
 
     /* --- 4. Velocity drag in WORLD frame [CONFIRMED @ 0x404EC0] --- */
     {

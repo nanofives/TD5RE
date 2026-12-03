@@ -1,0 +1,23 @@
+{
+ "format": 1,
+ "place": "la_plata_partido",
+ "id": "teatro_argentino",
+ "title": "Teatro Argentino",
+ "match": {
+  "osm": [
+   "r2354222"
+  ],
+  "wikidata": [
+   "Q56468622"
+  ],
+  "name": [
+   "Teatro Argentino"
+  ]
+ },
+ "replace": "none",
+ "base": {
+  "civic": 0
+ },
+ "pieces": [],
+ "note": "Tier A wins: 9 OSM building:parts (16.7 to 32.1 m). Kept (replace none). With replace parts the outline stood over a service drive (6 guard faces, tile 15,54)."
+}

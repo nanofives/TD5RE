@@ -1,0 +1,127 @@
+{
+ "format": 1,
+ "place": "la_plata_partido",
+ "id": "rdn_museo_del_muneco",
+ "title": "Republica de los Ninos: Museo del Muneco",
+ "match": {
+  "osm": [
+   "r13928585"
+  ],
+  "name": [
+   "Museo del Muñeco"
+  ]
+ },
+ "replace": "parts",
+ "base": {
+  "height_m": 7,
+  "roof": "flat",
+  "wall_rgb": "EEDDC4",
+  "civic": 1
+ },
+ "pieces": [
+  {
+   "kind": "cyl",
+   "at": [
+    -0.85,
+    -0.85
+   ],
+   "y_m": [
+    0,
+    12
+   ],
+   "cap": "cone",
+   "sides": 12,
+   "page": "plaster",
+   "cap_m": 5,
+   "cap_page": "slate",
+   "cap_tint": "8A3A32",
+   "size_m": [
+    5,
+    5
+   ]
+  },
+  {
+   "kind": "cyl",
+   "at": [
+    0.85,
+    -0.85
+   ],
+   "y_m": [
+    0,
+    12
+   ],
+   "cap": "cone",
+   "sides": 12,
+   "page": "plaster",
+   "cap_m": 5,
+   "cap_page": "slate",
+   "cap_tint": "8A3A32",
+   "size_m": [
+    5,
+    5
+   ]
+  },
+  {
+   "kind": "cyl",
+   "at": [
+    -0.85,
+    0.85
+   ],
+   "y_m": [
+    0,
+    12
+   ],
+   "cap": "cone",
+   "sides": 12,
+   "page": "plaster",
+   "cap_m": 5,
+   "cap_page": "slate",
+   "cap_tint": "8A3A32",
+   "size_m": [
+    5,
+    5
+   ]
+  },
+  {
+   "kind": "cyl",
+   "at": [
+    0.85,
+    0.85
+   ],
+   "y_m": [
+    0,
+    12
+   ],
+   "cap": "cone",
+   "sides": 12,
+   "page": "plaster",
+   "cap_m": 5,
+   "cap_page": "slate",
+   "cap_tint": "8A3A32",
+   "size_m": [
+    5,
+    5
+   ]
+  },
+  {
+   "kind": "box",
+   "at": [
+    0,
+    0
+   ],
+   "y_m": [
+    0,
+    16
+   ],
+   "cap": "pyramid",
+   "page": "plaster",
+   "cap_m": 5,
+   "cap_page": "slate",
+   "cap_tint": "8A3A32",
+   "size_m": [
+    8,
+    8
+   ]
+  }
+ ]
+}

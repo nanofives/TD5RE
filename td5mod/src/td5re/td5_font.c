@@ -15,6 +15,7 @@
 #include <math.h>
 
 #include "td5_platform.h"   /* td5_plat_render_upload_texture, TD5_LOG_* */
+#include "td5_mods.h"   /* [round F FF] MODS folder: td5_mods_fopen */
 #include "td5_font.h"
 #include "td5_config.h"     /* td5_env_* knobs */
 #include "td5_page_map.h"   /* TD5_FONT_ATLAS_PAGE_A / _B */
@@ -126,7 +127,7 @@ static unsigned       s_st_flushes = 0, s_st_rects = 0, s_st_glyphs = 0, s_st_ev
 
 static unsigned char *read_file(const char *path, long *out_len)
 {
-    FILE *f = fopen(path, "rb");
+    FILE *f = td5_mods_fopen(path, "rb");   /* [round F FF] */
     if (!f) return NULL;
     fseek(f, 0, SEEK_END);
     long n = ftell(f);

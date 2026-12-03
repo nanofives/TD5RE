@@ -31,6 +31,7 @@
 #include "td5_tg_geo_bld.h"         /* [roam F4a] tg_prefab_write_piece */
 #include "td5_tg_world.h"
 #include "td5_geo.h"            /* [1014 C] geo track: is a place loaded */
+#include "td5_tg_prefab_fill_data.h" /* [round F FE] authored fills (symmetry completion) */
 
 /* One recorded placement. Small and flat: the table is walked once per span
  * during emit, so a linear scan over a handful of entries costs nothing. */
@@ -75,29 +76,43 @@ static int s_pf_plaza_refused;
  *
  * TD5RE_TG_PREFAB_CLOSE=0 takes the plain path below and is byte-identical to
  * the build before this change. */
+/* [round F FE feature 2] AUTHORED FILLS. re/tools/tg_prefab_fill.py completes the set pieces parked as OPEN
+ * (GEO_LANDMARKS.md 6.1) from their OWN symmetry: a face whose mirror / point / quarter-turn image is missing is
+ * copied there with the sibling's page, UVs and light, when the copy closes a free edge, stays in the bounding
+ * box and covers no existing face. The smallest symmetry set that makes the piece pass the parking rule wins;
+ * a piece no set closes gets nothing. td5_tg_prefab_fill_data.h, appended after the J7 quads, one command per
+ * face. Only parked pieces carry fills, so a stamped (unparked) piece is unchanged.
+ * TD5RE_TG_PREFAB_FILLS=0 drops them. */
+static int tg_prefab_fills_on(void) { return td5_env_flag_on("TD5RE_TG_PREFAB_FILLS"); }
+
 static int tg_prefab_write(TG_Buf *blk, const TG_PrefabDef *d, int pf,
                            double ox, double oy, double oz,
                            double ca, double sa)
 {
     /* Big enough for the largest prefab (lm00, 975 verts) plus the most
-     * closing quads any one piece takes (lm15, 8 -> 32 verts). */
+     * closing quads any one piece takes (lm15, 8 -> 32 verts) plus its authored
+     * fills (lm00, 44 faces -> 176 verts). */
     /* [roam F4a] automatic, not static: the roam stream worker writes set pieces
      * too, and every element read below is written first */
-    float        v[(1024 + 64) * 5];
-    unsigned int lgt[1024 + 64];
-    unsigned short cmd[(64 + 32) * 3];
-    int nq, first, i, k, nv, ncmd;
+    float        v[(1024 + 256) * 5];
+    unsigned int lgt[1024 + 256];
+    unsigned short cmd[(64 + 32 + 64) * 3];
+    int nq, first, i, k, nv, ncmd, ff = 0, fn = 0;
 
+    if (pf >= 0 && pf < TD5_TG_PREFAB_N && tg_prefab_fills_on()) {
+        ff = (int)k_pffill[pf][0];
+        fn = (int)k_pffill[pf][1];
+    }
     if (pf < 0 || pf >= TD5_TG_PREFAB_N
-        || !td5_env_flag_on("TD5RE_TG_PREFAB_CLOSE"))
+        || (!td5_env_flag_on("TD5RE_TG_PREFAB_CLOSE") && fn <= 0))
         return tg_write_prefab_mesh(blk, d->v, d->l, d->nv, d->c, d->ncmd,
                                     TD5_TG_PAGE_LM_BASE, ox, oy, oz, ca, sa);
 
     first = (int)k_pfclose[pf][0];
-    nq    = (int)k_pfclose[pf][1];
-    if (nq <= 0
-        || d->nv + nq * 4 > (int)(sizeof(lgt) / sizeof(lgt[0]))
-        || d->ncmd + nq > (int)(sizeof(cmd) / sizeof(cmd[0]) / 3))
+    nq    = td5_env_flag_on("TD5RE_TG_PREFAB_CLOSE") ? (int)k_pfclose[pf][1] : 0;
+    if ((nq <= 0 && fn <= 0)
+        || d->nv + nq * 4 + fn * 4 > (int)(sizeof(lgt) / sizeof(lgt[0]))
+        || d->ncmd + nq + fn > (int)(sizeof(cmd) / sizeof(cmd[0]) / 3))
         return tg_write_prefab_mesh(blk, d->v, d->l, d->nv, d->c, d->ncmd,
                                     TD5_TG_PAGE_LM_BASE, ox, oy, oz, ca, sa);
 
@@ -119,6 +134,19 @@ static int tg_prefab_write(TG_Buf *blk, const TG_PrefabDef *d, int pf,
         cmd[ncmd * 3 + 1] = 0;            /* triangles */
         cmd[ncmd * 3 + 2] = 1;            /* quads     */
         nv += 4;
+        ncmd++;
+    }
+    if (fn > 0)                           /* once per stamped piece, at build time */
+        TD5_LOG_I(LOG_TAG, "[PREFAB FILL] %s: %d authored fill face(s) (TD5RE_TG_PREFAB_FILLS)", d->name, fn);
+    for (i = 0; i < fn; i++) {            /* [round F FE] the authored fills, a command each */
+        const TG_PrefabFillFace *f = &k_pffill_faces[ff + i];
+        const int n = f->nv == 3 ? 3 : 4;
+        for (k = 0; k < n * 5; k++) v[nv * 5 + k] = f->v[k];
+        for (k = 0; k < n; k++) lgt[nv + k] = f->l[k];
+        cmd[ncmd * 3 + 0] = f->page_local;
+        cmd[ncmd * 3 + 1] = (unsigned short)(n == 3);   /* triangles */
+        cmd[ncmd * 3 + 2] = (unsigned short)(n == 4);   /* quads     */
+        nv += n;
         ncmd++;
     }
     return tg_write_prefab_mesh(blk, v, lgt, nv, cmd, ncmd,

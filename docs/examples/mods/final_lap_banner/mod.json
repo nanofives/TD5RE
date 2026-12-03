@@ -1,0 +1,11 @@
+{
+  "format": 1,
+  "id": "final_lap_banner",
+  "name": "FINAL LAP BANNER",
+  "version": "1.0",
+  "author": "TD5RE",
+  "description": "FINAL LAP banner, and your best lap time when you finish.",
+  "provides": ["script"],
+  "script": "banner.lua",
+  "script_scope": "cosmetic"
+}
