@@ -1090,6 +1090,32 @@ static int dxr_arena_new_chunk(int arena)
     return A->n++;
 }
 
+/* [round F FC] DIAGNOSTIC (the 2026-12-03 hang): 1 = [off, off+size) of (arena, chunk) overlaps a range a live mesh
+ * holds or a range still waiting for its fence. Logged; the caller then does not use the range. */
+static int dxr_arena_overlaps(int arena, int chunk, UINT off, UINT size)
+{
+    int i, bad = 0;
+    for (i = 0; i < DXR_MAX_MESHES && !bad; i++) {
+        const DxrMesh *m = &g_dxr.meshes[i];
+        UINT o2, s2;
+        if (!m->used) continue;
+        if (arena == DXR_ARENA_BLAS) { if (m->blas_c1 != chunk + 1) continue; o2 = m->blas_off; s2 = m->blas_size; }
+        else { if (m->stage_c1 != chunk + 1) continue; o2 = m->stage_off; s2 = m->vb_bytes + m->ib_bytes; }
+        if (off < o2 + s2 && o2 < off + size) {
+            dxr_log("ARENA OVERLAP arena %d chunk %d [%u,+%u) vs live mesh %d [%u,+%u)", arena, chunk, off, size, i, o2, s2);
+            bad = 1;
+        }
+    }
+    for (i = 0; i < s_npend && !bad; i++)
+        if (s_pend[i].arena == arena && s_pend[i].chunk == chunk &&
+            off < s_pend[i].off + s_pend[i].size && s_pend[i].off < off + size) {
+            dxr_log("ARENA OVERLAP arena %d chunk %d [%u,+%u) vs pending free [%u,+%u) serial %llu",
+                    arena, chunk, off, size, s_pend[i].off, s_pend[i].size, (unsigned long long)s_pend[i].serial);
+            bad = 1;
+        }
+    return bad;
+}
+
 /* First-fit over the chunks, a new chunk when none fits. 1 = got (chunk, off). */
 static int dxr_arena_alloc(int arena, UINT size, UINT align, int *chunk, UINT *off)
 {
@@ -1101,9 +1127,13 @@ static int dxr_arena_alloc(int arena, UINT size, UINT align, int *chunk, UINT *o
     if (size > A->chunk_bytes) return 0;
     dxr_arena_reclaim();
     for (k = 0; k < A->n; k++)
-        if (dxr_ra_alloc(&A->c[k].ra, size, align, off)) { *chunk = k; A->c[k].live += size; return 1; }
+        if (dxr_ra_alloc(&A->c[k].ra, size, align, off)) {
+            if (dxr_arena_overlaps(arena, k, *off, size)) return 0;   /* range kept out of the allocator */
+            *chunk = k; A->c[k].live += size; return 1;
+        }
     k = dxr_arena_new_chunk(arena);
     if (k < 0 || !dxr_ra_alloc(&A->c[k].ra, size, align, off)) return 0;
+    if (dxr_arena_overlaps(arena, k, *off, size)) return 0;
     *chunk = k; A->c[k].live += size;
     return 1;
 }
