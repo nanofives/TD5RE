@@ -5186,14 +5186,14 @@ static int mp_cfg_build(MpCfgOpt *o) {
          * [MP AI TEST PLAYERS 2026-06-25] Hidden when simulated AI players are in the
          * lobby: cop roles are then auto-assigned from the lobby's AI-cop count (see
          * the OK handler), so this toggle would be a confusing no-op. */
-        if (frontend_mp_ai_player_count() == 0)
+        if (frontend_mp_ai_player_count() == 0 && !s_mp_net_config)   /* [round F FA] net: humans only */
         { o[n].label="AI COP";          o[n].val=&c->cop_is_ai;           o[n].min=0;  o[n].max=1;  o[n].step=1; o[n].enum_labels=k_cfg_offon; o[n].enum_count=2; n++; }
         /* [RANDOM COP 2026-06-25] Only meaningful for a HUMAN cop chase with no AI
          * test players (the AI-cop and AI-test-player paths assign roles without the
          * human role screen). ON => the role screen is skipped and the cop(s) are
          * drawn at random at race start. The row appears/disappears as AI COP toggles
          * — the config screen's dynamic button rebuild handles the count change. */
-        if (frontend_mp_ai_player_count() == 0 && !c->cop_is_ai)
+        if (frontend_mp_ai_player_count() == 0 && (!c->cop_is_ai || s_mp_net_config))
         { o[n].label="RANDOM COP";      o[n].val=&c->cop_random;          o[n].min=0;  o[n].max=1;  o[n].step=1; o[n].enum_labels=k_cfg_offon; o[n].enum_count=2; n++; }
         o[n].label="WIN CONDITION";    o[n].val=&c->cop_win_condition;   o[n].min=0;  o[n].max=2;  o[n].step=1; o[n].enum_labels=k_cfg_wincon; o[n].enum_count=3; n++;
         o[n].label="HEAD START";       o[n].val=&c->suspect_head_start;  o[n].min=0;  o[n].max=40; o[n].step=2; o[n].enum_labels=NULL; o[n].enum_count=0; n++;
@@ -5365,6 +5365,15 @@ void Screen_MpModeConfig(void) {
      * everything else (incl. AI cop) goes straight to car selection. */
     if (s_input_ready && s_button_index == count) {
         td5_plat_input_flush_nav();
+        if (s_mp_net_config && c->mode == TD5_MP_MODE_COP_CHASE && !c->cop_random) {
+            /* [round F FA item 2] Net cop chase with RANDOM COP off: the host assigns
+             * COP / SUSPECT to each connected player; the mask rides mode_config in
+             * DXPSTART like every other option. */
+            c->cop_is_ai = 0;
+            TD5_LOG_I(LOG_TAG, "NET mode config: cop chase, host picks the roles");
+            td5_frontend_set_screen(TD5_SCREEN_MP_COP_ROLES);
+            return;
+        }
         if (s_mp_net_config) {
             /* [NET GAME MODES 2026-07-04] Mode + its global options are set and
              * ride DXPSTART to every client. Per-slot role/team assignment
@@ -5882,8 +5891,113 @@ static void mp_back_to_mode_config_cb(void) {
     td5_frontend_set_screen(TD5_SCREEN_MP_MODE_CONFIG);
 }
 
+/* [round F FA item 2] COP CHASE - ROLES over the net: the HOST assigns each
+ * connected player (by net slot and name) COP or SUSPECT. One selector row per
+ * player (UP/DOWN to move, LEFT/RIGHT to flip), then OK. Needs at least one of
+ * each. The mask goes to mode_config.cop_slot_mask (cop_random off) and reaches
+ * every peer in the DXPSTART race config; InitRace checks it against the race
+ * roster. Clients never see this screen: they learn their role from the HUD
+ * banner at the countdown, as with RANDOM COP. */
+static int s_net_role_slots[TD5_NET_MAX_PLAYERS];
+static int s_net_role_count;
+static int s_net_role_cop[TD5_NET_MAX_PLAYERS];
+#define NET_ROLE_Y0  120
+#define NET_ROLE_GAP 40
+
+static void net_cop_roles_screen(void) {
+    TD5_MpModeConfig *c = &g_td5.mp_mode_config;
+    int i, d;
+    if (s_inner_state == 0) {
+        s_net_role_count = 0;
+        for (i = 0; i < TD5_NET_MAX_PLAYERS; i++)
+            if (td5_net_is_slot_active(i)) s_net_role_slots[s_net_role_count++] = i;
+        for (i = 0; i < s_net_role_count; i++) {
+            int sl = s_net_role_slots[i];
+            s_net_role_cop[i] = (c->cop_slot_mask & (1 << sl)) ? 1 : 0;
+        }
+        {   /* keep a valid previous pick, else: host = cop, everyone else suspect */
+            int cops = 0;
+            for (i = 0; i < s_net_role_count; i++) cops += s_net_role_cop[i];
+            if (cops == 0 || cops == s_net_role_count)
+                for (i = 0; i < s_net_role_count; i++) s_net_role_cop[i] = (i == 0);
+        }
+        frontend_load_tga("Front_End/MainMenu.tga", "Front_End/FrontEnd.zip");
+        frontend_reset_buttons();
+        for (i = 0; i < s_net_role_count; i++) {
+            int b = frontend_create_button("", CFG_BX, NET_ROLE_Y0 + i * NET_ROLE_GAP, CFG_BW, CFG_BH);
+            if (b >= 0) s_buttons[b].is_selector = 1;
+        }
+        frontend_create_button(SNK_OkButTxt, 320 - 60, NET_ROLE_Y0 + s_net_role_count * NET_ROLE_GAP + 8, 120, 28);
+        s_selected_button = 0;
+        s_anim_complete   = 1;
+        s_inner_state     = 1;
+        TD5_LOG_I(LOG_TAG, "NET cop roles: enter (%d players)", s_net_role_count);
+        return;
+    }
+    if (s_cop_roles_warn_frames > 0) s_cop_roles_warn_frames--;
+    if (s_selected_button < 0) s_selected_button = 0;
+    if (s_selected_button > s_net_role_count) s_selected_button = s_net_role_count;
+
+    d = frontend_option_delta();
+    if (d && s_selected_button < s_net_role_count) {
+        s_net_role_cop[s_selected_button] = !s_net_role_cop[s_selected_button];
+        frontend_play_sfx(2);
+    }
+    if (s_input_ready && s_button_index == s_net_role_count) {
+        int mask = 0, cop = -1, cops = 0, sus = 0;
+        for (i = 0; i < s_net_role_count; i++) {
+            int sl = s_net_role_slots[i];
+            if (s_net_role_cop[i]) { mask |= 1 << sl; if (cop < 0) cop = sl; cops++; }
+            else sus++;
+        }
+        td5_plat_input_flush_nav();
+        if (cops == 0 || sus == 0) {
+            s_cop_roles_warn_frames = 150;
+            frontend_play_sfx(10);
+            TD5_LOG_W(LOG_TAG, "NET cop roles: rejected cops=%d suspects=%d", cops, sus);
+            return;
+        }
+        c->cop_random    = 0;
+        c->cop_is_ai     = 0;
+        c->cop_slot      = cop;
+        c->cop_slot_mask = mask;
+        TD5_LOG_I(LOG_TAG, "NET cop roles: cops 0x%X primary %d (cops=%d suspects=%d) -> net lobby",
+                  mask, cop, cops, sus);
+        td5_frontend_set_screen(TD5_SCREEN_NETWORK_LOBBY);
+        return;
+    }
+    if (frontend_check_escape()) {
+        td5_plat_input_flush_nav();
+        td5_frontend_set_screen(TD5_SCREEN_MP_MODE_CONFIG);
+    }
+}
+
+static void net_cop_roles_render(float sx, float sy) {
+    int i;
+    fe_race_draw_screen_title(TR("COP CHASE - ROLES"), MP_TITLE_LEFT_X * sx, MP_TITLE_TOP_Y * sy,
+                              MP_TITLE_GOLD, sx, sy);
+    mp_pos_small_centered(320.0f * sx, 82.0f * sy,
+                          TR("HOST: LEFT/RIGHT SETS EACH PLAYER COP OR SUSPECT"), 0xFFC0C8D0u, sx, sy);
+    for (i = 0; i < s_net_role_count; i++) {
+        float y = (float)(NET_ROLE_Y0 + i * NET_ROLE_GAP) + 8.0f;
+        const char *nm = td5_net_get_slot_name(s_net_role_slots[i]);
+        char nb[48];
+        if (nm && nm[0]) snprintf(nb, sizeof nb, "%s", nm);
+        else snprintf(nb, sizeof nb, TR("PLAYER %d"), s_net_role_slots[i] + 1);
+        if (s_net_role_slots[i] == 0)
+            td5_vui_host_badge(108.0f, y + FE_TEXT_CAP_MID - 6.5f, 13.0f, sx, sy);
+        td5_vui_text(150.0f * sx, y * sy, nb, mp_slot_color(s_net_role_slots[i]), sx, sy);
+        td5_vui_text_centered(MP_ROW_VAL_CX * sx, y * sy,
+                              s_net_role_cop[i] ? TR("COP") : TR("SUSPECT"), 0xFFFFFFFFu, sx, sy);
+    }
+    if (s_cop_roles_warn_frames > 0)
+        mp_pos_small_centered(320.0f * sx, 380.0f * sy,
+                              TR("NEED AT LEAST ONE COP AND ONE SUSPECT"), 0xFFFF5050u, sx, sy);
+}
+
 void Screen_MpCopRoles(void) {
     int p, n = s_num_human_players;
+    if (s_mp_net_config) { net_cop_roles_screen(); return; }
     if (n < 2) n = 2;
     if (n > TD5_MAX_HUMAN_PLAYERS) n = TD5_MAX_HUMAN_PLAYERS;
 
@@ -5951,6 +6065,7 @@ void Screen_MpCopRoles(void) {
 
 void frontend_mp_cop_roles_render(float sx, float sy) {
     int p, n = s_num_human_players;
+    if (s_mp_net_config) { net_cop_roles_render(sx, sy); return; }
     float y = 112.0f;
     if (n < 2) n = 2;
     if (n > TD5_MAX_HUMAN_PLAYERS) n = TD5_MAX_HUMAN_PLAYERS;
@@ -10837,9 +10952,21 @@ void frontend_vc_reset_drawn_outcomes(void) {
  * carrying their KPH/MPH unit, and a TIME column. Columns:
  *   NAME | TIME | TOP SPEED | AVG SPEED | COLLISIONS | AIR TIME
  * The "#" position column and the DRIFT column were dropped per feedback. */
+static int net_chase_results_on(void) {
+    static int v = -1;
+    if (v < 0) v = td5_env_int("TD5RE_NET_CHASE_RESULTS", 1, 0, 1);
+    return v;
+}
+
 void frontend_render_race_summary_overlay(float sx, float sy) {
     if (s_inner_state < 3 || s_inner_state >= 0x0C) return;
-    if (s_network_active) return;   /* net flow skips straight to the lobby */
+    /* [round F FA item 2] A net race does show this screen, and the code below
+     * already handles net names and the local row; only the early return hid the
+     * table. A net COP CHASE now gets its COPS / SUSPECTS table (identical on every
+     * peer: all of it comes from lockstep sim state). Plain net races keep the old
+     * screen until names land (feature 3). TD5RE_NET_CHASE_RESULTS=0 = old. */
+    if (s_network_active && !(td5_game_is_wanted_mode() && net_chase_results_on()))
+        return;   /* net flow skips straight to the lobby */
 
     int order[TD5_MAX_RACER_SLOTS];
     int n = frontend_summary_build_order(order);

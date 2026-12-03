@@ -82,18 +82,25 @@ ROWS = {
     "ffa-cc-random-2p":     dict(peers=2, host_env={"TD5RE_NET_FORCE_MODE": "3"}, cc=1),
     "ffa-cc-random-4p":     dict(peers=4, host_env={"TD5RE_NET_FORCE_MODE": "3"}, cc=1),
     # host-picked roles: slots 1+2 cops, 0+3 suspects; both suspects arrested -> race ends
-    "ffa-cc-roles-4p":      dict(peers=4, host_env={"TD5RE_NET_FORCE_MODE": "3", "TD5RE_NET_FORCE_COP_MASK": "6"},
+    "ffa-cc-roles-4p":      dict(peers=4, host_env={"TD5RE_NET_FORCE_MODE": "3", "TD5RE_NET_FORCE_COP_WIN": "0", "TD5RE_NET_FORCE_COP_MASK": "6"},
                                  all_env={"TD5RE_TEST_ARREST": "300:0,420:3"}, cc=1, ends=1,
                                  expect=["net cop roles from the host: cops 0x6", "wanted_arrest: suspect slot=0",
                                          "wanted_arrest: suspect slot=3", "suspects arrested -> race end"]),
     # INFECT: slot 0 cop, the three suspects arrested one by one -> converted -> cops win
-    "ffa-cc-infect-4p":     dict(peers=4, host_env={"TD5RE_NET_FORCE_MODE": "3", "TD5RE_NET_FORCE_COP_MASK": "1",
+    "ffa-cc-infect-4p":     dict(peers=4, host_env={"TD5RE_NET_FORCE_MODE": "3", "TD5RE_NET_FORCE_COP_WIN": "0", "TD5RE_NET_FORCE_COP_MASK": "1",
                                                     "TD5RE_NET_FORCE_INFECT": "1"},
                                  all_env={"TD5RE_TEST_ARREST": "300:1,360:2,420:3"}, cc=1, ends=1,
                                  expect=["INFECT: slot=1 converted", "INFECT: slot=2 converted",
                                          "INFECT: slot=3 converted", "all suspects converted to cops -> race end"]),
+    # results screen: the suspect is arrested, the race ends and both peers stay on the
+    # COPS / SUSPECTS results (no quit on finish); frames are dumped for a look
+    "ffa-cc-results-2p":    dict(peers=2, host_env={"TD5RE_NET_FORCE_MODE": "3", "TD5RE_NET_FORCE_COP_WIN": "0",
+                                                    "TD5RE_NET_FORCE_COP_MASK": "1"},
+                                 all_env={"TD5RE_TEST_ARREST": "300:1", "TD5RE_TRACE_CAP_QUIT_ON_FINISH": "0"},
+                                 cc=1, ends=1, framedump=1, max_wall=75, gfx_full=1,
+                                 expect=["wanted_arrest: suspect slot=1", "suspects arrested -> race end"]),
     "ffa-cc-infect-burst20-4p": dict(peers=4, loss=20, burst=4, ref="ffa-cc-infect-4p",
-                                 host_env={"TD5RE_NET_FORCE_MODE": "3", "TD5RE_NET_FORCE_COP_MASK": "1",
+                                 host_env={"TD5RE_NET_FORCE_MODE": "3", "TD5RE_NET_FORCE_COP_WIN": "0", "TD5RE_NET_FORCE_COP_MASK": "1",
                                            "TD5RE_NET_FORCE_INFECT": "1"},
                                  all_env={"TD5RE_TEST_ARREST": "300:1,360:2,420:3"}, cc=1, ends=1,
                                  expect=["INFECT: slot=3 converted", "all suspects converted to cops -> race end"]),
@@ -428,6 +435,8 @@ def run_once(cfg, tag, k, args):
             argv = [os.path.join(pdirs[i], "td5re.exe"), "--Windowed=1", "--Width=480", "--Height=270",
                     "--SkipIntro=1", "--StartScreen=11", "--GamePort=%d" % port,
                     "--RaceTraceMaxSimTicks=%d" % cap] + GFX + MUTE
+            if cfg.get("gfx_full"):   # frontend framedumps crop below RenderScale 100
+                argv = [a for a in argv if not a.startswith("--RenderScale")] + ["--RenderScale=100"]
             extra = dict(x.split("=", 1) for x in args.extra if "=" in x)
             if role == "client":
                 extra.update(cfg.get("client_env", {}))
@@ -462,6 +471,8 @@ def run_once(cfg, tag, k, args):
                 first_exit = time.time()
             if not any(alive):
                 break
+            if cfg.get("max_wall") and time.time() - t0 > cfg["max_wall"] and first_exit is None:
+                first_exit = time.time() - args.grace - 1   # close every window now
             if first_exit and time.time() - first_exit > args.grace:
                 for j, p in enumerate(procs):
                     if p.poll() is None:
@@ -653,7 +664,7 @@ def main():
                     print("   (no clean reference run for %s yet: run it first)" % refname)
             ok, msg, host = compare(res, cfg, args, ref_rows)
             if host:
-                finals.append(host[-1][3])
+                finals.append(host)
             all_ok &= ok
             line = "[%d/%d] %s r%d %s %s (%.0f s)" % (n, total, name, k, "PASS" if ok else "FAIL", msg, res["wall"])
             print(line, flush=True)
@@ -666,9 +677,14 @@ def main():
                 print("      shim c%d %s" % (j + 1, sh), flush=True)
             summary.append(line)
         if args.repeat > 1 and not (cfg.get("kill") or cfg.get("leave") or cfg.get("refuse")):
-            same = len(set(finals)) == 1 and len(finals) == args.repeat
-            print("   %s: final tick hash over %d runs: %s -> %s" %
-                  (name, args.repeat, ",".join(finals), "REPEATS" if same else "DIFFERS"), flush=True)
+            # Compare every run's lockstep rows up to their COMMON length: after a race ends the
+            # lockstep ticks on through the results fade until each process quits (wall clock),
+            # so the last row differs run to run while every shared row must be identical.
+            L = min(len(h) for h in finals) if len(finals) == args.repeat else 0
+            same = L > 0 and all(h[:L] == finals[0][:L] for h in finals)
+            print("   %s: %d runs identical on their common %d rows (hash at row %d: %s) -> %s" %
+                  (name, args.repeat, L, L - 1, finals[0][L - 1][3] if L else "-",
+                   "REPEATS" if same else "DIFFERS"), flush=True)
             all_ok &= same
     print("ALL PASS" if all_ok else "SOME FAILED", flush=True)
     return 0 if all_ok else 1

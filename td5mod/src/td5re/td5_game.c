@@ -2546,8 +2546,22 @@ static void td5_game_assign_random_cop(uint32_t race_seed) {
      * race_seed + the same np, so the drawn cop mask is identical everywhere. */
     int nh = g_td5.network_active ? td5_net_get_player_count()
                                   : g_td5.num_human_players;
-    if (nh < 2) nh = 2;
-    if (nh > TD5_MAX_HUMAN_PLAYERS) nh = TD5_MAX_HUMAN_PLAYERS;
+    /* [round F FA item 2] Over the net the human slots are the race roster,
+     * which need not be 0..np-1 (a player who left keeps a hole). */
+    int slots[TD5_MAX_HUMAN_PLAYERS];
+    {
+        int k, n = 0;
+        if (g_td5.network_active) {
+            for (k = 0; k < TD5_NET_MAX_PLAYERS && n < TD5_MAX_HUMAN_PLAYERS; k++)
+                if (td5_net_is_slot_active(k)) slots[n++] = k;
+            nh = n;
+        }
+        if (!g_td5.network_active || nh < 2) {
+            if (nh < 2) nh = 2;
+            if (nh > TD5_MAX_HUMAN_PLAYERS) nh = TD5_MAX_HUMAN_PLAYERS;
+            for (k = 0; k < nh; k++) slots[k] = k;
+        }
+    }
 
     int want = 1;                                  /* one random cop by default */
     {
@@ -2571,8 +2585,9 @@ static void td5_game_assign_random_cop(uint32_t race_seed) {
     }
     int mask = 0, primary = -1;
     for (int i = 0; i < want; i++) {
-        mask |= (1 << order[i]);
-        if (primary < 0 || order[i] < primary) primary = order[i];  /* lowest set bit */
+        int sl = slots[order[i]];
+        mask |= (1 << sl);
+        if (primary < 0 || sl < primary) primary = sl;  /* lowest set bit */
     }
     c->cop_slot_mask = mask;
     c->cop_slot      = (primary >= 0) ? primary : 0;
@@ -2780,7 +2795,31 @@ static void init_race_modes_and_seed(void)
              * replicated seed — see td5_game_process_pending_infections). */
             if (g_td5.mp_mode_config.mode == TD5_MP_MODE_COP_CHASE) {
                 g_td5.mp_mode_config.cop_is_ai  = 0;
-                g_td5.mp_mode_config.cop_random = 1;
+                /* [round F FA item 2] The host may pick the roles (COP CHASE - ROLES
+                 * over the net); its cop_slot_mask rides mode_config. Keep it when it
+                 * names at least one cop and one suspect among the race roster (the
+                 * roster rides the same DXPSTART), else draw the cop at random as
+                 * before. Every peer runs this on the same replicated bytes. */
+                if (!g_td5.mp_mode_config.cop_random) {
+                    uint32_t roster = 0, m = (uint32_t)g_td5.mp_mode_config.cop_slot_mask;
+                    int k, prim = -1;
+                    for (k = 0; k < TD5_NET_MAX_PLAYERS; k++)
+                        if (td5_net_is_slot_active(k)) roster |= 1u << k;
+                    m &= roster;
+                    if (m == 0 || (roster & ~m) == 0) {
+                        TD5_LOG_W(LOG_TAG, "InitRace: net cop roles mask 0x%X invalid for roster 0x%X "
+                                  "-> random cop", (unsigned)g_td5.mp_mode_config.cop_slot_mask,
+                                  (unsigned)roster);
+                        g_td5.mp_mode_config.cop_random = 1;
+                    } else {
+                        for (k = 0; k < TD5_NET_MAX_PLAYERS && prim < 0; k++)
+                            if (m & (1u << k)) prim = k;
+                        g_td5.mp_mode_config.cop_slot_mask = (int32_t)m;
+                        g_td5.mp_mode_config.cop_slot      = prim;
+                        TD5_LOG_I(LOG_TAG, "InitRace: net cop roles from the host: cops 0x%X "
+                                  "suspects 0x%X", (unsigned)m, (unsigned)(roster & ~m));
+                    }
+                }
                 g_td5.wanted_mode_enabled       = 1;
                 g_td5.special_encounter_enabled = 0;   /* players are the cops */
                 td5_game_reset_infect_state();
@@ -7359,7 +7398,7 @@ static void frame_check_completion_ex(uint32_t frame_accum)
          * car-swap runs OUTSIDE the sim loop, and BEFORE check_race_completion so
          * the "all suspects infected -> cops win" end condition sees the new state
          * (and a final arrest converts rather than triggering a premature end). */
-        td5_game_process_pending_infections();
+        if (!td5_game_infect_per_tick()) td5_game_process_pending_infections();
         for (pf = 0; pf < TD5_MAX_RACER_SLOTS; pf++) {
             if (s_slot_state[pf].state == 3) continue;  /* disabled */
             advance_pending_finish_state(pf, frame_accum);
@@ -8674,6 +8713,15 @@ static int frame_run_sim_loop(int net_lockstep, int net_decoupled)
         /* [round Y YK] race end per tick: the finish check (CheckRaceCompletionState @ 0x00409E80 runs once per
          * RunRaceFrame with the frame's accumulator) runs here at the head of every race tick with one tick of
          * delta, so the tick a finish is seen on no longer depends on how many ticks a frame drained. */
+        /* [round F FA item 2] INFECT conversions at a sim tick: the arrest happens
+         * inside a tick, so converting at the next tick (not at the next rendered
+         * frame) lands on the same tick on every netplay peer. frame_check_completion_ex
+         * runs them too; this covers TD5RE_RACE_END_PER_TICK=0. */
+#ifndef TD5RE_RELEASE
+        td5_game_test_arrest_tick();   /* [round F FA] DEV: TD5RE_TEST_ARREST (before the
+                                        * conversion below, like a ram from the last tick) */
+#endif
+        if (td5_game_infect_per_tick()) td5_game_process_pending_infections();
         if (td5_game_race_end_per_tick()) frame_check_completion_ex(TD5_TICK_ACCUMULATOR_ONE);
 
         /* Continue ticking the countdown timer through the post-paused level==0
@@ -10187,6 +10235,58 @@ static const int k_infect_cop_cars[4] = { 33, 34, 35, 36 };
 
 void td5_game_reset_infect_state(void) { s_infected_mask = 0; s_infect_pending = 0; }
 
+/* [round F FA item 2] TD5RE_INFECT_PER_TICK (default 1): INFECT conversions run at
+ * the head of a sim tick. 0 = once per rendered frame, as before (not lockstep-safe). */
+int td5_game_infect_per_tick(void)
+{
+    static int v = -1;
+    if (v < 0) {
+        v = td5_env_int("TD5RE_INFECT_PER_TICK", 1, 0, 1);
+        TD5_LOG_I(LOG_TAG, "INFECT conversions: %s (TD5RE_INFECT_PER_TICK=%d)",
+                  v ? "at a sim tick" : "once per frame", v);
+    }
+    return v;
+}
+
+#ifndef TD5RE_RELEASE
+/* [round F FA] DEV: TD5RE_TEST_ARREST="<race tick>:<slot>[,<tick>:<slot>...]" arrests
+ * that suspect at that race tick through the real ram path (td5_ai_wanted_cop_hit,
+ * credited to the primary cop), so a scripted-input netplay test exercises arrests,
+ * INFECT and the COPS / SUSPECTS results. Sim-affecting: every peer must set the
+ * same value (it is part of the join knob hash). */
+void td5_game_test_arrest_tick(void)
+{
+    static int parsed = 0, n = 0;
+    static uint32_t at[8];
+    static int slot[8];
+    int i;
+    if (!parsed) {
+        const char *e = getenv("TD5RE_TEST_ARREST");
+        parsed = 1;
+        while (e && *e && n < 8) {
+            unsigned t = 0; int sl = -1;
+            if (sscanf(e, "%u:%d", &t, &sl) == 2) { at[n] = t; slot[n] = sl; n++; }
+            e = strchr(e, ',');
+            if (e) e++;
+        }
+        if (n) TD5_LOG_I(LOG_TAG, "TEST ARREST: %d scripted arrest(s) (TD5RE_TEST_ARREST)", n);
+    }
+    if (!n || !g_td5.wanted_mode_enabled) return;
+    for (i = 0; i < n; i++) {
+        int cop = td5_game_cop_chase_cop_slot(), k;
+        if ((uint32_t)g_td5.simulation_tick_counter != at[i] || cop < 0) continue;
+        if (!td5_game_cop_chase_is_suspect(slot[i])) {
+            TD5_LOG_W(LOG_TAG, "TEST ARREST: slot %d is not a suspect at tick %u", slot[i], (unsigned)at[i]);
+            continue;
+        }
+        for (k = 0; k < 8; k++)
+            if (td5_ai_wanted_cop_hit(cop, slot[i], 30000)) break;
+        TD5_LOG_I(LOG_TAG, "TEST ARREST: tick %u slot %d by cop %d (%d hits)",
+                  (unsigned)at[i], slot[i], cop, k + 1);
+    }
+}
+#endif
+
 /* 1 when INFECT mode is active for this cop chase (local or net). */
 int td5_game_cop_chase_infect_enabled(void) {
     return g_td5.wanted_mode_enabled
@@ -10241,7 +10341,7 @@ void td5_game_process_pending_infections(void) {
          * Over the net every net slot (0..np-1) is a remote human, so use the net
          * player count — num_human_players is forced to 1 locally. */
         int is_human = g_td5.network_active
-                           ? (s < td5_net_get_player_count())
+                           ? td5_net_is_slot_active(s)   /* [round F FA] the race roster */
                            : ((s < humans) && !(g_td5.mp_ai_player_mask & (1u << s)));
         if (!is_human)
             td5_ai_cop_chase_setup(s, 1);
@@ -10284,6 +10384,18 @@ static int mp_cop_chase_resolved(void) {
         return 1;
     }
     return 0;
+}
+
+/* [round F FA item 2] TD5RE_NET_ALL_HUMANS_FINISH (default 1): see check_race_completion. */
+static int net_all_humans_finish(void)
+{
+    static int v = -1;
+    if (v < 0) {
+        v = td5_env_int("TD5RE_NET_ALL_HUMANS_FINISH", 1, 0, 1);
+        TD5_LOG_I(LOG_TAG, "net race end: %s (TD5RE_NET_ALL_HUMANS_FINISH=%d)",
+                  v ? "every net player (roster) must finish or be out" : "slot 0 only (old)", v);
+    }
+    return v;
 }
 
 static int check_race_completion(uint32_t sim_delta) {
@@ -10378,10 +10490,22 @@ static int check_race_completion(uint32_t sim_delta) {
          * via mp_cop_chase_resolved above). */
         const int cop_chase = (g_td5.mp_mode_config.mode == TD5_MP_MODE_COP_CHASE)
                               && g_td5.wanted_mode_enabled;
+        /* [round F FA item 2] In a NETWORK race num_human_players is forced to 1, so
+         * only slot 0 counted as human: the race ended for everyone when the HOST
+         * finished or (cop chase) was arrested, with the other players still driving.
+         * The humans of a net race are the race roster (replicated in DXPSTART); a
+         * slot dropped from the lockstep (feature 1) counts as done so it cannot hold
+         * the race forever. Same on every peer: roster and drops are lockstep state.
+         * TD5RE_NET_ALL_HUMANS_FINISH=0 = old (slot 0 only). */
+        const int net_roster = g_td5.network_active && net_all_humans_finish();
+        const uint32_t net_dropped = net_roster ? td5_net_dropped_mask() : 0u;
+        if (net_roster) humans = TD5_MAX_RACER_SLOTS;
 
         int all_humans_done = 1;
         for (i = 0; i < humans; i++) {
             if (s_slot_state[i].state == 3) continue;             /* disabled */
+            if (net_roster && (i >= TD5_NET_MAX_PLAYERS || !td5_net_is_slot_active(i))) continue;
+            if (net_dropped & (1u << i)) continue;                /* dropped from the lockstep */
             if (g_td5.mp_ai_player_mask & (1u << i)) continue;    /* AI-driven, not a real human */
             if (cop_chase && td5_game_cop_chase_is_suspect(i) &&
                 g_wanted_damage_state[i] <= 0) continue;          /* arrested -> done */
@@ -10400,6 +10524,10 @@ static int check_race_completion(uint32_t sim_delta) {
                 g_wanted_damage_state[i] <= 0) continue;          /* arrested -> done */
             int is_human = (i < humans) &&
                            !(g_td5.mp_ai_player_mask & (1u << i));
+            if (net_roster)
+                is_human = (i < TD5_NET_MAX_PLAYERS) && td5_net_is_slot_active(i) &&
+                           !(net_dropped & (1u << i));
+            if (net_dropped & (1u << i)) continue;   /* dropped player: done */
             /* [CAR BROKE DOWN 2026-07-10] A knocked-out NON-human (AI/traffic) is
              * treated as done (it can't recover). A knocked-out HUMAN is NOT — it
              * blocks completion so the race waits for the CONTINUE press. */
