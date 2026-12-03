@@ -146,17 +146,9 @@ jobs:
         shell: pwsh
         run: pwsh -NoProfile -File scripts/lint_structure.ps1 -BuildLog build_warnings.log
 
-      # [round F FF] the licences of the vendored code (Lua, cJSON, stb, tinfl) ship next to
-      # the exe: copied beside it so the artifact keeps a flat layout.
-      - name: Stage THIRD_PARTY_NOTICES
-        shell: bash
-        run: cp THIRD_PARTY_NOTICES td5mod/src/td5re/build/THIRD_PARTY_NOTICES
-
       - name: Upload td5re.exe
         uses: actions/upload-artifact@v4
         with:
           name: ${{ inputs.artifact-name }}
-          path: |
-            td5mod/src/td5re/build/td5re.exe
-            td5mod/src/td5re/build/THIRD_PARTY_NOTICES
+          path: td5mod/src/td5re/build/td5re.exe
           if-no-files-found: error
