@@ -44,6 +44,7 @@
 #include "td5_input.h"              /* [roam RA] TD5_INPUT_JS_AXIS_CENTER: a pad word's packed pedal axis */
 #include "td5_roam_stream.h"        /* [roam RA] the split-screen census: tiles round each human */
 #include "td5_roam_render.h"        /* [roam RA] ... and each pane's draws */
+#include "td5_replay.h"             /* [round F FB] a View Replay saves no best time */
 #include "../../../re/include/td5_actor_struct.h"
 
 #define LOG_TAG "roam"
@@ -796,7 +797,8 @@ static void rr_finish(int h)
     res->new_best = R.name[0] && (R.best_ticks <= 0 || R.ticks < R.best_ticks);
     res->laps_done = hm->laps_done;
     res->new_best_lap = R.circuit && R.name[0] && res->best_lap_ticks > 0 && (R.best_lap <= 0 || res->best_lap_ticks < R.best_lap);
-    if (res->new_best || res->new_best_lap) rr_best_save(res, res->new_best);
+    if ((res->new_best || res->new_best_lap) && !td5_replay_roam_playing())   /* [round F FB] never from a replay */
+        rr_best_save(res, res->new_best);
     if (R.nh > 1) {
         /* [roam RA] the next human through compares with the best this race just set */
         if (res->new_best) R.best_ticks = res->ticks;
@@ -942,6 +944,10 @@ static void rr_tick_human(int h, TD5_Actor *a)
     }
 }
 
+/* [round F FB] GO counter for the whole process (never reset): a replay recording belongs to one GO */
+static int s_go_serial;
+int td5_roam_race_go_serial(void) { return s_go_serial; }
+
 void td5_roam_race_tick(void)
 {
     TD5_Actor *a;
@@ -987,6 +993,7 @@ void td5_roam_race_tick(void)
             return;
         }
         R.state = TD5_RRACE_RACING;
+        s_go_serial++;   /* [round F FB] the replay recorder starts a new recording at every GO */
         R.go_ms = td5_plat_time_ms();
         R.ticks = 0;
         R.clock = 0;

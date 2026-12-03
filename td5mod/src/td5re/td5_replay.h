@@ -96,4 +96,60 @@ int  td5_replay_actor_smoke_tier(int slot);   /* 0..3 damage smoke tier      */
  * td5_roam_rebase.c at the top of a sim tick; never on a strip race. */
 void td5_replay_world_shift(int32_t sx, int32_t sz);
 
+/* ===================================================================================================
+ * [round F FB item 1] VIEW REPLAY of a FREE-ROAM race (TD5RE-only; plan docs/plans/ROUND_F_FB_replays.md).
+ *
+ * A separate recorder for a roam session: frames are written only while the city race is RACING or
+ * FINISHED, indexed by ticks since GO (a new GO starts a new recording), each frame keeps the world
+ * origin it was taken in (rebase-safe: posing adds rec_origin - cur_origin) and only the slots on the
+ * road (racers always, traffic / cops with alpha > 0: up to 40 slots). Storage is a chain of chunks.
+ * Playback is a new session on the same route (td5_roam_handoff_rearm): the race flow runs as usual and,
+ * from its GO on, every actor is posed from frame k after td5_roam_race_tick. Roam traffic / cops take
+ * alpha, parked, light bar and siren from the posed frame. Knob TD5RE_ROAM_REPLAY (default 1).
+ * =================================================================================================== */
+int  td5_replay_roam_enabled(void);          /* TD5RE_ROAM_REPLAY != 0 (cached, logged once) */
+void td5_replay_roam_begin_record(void);     /* roam race init (not a replay): clears, arms; frames start at GO */
+void td5_replay_roam_begin_playback(void);   /* roam race init of a View Replay: keeps the frames */
+void td5_replay_roam_session_end(void);      /* the roam session ended: recording / playback off, frames kept */
+void td5_replay_roam_record_tick(void);      /* end of every live sim tick (after td5_roam_race_tick) */
+void td5_replay_roam_pose_tick(void);        /* playback: every live sim tick after td5_roam_race_tick */
+int  td5_replay_roam_playing(void);          /* 1 while a roam replay session runs */
+int  td5_replay_roam_posing(void);           /* 1 once playback has posed its first frame (the race's GO) */
+int  td5_replay_roam_available(void);        /* 1 when a finished recording can be played (menus) */
+int  td5_replay_roam_at_end(void);           /* playback past the last frame (or the race never started) */
+int  td5_replay_roam_frames(void);           /* frames recorded */
+/* posed-frame answers for the roam traffic / cop slots; -1 = not playing (ask the live state) */
+int  td5_replay_roam_alpha(int slot);        /* 0 = not on the road this frame */
+int  td5_replay_roam_glow(int slot);         /* the cop light bar intensity, 0 = off */
+int  td5_replay_roam_siren(int slot);        /* 1 = pursuing (siren) */
+/* Street replay camera for view `view` following `slot`: 1 = a trackside shot (eye world-fixed, look-at
+ * the car), eye / target 24.8 WORLD; 0 = use the chase camera. Knob TD5RE_ROAM_REPLAY_CAM (default 1). */
+int  td5_replay_roam_camera(int view, int slot, int eye[3], int target[3]);
+int  td5_replay_roam_camera_take_cut(int view);   /* 1 once when the shot changed: no glide from the last pose */
+
+typedef struct {
+    int    frames;              /* frames recorded (ticks since GO)                         */
+    int    played;              /* frames posed in the current / last playback              */
+    size_t bytes;               /* bytes held (frame table + snapshot chunks)               */
+    long   snaps;               /* slot snapshots stored                                    */
+    int    max_slots;           /* most slots stored in one frame                           */
+    int    rec_rebases;         /* origin changes inside the recording                      */
+    int    play_rebases;        /* origin changes seen while posing                         */
+    uint32_t rec_hash;          /* FNV of every racer's PLACE-frame position, every frame   */
+    uint32_t play_hash;         /* the same over the posed actors (after the tick)          */
+    long   play_mismatch;       /* audited frames whose place-frame positions differed       */
+    long   audited;             /* posed frames audited (the tick after each pose)          */
+    uint32_t audit_rec_hash;    /* the recorded hashes of the audited frames (= play_hash)  */
+    long   cam_shots;           /* trackside shots cut to                                   */
+    long   siren_frames;        /* recorded frames with a pursuing cop on the road          */
+    int    traffic_max;         /* most traffic + cop slots on the road in one frame        */
+    long   tile_missing;        /* posed ticks with slot 0 over a road tile not resident    */
+    long   glow_answers;        /* playback: light-bar answers > 0 given (the renderer asks) */
+    long   siren_answers;       /* playback: siren answers > 0 given (the sound mixer asks)  */
+    int    go_serial;           /* the race GO the recording belongs to                     */
+} TD5_ReplayRoamStats;
+void td5_replay_roam_stats(TD5_ReplayRoamStats *out);
+/* the posed actors' place-frame hash for the frame just posed: called after the tick (td5_game.c) */
+void td5_replay_roam_audit_tick(void);
+
 #endif /* TD5_REPLAY_H */

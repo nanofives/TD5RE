@@ -18,6 +18,7 @@
 #include "td5_asset.h"  /* td5_asset_level_number — fly-in per-level blocklist */
 #include "td5_ai.h"     /* td5_compute_heading_delta */
 #include "td5_roam_mode.h"   /* GEO FREE ROAM: replay trackside cameras are strip-only */
+#include "td5_replay.h"      /* [round F FB] the city-race replay's street cameras */
 #include "td5_roam_physics.h"   /* GEO FREE ROAM: roam ground under the chase camera (F2-B) */
 #include "td5_roam_stream.h"    /* [roam SB] the free-cam tour waits for the roam stream */
 #include "td5_physics.h" /* td5_physics_get_crash_fx — crash-shake driver (Item #12) */
@@ -2369,6 +2370,17 @@ static void cam_finish_orbit_step(int v, TD5_Actor *actor)
     g_camYawOffset[v] = (g_camYawOffset[v] + td5_damage_finish_orbit_speed()) & 0xFFF;
 }
 
+/* [round F FB item 1] a city-race replay's street shot for view v: emits the eye + look-at through the
+ * capture sinks and returns 1, or 0 = the chase camera this tick (td5_replay_roam_camera decides). */
+static int roam_replay_shot(int v)
+{
+    int eye[3], target[3];
+    if (!td5_replay_roam_camera(v, g_actorSlotForView[v], eye, target)) return 0;
+    SetCameraWorldPosition(eye);
+    OrientCameraTowardTarget(target, 0);
+    return 1;
+}
+
 /* Solve one view's desired tick pose by running its existing mode updater with
  * g_subTickFraction == 0 and capturing the eye/target/angles it emits. */
 static void cam_solve_view(int v)
@@ -2450,6 +2462,9 @@ static void cam_solve_view(int v)
          * other half of that toggle). Eye follows the car, so it is car-locked. */
         UpdateTopDownCamera((uint8_t *)actor, v);
         eye_lock = 1; tgt_lock = 1;
+    } else if (g_replay_mode && td5_roam_active() && roam_replay_shot(v)) {
+        /* [round F FB item 1] a city-race replay: a street "trackside" shot (td5_replay_roam_camera) */
+        eye_lock = 0; tgt_lock = 1;     /* eye world-fixed; look-at tracks the car */
     } else if (g_replay_mode && td5_camera_replay_trackside_ready()) {
         SelectTracksideCameraProfile((uint8_t *)actor, v);
         UpdateTracksideCamera((uint8_t *)actor, v);
@@ -2493,6 +2508,8 @@ static void cam_solve_view(int v)
         s_cam_pose_prev[v] = s_cam_pose_cur[v];   /* seed prev=cur on first solve (no glide) */
         s_cam_pose_init[v] = 1;
     }
+    if (g_replay_mode && td5_roam_active() && td5_replay_roam_camera_take_cut(v))
+        s_cam_pose_prev[v] = s_cam_pose_cur[v];   /* [round F FB] a street-replay cut is a cut, not a glide */
 
     /* [CAMERA REWRITE] FPS-independence harness: TD5RE_CAM_LOG=1 dumps the solved
      * pose once per sim tick. Keyed on simulation_tick_counter (NOT frame), the
