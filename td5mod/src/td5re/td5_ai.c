@@ -432,6 +432,20 @@ enum { COP_RAM_LUNGE = 0, COP_RAM_BACKUP = 1 };
  * (ticks); 0 restores the old instant-on-overtake behaviour. */
 #define COP_OVERTAKE_HOLD_TICKS 30
 
+/* [integ round Z] cop_state_reset() was reached only at boot and from the dynamic-traffic seeding
+ * (td5_ai_traffic_dynamic_race_init), so a race WITHOUT ambient traffic (free roam, traffic off)
+ * inherited the last race's cop marks, cop phases, broken-down flags and cooldowns: t6-cops-join
+ * (5 police recruited from traffic slots) then t3-laps-roam gave the roam session cops on slot 8
+ * and the player never finished the lap (also on master). Called at the start of every race init;
+ * the per-race arming (dynamic seeding, the MP AI cop, the roam cop pool) all comes after.
+ * TD5RE_COP_STATE_RACE_RESET=0 = old. */
+void td5_ai_race_reset_police_state(void)
+{
+    const int on = td5_env_flag_on("TD5RE_COP_STATE_RACE_RESET");
+    TD5_LOG_I(LOG_TAG, "race init: police per-slot state reset (TD5RE_COP_STATE_RACE_RESET=%d)", on);
+    if (on) cop_state_reset();
+}
+
 /* Reset all police-chase per-slot state (global init + per-race). */
  void cop_state_reset(void) {
     memset(g_cop_is_cop, 0, sizeof(g_cop_is_cop));

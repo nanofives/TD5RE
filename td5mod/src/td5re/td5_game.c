@@ -3227,6 +3227,7 @@ static void init_race_modes_and_seed(void)
          * TD5RE_START_SPAN_RACE_RESET=0 keeps the old carry-over (A/B). TD5RE-only (the
          * dynamic spawner is a port addition). */
         if (td5_env_flag_on("TD5RE_START_SPAN_RACE_RESET")) g_td5.track_start_span_index = 0;
+        td5_ai_race_reset_police_state();   /* [integ round Z] no cop mark survives into the next race */
         TD5_LOG_I(LOG_TAG, "InitRace step 0/19: start span reset to 0 until the grid is placed "
                   "(TD5RE_START_SPAN_RACE_RESET=%d)", td5_env_flag_on("TD5RE_START_SPAN_RACE_RESET"));
 

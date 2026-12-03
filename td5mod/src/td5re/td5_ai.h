@@ -326,6 +326,8 @@ void td5_ai_mark_actor_broken_down(int slot);
 void td5_ai_clear_actor_broken_down(int slot);
 /* [ROUND 1024 H] Cancel `slot`'s scripted recovery program (see td5_ai.c). */
 void td5_ai_cancel_recovery_script(int slot);
+/* [integ round Z] cop_state_reset() for EVERY race (race init step 0): see td5_ai.c. */
+void td5_ai_race_reset_police_state(void);
 /* [round Z ZB] The REVERSE-OUT command shared by the free-roam route driver's reverse-and-retry (td5_roam_ai.c)
  * and the span-AI wedge reverse (td5_physics_assists.c): full steering lock against `herr12` (the 12-bit heading
  * error, aim angle - car heading), so reversing swings the nose toward the aim; 3/4 reverse throttle, no brakes.
