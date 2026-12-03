@@ -1977,7 +1977,7 @@ static void st_yi_frame(const RaceScenario *sc)
 }
 
 /* [round Z ZC] zc-smart-line-* verdict: 0 = pass, 1 = fail; `out` gets the evidence. */
-/* [integ round Z] zc-smart-line-washington-rev, measured 2026-12-03 (final hash repeats): line on 6101 ticks,
+/* [integ round Z] zc-smart-line-washington-rev (now zc-smart-line-bern-rev, see below), measured 2026-12-03 (final hash repeats): line on 6101 ticks,
  * 0 stalls 0 spins; line off (TD5RE_AI_SMART_LINE=0) 7316, 1 stall 1 spin. Washington FORWARD (config 14) was
  * the first choice but has a pile-up spot at span 2349-2350 near its end: line on 1 spin + 1 stall (slot 0),
  * line off 6 spins + 5 stalls, so it cannot carry a 0-spin row. */

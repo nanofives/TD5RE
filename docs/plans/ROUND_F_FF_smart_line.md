@@ -41,7 +41,7 @@ is not slower on average AND adds no stall episodes, with traffic 0 and traffic 
 
 ## What could break
 Only races with the line on change. The rows `zc-smart-newcastle-shipped` (its forced-line control
-must PASS once the corner is fixed, then the row is updated), `zc-smart-line-washington-rev`,
+must PASS once the corner is fixed, then the row is updated), `zc-smart-line-washington-rev` (renamed `zc-smart-line-bern-rev` when 14r left the list),
 `zc-line-forced-tokyo` keep their meaning. Tick identity of CLASSIC / line-off: by hash.
 
 ## Out of scope

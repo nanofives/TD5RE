@@ -186,3 +186,32 @@ Off now: 7 (stalls 0>3 and 1>4, +2.0% with traffic), 14 (traffic 3: stalls 6>9),
 selftest row moved from Washington reverse to Bern reverse (zc-smart-line-bern-rev). Newcastle is ON and
 its old forced-line control passes. Line off and CLASSIC are tick-identical to the pre-change exe
 (race-r1/r2, zc-smart-newcastle-shipped, zc-line-forced-tokyo, same final hashes).
+
+## Proposal: a sturdier ship rule (not applied; the list above stays as measured)
+
+Why the current rule is fragile, from the round F FF data:
+- One stall episode flips a verdict. 9 of the 23 off configurations fail on an added stall count of
+  3 or less summed over 3 seeds (7, 14r, 15r, 11r, 13r, 2, 17 ...), with the time 2-15% better.
+- On tracks 10-16 the 3 seeds give the same race (the round Z note: the seed does not perturb them;
+  confirmed here: every stall / spin count there is a multiple of 3). One event is counted 3 times and
+  the "3 seeds" are really 1 sample.
+- Stall and spin counts on the busy configs are large and noisy (60: 214 vs 223 over 3 seeds), so
+  "B <= A" is a coin flip when the true difference is near 0.
+
+Proposed rule, in order of value:
+1. Seeds that actually vary the race. Before counting a seed, check that its race differs: drop a seed
+   whose final tick hash equals another seed's for the same config/variant (the runner keeps the hash
+   with --keep-hash). Where the race seed does not perturb a track, vary something that does and that
+   both A and B share: the grid order (TD5RE_* start-order knob, or rotate the cars across slots) or a
+   per-seed start-span offset of 1-2 spans. Report the number of distinct races per config.
+2. More samples: 5 distinct races per config and traffic setting (10 per config) instead of 3.
+3. Stalls with a margin instead of strict "no more": ship when B's stall episodes <= A's + max(1, 10% of
+   A's), counted over distinct races, AND B has no stall that A never has at the same span on 2 or more
+   races (a repeatable new trouble spot is what really matters; a one-off pile-up is noise).
+4. Time with a margin: mean d% <= +0.5 (not > 0), and judged per traffic setting as now.
+5. Report a confidence column: per config the per-race d% spread; a config whose verdict would flip by
+   removing one race is marked "marginal" and stays at its previous state (ON stays ON, off stays off)
+   until more races decide it. This stops the list oscillating between rounds (round Z: 8 ON, round F:
+   4 of those 8 off and 9 new ON, on the same rule).
+
+Cost: 5 races x 2 traffic x 2 variants x 36 configs = 720 races, about 2.5 h on MARIANO-PA at 12 jobs.
