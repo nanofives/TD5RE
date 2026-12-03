@@ -295,6 +295,7 @@ void td5_roam_end(void)
     if (s_roam.armed || s_roam.active)
         TD5_LOG_I(LOG_TAG, "roam: session ended (armed=%d active=%d)", s_roam.armed, s_roam.active);
     if (s_roam.active) td5_replay_roam_session_end();   /* [round F FB] recording / playback stop, the frames stay */
+    td5_replay_ghost_clear();                           /* [round F FB item 2] the time-trial ghost goes with the session */
     s_roam.armed = 0;
     s_roam.active = 0;
     s_roam.host_track = -1;

@@ -319,4 +319,9 @@ int  td5_physics_shift_quality_hud_pct(int slot);
  * td5_roam_rebase.c at the top of a sim tick; never on a strip race. */
 void td5_physics_world_shift(int32_t sx, int32_t sz);
 
+/* [round F FB] 1 = a despawned (parked, invisible) traffic slot that physics passes without the broadphase gate
+ * skip (TD5RE_PHYS_SKIP_PARKED, default 1). The slot that gave racer `slot` its slipstream this tick, -1 none. */
+int td5_physics_slot_hidden(int slot);
+int td5_physics_draft_source(int slot);
+
 #endif /* TD5_PHYSICS_H */

@@ -152,4 +152,39 @@ void td5_replay_roam_stats(TD5_ReplayRoamStats *out);
 /* the posed actors' place-frame hash for the frame just posed: called after the tick (td5_game.c) */
 void td5_replay_roam_audit_tick(void);
 
+/* ===================================================================================================
+ * [round F FB item 2] TIME TRIAL GHOST (TD5RE-only; plan docs/plans/ROUND_F_FB_time_trial.md).
+ *
+ * The best run of a time-trial route is slot 0's frames of the roam recorder above, saved as
+ * routes/tt/<id>.ghost (place frame + the world origin per frame, so it is rebase-safe). The next run
+ * shows it every race tick (frame k = ticks since GO) through ONE parked roam traffic slot (a time trial
+ * has no traffic). That actor gets the ghost pose only inside the actor render pass and is restored right
+ * after it, so no sim pass (collision, slipstream, AI sight, ...) can ever see it; td5_roam_traffic_parked
+ * / _alpha keep answering "parked, invisible" for every other reader, and the two render sites (car mesh +
+ * shadow) ask td5_replay_ghost_render_alpha and draw it translucent with the player's car mesh.
+ * Knob TD5RE_ROAM_TT_GHOST (default 1).
+ * =================================================================================================== */
+#define TD5_GHOST_ALPHA 128
+int  td5_replay_tt_ghost_enabled(void);                 /* TD5RE_ROAM_TT_GHOST */
+int  td5_replay_ghost_save(const char *path);        /* slot 0 of the current recording -> file; frames written, 0 = none */
+int  td5_replay_ghost_load(const char *path);        /* file -> memory; frames, 0 = none / bad file */
+void td5_replay_ghost_clear(void);
+void td5_replay_ghost_pose_tick(void);               /* after td5_roam_race_tick (td5_game.c), self-gated */
+int  td5_replay_ghost_render_alpha(int slot);        /* -1 = not the ghost slot; else the alpha to draw it with */
+int  td5_replay_ghost_slot(void);                    /* the slot the ghost is posed in this frame, -1 = none */
+/* The borrowed actor holds the ghost pose ONLY between these two (td5_render_actors_for_view), so no sim pass can
+ * read it: during the sim ticks it is the parked car it was. */
+void td5_replay_ghost_render_begin(void);
+void td5_replay_ghost_render_end(void);
+int  td5_replay_ghost_reserved(int slot);            /* 1 inside the render pass for the ghost's slot */
+typedef struct {
+    int    loaded;            /* frames in memory */
+    int    posed;             /* frames posed this run */
+    int    slot;              /* the borrowed slot, -1 none */
+    long   same;              /* posed frames whose place position = the player's this run */
+    double max_gap_m;         /* largest ghost-player distance this run (metres) */
+    long   skipped;           /* ticks the slot was not parked (no pose) */
+} TD5_ReplayGhostStats;
+void td5_replay_ghost_stats(TD5_ReplayGhostStats *out);
+
 #endif /* TD5_REPLAY_H */

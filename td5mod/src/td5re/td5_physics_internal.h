@@ -205,6 +205,16 @@ void    process_traffic_route_advance(TD5_Actor *actor, int slot);
 void    process_traffic_forward_checkpoint_pass(TD5_Actor *actor, int slot);
 void    td5_transform_short_vec3_by_render_matrix_rounded(
             const int16_t param_1[3], int32_t param_2[3], const float matrix[12]); /* 0x0042EB10 */
+/* [round F FB] Free roam, rebase-neutral body transform (TD5RE-only, knob TD5RE_ROAM_REL_BODY, default 1).
+ * The original builds the body matrix with the float render_pos (absolute world units) as its translation and
+ * floors rot*offset + translation; float precision falls with the distance from the world origin, so the same
+ * car floors differently after a roam origin move. In roam the X/Z translation is split: base = the integer part
+ * of world_pos (exact), the matrix gets the 0..255/256 fraction, and the integer is added after the floor
+ * (floor(t + I) = floor(t) + I). Strip tracks keep the original math (base 0, translation = render_pos). */
+void    td5_body_matrix_translation(const TD5_Actor *actor, float matrix[12], int32_t base[3]);
+int     td5_roam_rel_body_active(void);   /* 1 in a roam session with TD5RE_ROAM_REL_BODY on */
+void    td5_transform_body_rounded(const int16_t off[3], int32_t out[3], const float matrix[12],
+                                   const int32_t base[3]);
 void    td5_physics_attitude_from_wheels(const TD5_Actor *actor,
                                          int16_t *out_roll, int16_t *out_pitch);
 /* Race-init hook: invalidates the pre-snap wheel-transform snapshots. */
