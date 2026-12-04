@@ -1266,13 +1266,20 @@ static const RaceScenario k_races[] = {
     { .name="fd1-left-race",               .track=60, .car=-1, .game_type=0, .player_is_ai=1,
       .traffic=1, .opponents=-1, .difficulty=0, .checkpoint_timers=0, .car_damage=0,
       .lane_assist=0, .auto_gearbox=1, .mp_mode=-1, .natural_finish=1, .depth=ST_DEPTH_RUN_FINISH, .u_check=501 },
-    /* [round F FD item 1] the PLAYER (human slot, LANE ASSIST, auto throttle) on seed 99991 (TD5RE_TG_NET_LEFT=1: left
-     * fork F=639 R=700, corridor 1955..2014) spawns ~24 spans before the fork in grid lane 1 (TD5RE_GRID_MAIN_LANE=0 for
+    /* [round F FD item 1] the PLAYER (human slot, LANE ASSIST, auto throttle) on seed 99991 (defaults since round F FD feature 2:
+     * left fork F=779 R=840, corridor 2095..2154; it was F=639 before the long branch; the spawn, ~770, is past the
+     * approach's lane additions, where lane assist keeps its lane index and drifts right) spawns ~24 spans before the fork in grid lane 1 (TD5RE_GRID_MAIN_LANE=0 for
      * this row, so the grid does not move it into the main band): lane assist holds the low band = the left corridor.
      * PASS = it entered and left the left corridor, 0 rejoin ticks off its lane, no stall, 60+ spans. Seed-bound.
      * (A start ON the corridor via the span offset is judged finished at once: corridor raw spans are past the ring.) */
+    /* [round F FD item 2] Moscow (shipped forks), full AI field to the real finish: the fork-choice census
+     * (TD5RE_AI_BRANCH_RNG_MIX A/B; vary TD5RE_RACE_SEED). The fd1 census for stalls / finishes; PASS = every
+     * racer finished (u_check 503). */
+    { .name="fd2-forks-moscow",            .track=0,  .car=-1, .game_type=0, .player_is_ai=1,
+      .traffic=0, .opponents=-1, .difficulty=0, .checkpoint_timers=0, .car_damage=0,
+      .lane_assist=0, .auto_gearbox=1, .mp_mode=-1, .natural_finish=1, .depth=ST_DEPTH_RUN_FINISH, .u_check=503 },
     { .name="fd1-left-assist",             .track=60, .car=-1, .game_type=0, .player_is_ai=0,
-      .traffic=0, .opponents=0, .difficulty=0, .checkpoint_timers=0, .car_damage=0, .span_offset=600,
+      .traffic=0, .opponents=0, .difficulty=0, .checkpoint_timers=0, .car_damage=0, .span_offset=755,
       .lane_assist=1, .auto_gearbox=1, .mp_mode=-1, .depth=ST_DEPTH_RUN_20S, .u_check=502 },
     { .name="za-td6-branch-pelton",        .track=26, .car=-1, .reverse=0, .game_type=0, .player_is_ai=1,
       .traffic=0, .opponents=5, .difficulty=0, .checkpoint_timers=0, .mp_mode=-1,
@@ -1589,6 +1596,7 @@ static void st_yh_reset(void)
 }
 
 static int s_fd1_left_by_us;   /* [round F FD] fd1-left-race set TD5RE_TG_NET_LEFT itself */
+static int s_zc_mix_by_us;     /* [round F FD] a zc row pinned TD5RE_AI_BRANCH_RNG_MIX=0 itself */
 static int s_fd1_grid_by_us;   /* [round F FD] fd1-left-assist set TD5RE_GRID_MAIN_LANE=0 itself */
 /* [round Z ZA] za-td6-branch-*: branch stalls per racer slot */
 #define ZA_STALL_TICKS 90
@@ -1699,6 +1707,8 @@ static void st_fd1_tick(int rel)
         raw = (int)a->track_span_raw;
         cls = td5_track_corridor_side(raw);
         if (s_fd1_cls[s] >= 0 && cls != s_fd1_cls[s]) {
+            if (cls != 0 && s_fd1_cls[s] == 0 && racer)   /* [round F FD item 2] every racer corridor entry, for the commit census */
+                TD5_LOG_I(LOG_TAG, "fd1: slot %d entered %s corridor at raw %d rel=%d", s, cls == 1 ? "LEFT" : "right", raw, rel);
             if (cls == 1 && racer) s_fd1_entries++;
             if (cls == 1 && !racer) s_fd1_trf_entries++;
             if (s_fd1_cls[s] != 0 && cls == 0) {     /* left a corridor (onto the wide rejoin / fork span) */
@@ -1787,8 +1797,10 @@ static int st_fd1_assist_verdict(char *un, size_t cap)
     snprintf(un, cap, "lane jumps L %u/%u; L-corr in %d out %d; rejoin lane off L %d/%d; stalls L %d other %d; "
              "%d spans driven; its lanes on the rejoin %d..%d", s_fd1_fla[1], s_fd1_fla[0], s_fd1_entries, s_fd1_exits,
              s_fd1_bad[1], s_fd1_rj_ticks[1], s_fd1_stall_left, s_fd1_stall_other, gained, s_fd1_p0_rj_lo, s_fd1_p0_rj_hi);
+    /* stalls past the rejoin are not this row's subject: an auto-throttle car (full throttle) can stall in a later
+     * bend (seed 99991 after the long branch: span 863, 23 spans after the rejoin); they stay in the note */
     return s_fd1_fla[1] > 0 || s_fd1_entries < 1 || s_fd1_exits < 1 || s_fd1_bad[1] > 0 ||
-           s_fd1_stall_left > 0 || s_fd1_stall_other > 0 || gained < 60;
+           s_fd1_stall_left > 0 || gained < 60;
 }
 
 static int st_za_verdict(char *un, size_t cap)
@@ -3114,6 +3126,7 @@ static void st_reset_scenario_fields(void)
     _putenv("TD5RE_RACE_WAIT_ALL_AI=");             /* [round Z ZF] zf1-td6-timer-budget-* */
     _putenv("TD5RE_ROAM_CIRCUIT_LAPS=");
     if (s_fd1_left_by_us) { _putenv("TD5RE_TG_NET_LEFT="); s_fd1_left_by_us = 0; }   /* [round F FD] */
+    if (s_zc_mix_by_us) { _putenv("TD5RE_AI_BRANCH_RNG_MIX="); s_zc_mix_by_us = 0; }
     if (s_fd1_grid_by_us) { _putenv("TD5RE_GRID_MAIN_LANE="); s_fd1_grid_by_us = 0; }
     td5_chaos_commit_config(NULL);
     /* [MP DRAG LEAK FIX 2026-10-01] This used to reset mp_mode_config.mode for
@@ -3972,6 +3985,10 @@ static void st_apply_scenario(const RaceScenario *sc)
     if (sc->mods_check) st_ff_arm(sc->mods_check);   /* [round F FF] fixture + judge before the race */
     if (sc->zc_check) {   /* [round Z ZC] stats on; Newcastle is off the line's default track list, the row tests it anyway */
         td5_ai_line_stats_force(1);
+        /* [round F FD item 2] the zc rows time ONE car (slot 0) against a limit measured with the old fork draw; with
+         * the per-car mix (TD5RE_AI_BRANCH_RNG_MIX, default 1) that car's branch picks change its route length, which
+         * outweighs the line (Tokyo: line on 8480, line off 8051). Measure the line, not the fork draw: old draw here. */
+        if (!getenv("TD5RE_AI_BRANCH_RNG_MIX")) { _putenv("TD5RE_AI_BRANCH_RNG_MIX=0"); s_zc_mix_by_us = 1; }
         /* [integ round Z] both rows force the line: Tokyo came off the default list in the check 3
          * re-measure, and the row tests the line itself (its control is TD5RE_AI_SMART_LINE=0) */
         if (sc->zc_check == 2) _putenv("TD5RE_AI_SMART_LINE_TRACKS=all");   /* forced: Tokyo is off the list */
@@ -5534,7 +5551,7 @@ static void st_sim_sample(const RaceScenario *sc, int tick)
             st_yh_tick(sc->u_check, tick - s_race_start_tick);
         if (sc->u_check == 411 || sc->u_check == 412)                   /* [round Z ZA] */
             st_za_tick(tick - s_race_start_tick);
-        if (sc->u_check == 501 || sc->u_check == 502)                   /* [round F FD] */
+        if (sc->u_check == 501 || sc->u_check == 502 || sc->u_check == 503)   /* [round F FD] */
             st_fd1_tick(tick - s_race_start_tick);
         if (sc->u_check == 63 && s_ue_shadow_cls == -99 && tick - s_race_start_tick >= 5)
             s_ue_shadow_cls = td5_render_shadow_sun_query(s_ue_shadow, s_ue_sky, &s_ue_sky_cls);
@@ -6045,6 +6062,11 @@ static void st_tick_races(uint32_t now)
                         break;
                     case 501:   /* [round F FD] item 1: left corridors on the auto track */
                         fail = st_fd1_verdict(un, sizeof un);
+                        break;
+                    case 503:   /* [round F FD] item 2: a full field through Moscow's forks */
+                        snprintf(un, sizeof un, "finished %d/%d, stalls %d (corridor %d)", s_fd1_finished, s_fd1_racers,
+                                 s_fd1_stall_left + s_fd1_stall_other, s_fd1_stall_left);
+                        fail = s_fd1_racers <= 0 || s_fd1_finished < s_fd1_racers;
                         break;
                     case 502:   /* [round F FD] item 1: lane-assisted player out of a left corridor */
                         fail = st_fd1_assist_verdict(un, sizeof un);

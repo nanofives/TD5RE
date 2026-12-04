@@ -5255,9 +5255,23 @@ static int16_t g_smart_loop_pair_pick[TD5_MAX_TOTAL_ACTORS];
  * trf_dyn_rand below). Each peer + replay derives the SAME branch choices. */
 static uint32_t g_smart_branch_rng[TD5_MAX_TOTAL_ACTORS];
 
+/* [round F FD item 2] TD5RE_AI_BRANCH_RNG_MIX: the six cars' streams are seeded base + slot * 2654435761, so after
+ * one LCG step their states still differ by a near-constant amount and the first draws of a fork sit in a narrow
+ * band of the 0..99 roll: the field splits far more predictably than six independent coins (auto track, 10 seeds:
+ * cars taking per fork {3:15, 4:10, 5:6, 6:7} of 39 against ~{3:3.5, 4:9.6, 5:14, 6:10} for independent choices at
+ * the same rate). With the knob on, each step's state goes through an avalanche hash before use: the same stream,
+ * the same commit order, so still deterministic for netplay and replays. Read per race (td5_ai_smart_race_init). */
+static int s_branch_rng_mix = 0;
+static inline uint32_t smart_branch_hash(uint32_t x) {
+    x ^= x >> 16; x *= 0x7feb352dU;
+    x ^= x >> 15; x *= 0x846ca68bU;
+    x ^= x >> 16;
+    return x;
+}
 /* Numerical Recipes LCG step; the top bits are the usable (well-mixed) ones. */
 static inline uint32_t smart_branch_rand(int slot) {
     g_smart_branch_rng[slot] = g_smart_branch_rng[slot] * 1664525u + 1013904223u;
+    if (s_branch_rng_mix) return smart_branch_hash(g_smart_branch_rng[slot]) >> 16;
     return g_smart_branch_rng[slot] >> 16;
 }
 
@@ -5495,6 +5509,8 @@ static void td5_ai_smart_race_init(void) {
         }
     }
     g_smart_inited = 1;
+    s_branch_rng_mix = td5_env_int("TD5RE_AI_BRANCH_RNG_MIX", 1, 0, 1);   /* [round F FD] default ON; 0 = the old draws */
+    TD5_LOG_I(LOG_TAG, "branch_rng_mix: %d (TD5RE_AI_BRANCH_RNG_MIX)", s_branch_rng_mix);
     TD5_LOG_I(LOG_TAG, "smart_ai_init: tier=%d base_skill=%.2f aggression=%d leash=%d",
               tier, (double)base, g_td5.ini.smart_ai_aggression,
               g_td5.ini.smart_ai_leash);
