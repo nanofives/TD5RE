@@ -2771,6 +2771,28 @@ int tg_emit_strip(const TG_NodeList *nl, TG_Buf *out, int *out_spans)
                         tg_patch_span(&spans, R, 11, lanes, lvi, rvi, -1,
                                       sentinel_end, ox, oy, oz);
                 }
+                /* [round F FD item 2] TRUE LANE BASES on the fork's spans. tg_patch_span / tg_append_span write the
+                 * shipped nibble 8, while the ring spans around carry the lane-management base (n->lane_base, moved by
+                 * lanes added or dropped on the left). The walker's default step adds base(from) - base(to), so a car's
+                 * lane index jumped by one entering F and leaving R, and on a LEFT fork the main half (R's HIGH lanes)
+                 * mapped onto R's low lanes. The walker re-walks the quads inside its tick and hides it; the lane-assist
+                 * look-ahead and the traffic target do not (seed 99991 left fork 779: base 9 -> 8 at F, the look-ahead
+                 * put a corridor-lane player on the main side). F / R: their node's base. Main half: F's base (right
+                 * fork) or F's base + corridor lanes (left: it is the high lanes). Corridor + pad: F's base + main lanes
+                 * (right) or F's base (left). TD5RE_TG_FORK_LANE_BASE=0 = the shipped nibble 8 everywhere. */
+                if (td5_env_flag_on("TD5RE_TG_FORK_LANE_BASE")) {
+                    const int bF = nl->v[F].lane_base & 0x0F;
+                    const int lf = s_forks[i].side > 0;
+                    int bm = lf ? bF + br_lanes : bF, bc = lf ? bF : bF + main_half, q;
+                    if (bm > 15) bm = 15;
+                    if (bc > 15) bc = 15;
+#define FD_SET_BASE(si_, b_) do { unsigned char *r_ = spans.b + (size_t)(si_) * 24;                                   r_[3] = (unsigned char)((((b_) & 0x0F) << 4) | (r_[3] & 0x0F)); } while (0)
+                    FD_SET_BASE(F, bF);
+                    for (k = 1; k <= L; k++) FD_SET_BASE(F + k, bm);
+                    if (R >= 0 && R < ring) FD_SET_BASE(R, nl->v[R].lane_base);
+                    for (q = b0 - 1; q <= sentinel_end; q++) FD_SET_BASE(q, bc);
+#undef FD_SET_BASE
+                }
                 TD5_LOG_I(LOG_TAG, "trackgen: fork %u %s F=%d len=%d corridor=%d..%d "
                           "rejoin=%d sep=%.2f split %d->%d+%d%s (ring=%d) side=%c", i,
                           tg_fork_kind_name(s_forks[i].kind), F, L, b0,
@@ -3460,6 +3482,86 @@ static int tg_emit_corridor_flora(const TG_NodeList *nl, int mb, int ck, int L,
     return 1;
 }
 
+/* [round F FD item 2] BUILDINGS ALONG A CORRIDOR. R22 gave corridors a tree line and deferred buildings: the
+ * main-road facade emitters are keyed to centreline nodes, which a corridor span does not have. A city corridor
+ * (biome urbanity >= 2, where the trees are not) stayed bare -- the long diverging branch runs 260 spans of it.
+ * Here, in the corridor's own frame (the main node mb plus the corridor bow, the frame the trees use), every
+ * second corridor span gets one block on the OUTBOARD flank: set back past the corridor's carriageway and a
+ * pavement, depth / floors / facade page rolled from tg_roll_hash_at (no tg_rand draw), dropped onto the ground
+ * and vetoed over water like a tree (tg_flora_plant), and skipped where the occupancy raster has any road, street
+ * or drivable tarmac under it. Marked TG_GK_BUILDING for the on-road guard. TD5RE_TG_CORRIDOR_BUILDINGS=0 turns
+ * it off (default ON since round F FD). */
+#define TD5_TG_SALT_FD_CORR_BLD   0x2F040200u
+static long s_fd_corr_bld, s_fd_corr_bld_skip;
+static double fd_obb_proj(double ax, double az, double ux, double uz, double hx, double hz)
+{   /* half extent of a rectangle (axes u along, v = (uz,-ux) across) projected on unit axis (ax,az) */
+    return hz * fabs(ux * ax + uz * az) + hx * fabs(uz * ax - ux * az);
+}
+typedef struct { double cx, cz, ux, uz, hx, hz, hy, base_y; int floors, page; unsigned int h; } FdBld;
+/* The block corridor step ck of fork fi WOULD get: a pure function of (fi, ck), so a neighbour's footprint can be
+ * recomputed instead of remembered (scenery entries are built in any order: streamed, threaded). */
+static int fd_bld_candidate(const TG_NodeList *nl, int fi, int ck, FdBld *o)
+{
+    const double fs = (double)tg_fork_side(fi);
+    const int mb = tg_fork_row_node(fi, ck);
+    const TG_Biome *b;
+    const TG_Node *a;
+    double base, gap, tl;
+    if (ck < 0 || (ck & 1) || mb < 0 || mb + 1 >= nl->count) return 0;
+    b = &k_biomes[td5_env_flag_on("TD5RE_R14_FORK_PAVE") ? tg_scenery_biome_index(mb) : tg_biome_for_span(mb)];
+    if (b->urbanity < 2) return 0;
+    a = &nl->v[mb];
+    o->h = tg_roll_hash_at(TD5_TG_SALT_FD_CORR_BLD, mb);
+    if (((o->h >> 3) % 100u) < 15u) return 0;                     /* a gap in the row now and then */
+    o->hx = 1800.0 + (double)((o->h >> 7) % 1400u);              /* half depth  1800..3200 */
+    o->hz = (double)TD5_TG_SPAN_LENGTH * 0.92;                   /* half length: two spans, a small gap */
+    o->floors = 3 + (int)((o->h >> 11) % 6u);                     /* 3..8 floors */
+    o->hy = (double)o->floors * 450.0;
+    base = tg_carriageway_clear_gap(nl, mb, fs, TD5_TG_R22_CORR_GAP0 + 1500.0, TD5_TG_CARRIAGEWAY_MARGIN);
+    gap = base + o->hx;
+    if (!tg_flora_plant(nl, mb, b, fs, gap, 2.0 * o->hx, &o->cx, &o->cz, &o->base_y)) return 0;
+    if (tg_world_occ_near(o->cx, o->cz, (o->hx > o->hz ? o->hx : o->hz) + 400.0,
+                          TG_WO_ROAD | TG_WO_STREET | TG_WO_DRIVABLE)) return 0;
+    tl = sqrt(a->tx * a->tx + a->tz * a->tz);
+    o->ux = tl > 0.0 ? a->tx / tl : 1.0; o->uz = tl > 0.0 ? a->tz / tl : 0.0;
+    o->page = tg_facade_page_class(o->h, o->floors);
+    return 1;
+}
+static int fd_bld_overlap(const FdBld *p, const FdBld *q)
+{
+    const double dx = p->cx - q->cx, dz = p->cz - q->cz;
+    const double ax[4][2] = { { p->ux, p->uz }, { p->uz, -p->ux }, { q->ux, q->uz }, { q->uz, -q->ux } };
+    int k;
+    for (k = 0; k < 4; k++)
+        if (fabs(dx * ax[k][0] + dz * ax[k][1]) > fd_obb_proj(ax[k][0], ax[k][1], p->ux, p->uz, p->hx, p->hz) +
+                                                   fd_obb_proj(ax[k][0], ax[k][1], q->ux, q->uz, q->hx, q->hz) + 150.0)
+            return 0;                                            /* a separating axis: no overlap */
+    return 1;
+}
+static int tg_emit_corridor_buildings(const TG_NodeList *nl, int mb, int ck, int fi, const TG_Biome *b,
+                                      TG_Buf *blk, size_t *moff, int *nmesh, int acct_si)
+{
+    FdBld c, prev;
+    size_t b0;
+    (void)mb; (void)b;
+    if (!td5_env_flag_on("TD5RE_TG_CORRIDOR_BUILDINGS")) return 1;   /* default ON since round F FD */
+    if ((ck & 1) || *nmesh + 2 >= TG_MAX_MESHES_PER_ENTRY) return 1;
+    if (!fd_bld_candidate(nl, fi, ck, &c)) {
+        if (!(ck & 1)) s_fd_corr_bld_skip++;
+        return 1;
+    }
+    /* the previous block of the row (step ck-2), recomputed: on the inside of a bend two neighbours meet */
+    if (fd_bld_candidate(nl, fi, ck - 2, &prev) && fd_bld_overlap(&c, &prev)) { s_fd_corr_bld_skip++; return 1; }
+    b0 = blk->len;
+    moff[(*nmesh)++] = blk->len;
+    if (!tg_emit_box_mesh(blk, c.cx, c.base_y + c.hy, c.cz, c.hx, c.hy, c.hz, c.ux, c.uz, c.page, 3000.0, 0xFFFFFFFFu))
+        return 0;
+    tg_guard_mark(b0, blk->len, TG_GK_BUILDING, acct_si);
+    tg_acct_n(TG_ACCT_R7_BRANCH, acct_si, 1);
+    s_fd_corr_bld++;
+    return 1;
+}
+
 static int tg_scenery_begin(const TG_NodeList *nl, int nspans, int lanes)
 {
     /* `nspans` is the FULL strip span count. With branches it INCLUDES each
@@ -3473,6 +3575,7 @@ static int tg_scenery_begin(const TG_NodeList *nl, int nspans, int lanes)
     /* [R22 CORRIDOR item 4] per-build corridor-scenery counters. */
     s_r22_corr_spans = 0;
     s_r22_corr_trees = 0;
+    s_fd_corr_bld = 0; s_fd_corr_bld_skip = 0;   /* [round F FD] */
     /* [R9 INFRA] per-build counters, reset with the rest of the accounting. */
     s_r9_infra_props = 0;
     s_r9_infra_ponds = 0;
@@ -3795,6 +3898,8 @@ static int tg_scenery_entry(int e)
                         if (ok && !tg_emit_corridor_flora(nl, mb, ck, L, fi, cb,
                                                           &meshes, moff, &nmesh,
                                                           si)) ok = 0;
+                        /* [round F FD item 2] ...and its buildings in town */
+                        if (ok && !tg_emit_corridor_buildings(nl, mb, ck, fi, cb, &meshes, moff, &nmesh, si)) ok = 0;
                     }
                 }
                 /* The other appended span is the PAD (si == cbase-1). It is
@@ -4348,6 +4453,9 @@ static int tg_scenery_end(TG_Buf *out)
                 TD5_LOG_I(LOG_TAG, "trackgen: [R22 CORRIDOR] %ld tree(s) on %ld "
                           "corridor span(s) (kinds: tree)",
                           s_r22_corr_trees, s_r22_corr_spans);
+            if (s_scn.branch_active && td5_env_flag_on("TD5RE_TG_CORRIDOR_BUILDINGS"))
+                TD5_LOG_I(LOG_TAG, "trackgen: [FD CORRIDOR] %ld building(s) along corridors, %ld skipped (water, "
+                          "road or street under them, or another corridor block)", s_fd_corr_bld, s_fd_corr_bld_skip);
             /* WARN, not INFO: any non-zero count means some spans are missing
              * scenery they were meant to have, and nothing else would say so. */
             if (nbudget)

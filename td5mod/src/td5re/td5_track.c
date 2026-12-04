@@ -5925,6 +5925,10 @@ static int resolve_neighbor(int span_idx, int *sub_lane, uint8_t crossing_bit,
                     }
                 } else if (sl < next_lanes) {
                     new_span = next_idx;
+                    /* [round F FD item 2] logged like case 0x01: a crossing through this forward + lateral case used
+                     * to leave no line, so counting jfwd_* lines undercounted corridor entries (feature 1 report). */
+                    TD5_LOG_I(LOG_TAG, "jfwd_main[0x02]: span=%d sl=%d next_lanes=%d -> span=%d",
+                              span_idx, sl, next_lanes, new_span);
                 } else {
                     new_span = (int)sp->link_next;
                     if (new_span >= 0 && new_span < s_span_count) {
@@ -5934,6 +5938,8 @@ static int resolve_neighbor(int span_idx, int *sub_lane, uint8_t crossing_bit,
                     } else {
                         new_span = next_idx;
                     }
+                    TD5_LOG_I(LOG_TAG, "jfwd_branch[0x02]: span=%d sl=%d next_lanes=%d -> span=%d",
+                              span_idx, *sub_lane, next_lanes, new_span);
                 }
             } else {
                 new_span = span_idx + 1;
