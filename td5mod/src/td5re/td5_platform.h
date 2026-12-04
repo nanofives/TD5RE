@@ -962,6 +962,7 @@ void td5_plat_render_apply_gi(const float cam_pos[3], const float basis9[9],
  *   refl8     : base reflectivity per material id 0..7 (0..1)
  *   wet_boost : extra reflectivity for up-facing roads (rain), 0 = dry
  *   intensity : master reflection intensity 0..1 */
+void td5_plat_render_ssr_stats(unsigned *passes, unsigned *with_gbuffer, unsigned *wet_passes, float *wet_last);   /* [round F FB] */
 void td5_plat_render_apply_ssr(const float cam_pos[3], const float basis9[9],
                                float focal, float center_x, float center_y,
                                float vp_x, float vp_y,

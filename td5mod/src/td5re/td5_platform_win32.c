@@ -4538,6 +4538,8 @@ void td5_plat_render_apply_gi(const float cam_pos[3], const float basis9[9],
     Backend_ApplyGIPass(&cb);
 }
 
+static unsigned s_ssr_wet_passes;   /* [round F FB] td5_plat_render_ssr_stats */
+static float    s_ssr_wet_last;
 void td5_plat_render_apply_ssr(const float cam_pos[3], const float basis9[9],
                                float focal, float center_x, float center_y,
                                float vp_x, float vp_y,
@@ -4588,7 +4590,17 @@ void td5_plat_render_apply_ssr(const float cam_pos[3], const float basis9[9],
         cb.sun[3] = 0.0f;
     }
 
+    if (wet_boost > 0.0f) { s_ssr_wet_passes++; s_ssr_wet_last = wet_boost; }   /* [round F FB] the wet term reached the CB */
     Backend_ApplySSRPass(&cb);
+}
+
+/* [round F FB] raster SSR stats (f-fb-wet-* rows): passes run, passes that read the real G-buffer, passes whose
+ * constant buffer carried a non-zero wet-road boost and the last such value. */
+void td5_plat_render_ssr_stats(unsigned *passes, unsigned *with_gbuffer, unsigned *wet_passes, float *wet_last)
+{
+    Backend_SSRStats(passes, with_gbuffer);
+    if (wet_passes) *wet_passes = s_ssr_wet_passes;
+    if (wet_last) *wet_last = s_ssr_wet_last;
 }
 
 /* Fill a texture-page surface's sys_buffer from caller pixels. 32-bit pages

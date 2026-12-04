@@ -2356,11 +2356,15 @@ static void rr_first_draw_fog(void)
     if (s_rr.fog_done) return;
     s_rr.fog_done = 1;
     if (rr_roam_active()) {
-        const int rgb = td5_weather_roads_wet()   /* [round F FB item 5] rain: a darker, wetter haze */
-                      ? td5_env_int("TD5RE_ROAM_RAIN_FOG_RGB", 0x3E434B, 0, 0xFFFFFF)
+        const int wet = td5_weather_roads_wet();
+        const int rgb = wet   /* [round F FB item 5] rain: a grey haze, nearer */
+                      ? td5_env_int("TD5RE_ROAM_RAIN_FOG_RGB", 0x62666C, 0, 0xFFFFFF)
                       : td5_env_int("TD5RE_ROAM_RENDER_FOG_RGB", 0x5A5E66, 0, 0xFFFFFF);
         const int on  = td5_env_int("TD5RE_ROAM_RENDER_FOG", 1, 0, 1);
         if (on) td5_render_configure_fog((uint32_t)rgb, 1);
+        if (on && wet)   /* [round F FB] rain: the haze starts at 15% of the far plane and closes at 70% (TD5RE_ROAM_RAIN_FOG_*_PCT) */
+            td5_render_set_fog_range(td5_env_int("TD5RE_ROAM_RAIN_FOG_START_PCT", 15, 0, 100) / 100.0f,
+                                     td5_env_int("TD5RE_ROAM_RAIN_FOG_END_PCT", 70, 1, 100) / 100.0f);
     }
 }
 

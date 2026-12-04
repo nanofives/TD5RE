@@ -400,6 +400,19 @@ int td5_roam_host_water_page(void)
 int td5_roam_host_sky_path(char *out, size_t n)
 {
     if (!td5_roam_active() || !td5_roam_host_is_geo()) return 0;
+    if (s_roam.weather == TD5_WEATHER_RAIN && out && n > 8) {
+        /* [round F FB] RAIN: a shipped overcast panorama (level018: low dark cloud over hills). Its luma is under the
+         * headlight day threshold, so the cars' lights come on in rain by the existing dark-sky rule, and the sky
+         * probe reads OVERCAST (no sun disc, soft shadows). TD5RE_ROAM_RAIN_SKY_LEVEL=0 = the day sky. */
+        const int lvl = td5_env_int("TD5RE_ROAM_RAIN_SKY_LEVEL", 18, 0, 99);
+        char p[256];
+        snprintf(p, sizeof p, "re/assets/levels/level%03d/FORWSKY.png", lvl);
+        if (lvl > 0 && td5_plat_file_exists(p)) {
+            snprintf(out, n, "%s", p);
+            TD5_LOG_I(LOG_TAG, "roam: RAIN sky = level%03d (TD5RE_ROAM_RAIN_SKY_LEVEL)", lvl);
+            return 1;
+        }
+    }
     return td5_trackgen_roam_sky_path(td5_roam_host_track(), out, n);
 }
 

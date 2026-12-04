@@ -1131,6 +1131,15 @@ static const RaceScenario k_races[] = {
     { .name="f-fb-voice-steal",            .track=0,  .car=-1, .game_type=0, .player_is_ai=1,
       .traffic=1, .opponents=9, .difficulty=0, .checkpoint_timers=0, .mp_mode=-1,
       .car_damage=0, .lane_assist=0, .auto_gearbox=1, .depth=ST_DEPTH_RUN_100S, .fb_check=2 },
+    /* [round F FB] the WET ROADS term reaches the screen-space reflection pass with the real G-buffer bound (it was
+     * a black texture from the D3D12 port to 2026-12-04: no raster reflection ever drew). Stock Moscow (rain in its
+     * LEVELINF) and the city in RAIN. Control: TD5RE_SSR_GBUFFER=0 must FAIL. Full suite only. */
+    { .name="f-fb-wet-moscow",             .track=0,  .car=-1, .game_type=0, .player_is_ai=1,
+      .traffic=0, .opponents=0, .difficulty=0, .checkpoint_timers=0, .mp_mode=-1,
+      .car_damage=0, .lane_assist=0, .auto_gearbox=1, .depth=ST_DEPTH_RUN_5S, .fb_check=3 },
+    { .name="f-fb-wet-city",               .track=0,  .car=-1, .game_type=0, .player_is_ai=0,
+      .traffic=0, .opponents=0, .difficulty=0, .checkpoint_timers=0,
+      .car_damage=0, .lane_assist=0, .auto_gearbox=1, .roam=6, .depth=ST_DEPTH_ROAM_SPRINT, .wx_check=1, .fb_check=3 },
     /* [round F FB item 5] WEATHER in the city (plan docs/plans/ROUND_F_FB_weather.md). Full suite only.
      * -free: the free-roam drive in RAIN. -race: the smoke AI sprint in RAIN (the AI drive for 85% grip).
      * -off: the same sprint in RAIN with the grip forced to 100: its tick hash must equal roam-sprint-ai-smoke's
@@ -5619,13 +5628,16 @@ static struct {
     int  siren_lost, siren_ticks;          /* ticks after the first steal the row's sirens read off / were checked */
     int  wx_ticks, wx_wet, wx_weather_bad, wx_grip, wx_grip_bad;
     int  wx_act[TD5_MAX_VIEWPORTS];        /* rain particles live, most seen, per pane */
+    /* [round F FB] f-fb-wet-*: raster SSR stats at the first tick (baseline) and the saved light2 options */
+    unsigned ssr0, gb0, wet0, ssr1, gb1, wet1; float wet_last;
+    int  l2_mode, l2_refl, l2_wet, l2_saved;
 } s_fbv;
 
 static void st_fbv_tick(const RaceScenario *sc, int rel)
 {
     static int s_start = -1, s_last_rel = 0;
     static const RaceScenario *s_sc;
-    if (!sc || (sc->fb_check != 2 && !sc->wx_check)) return;
+    if (!sc || (sc->fb_check != 2 && sc->fb_check != 3 && !sc->wx_check)) return;
     if (s_start != s_race_start_tick || s_sc != sc || rel < s_last_rel) {   /* a new row or race: roam rows reuse the start tick */
         s_start = s_race_start_tick;
         s_sc = sc;
@@ -5634,6 +5646,17 @@ static void st_fbv_tick(const RaceScenario *sc, int rel)
     }
     s_last_rel = rel;
     if (rel <= 0) return;
+    if (sc->fb_check == 3) {   /* [round F FB] the wet term must reach the reflection pass (raster, LIGHTING LOW) */
+        if (!s_fbv.l2_saved) {
+            s_fbv.l2_saved = 1;
+            s_fbv.l2_mode = td5_light2_mode(); s_fbv.l2_refl = td5_light2_reflections(); s_fbv.l2_wet = td5_light2_wet_roads();
+            if (s_fbv.l2_mode < 1) td5_light2_set_mode(1);
+            td5_light2_set_reflections(1);
+            td5_light2_set_wet_roads(1);
+            td5_plat_render_ssr_stats(&s_fbv.ssr0, &s_fbv.gb0, &s_fbv.wet0, NULL);
+        }
+        td5_plat_render_ssr_stats(&s_fbv.ssr1, &s_fbv.gb1, &s_fbv.wet1, &s_fbv.wet_last);
+    }
     if (sc->fb_check == 2) {
         const int live = td5_plat_audio_live_buffers();
         if (s_fbv.ticks == 0) {
@@ -5959,6 +5982,20 @@ static void st_tick_races(uint32_t now)
                     TD5_LOG_I(LOG_TAG, "f-fb-voice-steal: %s", fn);
                     if (!ok && status < ST_FAIL) status = ST_FAIL;
                     snprintf(note, sizeof note, "%.119s", fn);
+                }
+                if (sc->fb_check == 3) {   /* [round F FB] f-fb-wet-*: the wet-road term reached the reflection pass */
+                    const unsigned np = s_fbv.ssr1 - s_fbv.ssr0, ng = s_fbv.gb1 - s_fbv.gb0, nw = s_fbv.wet1 - s_fbv.wet0;
+                    const int ok = np > 0 && ng == np && nw > 0 && s_fbv.wet_last > 0.0f;
+                    char fn[160];
+                    snprintf(fn, sizeof fn, "ssr passes %u, read the G-buffer %u, wet boost %u (last %.2f) (%s)", np, ng, nw,
+                             (double)s_fbv.wet_last, ok ? "wet roads reach the pass" : "BAD: no sheen can show");
+                    TD5_LOG_I(LOG_TAG, "f-fb-wet: %s", fn);
+                    if (s_fbv.l2_saved) {   /* the options as they were */
+                        td5_light2_set_mode(s_fbv.l2_mode); td5_light2_set_reflections(s_fbv.l2_refl);
+                        td5_light2_set_wet_roads(s_fbv.l2_wet);
+                    }
+                    if (!ok && status < ST_FAIL) status = ST_FAIL;
+                    if (!sc->wx_check) snprintf(note, sizeof note, "%.119s", fn);
                 }
                 if (sc->wx_check) {   /* [round F FB item 5] the rain rows: the race's own verdict, then the weather's */
                     const int panes = 1 + (sc->mp_ai_players > 0 ? sc->mp_ai_players : 0);

@@ -74,6 +74,7 @@
  * td5_render_effects.c). The static variable definitions stay here: */
 static uint32_t s_fog_color;
 static int      s_fog_enabled;
+static float    s_fog_start = FOG_START_DEFAULT, s_fog_end = FOG_END_DEFAULT;   /* [round F FB] td5_render_set_fog_range */
 TextureCacheSlot s_texture_cache[TEXTURE_CACHE_SLOTS];
 int              s_texture_cache_active_count;
 static uint32_t s_color_lut[1024];
@@ -2105,7 +2106,7 @@ void td5_render_set_fog(int enable)
     if (enable && s_fog_enabled && g_td5.ini.fog_enabled) {
         /* Apply full fog pipeline: linear table fog */
         td5_plat_render_set_fog(1, s_fog_color,
-                                FOG_START_DEFAULT, FOG_END_DEFAULT,
+                                s_fog_start, s_fog_end,
                                 FOG_DENSITY_DEFAULT);
     } else {
         /* Disable fog */
@@ -2124,9 +2125,22 @@ void td5_render_configure_fog(uint32_t color, int enable)
     /* Strip alpha, store RGB only (original: color & 0xFFFFFF) */
     s_fog_color   = color & 0x00FFFFFFu;
     s_fog_enabled = enable;
+    s_fog_start   = FOG_START_DEFAULT;   /* [round F FB] every (re)configure starts from the default range */
+    s_fog_end     = FOG_END_DEFAULT;
     TD5_LOG_I(LOG_TAG, "td5_render_configure_fog: per-track fog %s color=0x%06X",
               enable ? "ENABLED" : "disabled",
               (unsigned int)(s_fog_color & 0x00FFFFFFu));
+}
+
+/* [round F FB] the fog's start / end as fractions of the far plane (defaults FOG_START_DEFAULT / FOG_END_DEFAULT,
+ * restored by td5_render_configure_fog). The city in rain pulls them in. */
+void td5_render_set_fog_range(float start, float end)
+{
+    if (start < 0.0f) start = 0.0f;
+    if (end <= start) end = start + 0.05f;
+    s_fog_start = start;
+    s_fog_end = end;
+    TD5_LOG_I(LOG_TAG, "td5_render_set_fog_range: %.2f .. %.2f of the far plane", (double)start, (double)end);
 }
 
 /* --- Transform Stack (8-deep push/pop for hierarchical models) --- */
