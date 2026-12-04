@@ -2175,14 +2175,20 @@ int tg_emit_bridge(const TG_NodeList *nl, int si,
             /* [R6 item 17] MASONRY: one FAT pier on a wide pitch, with a shallow
              * arch cap under the deck that reads as the springing of a stone
              * arch -- no leg pair, no towers (added below only for 0/1). */
-            if (!tg_emit_box_mesh(blk, n->x, cy, n->z,
-                                  620.0, h, 620.0, n->tx, n->tz,
+            /* [round F FD feature 4 follow-up] on a ring's island side the road is the main half only (one side of
+             * the centre line): the pier and the arch cap stand under that half, sized to it. Elsewhere mo = 0 and
+             * mh = half, the old centred boxes (byte-identical). Found by the island audit, seed 7 ring F=1550. */
+            const double ml = tg_ra_island_side(si, 1.0) ? 0.0 : half, mr = tg_ra_island_side(si, -1.0) ? 0.0 : half;
+            const double mo = (ml - mr) * 0.5, mh = (ml + mr) * 0.5;
+            const double pw = (mh < half) ? ((620.0 < mh * 0.8) ? 620.0 : mh * 0.8) : 620.0;
+            if (!tg_emit_box_mesh(blk, n->x + n->tz * mo, cy, n->z - n->tx * mo,
+                                  pw, h, 620.0, n->tx, n->tz,
                                   pier_page, pier_tile, 0xFFFFFFFFu))
                 return 0;
             (*added)++;
             tg_acct(TG_ACCT_BRIDGE, si);
-            if (!tg_emit_box_mesh(blk, n->x, top - 140.0, n->z,
-                                  half * 0.9, 170.0, 360.0, n->tx, n->tz,
+            if (!tg_emit_box_mesh(blk, n->x + n->tz * mo, top - 140.0, n->z - n->tx * mo,
+                                  mh * 0.9, 170.0, 360.0, n->tx, n->tz,
                                   pier_page, pier_tile, 0xFFFFFFFFu))
                 return 0;
             (*added)++;
