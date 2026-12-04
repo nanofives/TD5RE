@@ -2746,14 +2746,20 @@ int tg_emit_strip(const TG_NodeList *nl, TG_Buf *out, int *out_spans)
                      * identical outer points (the collision rails are row points
                      * 0 and lanes_here) and the widening reads as a taper. */
                     const int lanes_here = (lnf > ln) ? lnf : ln;
-                    int lvi = tg_append_row(&verts, &vtx_count, a, lanes_here,
-                                            a->width * wn,
-                                            tg_fork_br_shift(fi, k, a->width),
-                                            ox, oy, oz);
-                    int rvi = tg_append_row(&verts, &vtx_count, b, lanes_here,
-                                            b->width * wf,
-                                            tg_fork_br_shift(fi, k + 1, b->width),
-                                            ox, oy, oz);
+                    /* [round F FD feature 4] the row's node: the main node, or a roundabout corridor's own frame */
+                    TG_Node fa, fb;
+                    double sha = 0.0, shb = 0.0;
+                    const TG_Node *ra = tg_fork_corr_node(fi, k, a, &fa, &sha);
+                    const TG_Node *rb = tg_fork_corr_node(fi, k + 1, b, &fb, &shb);
+                    /* a row is 16-bit offsets from the span origin: a corridor further than that from its main node
+                     * takes its own row's centre as origin (only then, so every corridor that fitted keeps its bytes) */
+                    if (ra != a || fabs(sha) + a->width > 30000.0) {
+                        ox = tg_round(ra->x + ra->tz * sha); oz = tg_round(ra->z - ra->tx * sha);
+                    }
+                    int lvi = tg_append_row(&verts, &vtx_count, ra, lanes_here,
+                                            a->width * wn, sha, ox, oy, oz);
+                    int rvi = tg_append_row(&verts, &vtx_count, rb, lanes_here,
+                                            b->width * wf, shb, ox, oy, oz);
                     int type = (k == 0) ? 9 : ((k == CL - 1) ? 10 : 1);
                     int nxt  = (k == CL - 1) ? R : -1;
                     int prv  = (k == 0) ? F : -1;
@@ -3830,9 +3836,16 @@ static int tg_scenery_entry(int e)
                      * taper across the span (see the corridor loop in
                      * tg_emit_strip) and the mesh has to taper with them or the
                      * surface you see stops being the surface you collide with. */
-                    if (!tg_emit_road_quad_taper(nl, mb, u_scale,
-                                           tg_fork_br_shift(fi, ck, nl->v[mb].width),
-                                           tg_fork_br_shift(fi, ck + 1, nl->v[mb + 1].width),
+                    /* [round F FD feature 4] a roundabout corridor's quad is built on its own frame: a two-node list */
+                    TG_Node qv[2];
+                    double qs0 = 0.0, qs1 = 0.0;
+                    const TG_Node *q0 = tg_fork_corr_node(fi, ck, &nl->v[mb], &qv[0], &qs0);
+                    const TG_Node *q1 = tg_fork_corr_node(fi, ck + 1, &nl->v[mb + 1], &qv[1], &qs1);
+                    TG_NodeList qnl;
+                    (void)q0; (void)q1;
+                    qnl.v = qv; qnl.count = 2; qnl.cap = 2;
+                    if (!tg_emit_road_quad_taper((q0 != &nl->v[mb]) ? &qnl : nl, (q0 != &nl->v[mb]) ? 0 : mb, u_scale,
+                                           qs0, qs1,
                                            wn, wf,
                                            (s_forks[fi].kind == TG_FORK_SHORTCUT && tg_shortcut_road_page() >= 0)
                                                ? tg_shortcut_road_page() : tg_road_page(mb), &meshes))
@@ -3939,7 +3952,7 @@ static int tg_scenery_entry(int e)
                                            tg_fork_main_shift(fi, nl->v[si + 1].width),
                                            tg_fork_main_wscale(fi), tg_road_page(si), &meshes))
                         ok = 0;
-                    if (ok) {
+                    if (ok && s_forks[fi].kind != TG_FORK_ROUNDABOUT) {   /* [round F FD feature 4] no gore: an island */
                         /* Branch half widths from the SAME helper the corridor
                          * strip rows and mesh use, so the gore always meets the
                          * branch's left edge however wide the taper has made it. */
@@ -4690,11 +4703,11 @@ static void tg_preview_emit_forks(const TG_NodeList *nl,
         if (F < 0 || R >= nl->count) continue;
         for (si = F; si <= R; si++) {
             const TG_Node *n = &nl->v[si];
-            const double lx = n->tz, lz = -n->tx;
-            const double sh = tg_fork_br_shift(i, si - F, n->width);
+            double cx, cz;
             TD5_TrackGenPoint p;
-            p.x = (float)(n->x + lx * sh);
-            p.z = (float)(n->z + lz * sh);
+            tg_fork_corr_centre(i, si - F, n, &cx, &cz);   /* [round F FD feature 4] own frame on a roundabout */
+            p.x = (float)cx;
+            p.z = (float)cz;
             p.lanes = n->lanes;
             p.branch = i + 1;
             /* [R22 item 1 fix] A corridor point has no ring node of its own --

@@ -708,8 +708,15 @@ typedef enum {
     TG_FORK_SHORTCUT,     /* [round F FD feature 3] a side road across the CHORD of a big main-road bend: same
                            * span count as its window (laterals from the main nodes, like a BYPASS), but its
                            * spans are physically shorter, so the car that takes it gains ground */
+    TG_FORK_ROUNDABOUT,   /* [round F FD feature 4] the road splits round a ROUND island: the walk bows the main road
+                           * to one side (tg_roundabout_window), the corridor takes the mirror bow (bypass laterals) */
     TG_FORK_KIND_COUNT
 } TG_ForkKind;
+int tg_roundabout_window(int si, int *first, int *len, int *side, int *plan);   /* [round F FD feature 4] */
+int tg_roundabout_count(void);                                   /* roundabouts this seed (0..2) */
+int tg_roundabout_len(int index);                                /* planned window L for plan index */
+double tg_roundabout_heading(int index, int j, int L);           /* heading offset of window span j */
+void tg_roundabout_fit(int index, int L, int side, double x0, double z0, double hd);   /* radius used */
 typedef struct {
     int F, len, cbase, R;
     double sep;
@@ -1559,6 +1566,13 @@ void   tg_fork_place(const TG_NodeList *nl, int ring);
 extern int s_fork_placed;
 #define TD5_TG_BYPASS_MAXK 512
 extern double s_bypass_lat[TD5_TG_BRANCH_MAX][TD5_TG_BYPASS_MAXK];
+typedef struct {   /* [round F FD feature 4] a ROUNDABOUT corridor's own per-row frame (centre + tangent) */
+    int n;
+    double cx[TD5_TG_BYPASS_MAXK], cz[TD5_TG_BYPASS_MAXK], tx[TD5_TG_BYPASS_MAXK], tz[TD5_TG_BYPASS_MAXK];
+} TG_RaFrame;
+extern TG_RaFrame s_ra_frame[];
+const TG_Node *tg_fork_corr_node(int fi, int k, const TG_Node *main, TG_Node *tmp, double *shift);
+void tg_fork_corr_centre(int fi, int k, const TG_Node *main, double *x, double *z);
 int    tg_fork_is_bypass(int fi);
 int    tg_fork_side(int fi);            /* -1 right (default) / +1 left      */
 int    tg_fork_side_at(int si);         /* side of the fork whose clear region holds si, else -1 */

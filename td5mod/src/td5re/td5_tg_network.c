@@ -484,7 +484,7 @@ static void tg_net_bypass_plan(const TG_NodeList *nl, int nspans)
         double amp, ph, bowmax = 0.0, fs;
         int k, pct, a, b, e0, e1;
         TG_NetEdge *ed;
-        if (fk->kind == TG_FORK_SHORTCUT) {   /* [round F FD feature 3] its laterals are the chord (tg_shortcut_place) */
+        if (fk->kind == TG_FORK_SHORTCUT || fk->kind == TG_FORK_ROUNDABOUT) {   /* [round F FD features 3/4] planned laterals */
             fs = fk->side > 0 ? 1.0 : -1.0;
             amp = 0.0;
             for (k = 0; k <= L && k < TD5_TG_BYPASS_MAXK; k++) mag[k] = fabs(s_bypass_lat[f][k]);
@@ -588,10 +588,16 @@ tg_net_paint:
         /* paint, conform, and register the corridor as a drivable edge */
         {
             const TG_Node *n0 = &nl->v[fk->F + 1];
-            a = tg_net_node(n0->x + n0->tz * fs * mag[0], n0->z - n0->tx * fs * mag[0], n0->y, 0, fk->F);
+            double fx0, fz0, fx1, fz1;
+            /* [round F FD feature 4] a ROUNDABOUT corridor has its own frame; everything else is main + lateral */
+            if (fk->kind == TG_FORK_ROUNDABOUT) tg_fork_corr_centre(f, 0, n0, &fx0, &fz0);
+            else { fx0 = n0->x + n0->tz * fs * mag[0]; fz0 = n0->z - n0->tx * fs * mag[0]; }
+            a = tg_net_node(fx0, fz0, n0->y, 0, fk->F);
             {
                 const TG_Node *n1 = &nl->v[fk->F + 1 + L];
-                b = tg_net_node(n1->x + n1->tz * fs * mag[L], n1->z - n1->tx * fs * mag[L], n1->y, 0, fk->R);
+                if (fk->kind == TG_FORK_ROUNDABOUT) tg_fork_corr_centre(f, L, n1, &fx1, &fz1);
+                else { fx1 = n1->x + n1->tz * fs * mag[L]; fz1 = n1->z - n1->tx * fs * mag[L]; }
+                b = tg_net_node(fx1, fz1, n1->y, 0, fk->R);
             }
             ed = tg_net_edge_new(a, b, TG_NE_BYPASS, w * fb);
             if (!ed) return;
@@ -600,13 +606,14 @@ tg_net_paint:
             ed->npoly = 0;
             for (k = 0; k <= L; k++) {
                 const TG_Node *n = &nl->v[fk->F + 1 + k];
-                const double px = n->x + n->tz * fs * mag[k], pz = n->z - n->tx * fs * mag[k];
+                double px = n->x + n->tz * fs * mag[k], pz = n->z - n->tx * fs * mag[k];
+                if (fk->kind == TG_FORK_ROUNDABOUT) tg_fork_corr_centre(f, k, n, &px, &pz);
                 if (k > 0) {
                     const TG_Node *m = &nl->v[fk->F + k];
-                    tg_world_occ_seg(m->x + m->tz * fs * mag[k - 1], m->z - m->tx * fs * mag[k - 1], px, pz,
-                                     halfb + 600.0, TG_WO_DRIVABLE);
-                    tg_world_conform_seg(m->x + m->tz * fs * mag[k - 1], m->z - m->tx * fs * mag[k - 1], m->y,
-                                         px, pz, n->y, halfb + TD5_TG_ROAD_BED_VERGE, 4500.0);
+                    double qx = m->x + m->tz * fs * mag[k - 1], qz = m->z - m->tx * fs * mag[k - 1];
+                    if (fk->kind == TG_FORK_ROUNDABOUT) tg_fork_corr_centre(f, k - 1, m, &qx, &qz);
+                    tg_world_occ_seg(qx, qz, px, pz, halfb + 600.0, TG_WO_DRIVABLE);
+                    tg_world_conform_seg(qx, qz, m->y, px, pz, n->y, halfb + TD5_TG_ROAD_BED_VERGE, 4500.0);
                 }
                 e0 = (L > TG_NET_POLY - 1) ? (L / (TG_NET_POLY - 1) + 1) : 1;
                 e1 = (k % e0 == 0) || (k == L);
@@ -618,7 +625,7 @@ tg_net_paint:
         }
         made++;
         TD5_LOG_I(LOG_TAG, "trackgen: [NET] fork %d -> %s %s F=%d L=%d R=%d bow max %.0f "
-                  "(wanted %.0f, world cap %.0f)", f, fk->kind == TG_FORK_SHORTCUT ? "SHORTCUT" : "BYPASS",
+                  "(wanted %.0f, world cap %.0f)", f, fk->kind == TG_FORK_SHORTCUT ? "SHORTCUT" : fk->kind == TG_FORK_ROUNDABOUT ? "ROUNDABOUT" : "BYPASS",
                   fs > 0.0 ? "LEFT" : "right",
                   fk->F, L, fk->R, bowmax, amp, cap);
     }
@@ -2762,6 +2769,13 @@ void tg_network_build(const TG_NodeList *nl, int nspans_main)
             n = &nl->v[mb];
             lat = tg_fork_br_shift(f, k, n->width);
             w = n->width * tg_fork_br_wscale(f, k);
+            if (fk->kind == TG_FORK_ROUNDABOUT) {   /* [round F FD feature 4] its own frame; the island is road bed */
+                double cx, cz;
+                tg_fork_corr_centre(f, k, n, &cx, &cz);
+                tg_world_occ_disc(cx, cz, w * 0.5 + 600.0, TG_WO_DRIVABLE);
+                tg_world_conform_seg(n->x, n->z, n->y, cx, cz, n->y, w * 0.5 + TD5_TG_ROAD_BED_VERGE, 3500.0);
+                continue;
+            }
             tg_world_occ_disc(n->x + n->tz * lat, n->z - n->tx * lat, w * 0.5 + 600.0, TG_WO_DRIVABLE);
             /* The GORE between the two carriageways is road bed too: conform
              * the whole lateral band from the main centre line to the

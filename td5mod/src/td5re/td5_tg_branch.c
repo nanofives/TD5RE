@@ -197,7 +197,7 @@ static const struct { int kind; int len; double sep; } k_fork_plan[6] = {
 const char *tg_fork_kind_name(int kind)
 {
     static const char *const k_names[TG_FORK_KIND_COUNT] =
-        { "AVENUE", "ISLAND", "WIDE", "SLIP", "MAJOR", "BYPASS", "SHORTCUT" };
+        { "AVENUE", "ISLAND", "WIDE", "SLIP", "MAJOR", "BYPASS", "SHORTCUT", "ROUNDABOUT" };
     return (kind >= 0 && kind < TG_FORK_KIND_COUNT) ? k_names[kind] : "?";
 }
 
@@ -245,10 +245,132 @@ void tg_fork_plan(int index, int *kind, int *len, double *sep)
         if (k_fork_plan[e].kind == TG_FORK_WIDE && tg_r8_longbranch_enabled())
             L = td5_env_int("TD5RE_R8_SHAPE_LONGBRANCH_LEN",
                             TD5_TG_R8_LONG_LEN, 24, 400);
+        /* [round F FD feature 4] TD5RE_TG_ROUNDABOUTS: the ladder's ISLAND entries become ROUNDABOUTS, entry 5 first,
+         * then entry 1 (tg_roundabout_count: 0, 1 or 2 per seed); the window is as long as the rolled ring */
+        if ((e == 5 && tg_roundabout_count() >= 1) || (e == 1 && tg_roundabout_count() >= 2)) {
+            if (kind) *kind = TG_FORK_ROUNDABOUT;
+            if (len)  *len  = tg_roundabout_len(index);
+            if (sep)  *sep  = 1.0;
+            return;
+        }
         if (kind) *kind = k_fork_plan[e].kind;
         if (len)  *len  = L;
         if (sep)  *sep  = k_fork_plan[e].sep;
     }
+}
+
+/* [round F FD feature 4] ROUNDABOUTS.
+ * TD5RE_TG_ROUNDABOUTS: 0 off (default until accepted), -1 rolled 0..2 per seed, 1 or 2 forced.
+ * The island radius is ROLLED per roundabout, 15..100 m (TD5RE_TG_ROUNDABOUT_R_MIN / _R_MAX, or TD5RE_TG_ROUNDABOUT_R
+ * fixes it), and the space at the entry caps it (tg_roundabout_fit: water or a steep bank on either half shrinks the
+ * ring in 2 m steps); the window is planned for the rolled ring and a smaller one is centred in it, the rest of the
+ * window running as a plain split. The main road's path is three arcs: an entry arc of radius Rt bending away from the
+ * straight line by phi, the ring (radius Rc = island + half a carriageway) bending back by 2 phi round the island,
+ * an exit arc of Rt; Rt = Rc * TD5RE_TG_ROUNDABOUT_TAPER / 100 (default 100: phi = 60 degrees), so the split and
+ * merge tapers scale with the ring. The corridor takes the mirror path (tg_fork_place), so the island is round. */
+#define TD5_TG_RA_RAW_PER_M (1500.0 / 3.65)
+static double s_ra_used_m[TD5_TG_BRANCH_MAX];   /* used island radius per plan index, set by tg_roundabout_fit */
+
+int tg_roundabout_count(void)
+{
+    const int k = td5_env_int("TD5RE_TG_ROUNDABOUTS", 0, -1, 2);
+    if (k >= 0) return k;
+    return (int)(((s_fork_plan_seed * 2246822519u + 0x52414Bu) >> 15) % 3u);   /* rolled 0..2 */
+}
+static double tg_ra_rolled_m(int index)
+{
+    const int fixed = td5_env_int("TD5RE_TG_ROUNDABOUT_R", 0, 0, 100);
+    const int lo = td5_env_int("TD5RE_TG_ROUNDABOUT_R_MIN", 15, 15, 100);
+    int hi = td5_env_int("TD5RE_TG_ROUNDABOUT_R_MAX", 100, 15, 100);
+    if (fixed > 0) return (double)(fixed < lo ? lo : fixed);
+    if (hi < lo) hi = lo;
+    return (double)lo + (double)(((s_fork_plan_seed * 2654435761u + (unsigned)index * 40503u + 0x9E37u) >> 12)
+                                 % (unsigned)(hi - lo + 1));
+}
+static double tg_ra_taper(void) { return (double)td5_env_int("TD5RE_TG_ROUNDABOUT_TAPER", 100, 40, 300) / 100.0; }
+/* the ring's centreline radius and the arc length of the whole path for an island of r_m metres */
+static double tg_ra_rc(double r_m) { return r_m * TD5_TG_RA_RAW_PER_M + 2.0 * TD5_TG_LANE_WIDTH; }
+static double tg_ra_path_len(double r_m)
+{
+    const double rc = tg_ra_rc(r_m), rt = rc * tg_ra_taper(), phi = acos(rt / (rt + rc));
+    return 2.0 * rt * phi + 2.0 * rc * phi;
+}
+int tg_roundabout_len(int index)   /* L: the path covers spans F .. R = F + 1 + L, i.e. L + 1 spans */
+{
+    const int n = (int)ceil(tg_ra_path_len(tg_ra_rolled_m(index)) / (double)TD5_TG_SPAN_LENGTH);
+    return (n < 8 ? 8 : n) - 1;
+}
+/* Heading offset (radians, toward the bow side) of span j (1 .. L + 1) of plan index `index`'s window. */
+double tg_roundabout_heading(int index, int j, int L)
+{
+    const double r_m = (index >= 0 && index < TD5_TG_BRANCH_MAX && s_ra_used_m[index] > 0.0) ? s_ra_used_m[index]
+                                                                                             : tg_ra_rolled_m(index);
+    const double rc = tg_ra_rc(r_m), rt = rc * tg_ra_taper(), phi = acos(rt / (rt + rc));
+    const double S = 2.0 * rt * phi + 2.0 * rc * phi, W = (double)(L + 1) * (double)TD5_TG_SPAN_LENGTH;
+    const double s = ((double)j - 0.5) * (double)TD5_TG_SPAN_LENGTH - 0.5 * (W - S);   /* centred in the window */
+    if (s <= 0.0 || s >= S) return 0.0;
+    if (s < rt * phi) return s / rt;
+    if (s < rt * phi + 2.0 * rc * phi) return phi - (s - rt * phi) / rc;
+    return -phi + (s - rt * phi - 2.0 * rc * phi) / rt;
+}
+/* At the window's first node: the largest island radius <= the rolled one whose path (main road on `side`, corridor
+ * mirrored) stays off water and off banks steeper than 1 in 2. Logs rolled vs used. */
+void tg_roundabout_fit(int index, int L, int side, double x0, double z0, double hd)
+{
+    const double rolled = tg_ra_rolled_m(index);
+    double r_m = rolled;
+    int why = 0;
+    if (index < 0 || index >= TD5_TG_BRANCH_MAX) return;
+    for (; r_m >= 15.0; r_m -= 2.0) {
+        int j, bad = 0;
+        double h = hd, px = x0, pz = z0;
+        s_ra_used_m[index] = r_m;
+        for (j = 1; j <= L + 1 && !bad; j++) {
+            const double off = tg_roundabout_heading(index, j, L);
+            double ox, oz, d;
+            h = hd + (double)side * off;
+            px += sin(h) * TD5_TG_SPAN_LENGTH; pz += cos(h) * TD5_TG_SPAN_LENGTH;
+            /* the mirrored point across the entry line */
+            d = (px - x0) * cos(hd) - (pz - z0) * sin(hd);
+            ox = px - 2.0 * d * cos(hd); oz = pz + 2.0 * d * sin(hd);
+            if (tg_world_is_water(px, pz) || tg_world_is_water(ox, oz)) bad = 1;
+            else if (tg_world_slope(px, pz) > 0.5 || tg_world_slope(ox, oz) > 0.5) bad = 2;
+        }
+        if (!bad) break;
+        why = bad;
+    }
+    if (r_m < 15.0) r_m = 15.0;
+    s_ra_used_m[index] = r_m;
+    TD5_LOG_I(LOG_TAG, "trackgen: [ROUNDABOUT] plan %d side %+d radius rolled %.0f m used %.0f m%s (window %d spans, path %.0f)",
+              index, side, rolled, r_m, (r_m < rolled) ? (why == 1 ? " (water)" : " (steep bank)") : "", L + 1,
+              tg_ra_path_len(r_m) / (double)TD5_TG_SPAN_LENGTH);
+}
+
+/* The planned ROUNDABOUT window holding main node `si`, stateless like tg_span_in_fork_run: first = F, len = L (the
+ * path runs over spans F .. R = F + 1 + L), side = which way the main road bows (+1 / -1, from the plan seed; the
+ * corridor takes the other side), plan = the plan index. Returns 0 when si is in none. */
+int tg_roundabout_window(int si, int *first, int *len, int *side, int *plan)
+{
+    int pos, gap, i;
+    if (!tg_branches_enabled() || !td5_env_int("TD5RE_TG_ROUNDABOUTS", 0, 0, 1)) return 0;
+    pos = TD5_TG_GRID_SPAN + tg_fork_first_off();
+    gap = tg_fork_gap();
+    for (i = 0; i < tg_branch_count_max(); i++) {
+        int kind, kl, L, F, R;
+        tg_fork_plan(i, &kind, &kl, NULL);
+        L = (kind == TG_FORK_ISLAND) ? (kl < 3 ? 3 : kl) : (kl < tg_branch_min_len() ? tg_branch_min_len() : kl);
+        if (kind == TG_FORK_ROUNDABOUT) L = kl;
+        F = pos; R = F + 1 + L;
+        if (kind == TG_FORK_ROUNDABOUT && si >= F && si <= R) {
+            if (plan) *plan = i;
+            if (first) *first = F;
+            if (len) *len = L;
+            if (side) *side = ((s_fork_plan_seed * 2654435761u + (unsigned)F) >> 17) & 1u ? 1 : -1;
+            return 1;
+        }
+        pos = R + gap;
+    }
+    return 0;
 }
 
 
@@ -424,6 +546,7 @@ static void tg_shortcut_place(const TG_NodeList *nl, int ring)
         for (a = 1; a < s_fork_count; a++)
             for (b = a; b > 0 && s_forks[b].F < s_forks[b - 1].F; b--) {
                 TG_Fork t = s_forks[b]; s_forks[b] = s_forks[b - 1]; s_forks[b - 1] = t;
+                { TG_RaFrame u = s_ra_frame[b]; s_ra_frame[b] = s_ra_frame[b - 1]; s_ra_frame[b - 1] = u; }
                 for (f = 0; f < TD5_TG_BYPASS_MAXK; f++) {
                     double u = s_bypass_lat[b][f]; s_bypass_lat[b][f] = s_bypass_lat[b - 1][f]; s_bypass_lat[b - 1][f] = u;
                 }
@@ -481,6 +604,7 @@ void tg_fork_place(const TG_NodeList *nl, int ring)
             tg_fork_plan((int)i, &kind, &kl, &ksep);
             /* [FORK KINDS] same floor rule as tg_span_in_fork_run */
             int L = (kind == TG_FORK_ISLAND) ? (kl < 3 ? 3 : kl)
+                                             : (kind == TG_FORK_ROUNDABOUT) ? kl   /* [round F FD feature 4] */
                                              : (kl < min_len ? min_len : kl);
             int F = pos;
             int R;
@@ -577,6 +701,37 @@ void tg_fork_place(const TG_NodeList *nl, int ring)
             s_forks[s_fork_count].fb = (double)br_lanes / (double)lanes;
             s_forks[s_fork_count].side = -1;          /* [TOPOLOGY-FIRST] right unless a bypass goes left */
             s_forks[s_fork_count].clen = L;
+            if (kind == TG_FORK_ROUNDABOUT && L < TD5_TG_BYPASS_MAXK) {
+                /* [round F FD feature 4] the corridor is the MIRROR of the main half across the entry line (node F ->
+                 * node R, both on it). A mirrored point is NOT on the main node's normal once the ring turns across
+                 * the line, so the corridor gets its own frame per row (tg_ra_frame: centre + tangent), which every
+                 * corridor consumer reads through tg_fork_corr_node / tg_fork_corr_centre. s_bypass_lat keeps the
+                 * signed distance main node -> corridor centre, as the envelope for scenery clearance. */
+                const TG_Node *n0 = &nl->v[F], *n1 = &nl->v[R];
+                const double lx = n1->x - n0->x, lz = n1->z - n0->z, ll = hypot(lx, lz);
+                const double ux = (ll > 1.0) ? -lz / ll : 0.0, uz = (ll > 1.0) ? lx / ll : 0.0;   /* right normal */
+                const TG_Node *nm = &nl->v[F + 1 + L / 2];
+                const double dmid = (nm->x - n0->x) * ux + (nm->z - n0->z) * uz;
+                const int sd = (dmid > 0.0) ? 1 : -1;     /* main bows right -> corridor left (+1) */
+                const double fm = s_forks[s_fork_count].fm;
+                int k;
+                s_forks[s_fork_count].side = sd;
+                for (k = 0; k <= L; k++) {
+                    const TG_Node *n = &nl->v[F + 1 + k];
+                    const double ms = -(double)sd * n->width * (1.0 - fm) * 0.5;       /* tg_fork_main_shift */
+                    const double mx = n->x + n->tz * ms, mz = n->z - n->tx * ms;       /* main half centre */
+                    const double d = (mx - n0->x) * ux + (mz - n0->z) * uz;
+                    const double qx = mx - 2.0 * d * ux, qz = mz - 2.0 * d * uz;
+                    const double td = n->tx * ux + n->tz * uz;
+                    s_ra_frame[s_fork_count].cx[k] = qx; s_ra_frame[s_fork_count].cz[k] = qz;
+                    s_ra_frame[s_fork_count].tx[k] = n->tx - 2.0 * td * ux;
+                    s_ra_frame[s_fork_count].tz[k] = n->tz - 2.0 * td * uz;
+                    s_bypass_lat[s_fork_count][k] = (double)sd * hypot(qx - n->x, qz - n->z);
+                }
+                s_ra_frame[s_fork_count].n = L + 1;
+                TD5_LOG_I(LOG_TAG, "trackgen: [ROUNDABOUT] F=%d L=%d R=%d corridor %s, %.0f apart at the middle",
+                          F, L, R, sd > 0 ? "LEFT" : "right", fabs(s_bypass_lat[s_fork_count][L / 2]));
+            }
             off += 1 + s_forks[s_fork_count].clen;
             s_fork_count++;
             pos = R_plan + fork_gap;              /* [R20] gap before the next fork (planned, see item C) */
@@ -594,6 +749,7 @@ static int tg_fork_len_floored(int kind, int L)
 {
     const int min_len = tg_branch_min_len();
     if (kind == TG_FORK_ISLAND) return (L < 3) ? 3 : L;
+    if (kind == TG_FORK_ROUNDABOUT) return L;   /* [round F FD feature 4] its length is the bow's */
     return L < min_len ? min_len : L;
 }
 
@@ -802,7 +958,8 @@ void tg_quads_mirror(double *px, double *py, double *pz, double *uu, double *vv,
 int tg_fork_is_bypass(int fi)
 {
     /* [round F FD feature 3] a SHORTCUT rides the same planned-lateral geometry */
-    return fi >= 0 && fi < s_fork_count && (s_forks[fi].kind == TG_FORK_BYPASS || s_forks[fi].kind == TG_FORK_SHORTCUT);
+    return fi >= 0 && fi < s_fork_count && (s_forks[fi].kind == TG_FORK_BYPASS || s_forks[fi].kind == TG_FORK_SHORTCUT ||
+                                            s_forks[fi].kind == TG_FORK_ROUNDABOUT);
 }
 
 double tg_fork_br_shift(int fi, int k, double w)
@@ -822,6 +979,35 @@ double tg_fork_br_shift(int fi, int k, double w)
     const double bow = sin(f * TD5_TG_PI);
     return (double)tg_fork_side(fi)
          * (w * (1.0 - tg_fork_fb(fi)) * 0.5 + w * tg_branch_bow(len, w) * sep * bow);
+}
+/* [round F FD feature 4] A ROUNDABOUT corridor row has its own frame (s_ra_frame); every other corridor row is its
+ * main node plus tg_fork_br_shift on that node's normal. tg_fork_corr_node returns the node to build row k from
+ * (main, or a copy moved onto the corridor frame in `tmp`) and the shift to apply to it (0 for a framed row). */
+TG_RaFrame s_ra_frame[TD5_TG_BRANCH_MAX];
+static int tg_fork_framed(int fi, int k)
+{
+    return fi >= 0 && fi < s_fork_count && s_forks[fi].kind == TG_FORK_ROUNDABOUT && k >= 0 && k < s_ra_frame[fi].n;
+}
+const TG_Node *tg_fork_corr_node(int fi, int k, const TG_Node *main, TG_Node *tmp, double *shift)
+{
+    if (tg_fork_framed(fi, k)) {
+        const double m = hypot(s_ra_frame[fi].tx[k], s_ra_frame[fi].tz[k]);
+        *tmp = *main;
+        tmp->x = s_ra_frame[fi].cx[k]; tmp->z = s_ra_frame[fi].cz[k];
+        tmp->tx = (m > 1e-9) ? s_ra_frame[fi].tx[k] / m : main->tx;
+        tmp->tz = (m > 1e-9) ? s_ra_frame[fi].tz[k] / m : main->tz;
+        if (shift) *shift = 0.0;
+        return tmp;
+    }
+    if (shift) *shift = tg_fork_br_shift(fi, k, main->width);
+    return main;
+}
+void tg_fork_corr_centre(int fi, int k, const TG_Node *main, double *x, double *z)
+{
+    TG_Node t;
+    double sh = 0.0;
+    const TG_Node *n = tg_fork_corr_node(fi, k, main, &t, &sh);
+    *x = n->x + n->tz * sh; *z = n->z - n->tx * sh;
 }
 int tg_fork_clen(int fi)
 {
@@ -1315,13 +1501,12 @@ static int br_sidewalk(const TG_NodeList *nl, int mb, int k, int L,
                        TG_Buf *blk, size_t *moff, int *nmesh,
                        int acct_si, double fs)
 {
-    const TG_Node *a = &nl->v[mb];
-    const TG_Node *c = &nl->v[mb + 1];
+    TG_Node fa_, fc_;   /* [round F FD feature 4] a roundabout corridor's own frame */
+    double sh0 = 0.0, sh1 = 0.0;
+    const TG_Node *a = tg_fork_corr_node(fi, k,     &nl->v[mb],     &fa_, &sh0);
+    const TG_Node *c = tg_fork_corr_node(fi, k + 1, &nl->v[mb + 1], &fc_, &sh1);
     const double sw = tg_city_sidewalk_w(b);
     const double kh = tg_city_kerb_h(b);
-    /* Branch centre and half width at each end, from the shared helpers. */
-    const double sh0 = tg_fork_br_shift(fi, k,     a->width);
-    const double sh1 = tg_fork_br_shift(fi, k + 1, c->width);
     const double h0  = a->width * tg_fork_br_wscale(fi, k)     * 0.5;
     const double h1  = c->width * tg_fork_br_wscale(fi, k + 1) * 0.5;
     /* fs: [TOPOLOGY-FIRST] -1 right / +1 left (the side of the fork; the inner edge of a block loop passes the opposite) */
@@ -1402,10 +1587,10 @@ int tg_emit_branch_verge(const TG_NodeList *nl, int mb, int k, int L,
                                 TG_Buf *blk, size_t *moff, int *nmesh,
                                 int acct_si)
 {
-    const TG_Node *a = &nl->v[mb];
-    const TG_Node *c = &nl->v[mb + 1];
-    const double sh0 = tg_fork_br_shift(fi, k,     a->width);
-    const double sh1 = tg_fork_br_shift(fi, k + 1, c->width);
+    TG_Node fa_, fc_;   /* [round F FD feature 4] a roundabout corridor's own frame */
+    double sh0 = 0.0, sh1 = 0.0;
+    const TG_Node *a = tg_fork_corr_node(fi, k,     &nl->v[mb],     &fa_, &sh0);
+    const TG_Node *c = tg_fork_corr_node(fi, k + 1, &nl->v[mb + 1], &fc_, &sh1);
     const double h0  = a->width * tg_fork_br_wscale(fi, k)     * 0.5;
     const double h1  = c->width * tg_fork_br_wscale(fi, k + 1) * 0.5;
     const double fs  = (double)tg_fork_side(fi);  /* [TOPOLOGY-FIRST] */
