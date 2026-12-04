@@ -314,7 +314,8 @@ double tg_roundabout_heading(int index, int j, int L)
     return -phi + (s - rt * phi - 2.0 * rc * phi) / rt;
 }
 /* At the window's first node: the largest island radius <= the rolled one whose path (main road on `side`, corridor
- * mirrored) stays off water and off banks steeper than 1 in 2. Logs rolled vs used. */
+ * mirrored) stays off water and has at most a quarter of it over ground steeper than TG_WORLD_STEEP_SLOPE (30 degrees).
+ * Logs rolled vs used. */
 void tg_roundabout_fit(int index, int L, int side, double x0, double z0, double hd)
 {
     const double rolled = tg_ra_rolled_m(index);
@@ -322,7 +323,7 @@ void tg_roundabout_fit(int index, int L, int side, double x0, double z0, double 
     int why = 0;
     if (index < 0 || index >= TD5_TG_BRANCH_MAX) return;
     for (; r_m >= 15.0; r_m -= 2.0) {
-        int j, bad = 0;
+        int j, bad = 0, tested = 0, steep = 0;
         double h = hd, px = x0, pz = z0;
         s_ra_used_m[index] = r_m;
         for (j = 1; j <= L + 1 && !bad; j++) {
@@ -333,17 +334,28 @@ void tg_roundabout_fit(int index, int L, int side, double x0, double z0, double 
             /* the mirrored point across the entry line */
             d = (px - x0) * cos(hd) - (pz - z0) * sin(hd);
             ox = px - 2.0 * d * cos(hd); oz = pz + 2.0 * d * sin(hd);
+            /* within 4000 of the entry line both halves still lie on the road's own bed: only test where the ring
+             * leaves it */
+            if (fabs(d) < 4000.0) continue;
+            tested++;
             if (tg_world_is_water(px, pz) || tg_world_is_water(ox, oz)) bad = 1;
-            else if (tg_world_slope(px, pz) > 0.5 || tg_world_slope(ox, oz) > 0.5) bad = 2;
+            else if (tg_world_slope(px, pz) >= TG_WORLD_STEEP_SLOPE || tg_world_slope(ox, oz) >= TG_WORLD_STEEP_SLOPE) steep++;
         }
+        /* the ring is laid on a conformed road bed like any corridor: a few steep cells are cut away; more than a
+         * quarter of the ring over ground the road cannot follow is a hillside */
+        if (!bad && tested > 0 && steep * 4 > tested) bad = 2;
         if (!bad) break;
         why = bad;
     }
-    if (r_m < 15.0) r_m = 15.0;
-    s_ra_used_m[index] = r_m;
-    TD5_LOG_I(LOG_TAG, "trackgen: [ROUNDABOUT] plan %d side %+d radius rolled %.0f m used %.0f m%s (window %d spans, path %.0f)",
-              index, side, rolled, r_m, (r_m < rolled) ? (why == 1 ? " (water)" : " (steep bank)") : "", L + 1,
-              tg_ra_path_len(r_m) / (double)TD5_TG_SPAN_LENGTH);
+    {
+        const int forced = r_m < 15.0;   /* even the smallest ring meets it: built at 15 m on a conformed bed */
+        if (forced) r_m = 15.0;
+        s_ra_used_m[index] = r_m;
+        TD5_LOG_I(LOG_TAG, "trackgen: [ROUNDABOUT] plan %d side %+d radius rolled %.0f m used %.0f m%s%s (window %d spans, path %.0f)",
+                  index, side, rolled, r_m, (r_m < rolled) ? (why == 1 ? " (water)" : " (steep bank)") : "",
+                  forced ? " (still there at 15 m: built at the minimum)" : "", L + 1,
+                  tg_ra_path_len(r_m) / (double)TD5_TG_SPAN_LENGTH);
+    }
 }
 
 /* The planned ROUNDABOUT window holding main node `si`, stateless like tg_span_in_fork_run: first = F, len = L (the
@@ -365,7 +377,7 @@ int tg_roundabout_window(int si, int *first, int *len, int *side, int *plan)
             if (plan) *plan = i;
             if (first) *first = F;
             if (len) *len = L;
-            if (side) *side = ((s_fork_plan_seed * 2654435761u + (unsigned)F) >> 17) & 1u ? 1 : -1;
+            if (side) *side = (((s_fork_plan_seed * 2654435761u) ^ ((unsigned)F * 2246822519u)) >> 17) & 1u ? 1 : -1;
             return 1;
         }
         pos = R + gap;
