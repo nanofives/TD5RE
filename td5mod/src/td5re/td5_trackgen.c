@@ -2771,6 +2771,28 @@ int tg_emit_strip(const TG_NodeList *nl, TG_Buf *out, int *out_spans)
                         tg_patch_span(&spans, R, 11, lanes, lvi, rvi, -1,
                                       sentinel_end, ox, oy, oz);
                 }
+                /* [round F FD item 2] TRUE LANE BASES on the fork's spans. tg_patch_span / tg_append_span write the
+                 * shipped nibble 8, while the ring spans around carry the lane-management base (n->lane_base, moved by
+                 * lanes added or dropped on the left). The walker's default step adds base(from) - base(to), so a car's
+                 * lane index jumped by one entering F and leaving R, and on a LEFT fork the main half (R's HIGH lanes)
+                 * mapped onto R's low lanes. The walker re-walks the quads inside its tick and hides it; the lane-assist
+                 * look-ahead and the traffic target do not (seed 99991 left fork 779: base 9 -> 8 at F, the look-ahead
+                 * put a corridor-lane player on the main side). F / R: their node's base. Main half: F's base (right
+                 * fork) or F's base + corridor lanes (left: it is the high lanes). Corridor + pad: F's base + main lanes
+                 * (right) or F's base (left). TD5RE_TG_FORK_LANE_BASE=0 = the shipped nibble 8 everywhere. */
+                if (td5_env_flag_on("TD5RE_TG_FORK_LANE_BASE")) {
+                    const int bF = nl->v[F].lane_base & 0x0F;
+                    const int lf = s_forks[i].side > 0;
+                    int bm = lf ? bF + br_lanes : bF, bc = lf ? bF : bF + main_half, q;
+                    if (bm > 15) bm = 15;
+                    if (bc > 15) bc = 15;
+#define FD_SET_BASE(si_, b_) do { unsigned char *r_ = spans.b + (size_t)(si_) * 24;                                   r_[3] = (unsigned char)((((b_) & 0x0F) << 4) | (r_[3] & 0x0F)); } while (0)
+                    FD_SET_BASE(F, bF);
+                    for (k = 1; k <= L; k++) FD_SET_BASE(F + k, bm);
+                    if (R >= 0 && R < ring) FD_SET_BASE(R, nl->v[R].lane_base);
+                    for (q = b0 - 1; q <= sentinel_end; q++) FD_SET_BASE(q, bc);
+#undef FD_SET_BASE
+                }
                 TD5_LOG_I(LOG_TAG, "trackgen: fork %u %s F=%d len=%d corridor=%d..%d "
                           "rejoin=%d sep=%.2f split %d->%d+%d%s (ring=%d) side=%c", i,
                           tg_fork_kind_name(s_forks[i].kind), F, L, b0,

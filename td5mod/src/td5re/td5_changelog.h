@@ -39,6 +39,8 @@ static const TD5_ChangelogLine k_changelog_lines[] = {
     { CL_ITEM,    "  (Moscow and the other tracks with forks too)" },
     { CL_ITEM,    "  instead of most of the field going the same" },
     { CL_ITEM,    "  way." },
+    { CL_ITEM,    "AUTO TRACK: lane assist and traffic follow the" },
+    { CL_ITEM,    "  right road where a bypass leaves on the left." },
     { CL_ITEM,    "Races with more than 6 cars no longer lose" },
     { CL_ITEM,    "  their engine sounds after a few races, and" },
     { CL_ITEM,    "  police sirens stay on when the engine sounds" },
