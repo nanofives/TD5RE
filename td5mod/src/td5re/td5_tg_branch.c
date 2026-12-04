@@ -729,6 +729,8 @@ void tg_fork_place(const TG_NodeList *nl, int ring)
                     s_bypass_lat[s_fork_count][k] = (double)sd * hypot(qx - n->x, qz - n->z);
                 }
                 s_ra_frame[s_fork_count].n = L + 1;
+                s_ra_frame[s_fork_count].arm_len[0] = s_ra_frame[s_fork_count].arm_len[1] =
+                    s_ra_frame[s_fork_count].arm_len[2] = 0.0;
                 TD5_LOG_I(LOG_TAG, "trackgen: [ROUNDABOUT] F=%d L=%d R=%d corridor %s, %.0f apart at the middle",
                           F, L, R, sd > 0 ? "LEFT" : "right", fabs(s_bypass_lat[s_fork_count][L / 2]));
             }
@@ -2140,6 +2142,36 @@ int tg_ra_island_span(const TG_NodeList *nl, int fi, int j, int si, TG_Buf *blk,
             if (!tg_write_quad_mesh(blk, px, py, pz, uu, vv, 8, seg_page, seg_nq, 1)) return 0;
         }
     }
+    /* GIVE-WAY paint at the mouth of every arm leaving this row: two dashed white lines across the arm, 250 and 650
+     * out from the ring's outer edge (the white bar of the zebra page, u 0.08..0.28) */
+    {
+        int a, k, ch;
+        for (a = 0; a < 3 && tg_ra_arm_plan(fi, a, &k, &ch); a++) {
+            double rx, rz, ry, ox, oz, dx, dz, dl, ax, az;
+            double px[40], py[40], pz[40], uu[40], vv[40];
+            int n = 0, ln, d, sp = TD5_TG_PAGE_CROSSING, sn;
+            if (k != j || s_ra_frame[fi].arm_len[a] <= 0.0 || *nmesh + 2 >= maxmesh) continue;
+            if (!tg_ra_outer_point(nl, fi, k, ch, &rx, &rz, &ry, &ox, &oz)) continue;
+            dx = rx - ox; dz = rz - oz; dl = hypot(dx, dz);
+            if (dl < 1.0) continue;
+            dx /= dl; dz /= dl; ax = -dz; az = dx;              /* across the arm */
+            for (ln = 0; ln < 2; ln++) {
+                const double d0 = ln ? 650.0 : 250.0, d1 = d0 + 180.0;
+                for (d = 0; d < 5 && n + 4 <= 40; d++) {
+                    const double a0 = -1400.0 + (double)d * 600.0, a1 = a0 + 380.0;
+                    const double cx[4] = { a0, a1, a1, a0 }, cd[4] = { d0, d0, d1, d1 };
+                    int q;
+                    for (q = 0; q < 4; q++) {
+                        px[n] = rx + dx * cd[q] + ax * cx[q]; pz[n] = rz + dz * cd[q] + az * cx[q]; py[n] = ry + 14.0;
+                        uu[n] = (q == 1 || q == 2) ? 0.28 : 0.08; vv[n] = (q >= 2) ? 1.0 : 0.0; n++;
+                    }
+                }
+            }
+            sn = n / 4;
+            moff[(*nmesh)++] = blk->len;
+            if (!tg_write_quad_mesh(blk, px, py, pz, uu, vv, n, &sp, &sn, 1)) return 0;
+        }
+    }
     /* dressing, placed off the middle row: centre, island radius, the entry line */
     dress = td5_env_int("TD5RE_TG_ROUNDABOUT_DRESS", 1, 0, 3);
     if (j == L - 1)
@@ -2196,6 +2228,52 @@ int tg_ra_island_span(const TG_NodeList *nl, int fi, int j, int si, TG_Buf *blk,
                 }
             }
         }
+    }
+    return 1;
+}
+
+/* [round F FD feature 4] SIDE ARMS. TD5RE_TG_ROUNDABOUT_ARMS: -1 rolled 2..3 per roundabout (default), 0 none, 1..3.
+ * Arm 0 leaves the main half at the middle row, arm 1 the corridor half at the middle row (with the entry and the exit
+ * that is a four-way roundabout), arm 2 a quarter round on the half the hash picks. Each runs straight out from the
+ * island centre; the network marches it clear of water, steep ground and other roads and lays it as a street. */
+int tg_ra_arm_plan(int fi, int a, int *k, int *corr_half)
+{
+    int n, L;
+    unsigned int h;
+    if (fi < 0 || fi >= s_fork_count || s_forks[fi].kind != TG_FORK_ROUNDABOUT) return 0;
+    L = s_forks[fi].len;
+    h = (unsigned)s_forks[fi].F * 2654435761u ^ (s_fork_plan_seed * 40503u);
+    n = td5_env_int("TD5RE_TG_ROUNDABOUT_ARMS", -1, -1, 3);
+    if (n < 0) n = 2 + (int)((h >> 11) & 1u);
+    if (a < 0 || a >= n) return 0;
+    if (a == 0) { *k = L / 2; *corr_half = 0; }
+    else if (a == 1) { *k = L / 2; *corr_half = 1; }
+    else { *k = ((h >> 13) & 1u) ? (L * 3) / 4 : L / 4; *corr_half = (int)((h >> 14) & 1u); }
+    return 1;
+}
+int tg_ra_outer_point(const TG_NodeList *nl, int fi, int k, int corr_half, double *x, double *z, double *y,
+                      double *ox, double *oz)
+{
+    const TG_Fork *f;
+    const TG_Node *n;
+    double mmx, mmz, cmx, cmz, ym, sd;
+    if (fi < 0 || fi >= s_fork_count || s_forks[fi].kind != TG_FORK_ROUNDABOUT) return 0;
+    f = &s_forks[fi];
+    if (k < 0 || k > f->len) return 0;
+    if (!tg_ra_edges(nl, fi, f->len / 2, &mmx, &mmz, &cmx, &cmz, &ym)) return 0;
+    *ox = (mmx + cmx) * 0.5; *oz = (mmz + cmz) * 0.5;
+    n = &nl->v[f->F + 1 + k];
+    sd = (f->side > 0) ? 1.0 : -1.0;
+    *y = n->y;
+    if (!corr_half) {   /* main half's outer edge: main shift - side * half width */
+        const double ms = -sd * n->width * (1.0 - f->fm) * 0.5, hm = n->width * f->fm * 0.5;
+        *x = n->x + n->tz * (ms - sd * hm); *z = n->z - n->tx * (ms - sd * hm);
+    } else {            /* corridor's outer edge: its own frame, + side * half width */
+        TG_Node t;
+        double sh = 0.0;
+        const TG_Node *c = tg_fork_corr_node(fi, k, n, &t, &sh);
+        const double hb = n->width * tg_fork_br_wscale(fi, k) * 0.5;
+        *x = c->x + c->tz * (sh + sd * hb); *z = c->z - c->tx * (sh + sd * hb);
     }
     return 1;
 }

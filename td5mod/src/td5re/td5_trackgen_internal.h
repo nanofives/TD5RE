@@ -1569,7 +1569,11 @@ extern double s_bypass_lat[TD5_TG_BRANCH_MAX][TD5_TG_BYPASS_MAXK];
 typedef struct {   /* [round F FD feature 4] a ROUNDABOUT corridor's own per-row frame (centre + tangent) */
     int n;
     double cx[TD5_TG_BYPASS_MAXK], cz[TD5_TG_BYPASS_MAXK], tx[TD5_TG_BYPASS_MAXK], tz[TD5_TG_BYPASS_MAXK];
+    double arm_len[3];   /* side arms: built length (0 = none), set by the network (tg_net_roundabout_arms) */
 } TG_RaFrame;
+int tg_ra_arm_plan(int fi, int a, int *k, int *corr_half);   /* arm a of roundabout fork fi: row + half; 0 = none */
+int tg_ra_outer_point(const TG_NodeList *nl, int fi, int k, int corr_half, double *x, double *z, double *y,
+                      double *ox, double *oz);                  /* arm root on the outer edge + island centre */
 extern TG_RaFrame s_ra_frame[];
 const TG_Node *tg_fork_corr_node(int fi, int k, const TG_Node *main, TG_Node *tmp, double *shift);
 void tg_fork_corr_centre(int fi, int k, const TG_Node *main, double *x, double *z);

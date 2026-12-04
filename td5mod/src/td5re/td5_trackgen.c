@@ -2864,6 +2864,41 @@ int tg_emit_strip(const TG_NodeList *nl, TG_Buf *out, int *out_spans)
                       out->len, (unsigned)(vtx_off + vtx_count * 6));
             ok = 0;
         }
+        /* [round F FD feature 4] ROUNDABOUTS for the runtime (td5_track.c ra_parse): u32 'RABT', u32 nrings, u32 narms,
+         * then per ring u32 F, R, corridor first, corridor last, then per arm u32 span (the ring span the arm leaves: a
+         * main span, or a corridor span), u32 left (the arm is on that span's left), u32 progress (the main span beside
+         * it). Only written when a roundabout was built, so every other build keeps its bytes. First in the chain. */
+        if (ok) {
+            int j, a, na = 0, nr = 0;
+            for (j = 0; j < s_fork_count; j++) {
+                if (s_forks[j].kind == TG_FORK_ROUNDABOUT) nr++;
+                for (a = 0; a < 3; a++)
+                    if (s_forks[j].kind == TG_FORK_ROUNDABOUT && s_ra_frame[j].arm_len[a] > 0.0) na++;
+            }
+            if (nr > 0) {
+                tg_put_u32(out, 0x54424152u);
+                tg_put_u32(out, (unsigned int)nr);
+                tg_put_u32(out, (unsigned int)na);
+                for (j = 0; j < s_fork_count; j++) {
+                    if (s_forks[j].kind != TG_FORK_ROUNDABOUT) continue;
+                    tg_put_u32(out, (unsigned int)s_forks[j].F);
+                    tg_put_u32(out, (unsigned int)s_forks[j].R);
+                    tg_put_u32(out, (unsigned int)s_forks[j].cbase);
+                    tg_put_u32(out, (unsigned int)(s_forks[j].cbase + tg_fork_clen(j) - 1));
+                }
+                for (j = 0; j < s_fork_count; j++)
+                    for (a = 0; a < 3; a++) {
+                        int k, ch;
+                        const int sdl = s_forks[j].side > 0;
+                        if (s_forks[j].kind != TG_FORK_ROUNDABOUT || s_ra_frame[j].arm_len[a] <= 0.0) continue;
+                        if (!tg_ra_arm_plan(j, a, &k, &ch)) { k = 0; ch = 0; }
+                        if (k > tg_fork_clen(j) - 1) k = tg_fork_clen(j) - 1;
+                        tg_put_u32(out, (unsigned int)(ch ? s_forks[j].cbase + k : s_forks[j].F + 1 + k));
+                        tg_put_u32(out, (unsigned int)(ch ? sdl : !sdl));
+                        tg_put_u32(out, (unsigned int)(s_forks[j].F + 1 + k));
+                    }
+            }
+        }
         /* [ROUND 1016 K] VARIABLE-LENGTH CORRIDORS: say which main span each corridor span
          * stands beside (see the CorrMap note in td5_track.c). Only forks whose corridor
          * has a different number of spans than the main stretch it bypasses write one, so

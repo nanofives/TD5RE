@@ -1295,6 +1295,13 @@ static const RaceScenario k_races[] = {
     /* [round F FD item 2] Moscow (shipped forks), full AI field to the real finish: the fork-choice census
      * (TD5RE_AI_BRANCH_RNG_MIX A/B; vary TD5RE_RACE_SEED). The fd1 census for stalls / finishes; PASS = every
      * racer finished (u_check 503). */
+    /* [round F FD feature 4] ROUNDABOUTS on the auto track (seed 12 unless TD5RE_AUTOTRACK_SEED is set; builds with
+     * TD5RE_TG_ROUNDABOUTS=2 unless the caller set it): full AI field + traffic to the real finish. PASS = every racer
+     * finished, every roundabout had racers on BOTH halves, and, with arms on a track with traffic, at least one car
+     * came out of an arm with no racer within TD5RE_TRAFFIC_RA_ARM_CLEAR spans (st_fd4_verdict). */
+    { .name="fd4-roundabout-race",         .track=60, .car=-1, .game_type=0, .player_is_ai=1,
+      .traffic=4, .opponents=-1, .difficulty=0, .checkpoint_timers=0, .car_damage=0,
+      .lane_assist=0, .auto_gearbox=1, .mp_mode=-1, .natural_finish=1, .depth=ST_DEPTH_RUN_FINISH, .u_check=504 },
     { .name="fd2-forks-moscow",            .track=0,  .car=-1, .game_type=0, .player_is_ai=1,
       .traffic=0, .opponents=-1, .difficulty=0, .checkpoint_timers=0, .car_damage=0,
       .lane_assist=0, .auto_gearbox=1, .mp_mode=-1, .natural_finish=1, .depth=ST_DEPTH_RUN_FINISH, .u_check=503 },
@@ -1616,6 +1623,27 @@ static void st_yh_reset(void)
 }
 
 static int s_fd1_left_by_us;   /* [round F FD] fd1-left-race set TD5RE_TG_NET_LEFT itself */
+static int s_fd4_ra_by_us;     /* [round F FD feature 4] fd4-roundabout-race set TD5RE_TG_ROUNDABOUTS itself */
+/* [round F FD feature 4] per roundabout: which racers drove the main half (bit s) and the corridor half */
+static unsigned s_fd4_main[32], s_fd4_corr[32];
+static void st_fd4_tick(void)
+{
+    int s, i, nr = td5_game_get_racer_count();
+    const int n = td5_track_ra_ring_count();
+    if (nr > TD5_MAX_RACER_SLOTS) nr = TD5_MAX_RACER_SLOTS;
+    for (s = 0; s < nr; s++) {
+        const TD5_Actor *a = td5_game_get_actor(s);
+        int raw;
+        if (!a) continue;
+        raw = (int)a->track_span_raw;
+        for (i = 0; i < n && i < 32; i++) {
+            int F, R, c0, c1;
+            if (!td5_track_ra_ring(i, &F, &R, &c0, &c1)) continue;
+            if (raw > F + 2 && raw < R - 2) s_fd4_main[i] |= 1u << s;
+            if (raw >= c0 + 2 && raw <= c1 - 2) s_fd4_corr[i] |= 1u << s;
+        }
+    }
+}
 static int s_zc_mix_by_us;     /* [round F FD] a zc row pinned TD5RE_AI_BRANCH_RNG_MIX=0 itself */
 static int s_fd1_grid_by_us;   /* [round F FD] fd1-left-assist set TD5RE_GRID_MAIN_LANE=0 itself */
 /* [round Z ZA] za-td6-branch-*: branch stalls per racer slot */
@@ -1732,6 +1760,29 @@ static void st_fd1_reset(void)
     s_fd1_fla[0] = s_fd1_fla[1] = s_fd1_fla[2] = s_fd1_fla[3] = 0;
     s_fd1_start_cls = -1; s_fd1_p0_acc0 = s_fd1_p0_acc = 0;
     s_fd1_p0_rj_lo = 99; s_fd1_p0_rj_hi = -1;
+}
+static int st_fd4_verdict(char *un, size_t cap)
+{
+    const int n = td5_track_ra_ring_count();
+    int i, both = 0, untouched = 0, spawns = 0, gap = 0, pd = 0, fail;
+    char rings[160];
+    size_t o = 0;
+    rings[0] = 0;
+    for (i = 0; i < n && i < 32; i++) {
+        int bm = 0, bc = 0, b;
+        for (b = 0; b < 32; b++) { bm += (s_fd4_main[i] >> b) & 1u; bc += (s_fd4_corr[i] >> b) & 1u; }
+        if (bm + bc == 0) { untouched++; continue; }   /* past the finish: nobody drives it */
+        if (bm > 0 && bc > 0) both++;
+        if (o < sizeof rings - 12) o += (size_t)snprintf(rings + o, sizeof rings - o, "%s%d/%d", i ? " " : "", bm, bc);
+    }
+    td5_ai_traffic_ra_arm_stats(&spawns, &gap, &pd);
+    fail = s_fd1_racers <= 0 || s_fd1_finished < s_fd1_racers || n <= 0 || both < n - untouched || both <= 0 ||
+           (td5_track_ra_arm_count() > 0 && g_td5.traffic_enabled && spawns <= 0);
+    snprintf(un, cap, "finished %d/%d stalls %d; roundabouts %d (%d past the finish) both halves used on %d (main/corridor racers %s); "
+             "arms %d; cars out of an arm %d (nearest racer %d spans; nearest player %d)",
+             s_fd1_finished, s_fd1_racers, s_fd1_stall_left + s_fd1_stall_other, n, untouched, both, rings,
+             td5_track_ra_arm_count(), spawns, spawns ? gap : -1, spawns ? pd : -1);
+    return fail;
 }
 static void st_fd1_tick(int rel)
 {
@@ -3176,6 +3227,7 @@ static void st_reset_scenario_fields(void)
     _putenv("TD5RE_RACE_WAIT_ALL_AI=");             /* [round Z ZF] zf1-td6-timer-budget-* */
     _putenv("TD5RE_ROAM_CIRCUIT_LAPS=");
     if (s_fd1_left_by_us) { _putenv("TD5RE_TG_NET_LEFT="); s_fd1_left_by_us = 0; }   /* [round F FD] */
+    if (s_fd4_ra_by_us) { _putenv("TD5RE_TG_ROUNDABOUTS="); s_fd4_ra_by_us = 0; }    /* [round F FD feature 4] */
     if (s_zc_mix_by_us) { _putenv("TD5RE_AI_BRANCH_RNG_MIX="); s_zc_mix_by_us = 0; }
     if (s_fd1_grid_by_us) { _putenv("TD5RE_GRID_MAIN_LANE="); s_fd1_grid_by_us = 0; }
     td5_chaos_commit_config(NULL);
@@ -4064,6 +4116,11 @@ static void st_apply_scenario(const RaceScenario *sc)
     st_fd1_reset();                                  /* [round F FD] */
     /* [round F FD] fd1-left-race builds the auto track WITH left corridors unless the caller set the knob */
     if ((sc->u_check == 501 || sc->u_check == 502) && !getenv("TD5RE_TG_NET_LEFT")) { _putenv("TD5RE_TG_NET_LEFT=1"); s_fd1_left_by_us = 1; }
+    if (sc->u_check == 504) {   /* [round F FD feature 4] */
+        memset(s_fd4_main, 0, sizeof s_fd4_main); memset(s_fd4_corr, 0, sizeof s_fd4_corr);
+        if (!getenv("TD5RE_TG_ROUNDABOUTS")) { _putenv("TD5RE_TG_ROUNDABOUTS=2"); s_fd4_ra_by_us = 1; }
+        _putenv("TD5RE_RACE_WAIT_ALL_AI=1");   /* every car drives every ring before the finish (cleared at row end) */
+    }
     if (sc->u_check == 502 && !getenv("TD5RE_GRID_MAIN_LANE")) { _putenv("TD5RE_GRID_MAIN_LANE=0"); s_fd1_grid_by_us = 1; }
     if (sc->u_check == 303) _putenv("TD5RE_TD6_CP_TIMER=0");   /* yh2-rome-finish: TD6 timer off */
     st_zf_reset();                                   /* [round Z ZF] */
@@ -4147,7 +4204,9 @@ static void st_apply_scenario(const RaceScenario *sc)
              * floor and the water deck rules, 99991's left fork at 779 has a stream deck inside it and is skipped;
              * seed 1036 has two left bypasses (F=618 L=32, F=797 L=60 R=858: the shape 99991 had) before its finish
              * at 1750 (1035's left fork lies past its finish, 762) */
-            const char *pin = (sc->u_check == 501 || sc->u_check == 502) ? "1036" : "99991";
+            /* [round F FD feature 4] fd4-roundabout-race: seed 12 (rings of 38 and 77 m, four arms; on 99991 every arm
+             * placement met a racer within the clearance and was refused, as the rule says) */
+            const char *pin = (sc->u_check == 501 || sc->u_check == 502) ? "1036" : (sc->u_check == 504) ? "12" : "99991";
             if (!e || !e[0]) {
                 char kv[48];
                 snprintf(kv, sizeof kv, "TD5RE_AUTOTRACK_SEED=%s", pin);
@@ -5673,8 +5732,9 @@ static void st_sim_sample(const RaceScenario *sc, int tick)
             st_yh_tick(sc->u_check, tick - s_race_start_tick);
         if (sc->u_check == 411 || sc->u_check == 412)                   /* [round Z ZA] */
             st_za_tick(tick - s_race_start_tick);
-        if (sc->u_check == 501 || sc->u_check == 502 || sc->u_check == 503)   /* [round F FD] */
+        if (sc->u_check == 501 || sc->u_check == 502 || sc->u_check == 503 || sc->u_check == 504)   /* [round F FD] */
             st_fd1_tick(tick - s_race_start_tick);
+        if (sc->u_check == 504) st_fd4_tick();   /* [round F FD feature 4] */
         if (sc->u_check == 63 && s_ue_shadow_cls == -99 && tick - s_race_start_tick >= 5)
             s_ue_shadow_cls = td5_render_shadow_sun_query(s_ue_shadow, s_ue_sky, &s_ue_sky_cls);
         for (s = g_traffic_slot_base; s < total; s++)
@@ -6217,6 +6277,9 @@ static void st_tick_races(uint32_t now)
                         snprintf(un, sizeof un, "finished %d/%d, stalls %d (corridor %d)", s_fd1_finished, s_fd1_racers,
                                  s_fd1_stall_left + s_fd1_stall_other, s_fd1_stall_left);
                         fail = s_fd1_racers <= 0 || s_fd1_finished < s_fd1_racers;
+                        break;
+                    case 504:   /* [round F FD feature 4] roundabouts: both halves, arm traffic */
+                        fail = st_fd4_verdict(un, sizeof un);
                         break;
                     case 502:   /* [round F FD] item 1: lane-assisted player out of a left corridor */
                         fail = st_fd1_assist_verdict(un, sizeof un);

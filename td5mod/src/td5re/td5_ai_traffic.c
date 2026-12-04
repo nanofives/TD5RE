@@ -4540,6 +4540,18 @@ static int trf_test_rel(int sp)
     return rel;
 }
 
+/* [round F FD feature 4] cars that came out of a roundabout arm this race, the closest racer and player at spawn */
+static int s_ra_arm_spawns, s_ra_arm_min_racer = 0x7FFF, s_ra_arm_min_player = 0x7FFF;
+static int s_ra_arm_rej[3];   /* refused: too close to a player, a racer near the mouth, the arm-side lane taken */
+void td5_ai_traffic_ra_arm_stats(int *spawns, int *min_racer_gap, int *min_player_dist)
+{
+    if (spawns) *spawns = s_ra_arm_spawns;
+    if (min_racer_gap) *min_racer_gap = s_ra_arm_min_racer;
+    if (min_player_dist) *min_player_dist = s_ra_arm_min_player;
+    if (s_ra_arm_rej[0] + s_ra_arm_rej[1] + s_ra_arm_rej[2] > 0)
+        TD5_LOG_I(LOG_TAG, "roundabout arm traffic: %d out, refused %d near a player, %d racer at the mouth, %d lane taken",
+                  s_ra_arm_spawns, s_ra_arm_rej[0], s_ra_arm_rej[1], s_ra_arm_rej[2]);
+}
 static int trf_dyn_spawn_in_window(int slot, int anchor, int win_lo, int win_hi)
 {
     int ring   = td5_track_get_ring_length();
@@ -4666,6 +4678,51 @@ static int trf_dyn_spawn_in_window(int slot, int anchor, int win_lo, int win_hi)
         if (trf_test_span() < 0 && trf_dyn_branch_spawn_ok() && (trf_dyn_rand() % 3u) == 0u) {
             int bm = trf_dyn_pick_branch_main_span(ps, win_lo, win_hi);
             if (bm >= 0) { span = bm; want_branch = 1; }
+        }
+        /* [round F FD feature 4] A CAR OUT OF A ROUNDABOUT ARM. On a track with arms (the 'RABT' strip trailer) an
+         * arm whose mouth is inside the window is tried (TD5RE_TRAFFIC_RA_ARM_PCT): the car is put on the ring span the arm
+         * leaves, in the lane on the arm's side, so it enters the ring from the arm. Never inside a racer (no racer
+         * within TD5RE_TRAFFIC_RA_ARM_CLEAR spans, default 12, of the mouth) and never close in a player's view (the
+         * window's near edge, as every live spawn). TD5RE_TG_ROUNDABOUT_ARM_TRAFFIC=0: arms carry no traffic. No arms:
+         * no draw from the traffic RNG, so every other track spawns exactly as before. */
+        int ra_in = 0;
+        if (trf_test_span() < 0 && td5_track_ra_arm_count() > 0 &&
+            td5_env_int("TD5RE_TG_ROUNDABOUT_ARM_TRAFFIC", 1, 0, 1)) {
+            int q2, as2, ap2;
+            for (q2 = 0; q2 < td5_track_ra_arm_count(); q2++)
+                if (td5_track_ra_arm(q2, &as2, NULL, &ap2) && ap2 - ps >= a_win_lo && ap2 - ps <= a_win_hi) ra_in = 1;
+        }
+        /* an arm mouth inside the window: TD5RE_TRAFFIC_RA_ARM_PCT percent of the placements try it (default 75) */
+        if (ra_in && (int)(trf_dyn_rand() % 100u) < td5_env_int("TD5RE_TRAFFIC_RA_ARM_PCT", 75, 0, 100)) {
+            const int na = td5_track_ra_arm_count();
+            const int clear = td5_env_int("TD5RE_TRAFFIC_RA_ARM_CLEAR", 12, 0, 200);
+            int i0 = (int)(trf_dyn_rand() % (uint32_t)na), q;
+            for (q = 0; q < na; q++) {
+                int as, al, ap, rel, s, ok = 1, lc, ln, gap = 0x7FFF;
+                if (!td5_track_ra_arm((i0 + q) % na, &as, &al, &ap)) continue;
+                rel = ap - ps;
+                if (rel < a_win_lo || rel > a_win_hi) continue;
+                if (trf_dyn_min_player_dist(ap) < a_win_lo) { s_ra_arm_rej[0]++; continue; }
+                for (s = 0; s < g_traffic_slot_base && ok; s++) {
+                    const int rp = (int)(int16_t)ACTOR_I16(actor_ptr(s), ACTOR_SPAN_NORMALIZED);
+                    const int dd = (rp > ap) ? rp - ap : ap - rp;
+                    if (dd < gap) gap = dd;
+                    if (dd <= clear) ok = 0;
+                }
+                if (!ok) { s_ra_arm_rej[1]++; continue; }
+                lc = td5_track_span_lane_count_at(as);
+                if (lc <= 0) continue;
+                ln = al ? 0 : lc - 1;
+                if (!traffic_lane_is_clear(slot, as, ln, 0)) { s_ra_arm_rej[2]++; continue; }
+                trf_dyn_place(slot, as, ln, 0);
+                s_ra_arm_spawns++;
+                if (gap < s_ra_arm_min_racer) s_ra_arm_min_racer = gap;
+                if (trf_dyn_min_player_dist(ap) < s_ra_arm_min_player) s_ra_arm_min_player = trf_dyn_min_player_dist(ap);
+                TD5_LOG_I(LOG_TAG, "traffic_dyn_spawn: slot=%d span=%d (main=%d) lane=%d/%d OUT OF A ROUNDABOUT ARM "
+                          "(%s side) player_dist=%d nearest_racer=%d", slot, as, ap, ln, lc, al ? "left" : "right",
+                          trf_dyn_min_player_dist(ap), gap);
+                return 1;
+            }
         }
         /* Keep off the track-edge spans where the faithful route plan brakes
          * (span < 3 || span >= ring-8, cf. Stage 3 @ 0x00435FAA). */
@@ -4876,6 +4933,8 @@ static void trf_dyn_seed_window(int cap, int *out_lo, int *out_hi)
  * InitializeTrafficActorsFromQueue when dynamic mode is on. */
 void td5_ai_traffic_dynamic_race_init(void)
 {
+    s_ra_arm_spawns = 0; s_ra_arm_min_racer = 0x7FFF; s_ra_arm_min_player = 0x7FFF;   /* [round F FD feature 4] */
+    s_ra_arm_rej[0] = s_ra_arm_rej[1] = s_ra_arm_rej[2] = 0;
     int t_base = g_traffic_slot_base;
     int t_end  = g_active_actor_count;
     int cap, placed = 0;

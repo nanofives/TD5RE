@@ -172,6 +172,61 @@ typedef struct {
 } CorrMap;
 static CorrMap *s_cmap = NULL;
 static int      s_cmap_n = 0;
+/* [round F FD feature 4] ROUNDABOUT ARMS (auto track): u32 'RABT' (0x54424152), u32 n, then per arm 3 x u32
+ * span, left, progress -- the ring span a side arm leaves (main half or corridor), which side of it, and the main
+ * span beside it. Read by the traffic (a car may come out of an arm: td5_ai_traffic.c). Absent = no arms. */
+typedef struct { int span, left, prog; } RaArm;
+typedef struct { int F, R, c0, c1; } RaRing;
+static RaArm  s_ra_arm[64];
+static RaRing s_ra_ring[32];
+static int    s_ra_arm_n = 0, s_ra_ring_n = 0;
+static size_t ra_parse(const uint8_t *blob, size_t size, size_t pos)
+{
+    uint32_t magic, nr, na, i, w[4];
+    size_t p;
+    s_ra_arm_n = 0; s_ra_ring_n = 0;
+    if (!blob || pos + 12 > size) return pos;
+    memcpy(&magic, blob + pos, 4);
+    if (magic != 0x54424152u) return pos;
+    memcpy(&nr, blob + pos + 4, 4);
+    memcpy(&na, blob + pos + 8, 4);
+    if (nr == 0 || nr > 32u || na > 64u || pos + 12 + (size_t)nr * 16u + (size_t)na * 12u > size) return pos;
+    p = pos + 12;
+    for (i = 0; i < nr; i++, p += 16) {
+        memcpy(w, blob + p, 16u);
+        if ((int)w[0] < 0 || (int)w[1] >= s_span_count || (int)w[3] >= s_span_count || w[2] > w[3]) continue;
+        s_ra_ring[s_ra_ring_n].F = (int)w[0]; s_ra_ring[s_ra_ring_n].R = (int)w[1];
+        s_ra_ring[s_ra_ring_n].c0 = (int)w[2]; s_ra_ring[s_ra_ring_n].c1 = (int)w[3];
+        s_ra_ring_n++;
+    }
+    for (i = 0; i < na; i++, p += 12) {
+        memcpy(w, blob + p, 12u);
+        if ((int)w[0] < 0 || (int)w[0] >= s_span_count || (int)w[2] < 0 || (int)w[2] >= s_span_count) continue;
+        s_ra_arm[s_ra_arm_n].span = (int)w[0]; s_ra_arm[s_ra_arm_n].left = (int)(w[1] != 0); s_ra_arm[s_ra_arm_n].prog = (int)w[2];
+        s_ra_arm_n++;
+    }
+    TD5_LOG_I(LOG_TAG, "roundabouts: %d rings, %d arms read from the strip trailer", s_ra_ring_n, s_ra_arm_n);
+    return p;
+}
+int td5_track_ra_ring_count(void) { return s_ra_ring_n; }
+int td5_track_ra_ring(int i, int *F, int *R, int *c0, int *c1)
+{
+    if (i < 0 || i >= s_ra_ring_n) return 0;
+    if (F) *F = s_ra_ring[i].F;
+    if (R) *R = s_ra_ring[i].R;
+    if (c0) *c0 = s_ra_ring[i].c0;
+    if (c1) *c1 = s_ra_ring[i].c1;
+    return 1;
+}
+int td5_track_ra_arm_count(void) { return s_ra_arm_n; }
+int td5_track_ra_arm(int i, int *span, int *left, int *prog)
+{
+    if (i < 0 || i >= s_ra_arm_n) return 0;
+    if (span) *span = s_ra_arm[i].span;
+    if (left) *left = s_ra_arm[i].left;
+    if (prog) *prog = s_ra_arm[i].prog;
+    return 1;
+}
 static void corr_map_free(void);
 static void corr_map_parse(const uint8_t *blob, size_t size, size_t vtx_end);
 static int  corr_progress_delta(int span0, int span1);
@@ -4743,6 +4798,7 @@ int td5_track_load_strip(const void *data, size_t size)
     s_jump_entries = NULL;
     corr_map_free();
     sl_free();
+    s_ra_arm_n = 0; s_ra_ring_n = 0;   /* [round F FD feature 4] */
     mg_free();
     td5_camera_bind_track_geometry(NULL, NULL);
     free_display_lists();
@@ -4864,6 +4920,7 @@ int td5_track_load_strip(const void *data, size_t size)
     if (s_jump_entries && s_jump_entry_count > 0 && g_active_td6_level == 0) {
         /* [R1018 L] the side-link trailer (block loops) sits in front of the corridor map */
         size_t tpos = (size_t)vertex_offset + (size_t)s_secondary_count * 6u;
+        tpos = ra_parse(s_strip_blob, size, tpos);      /* [round F FD feature 4] roundabout arms, first */
         tpos = mg_parse(s_strip_blob, size, tpos);      /* [R1023 D] median gaps come first */
         tpos = sl_parse(s_strip_blob, size, tpos);
         corr_map_parse(s_strip_blob, size, tpos);

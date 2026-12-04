@@ -632,6 +632,58 @@ tg_net_paint:
     (void)made;
 }
 
+/* [round F FD feature 4] ROUNDABOUT SIDE ARMS (tg_ra_arm_plan): each arm runs straight out from the island centre
+ * through its root on a half's outer edge, marched like a city street (water / steep / another road stop it), laid as
+ * a ribbon street (a country lane outside town), painted so the later streets stop at it. Under 15 m: no arm. The
+ * built length goes back to the fork (s_ra_frame arm_len) for the give-way paint and the traffic. */
+static void tg_net_roundabout_arms(const TG_NodeList *nl)
+{
+    const double per_m = 1500.0 / 3.65;
+    int f, a, made = 0, cut = 0;
+    for (f = 0; f < s_fork_count; f++) {
+        if (s_forks[f].kind != TG_FORK_ROUNDABOUT) continue;
+        for (a = 0; a < 3; a++) {
+            int k, ch, why = 0, an, bn, m, msi;
+            double x, z, y, ox, oz, dx, dz, dl, reach;
+            const double w = 2.0 * TD5_TG_LANE_WIDTH;
+            TG_NetEdge *ed;
+            if (!tg_ra_arm_plan(f, a, &k, &ch)) break;
+            if (!tg_ra_outer_point(nl, f, k, ch, &x, &z, &y, &ox, &oz)) continue;
+            dx = x - ox; dz = z - oz; dl = hypot(dx, dz);
+            if (dl < 1.0) continue;
+            dx /= dl; dz /= dl;
+            reach = tg_net_march(x, z, dx, dz, 60.0 * per_m, w * 0.5, 1800.0, &why);
+            if (reach < 15.0 * per_m) { cut++; continue; }
+            msi = s_forks[f].F + 1 + k;
+            an = tg_net_node(x, z, y, 0, msi);
+            bn = tg_net_node(x + dx * reach, z + dz * reach, tg_world_h(x + dx * reach, z + dz * reach),
+                             why == 2 ? 1 : 2, -1);
+            ed = tg_net_edge_new(an, bn, k_biomes[tg_biome_for_span(msi)].urbanity >= 2 ? TG_NE_STREET : TG_NE_COUNTRY, w);
+            if (!ed) break;
+            ed->ribbon = 1;
+            ed->npoly = 6;
+            for (m = 0; m < ed->npoly; m++) {
+                const double t = (double)m / (double)(ed->npoly - 1), s2 = t * t * (3.0 - 2.0 * t);
+                ed->px[m] = x + dx * reach * t; ed->pz[m] = z + dz * reach * t;
+                ed->py[m] = y * (1.0 - s2) + tg_world_h(ed->px[m], ed->pz[m]) * s2;
+                /* the road bed: the ground is laid to the arm, as to a corridor (tg_world_conform_seg) */
+                if (m > 0)
+                    tg_world_conform_seg(ed->px[m - 1], ed->pz[m - 1], ed->py[m - 1], ed->px[m], ed->pz[m], ed->py[m],
+                                         w * 0.5 + TD5_TG_ROAD_BED_VERGE, 3500.0);
+            }
+            ed->mouth_si = msi; ed->mouth_left = 0;   /* a ribbon: no opening in the race kerb (as the plaza ribbons) */
+            ed->reach = reach;
+            tg_net_paint_edge(ed, TG_WO_STREET);
+            s_ra_frame[f].arm_len[a] = reach;
+            made++;
+            TD5_LOG_I(LOG_TAG, "trackgen: [ROUNDABOUT] arm %d of F=%d on the %s half at row %d: %.0f m (%s)",
+                      a, s_forks[f].F, ch ? "corridor" : "main", k, reach / per_m,
+                      why == 0 ? "full" : why == 1 ? "road ahead" : why == 2 ? "meets a street" : "water/steep");
+        }
+    }
+    if (made || cut) TD5_LOG_I(LOG_TAG, "trackgen: [ROUNDABOUT] arms laid %d, too short %d", made, cut);
+}
+
 /* Underpass crossings (a road passing OVER the main road): registered so the
  * raster and the audit know the tarmac is there; no mouth, no frontage. */
 static void tg_net_underpasses(const TG_NodeList *nl, int nspans)
@@ -2788,6 +2840,7 @@ void tg_network_build(const TG_NodeList *nl, int nspans_main)
         }
     }
 
+    tg_net_roundabout_arms(nl);   /* [round F FD feature 4] before the streets, which then stop at them */
     /* Underpass crossings FIRST: they are placed by their own period and
      * the streets must stop at them, not the other way round. */
     tg_net_underpasses(nl, nspans_main);
