@@ -364,7 +364,7 @@ void tg_roundabout_fit(int index, int L, int side, double x0, double z0, double 
 int tg_roundabout_window(int si, int *first, int *len, int *side, int *plan)
 {
     int pos, gap, i;
-    if (!tg_branches_enabled() || !td5_env_int("TD5RE_TG_ROUNDABOUTS", 0, 0, 1)) return 0;
+    if (!tg_branches_enabled() || tg_roundabout_count() <= 0) return 0;   /* the plan's own count (the knob is -1..2) */
     pos = TD5_TG_GRID_SPAN + tg_fork_first_off();
     gap = tg_fork_gap();
     for (i = 0; i < tg_branch_count_max(); i++) {
@@ -661,7 +661,7 @@ void tg_fork_place(const TG_NodeList *nl, int ring)
                     if (q >= 0 && q < nl->count && tg_struct_kind(q) != TG_ST_NONE) { if (st_at < 0) st_at = q; st_last = q; }
                 if (st_at >= 0) {
                     int F2 = st_last + TD5_TG_BRANCH_WIDEN + 1, R2 = F2 + 1 + L, ok2 = 0;
-                    if (F2 - F <= 24 && R2 + 24 < ring) {
+                    if (F2 - F <= 24 && R2 + 24 < ring && kind != TG_FORK_ROUNDABOUT) {   /* a ring stays where the walk bowed it */
                         ok2 = 1;
                         for (q = F2 - TD5_TG_BRANCH_WIDEN - 2; q <= R2 + 2 && ok2; q++)
                             if (q < 0 || q >= nl->count || nl->v[q].lanes != lanes ||
@@ -685,6 +685,24 @@ void tg_fork_place(const TG_NodeList *nl, int ring)
                         pos = R_plan + fork_gap;
                         continue;
                     }
+                }
+            }
+            /* [round F FD feature 4] a ROUNDABOUT is mirrored across its entry line, so the main road must have been
+             * bowed by the walk (tg_roundabout_window) and come back onto that line: the middle node well off the line
+             * F -> R, and the line along the entry heading. Otherwise (the walk did not bow it) the fork is skipped:
+             * a mirror of an unbowed road is a corridor at an angle to the road, which traps cars at the mouth. */
+            if (kind == TG_FORK_ROUNDABOUT && F >= 1 && R < nl->count) {
+                const TG_Node *n0 = &nl->v[F], *n1 = &nl->v[R], *nm = &nl->v[F + 1 + L / 2], *np = &nl->v[F - 1];
+                const double lx = n1->x - n0->x, lz = n1->z - n0->z, ll = hypot(lx, lz);
+                const double ex = n0->x - np->x, ez = n0->z - np->z, el = hypot(ex, ez);
+                const double dmid = (ll > 1.0) ? fabs(((nm->x - n0->x) * lz - (nm->z - n0->z) * lx) / ll) : 0.0;
+                const double cosang = (ll > 1.0 && el > 1.0) ? (lx * ex + lz * ez) / (ll * el) : 0.0;
+                if (dmid < 4000.0 || cosang < 0.985) {
+                    TD5_LOG_W(LOG_TAG, "trackgen: fork %u ROUNDABOUT at F=%d skipped: the road is not bowed round it "
+                              "(middle %.0f off the entry line, line at %.1f deg to the entry heading)", i, F, dmid,
+                              acos(cosang > 1.0 ? 1.0 : (cosang < -1.0 ? -1.0 : cosang)) * 180.0 / TD5_TG_PI);
+                    pos = R_plan + fork_gap;
+                    continue;
                 }
             }
             /* [R6 item 10] Verify the walk-time straightening (tg_span_in_fork_run
