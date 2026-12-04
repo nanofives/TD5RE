@@ -542,6 +542,13 @@ typedef struct LsStats {
 } LsStats;
 static LsStats s_ls_stats;
 static int     s_ls_stats_logged;
+/* [round F FA] pause-menu race actions in the lockstep (TD5_NET_ACTION_*) */
+static volatile LONG s_ls_action_req;          /* this machine's pending request        */
+static volatile LONG s_ls_slot_action[TD5_NET_MAX_PLAYERS]; /* host: requests of the round */
+static volatile LONG s_ls_rx_action;           /* client: action of the last broadcast  */
+static volatile LONG s_ls_rx_action_arg;
+static int           s_ls_round_action;        /* game thread: action of the round just done */
+static uint32_t      s_ls_round_action_arg;
 /* Client re-send timer: smoothed round trip (send -> merged frame) and its
  * mean deviation, sampled only on rounds that needed no re-send (Karn), so the
  * re-send interval follows the link: TD5RE_NET_RESEND_MS on a LAN, longer on a
@@ -629,6 +636,12 @@ static void ls_begin_lockstep(void)
     s_ls_srtt_ms = 0;
     s_ls_rttvar_ms = 0;
     s_ls_round_resent = 0;
+    InterlockedExchange(&s_ls_action_req, 0);
+    InterlockedExchange(&s_ls_rx_action, 0);
+    InterlockedExchange(&s_ls_rx_action_arg, 0);
+    for (i = 0; i < TD5_NET_MAX_PLAYERS; i++) InterlockedExchange(&s_ls_slot_action[i], 0);
+    s_ls_round_action = 0;
+    s_ls_round_action_arg = 0;
     memset(&s_ls_stats, 0, sizeof(s_ls_stats));
     s_ls_stats_logged = 0;
     /* The generation-counted resync barrier exists for topology changes in a
@@ -847,6 +860,30 @@ static uint32_t net_sim_knob_hash(int *count_out)
               s_knob_boot_count ? s_knob_boot_names : "(none)");
     if (count_out) *count_out = s_knob_boot_count;
     return s_knob_boot_hash;
+}
+
+int td5_net_request_race_action(int code)
+{
+    if (code == TD5_NET_ACTION_RESTART && !s_is_host) return 0;
+    if (code < TD5_NET_ACTION_RESTART || code > TD5_NET_ACTION_ENDRACE) return 0;
+    InterlockedExchange(&s_ls_action_req, (LONG)code);
+    TD5_LOG_I(NET_LOG, "lockstep: race action %d requested at round %u", code,
+              (unsigned)s_sync_sequence);
+    return 1;
+}
+
+int td5_net_take_round_action(uint32_t *arg)
+{
+    int a = s_ls_round_action;
+    if (arg) *arg = s_ls_round_action_arg;
+    s_ls_round_action = 0;
+    s_ls_round_action_arg = 0;
+    return a;
+}
+
+int td5_net_race_action_pending(void)
+{
+    return s_ls_action_req != 0;
 }
 
 uint32_t td5_net_current_round(void)
@@ -1104,6 +1141,7 @@ static void handle_frame(uint32_t sender, const void *data, int size)
                 if (!s_player_sync_received[slot]) {
                     s_player_sync_table[slot] = frame->control_bits[slot];
                     s_player_sync_received[slot] = 1;
+                    InterlockedExchange(&s_ls_slot_action[slot], (LONG)frame->action);
                     if (ls_host_wait_mask() == 0)
                         SetEvent(s_evt_frame_ack);
                 } else {
@@ -1137,6 +1175,8 @@ static void handle_frame(uint32_t sender, const void *data, int size)
                     s_player_sync_table[i] = frame->control_bits[i];
                 s_received_frame_dt = frame->frame_delta_time;
                 InterlockedExchange(&s_ls_rx_dropped, (LONG)frame->dropped_mask);
+                InterlockedExchange(&s_ls_rx_action, (LONG)frame->action);
+                InterlockedExchange(&s_ls_rx_action_arg, (LONG)frame->action_arg);
                 MemoryBarrier();   /* table + dt visible before the round moves */
                 s_sync_sequence = r + 1;
                 SetEvent(s_evt_frame_ack);
@@ -4361,6 +4401,24 @@ int td5_net_host_frame_nb(uint32_t *control_bits, float *frame_dt)
         out.frame_delta_time = *frame_dt;
         out.sync_sequence    = s_sync_sequence;
         out.dropped_mask     = dropped;
+        {   /* [round F FA] stamp at most one race action into this round: the host's own
+             * request first, then the first slot asking (RESTART only from the host) */
+            int act = (int)s_ls_action_req;
+            for (i = 0; i < TD5_NET_MAX_PLAYERS && !act; i++) {
+                int a = (int)s_ls_slot_action[i];
+                if (i == s_local_slot || (dropped & (1u << i))) continue;
+                if (a == TD5_NET_ACTION_LOBBY || a == TD5_NET_ACTION_ENDRACE) act = a;
+            }
+            for (i = 0; i < TD5_NET_MAX_PLAYERS; i++) InterlockedExchange(&s_ls_slot_action[i], 0);
+            if (act) {
+                out.action = (uint32_t)act;
+                out.action_arg = (act == TD5_NET_ACTION_RESTART)
+                    ? (ls_now() ^ (s_sync_sequence * 0x9E3779B9u) ^ 0x5D1C0A3Bu) : 0u;
+                InterlockedExchange(&s_ls_action_req, 0);
+                TD5_LOG_I(NET_LOG, "lockstep: race action %d stamped into round %u", act,
+                          (unsigned)s_sync_sequence);
+            }
+        }
         s_ls_hist[s_sync_sequence % LS_HIST] = out;
         s_ls_hist_valid[s_sync_sequence % LS_HIST] = 1;
         for (i = 0; i < TD5_NET_MAX_PLAYERS; i++)
@@ -4372,6 +4430,8 @@ int td5_net_host_frame_nb(uint32_t *control_bits, float *frame_dt)
         for (i = 0; i < TD5_NET_MAX_PLAYERS; i++)
             control_bits[i] = out.control_bits[i];
         s_ls_applied_dropped = dropped;
+        s_ls_round_action = (int)out.action;
+        s_ls_round_action_arg = out.action_arg;
         s_nb_host_started = 0;
         ls_round_done();
         return 1;
@@ -4433,6 +4493,7 @@ int td5_net_client_frame_nb(uint32_t *control_bits, float *frame_dt)
             memset(&s_ls_client_frame, 0, sizeof(s_ls_client_frame));
             s_ls_client_frame.msg_type = TD5_DXPFRAME;
             s_ls_client_frame.sync_sequence = *(volatile uint32_t *)&s_sync_sequence;
+            s_ls_client_frame.action = (uint32_t)s_ls_action_req;   /* [round F FA] until it comes back */
             if (s_local_slot >= 0 && s_local_slot < TD5_NET_MAX_PLAYERS)
                 s_ls_client_frame.control_bits[s_local_slot] = control_bits[s_local_slot];
             s_waiting_for_frame_ack = 1;
@@ -4472,6 +4533,9 @@ int td5_net_client_frame_nb(uint32_t *control_bits, float *frame_dt)
             control_bits[i] = s_player_sync_table[i];
         *frame_dt = s_received_frame_dt;
         s_ls_applied_dropped = (uint32_t)s_ls_rx_dropped;
+        s_ls_round_action = (int)s_ls_rx_action;
+        s_ls_round_action_arg = (uint32_t)s_ls_rx_action_arg;
+        if (s_ls_round_action) InterlockedExchange(&s_ls_action_req, 0);   /* delivered */
         if (!s_ls_round_resent && s_ls_stats.rounds > 0 && s_ls_round_start_ms) {
             int sample = (int)ls_since(now, s_ls_round_start_ms);
             if (!s_ls_srtt_ms) {
@@ -4945,7 +5009,11 @@ void td5_net_race_done(void)
         return;
     td5_net_log_stats("race_done");
     s_active = 0;
-    s_sync_sequence = 0;
+    /* [round F FA] reliable mode keeps the round counter: a peer that missed the
+     * last merged round (e.g. the one carrying BACK TO LOBBY) keeps re-sending its
+     * input and the worker answers it from the history, which needs r < this.
+     * The next race start resets it (START_CONFIRM / last ACK). */
+    if (!net_ls_reliable()) s_sync_sequence = 0;
     s_waiting_for_frame_ack = 0;
     for (i = 0; i < TD5_NET_MAX_PLAYERS; i++)
         s_player_sync_received[i] = 0;

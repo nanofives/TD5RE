@@ -135,8 +135,22 @@ int  td5_net_get_enum_session_info(int index, int *player_count, int *max_player
  *        the race roster from the reliable DXPSTART, not from ROSTER_INFO.
  *   6 -- [round F FA item 3] TD5_NetRaceConfig.names[6][32] (488 -> 680, the
  *        datagram limit is now 1024 bytes); RosterInfoMsg.color[6] (each
- *        player's car colour for the lobby). */
-#define TD5_NET_PROTO_VERSION 6
+ *        player's car colour for the lobby).
+ *   7 -- [round F FA] TD5_NetFrame.action/.action_arg: RESTART / BACK TO LOBBY /
+ *        END RACE ride the lockstep (were one-shot DXPDATA 0x19/0x17/0x1A). */
+#define TD5_NET_PROTO_VERSION 7
+
+/* [round F FA] Pause-menu race actions carried in the lockstep frames. */
+#define TD5_NET_ACTION_RESTART 1   /* host only; action_arg = the new race seed */
+#define TD5_NET_ACTION_LOBBY   2   /* the race ends, everyone back to the lobby  */
+#define TD5_NET_ACTION_ENDRACE 3   /* force-finish: results for everyone          */
+/* Ask for an action; it reaches every peer in a merged round and is applied there.
+ * Returns 0 when refused (a client asking for RESTART). */
+int  td5_net_request_race_action(int code);
+/* The action carried by the round that just completed (0 = none); consumed. */
+int  td5_net_take_round_action(uint32_t *arg);
+/* 1 while this machine's own request has not come back in a merged round. */
+int  td5_net_race_action_pending(void);
 
 /* --- [round F FA] lockstep reliability (TD5RE-only) ----------------------
  * The lockstep round the next exchange is for (host: the round it collects;
