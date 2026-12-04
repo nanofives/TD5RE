@@ -267,7 +267,7 @@ void tg_fork_plan(int index, int *kind, int *len, double *sep)
  * (every normal meets it, laterals <= TD5_TG_R8_LAT_MAX less the corridor), and every corridor point keeps clear of
  * water, steep ground, scenery streets and the main road elsewhere. Best saving first. */
 #define TG_SC_MARGIN 500.0
-static long s_sc_rej[8];   /* 0 side/cap, 1 water, 2 steep, 3 street, 4 main road, 5 saving */
+static long s_sc_rej[8];   /* 0 side/cap, 1 water, 2 steep, 3 street, 4 main road, 5 saving, 6 fold */
 static double s_sc_best_seen;   /* the best saving any geometrically valid window reached (log) */
 static int tg_shortcut_eval(const TG_NodeList *nl, int F, int L, int lanes, int br, double *lat_out, double *save_out,
                             int *side_out)
@@ -320,6 +320,19 @@ static int tg_shortcut_eval(const TG_NodeList *nl, int F, int L, int lanes, int 
             for (k = 1; k < L; k++) if (tmp[k] < mag[k]) mag[k] = tmp[k];
         }
         mag[0] = mouth; mag[L] = mouth;
+    }
+    {   /* NO FOLD: the corridor points must advance along the chord. On a bend tighter than the chord is far, the
+         * normals cross before they reach it (they meet at the bend's centre), the points come out of order and the
+         * corridor folds into a V at the apex (seed 99991 F=1507, rate 150). */
+        const double dl = hypot(dx, dz);
+        double prev = -1e30;
+        for (k = 0; k <= L; k++) {
+            const TG_Node *n = &nl->v[A + k];
+            const double px = n->x + n->tz * fs * mag[k], pz = n->z - n->tx * fs * mag[k];
+            const double along = ((px - na->x) * dx + (pz - na->z) * dz) / dl;
+            if (k > 0 && along < prev + 300.0) { s_sc_rej[6]++; return 0; }
+            prev = along;
+        }
     }
     for (k = 0; k <= L; k++) {
         const TG_Node *n = &nl->v[A + k];
@@ -409,9 +422,9 @@ static void tg_shortcut_place(const TG_NodeList *nl, int ring)
         }
     }
     TD5_LOG_I(LOG_TAG, "trackgen: [SHORTCUT] %d placed of %d wanted (%d windows tried, save %.0f..%.0f%%; rejected: "
-              "side/cap %ld water %ld steep %ld street %ld main road %ld saving %ld; best valid saving %.0f%%)", made, want,
-              tried, smin * 100.0, smax * 100.0, s_sc_rej[0], s_sc_rej[1], s_sc_rej[2], s_sc_rej[3], s_sc_rej[4],
-              s_sc_rej[5], s_sc_best_seen * 100.0);
+              "side/cap %ld water %ld steep %ld street %ld main road %ld saving %ld fold %ld; best valid saving %.0f%%)",
+              made, want, tried, smin * 100.0, smax * 100.0, s_sc_rej[0], s_sc_rej[1], s_sc_rej[2], s_sc_rej[3],
+              s_sc_rej[4], s_sc_rej[5], s_sc_rej[6], s_sc_best_seen * 100.0);
     s_sc_best_seen = 0.0;
     memset(s_sc_rej, 0, sizeof s_sc_rej);
 }
