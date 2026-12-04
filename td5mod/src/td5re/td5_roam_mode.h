@@ -84,6 +84,9 @@ int  td5_roam_humans(void);
 /* [round F FB item 3] 1 when the session was armed from the lobby's COP CHASE game mode (local split screen): its
  * city races are cop chases with the lobby's roles. Fixed at session start (the overrides force the MP mode to RACE). */
 int  td5_roam_lobby_cop_chase(void);
+/* [round F FB item 5] the session's weather (TD5_WeatherType: RAIN 0 or CLEAR 2), fixed at session start from the
+ * FREE ROAM setup's WEATHER row (TD5RE_ROAM_WEATHER 0 clear / 1 rain overrides it); CLEAR outside a session. */
+int  td5_roam_session_weather(void);
 /* 1 when human slot `slot` is a simulated test player (g_td5.mp_ai_player_mask): the roam route driver
  * steers it (td5_roam_ai.c "pilots"), it still races as a human (pane, HUD, progress, results). */
 int  td5_roam_human_ai_driven(int slot);

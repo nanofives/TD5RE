@@ -630,8 +630,14 @@ static void td5_plat_dump_frame_png(const char *path) {
     if (!path) return;
     rgba = Backend_CaptureBackbufferRGBA(&w, &h);   /* RGBA readback of the backbuffer */
     if (rgba) {
-        td5_write_png_rgba(path, rgba, w, h);
+        if (!td5_write_png_rgba(path, rgba, w, h))
+            TD5_LOG_W("plat", "frame dump NOT written: could not write %s", path);
         free(rgba);
+    } else {
+        /* [round F FB] the callers log "frame dumped -> <path>" either way; with the capture not armed nothing is
+         * written, and that line alone read as a dump that vanished */
+        TD5_LOG_W("plat", "frame dump NOT written (capture not armed: set TD5RE_D3D12_CAPTURE=1 or TD5RE_FRAMEDUMP): %s",
+                  path);
     }
 }
 

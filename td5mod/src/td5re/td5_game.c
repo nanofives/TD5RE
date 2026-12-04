@@ -5393,7 +5393,10 @@ static void init_race_race_systems(void)
      * tracks with no LEVELINF) -> clear, no weather. */
     {
         TD5_WeatherType weather = TD5_WEATHER_CLEAR;
-        if (g_track_environment_config) {
+        if (td5_roam_active()) {
+            /* [round F FB item 5] a free-roam session's weather is the WEATHER row, not the host level's LEVELINF */
+            weather = (TD5_WeatherType)td5_roam_session_weather();
+        } else if (g_track_environment_config) {
             int32_t wt;
             memcpy(&wt, g_track_environment_config + 0x28, sizeof(int32_t));
             weather = (TD5_WeatherType)wt;
@@ -9073,10 +9076,10 @@ static int frame_run_sim_loop(int net_lockstep, int net_decoupled)
          * match the original's cadence. */
         {
             int wview = g_td5.viewport_count > 0 ? g_td5.viewport_count : 1;
-            if (wview > 2) wview = 2;
+            if (wview > TD5_MAX_VIEWPORTS) wview = TD5_MAX_VIEWPORTS;   /* [round F FB item 5] rain in every pane (was 2) */
             for (int wv = 0; wv < wview; wv++) {
                 TD5_Actor *wa = td5_game_get_actor(g_actorSlotForView[wv]);
-                if (wa && !td5_roam_active()) td5_vfx_update_ambient_density(wa, wv);   /* roam: weather comes from the geo options */
+                if (wa) td5_vfx_update_ambient_density(wa, wv);   /* [round F FB item 5] roam: the session's WEATHER */
             }
         }
 

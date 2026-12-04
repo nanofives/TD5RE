@@ -954,6 +954,13 @@ int td5_plat_audio_active_channels(void)
     return s_audio_active_count;
 }
 
+int td5_plat_audio_live_buffers(void)
+{
+    int live = 0;
+    for (int i = 0; i < s_audio_buf_count; i++) if (s_ds_buffers[i]) live++;
+    return live;
+}
+
 void td5_plat_audio_log_stats(const char *tag)
 {
     int live = 0;   /* [round F FB] sample buffers still loaded (the pool holds MAX_AUDIO_BUFFERS) */

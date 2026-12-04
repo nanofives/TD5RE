@@ -175,6 +175,17 @@ int  td5_vfx_tracked_marker_initialized(void);
 int  td5_vfx_get_weather_active_count(int view_index);
 int  td5_vfx_get_weather_type(void);
 
+/* [round F FB item 5] THE wet-road flag (plan docs/plans/ROUND_F_FB_weather.md): every reader of "are the roads wet"
+ * asks this, nothing else tests g_td5.weather for wetness. 1 when the race's weather is not CLEAR (the rule the
+ * wet-road sheen always used: strip rain and snow tracks, and a free-roam session in RAIN). The ray tracer's roam
+ * feed gets it through the wet term td5_render_mesh.c hands the shader. */
+int  td5_weather_roads_wet(void);
+/* [round F FB item 5] the share of grip a wet road keeps, percent: TD5RE_RAIN_GRIP (50..100, 85) in a free-roam
+ * session in RAIN, 100 everywhere else (strip rain tracks stay byte-faithful). Physics, the roam AI, traffic and
+ * cops scale by it. */
+int  td5_weather_grip_pct(void);
+void td5_weather_dev_force_grip(int pct);   /* [round F FB item 5] DEV (selftest): -1 = the knob, else 50..100 */
+
 /* [GEO FREE ROAM F9b] World-origin rebase: the roam world frame moved by (-sx, -sz) world units,
  * so every stored WORLD position gets (sx, sz) added (24.8 values FP_SCALE(sx)). Called only by
  * td5_roam_rebase.c at the top of a sim tick; never on a strip race. */
