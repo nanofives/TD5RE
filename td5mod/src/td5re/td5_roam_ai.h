@@ -46,10 +46,12 @@
 #include <stdint.h>
 #include <stddef.h>
 
-#define TD5_ROAM_AI_MAX   5      /* opponents (racer slots 1..5; [roam RA] humans..5 in split screen) */
+#define TD5_ROAM_AI_MAX   9      /* [round F FB item 4] 5 -> 9: opponents (racer slots 1..9; [roam RA] humans..9 in
+                                  * split screen; humans + opponents <= TD5_ROAM_FIELD_MAX, td5_roam_mode.h) */
 
 /* ---- session ------------------------------------------------------------------ */
-int  td5_roam_ai_preload(void);              /* opponents a roam session loads (TD5RE_ROAM_AI_PRELOAD, 0..5, 5) */
+int  td5_roam_ai_max(void);                  /* [round F FB item 4] the OPPONENTS rows' top value (TD5RE_ROAM_AI_MAX 5..9, 9) */
+int  td5_roam_ai_preload(void);              /* opponents a roam session loads (TD5RE_ROAM_AI_PRELOAD, 0..max, max) */
 int  td5_roam_ai_default_opponents(void);    /* the setup's default (TD5RE_ROAM_AI_OPPONENTS, 3) */
 void td5_roam_ai_session_init(void);         /* end of race init: park every AI slot */
 int  td5_roam_ai_available(void);            /* opponents loaded this session (0 = none) */

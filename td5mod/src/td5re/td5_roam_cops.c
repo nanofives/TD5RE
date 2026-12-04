@@ -379,7 +379,7 @@ int td5_roam_cops_pool(void)
     if (!td5_roam_active()) return 0;
     pool = td5_env_int("TD5RE_ROAM_COPS_POOL", 8, 0, TD5_ROAM_COPS_POOL_MAX);   /* [G1b] 6 -> 8: slots 30..37 */
     base = g_traffic_slot_base + td5_roam_traffic_pool();
-    if (base + pool > 40) pool = 40 - base;                 /* the roam per-slot tables hold 40 */
+    if (base + pool > TD5_ROAM_MAX_SLOTS) pool = TD5_ROAM_MAX_SLOTS - base;   /* the roam per-slot tables (48) */
     return pool < 0 ? 0 : pool;
 }
 

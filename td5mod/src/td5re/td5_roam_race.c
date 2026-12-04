@@ -136,8 +136,8 @@ static struct {
     uint8_t  cur[256], prev[256];
     /* [round F FB item 3] COP CHASE */
     int      cc, cc_mp, cc_go;
-    uint8_t  cc_state[TD5_LEGACY_RACE_SLOTS];   /* TD5_CC_* per racer slot */
-    int      cc_far[TD5_LEGACY_RACE_SLOTS];     /* ticks a free suspect has been far from every cop */
+    uint8_t  cc_state[TD5_ROAM_FIELD_MAX];   /* TD5_CC_* per racer slot */
+    int      cc_far[TD5_ROAM_FIELD_MAX];     /* ticks a free suspect has been far from every cop */
     long     cc_head, cc_max;                   /* cops' head-start ticks, the time cap (ticks) */
     double   cc_esc_m;                          /* distance escape (m), 0 = the FINISH only */
     /* [round F FB item 2] TIME TRIAL */
@@ -394,8 +394,8 @@ void td5_roam_race_reset(void)
 /* [F7] the field (humans + opponents) into each human's result, rank order */
 static void rr_field_snapshot(void)
 {
-    TD5_RoamStanding st[6];
-    const int n = td5_roam_ai_standings(st, 6);
+    TD5_RoamStanding st[TD5_ROAM_FIELD_MAX];
+    const int n = td5_roam_ai_standings(st, TD5_ROAM_FIELD_MAX);
     int i, h;
     if (n <= 0) return;
     for (h = 0; h < R.nh; h++) {
@@ -455,8 +455,8 @@ static void rr_final_human(TD5_RoamFinalEntry *e, int h)
  * whole race (never ahead of the entry above it), the way a normal race estimates its unfinished AI. */
 int td5_roam_race_final_field(TD5_RoamFinalEntry *out, int max)
 {
-    TD5_RoamStanding st[6];
-    int n = td5_roam_ai_standings(st, 6), i, k = 0;
+    TD5_RoamStanding st[TD5_ROAM_FIELD_MAX];
+    int n = td5_roam_ai_standings(st, TD5_ROAM_FIELD_MAX), i, k = 0;
     long prev = 0;
     if (!out || max <= 0 || R.state < TD5_RRACE_RACING) return 0;
     if (n <= 0) {
@@ -643,7 +643,7 @@ static void rr_place_on_grid(void)
 static int rr_cc_field(void)
 {
     int n = R.nh + td5_roam_ai_count();
-    return n > TD5_LEGACY_RACE_SLOTS ? TD5_LEGACY_RACE_SLOTS : n;
+    return n > TD5_ROAM_FIELD_MAX ? TD5_ROAM_FIELD_MAX : n;
 }
 
 int td5_roam_race_cop_chase(void) { return R.cc; }
@@ -1411,8 +1411,8 @@ static uint32_t rr_name_col(int slot, int me, uint32_t other)
 /* [F7] position + the field, top right of the pane, while racing */
 static void rr_draw_positions(int me, float X0, float Y0, float W, float S)
 {
-    TD5_RoamStanding st[6];
-    const int n = td5_roam_ai_standings(st, 6);
+    TD5_RoamStanding st[TD5_ROAM_FIELD_MAX];
+    const int n = td5_roam_ai_standings(st, TD5_ROAM_FIELD_MAX);
     const RrHuman *hm = &R.hm[me];
     char line[64], nm[16];
     float x, y;
@@ -1424,7 +1424,10 @@ static void rr_draw_positions(int me, float X0, float Y0, float W, float S)
     /* [roam RA] a pane too narrow for the timer box (360) and this panel (230) side by side: the panel goes
      * under the timer box (never in single player, whose pane is the whole screen) */
     if (x - 8.0f * S < X0 + (W + 360.0f * S) * 0.5f) y = Y0 + 74.0f * S;
-    qb_rect(x - 8.0f * S, y - 2.0f * S, 222.0f * S, (52.0f + 20.0f * (float)n) * S, 0x90000000);
+    {   /* [round F FB item 4] a field over 6 (up to 10) takes 16 px rows, so the panel stays the same height or less */
+        const float rh = n > 6 ? 16.0f : 20.0f;
+        qb_rect(x - 8.0f * S, y - 2.0f * S, 222.0f * S, (52.0f + rh * (float)n) * S, 0x90000000);
+    }
     snprintf(line, sizeof line, "POS %d/%d", rank, n);
     tx(x, y, line, 0xFFFFFFFF, 26.0f * S);
     y += 38.0f * S;
@@ -1435,8 +1438,8 @@ static void rr_draw_positions(int me, float X0, float Y0, float W, float S)
         else if (st[i].finished) snprintf(line, sizeof line, "%d  %-6s  FINISHED", i + 1, rr_racer_name(st[i].slot, nm, sizeof nm));
         else snprintf(line, sizeof line, "%d  %-6s  %.0f M %s", i + 1, rr_racer_name(st[i].slot, nm, sizeof nm), fabs(d),
                       d >= 0.0 ? "AHEAD" : "BEHIND");   /* the vector font has no '+' glyph */
-        tx(x, y, line, col, 14.0f * S);
-        y += 20.0f * S;
+        tx(x, y, line, col, (n > 6 ? 13.0f : 14.0f) * S);
+        y += (n > 6 ? 16.0f : 20.0f) * S;
     }
 }
 

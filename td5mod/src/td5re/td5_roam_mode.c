@@ -52,7 +52,8 @@
 
 #define LOG_TAG "roam"
 
-#define ROAM_MAX_SLOTS   40      /* [F10] 32 -> 40: traffic 6..29 + the cops after it (TD5_MAX_TOTAL_ACTORS is 80) */
+#define ROAM_MAX_SLOTS   TD5_ROAM_MAX_SLOTS   /* [F10] 32 -> 40, [round F FB item 4] -> 48: a 10-car field puts
+                                                * traffic at 16..39 and the cops at 40..47 (TD5_MAX_TOTAL_ACTORS is 80) */
 #define ROAM_GATE_STREET_M 300.0 /* [F9b] FREE ROAM accepts a point of the place with a street this close */
 #define ROAM_UPM         430.0   /* place units per metre */
 #define ROAM_RAD         0.017453292519943295
@@ -558,15 +559,30 @@ void td5_roam_apply_overrides(void)
     g_td5.num_human_players        = s_roam.humans;   /* [roam RA] 1, or the local split-screen humans */
     /* [F7] the opponents' cars load with the session (parked until a sprint asks for them:
      * td5_roam_ai_session_init); a car index the loader does not know falls back to a fixed set.
-     * [roam RA] they fill the legacy 6-slot grid after the humans */
+     * [roam RA] they fill the grid after the humans; [round F FB item 4] up to TD5_ROAM_FIELD_MAX racers */
     g_td5.num_ai_opponents         = td5_roam_ai_preload();
-    if (g_td5.num_ai_opponents > TD5_LEGACY_RACE_SLOTS - s_roam.humans)
-        g_td5.num_ai_opponents = TD5_LEGACY_RACE_SLOTS - s_roam.humans;
+    if (g_td5.num_ai_opponents > TD5_ROAM_FIELD_MAX - s_roam.humans)
+        g_td5.num_ai_opponents = TD5_ROAM_FIELD_MAX - s_roam.humans;
     {
-        static const int k_fallback[TD5_ROAM_AI_MAX] = { 11, 22, 7, 14, 3 };
-        int i;
+        static const int k_fallback[] = { 11, 22, 7, 14, 3, 18, 26, 9, 5, 12, 20, 1 };
+        const int nfb = (int)(sizeof k_fallback / sizeof k_fallback[0]);
+        const int last = s_roam.humans + g_td5.num_ai_opponents;
+        int i, j, k;
         for (i = s_roam.humans; i < TD5_LEGACY_RACE_SLOTS; i++) {
-            if (!td5_asset_get_car_zip_path(g_td5.ai_car_indices[i])) g_td5.ai_car_indices[i] = k_fallback[(i - 1) % TD5_ROAM_AI_MAX];
+            if (!td5_asset_get_car_zip_path(g_td5.ai_car_indices[i])) g_td5.ai_car_indices[i] = k_fallback[(i - 1) % 5];
+            if (g_td5.ai_car_variants[i] < 0 || g_td5.ai_car_variants[i] > 3) g_td5.ai_car_variants[i] = 0;
+        }
+        /* [round F FB item 4] slots 6..9: the menus fill only 1..5, so a slot past them takes the first car of the
+         * fallback set that no earlier slot drives (a car the frontend did put there is kept when it is unique) */
+        for (i = TD5_LEGACY_RACE_SLOTS; i < last && i < TD5_ROAM_FIELD_MAX; i++) {
+            int dup = !td5_asset_get_car_zip_path(g_td5.ai_car_indices[i]);
+            for (j = 1; j < i && !dup; j++) if (g_td5.ai_car_indices[j] == g_td5.ai_car_indices[i]) dup = 1;
+            for (k = 0; dup && k < nfb; k++) {
+                int used = !td5_asset_get_car_zip_path(k_fallback[k]);
+                for (j = 1; j < i && !used; j++) if (g_td5.ai_car_indices[j] == k_fallback[k]) used = 1;
+                if (!used) { g_td5.ai_car_indices[i] = k_fallback[k]; dup = 0; }
+            }
+            if (dup) g_td5.ai_car_indices[i] = k_fallback[(i - 1) % 5];
             if (g_td5.ai_car_variants[i] < 0 || g_td5.ai_car_variants[i] > 3) g_td5.ai_car_variants[i] = 0;
         }
     }

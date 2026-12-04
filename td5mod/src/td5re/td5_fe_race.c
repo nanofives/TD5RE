@@ -51,6 +51,7 @@
 #include "td5_replay.h"            /* [round F FB] VIEW REPLAY of a city race */
 #include "td5_roam_race.h"         /* [round F FB] the time-trial verdict under the results */
 #include "td5_roam_handoff.h" /* [F11a] the GEOSPATIAL entry races in the city */
+#include "td5_roam_ai.h"      /* [round F FB item 4] td5_roam_ai_max: up to 9 opponents in the city */
 #include "td5_geo_buildings.h"
 
 /* [CUP TRACK SELECT 2026-06-25] knob helper — defined just before
@@ -844,7 +845,7 @@ int frontend_geo_entry_on_ok(void)
  * THE CITY: arm a roam session at the route's START and hand the route over with AUTOSTART, so the
  * race begins on the street once the city's planner has it (td5_roam_handoff.h). The route is the
  * geo map's pins when it holds some, else the place's last city race (routes/geo_map.json).
- * Opponents / traffic / cops follow the menus that launched it (roam: at most 5 opponents, traffic
+ * Opponents / traffic / cops follow the menus that launched it (roam: at most 9 opponents, traffic
  * OFF / LOW / HIGH).
  *
  * Not taken: an entry whose OK frontend_geo_entry_on_ok refused. Returns 1 when armed, with
@@ -880,7 +881,7 @@ int frontend_geo_entry_launch_roam(int opponents)
     td5_roam_begin(&sp);
     frontend_roam_set_origin(TD5_SCREEN_GEO_GENERATOR);   /* [roam QA] leaving returns to the map, as before */
     if (!td5_roam_handoff_set((const double (*)[2])ll, n, TD5_ROUTE_SPRINT, 1, TD5_HANDOFF_AUTOSTART,
-                              opponents < 0 ? -1 : (opponents > 5 ? 5 : opponents), traffic,
+                              opponents < 0 ? -1 : (opponents > td5_roam_ai_max() ? td5_roam_ai_max() : opponents), traffic,
                               s_game_option_cops ? 1 : 0)) {
         td5_roam_cancel();
         return 0;

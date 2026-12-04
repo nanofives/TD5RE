@@ -956,12 +956,15 @@ int td5_plat_audio_active_channels(void)
 
 void td5_plat_audio_log_stats(const char *tag)
 {
+    int live = 0;   /* [round F FB] sample buffers still loaded (the pool holds MAX_AUDIO_BUFFERS) */
+    for (int i = 0; i < s_audio_buf_count; i++) if (s_ds_buffers[i]) live++;
     TD5_LOG_I(LOG_TAG,
-              "voice stats [%s]: active=%d peak=%d alloc=%u free=%u steal=%u fail=%u",
+              "voice stats [%s]: active=%d peak=%d alloc=%u free=%u steal=%u fail=%u | buffers live=%d high=%d/%d",
               tag ? tag : "",
               s_audio_active_count, s_audio_peak_active,
               (unsigned)s_audio_alloc_count, (unsigned)s_audio_free_count,
-              (unsigned)s_audio_steal_count, (unsigned)s_audio_fail_count);
+              (unsigned)s_audio_steal_count, (unsigned)s_audio_fail_count,
+              live, s_audio_buf_count, MAX_AUDIO_BUFFERS);
 }
 
 void td5_plat_audio_set_master_volume(int volume)

@@ -822,8 +822,10 @@ int td5_sound_load_vehicle_bank(const char *car_dir, int vehicle_index,
      * reassignable, so a mid-race steal into voice 0 would have wiped EVERY
      * voice's engine/horn state and the tracked-vehicle fade -- silencing the
      * whole field. Key it off a one-shot race flag instead. */
+    int first_load = 0;   /* [round F FB] the race's first bank load (race init), not a mid-race voice steal */
     if (!s_bank_race_cleared) {
         s_bank_race_cleared = 1;
+        first_load = 1;
         memset(s_engine_state, 0, sizeof(s_engine_state));
         memset(s_horn_state, 0, sizeof(s_horn_state));
         memset(s_traffic_engine_state, 0, sizeof(s_traffic_engine_state));
@@ -836,6 +838,22 @@ int td5_sound_load_vehicle_bank(const char *car_dir, int vehicle_index,
     }
 
     int base_slot = voice * TD5_SOUND_CHANNELS_PER_VEHICLE;
+
+    /* [round F FB] A voice taken mid-race (td5_game.c engine-voice steal, a field over 6 cars) still holds the last
+     * car's three WAVs: sound_load_wav_from_zip overwrites the slot's buffer id without freeing it, so every steal
+     * stranded 3 buffers, and a 10-car city race filled the 256-buffer pool after a few races ("Audio load rejected:
+     * buffer pool full"; every later race lost its engine sounds). Free them first, like the horn override does. */
+    for (int c = 0; c < TD5_SOUND_CHANNELS_PER_VEHICLE; c++) {
+        const int slot = base_slot + c;
+        const int old = s_slot_to_buffer[slot];
+        slot_stop(slot);
+        if (old >= 0) {
+            td5_plat_audio_free(old);
+            s_slot_to_buffer[slot] = -1;
+            if (slot + TD5_SOUND_DUP_OFFSET < TD5_SOUND_TOTAL_SLOTS)
+                s_slot_to_buffer[slot + TD5_SOUND_DUP_OFFSET] = -1;
+        }
+    }
 
     /* Initialize per-vehicle state to "stopped" */
     s_engine_state[voice * 2]     = ENGINE_STATE_STOPPED; /* P1 */
@@ -858,17 +876,20 @@ int td5_sound_load_vehicle_bank(const char *car_dir, int vehicle_index,
     /* Load Horn.wav into slot base+2 (one-shot, 2 duplicates) */
     sound_load_wav_from_zip("Horn.wav", car_dir, base_slot + 2, 0, 2);
 
-    /* Reset skid, rain, and siren flags */
-    s_skid_playing[0]   = 0;
-    s_skid_playing[1]   = 0;
-    s_rain_playing[0]   = 0;
-    s_rain_playing[1]   = 0;
-    s_siren_refreshed   = 0;
-    s_siren_active_flag = 0;
-    s_siren_user_enabled = 0;   /* siren off until the player presses the horn (default) */
-    s_siren_countdown_armed_logged = 0;
-    memset(s_cop_siren_on, 0, sizeof(s_cop_siren_on));   /* per-cop sirens off (default) */
-    td5_sound_apply_cop_siren_defaults();   /* MP cop chase: default cop(s) siren ON */
+    /* Reset skid, rain, and siren flags. [round F FB] Only at the race's first bank load: a mid-race voice steal
+     * used to switch the player's siren and every cop's siren off (the city cop chase went silent). */
+    if (first_load) {
+        s_skid_playing[0]   = 0;
+        s_skid_playing[1]   = 0;
+        s_rain_playing[0]   = 0;
+        s_rain_playing[1]   = 0;
+        s_siren_refreshed   = 0;
+        s_siren_active_flag = 0;
+        s_siren_user_enabled = 0;   /* siren off until the player presses the horn (default) */
+        s_siren_countdown_armed_logged = 0;
+        memset(s_cop_siren_on, 0, sizeof(s_cop_siren_on));   /* per-cop sirens off (default) */
+        td5_sound_apply_cop_siren_defaults();   /* MP cop chase: default cop(s) siren ON */
+    }
 
     return 1;
 }

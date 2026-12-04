@@ -391,7 +391,7 @@ void td5_replay_world_shift(int32_t sx, int32_t sz)
  * docs/plans/ROUND_F_FB_replays.md. Separate from the strip recorder above (which stays as it was).
  * =================================================================================================== */
 
-#define RR_MAX_SLOTS      40                 /* the roam per-slot tables (td5_roam_mode.h): 6 + 24 + 8 + spare */
+#define RR_MAX_SLOTS      TD5_ROAM_MAX_SLOTS   /* the roam per-slot tables (td5_roam_mode.h): 16 + 24 + 8 = 48 */
 #define RR_CHUNK_SNAPS    4096               /* snapshots per chunk */
 #define RR_MAX_BYTES      ((size_t)256u << 20)   /* hard cap: recording freezes past it */
 #define RR_M              430                /* place / world units per metre */

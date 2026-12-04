@@ -52,6 +52,7 @@
 #include "td5_roam_mode.h"     /* [GEO FREE ROAM F2-A] the FREE ROAM button */
 #include "td5_roam_route.h"    /* [F11a] TD5_ROUTE_MAX_WP / TD5_ROUTE_SPRINT */
 #include "td5_roam_handoff.h"  /* [F11a] RACE ROUTE: the pins raced in the city (free roam) */
+#include "td5_roam_ai.h"       /* [round F FB item 4] td5_roam_ai_max: OPPONENTS 0..9 */
 
 #include <math.h>
 #include <stdio.h>
@@ -1076,7 +1077,12 @@ static void geo_rr_step(int row, int d)
         if (p.laps < 1) p.laps = TD5_ROUTE_MAX_LAPS;
         if (p.laps > TD5_ROUTE_MAX_LAPS) p.laps = 1;
         break;
-    case 2: if (p.time_trial) return; p.opponents = (p.opponents + d + 6) % 6; break;   /* 0..5 */
+    case 2: {   /* [round F FB item 4] 0..td5_roam_ai_max() (9) */
+        const int m = td5_roam_ai_max() + 1;
+        if (p.time_trial) return;
+        p.opponents = (p.opponents + d + m) % m;
+        break;
+    }
     case 3: if (p.time_trial) return; p.traffic = (p.traffic + d + 3) % 3; break;       /* OFF / LOW / HIGH */
     default: if (p.time_trial || p.cop_chase) return; p.cops = !p.cops; break;
     }
@@ -2013,7 +2019,8 @@ static int geo_race_city_ready(const char **why)
         TD5_RoamSpawn sp;
         memo.valid = 1; memo.key = key; memo.ok = 0; memo.why = NULL;
         if (s_n_pts < 2) memo.why = "PLACE A START AND A FINISH";
-        else if (s_n_pts > TD5_ROUTE_MAX_WP) memo.why = "AT MOST 24 POINTS IN THE CITY";
+        else if (s_n_pts > td5_route_max_pins())   /* [round F FB item 4] 24 -> 32 */
+            memo.why = td5_route_max_pins() >= 32 ? "AT MOST 32 POINTS IN THE CITY" : "AT MOST 24 POINTS IN THE CITY";
         else if (!geo_roam_spawn(&sp))
             memo.why = s_roam_pending ? "LOADING THE CITY STREETS" : "START IS OUTSIDE THE CITY MAP";
         else {

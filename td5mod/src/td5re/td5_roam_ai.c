@@ -108,6 +108,7 @@ static struct {
     double  grid_px[TD5_ROAM_AI_MAX], grid_pz[TD5_ROAM_AI_MAX], grid_lane[TD5_ROAM_AI_MAX];
     int     grid_yaw[TD5_ROAM_AI_MAX];
     int     grid_force;                          /* self-test: the player's spot + 1, 0 = knob / random */
+    double  back_m;                              /* [round F FB item 4] path behind START: RA_BACK_M, longer for > 8 grid spots */
     int     player_spot; double ppx, ppz; int pyaw;   /* the player's grid spot (0 = START) */
     /* [roam RA] every local human's grid spot (human 0 = the player's above), and the PILOTS: simulated test
      * players (g_td5.mp_ai_player_mask) driven by this driver from A.car[A.n .. A.n + A.npilot - 1] */
@@ -117,7 +118,7 @@ static struct {
     int     cop_yield;                           /* [round F FB] COP MODE yields to non-suspect cars (racecraft) */
     int     nfin;
     /* standings */
-    TD5_RoamStanding st[TD5_LEGACY_RACE_SLOTS]; int nst; int player_rank;
+    TD5_RoamStanding st[TD5_ROAM_FIELD_MAX]; int nst; int player_rank;
     int     hrank[TD5_ROAM_MAX_HUMANS];                 /* [roam RA] each human's rank, 1-based */
     double  h_along[TD5_ROAM_MAX_HUMANS]; int h_fin[TD5_ROAM_MAX_HUMANS]; long h_fin_ticks[TD5_ROAM_MAX_HUMANS];
     long race_ticks; int racing;
@@ -177,9 +178,24 @@ static void ra_read_knobs(void)
     A.cross_t     = td5_env_int("TD5RE_ROAM_AI_CROSS", 250, 0, 600) / 100.0;   /* cs */
 }
 
+/* [round F FB item 4] the OPPONENTS rows' top value and the session's default load: 9 (a 10-car field), or down to 5
+ * (the old field: the session then keeps the 6-slot layout, traffic at slot 6) */
+int td5_roam_ai_max(void)
+{
+    static int logged;
+    const int v = td5_env_int("TD5RE_ROAM_AI_MAX", TD5_ROAM_AI_MAX, 5, TD5_ROAM_AI_MAX);
+    if (!logged) {
+        logged = 1;
+        TD5_LOG_I(LOG_TAG, "ROAM_AI: max_opponents: TD5RE_ROAM_AI_MAX=%d (9=a 10-car city field, traffic from slot 16; "
+                  "5=the old 6-car field)", v);
+    }
+    return v;
+}
+
 int td5_roam_ai_preload(void)
 {
-    return td5_env_int("TD5RE_ROAM_AI_PRELOAD", TD5_ROAM_AI_MAX, 0, TD5_ROAM_AI_MAX);
+    const int m = td5_roam_ai_max();
+    return td5_env_int("TD5RE_ROAM_AI_PRELOAD", m, 0, m);
 }
 
 int td5_roam_ai_default_opponents(void)
@@ -369,7 +385,7 @@ static int ra_build_path(void)
     while (k + 1 < nj && hypot(jx[k] - jx[0], jz[k] - jz[0]) < 8.0 * RA_M) k++;
     ux = jx[0] - jx[k]; uz = jz[0] - jz[k]; l = sqrt(ux * ux + uz * uz);
     if (l <= 0.0) { free(jx); free(jz); return 0; }
-    nb = ra_extend(jx[0], jz[0], ux / l, uz / l, RA_BACK_M, bx, bz, 64);
+    nb = ra_extend(jx[0], jz[0], ux / l, uz / l, A.back_m, bx, bz, 64);
     /* 3. past FINISH */
     k = nj - 2;
     while (k > 0 && hypot(jx[nj - 1] - jx[k], jz[nj - 1] - jz[k]) < 8.0 * RA_M) k--;
@@ -408,7 +424,7 @@ ctrl_circuit:
         }
         acc = hypot(jx[0] - jx[nj - 1], jz[0] - jz[nj - 1]) / RA_M;
         kb = 1;
-        for (i = nj - 1; i > 1 && acc < RA_BACK_M + 8.0; i--) {
+        for (i = nj - 1; i > 1 && acc < A.back_m + 8.0; i--) {
             acc += hypot(jx[i] - jx[i - 1], jz[i] - jz[i - 1]) / RA_M;
             kb++;
         }
@@ -606,9 +622,12 @@ void td5_roam_ai_session_init(void)
         const int total = td5_game_get_total_actor_count();
         A.loaded = total - td5_roam_humans();      /* [roam RA] the racer slots past the humans */
         if (A.loaded > TD5_ROAM_AI_MAX) A.loaded = TD5_ROAM_AI_MAX;
-        /* [roam RA] the field is the legacy 6-slot grid: humans + opponents <= 6 (total also counts the traffic and
+        /* [roam RA] humans + opponents <= the field ([round F FB item 4] 6 -> 10; total also counts the traffic and
          * cop slots, so it alone never capped this) */
-        if (A.loaded > TD5_LEGACY_RACE_SLOTS - td5_roam_humans()) A.loaded = TD5_LEGACY_RACE_SLOTS - td5_roam_humans();
+        if (A.loaded > TD5_ROAM_FIELD_MAX - td5_roam_humans()) A.loaded = TD5_ROAM_FIELD_MAX - td5_roam_humans();
+        /* [round F FB item 4] ...and the opponent cars the session really loaded (td5_roam_apply_overrides): with
+         * TD5RE_ROAM_AI_MAX=5 the field is 6 cars but the total (traffic + cops past slot 6) still read as 9 */
+        if (A.loaded > g_td5.num_ai_opponents) A.loaded = g_td5.num_ai_opponents;
         if (A.loaded < 0) A.loaded = 0;
     }
     td5_game_roam_set_racer_field(0);
@@ -656,7 +675,7 @@ static int ra_build_grid(int want)
 {
     static const double k_lat[] = { -1.7, 1.7, -1.25, 1.25, 0.0 };
     int row, li, got = 0, single = 0, rows = 0;
-    for (row = 1; row <= 8 && got < want; row++) {
+    for (row = 1; row <= 14 && got < want; row++) {   /* [round F FB item 4] 8 -> 14 rows: a 10-car field single file */
         int row_used = 0;
         for (li = 0; li < (int)(sizeof k_lat / sizeof k_lat[0]) && got < want; li++) {
             double s = -7.5 * row, x, z, best = 1e300;
@@ -692,7 +711,7 @@ int td5_roam_ai_race_start(const double *px, const double *pz, const double *dis
     /* [roam RA] split screen: the path + grid are built for the other humans' spots even with no opponents */
     if (!td5_roam_active() || npt < 2) return 0;
     if (n_ai > A.loaded) n_ai = A.loaded;
-    if (n_ai > TD5_LEGACY_RACE_SLOTS - nh) n_ai = TD5_LEGACY_RACE_SLOTS - nh;   /* the grid arrays hold 6 spots */
+    if (n_ai > TD5_ROAM_FIELD_MAX - nh) n_ai = TD5_ROAM_FIELD_MAX - nh;   /* the grid arrays hold 10 spots */
     if (n_ai < 0) n_ai = 0;
     if (n_ai <= 0 && nh <= 1) return 0;
     ra_free_path();
@@ -719,6 +738,9 @@ int td5_roam_ai_race_start(const double *px, const double *pz, const double *dis
     A.circ_req = 0;
     A.start_px = start_px; A.start_pz = start_pz; A.start_yaw = start_yaw;
     if (td5_roam_stream_active()) td5_roam_stream_wait_area(start_px, start_pz, -1);
+    /* [round F FB item 4] the grid runs single file at 7.5 m a spot: past 8 spots (60 m) the path behind START
+     * grows with the field (9 spots: 90 m); up to 8 it stays RA_BACK_M, so a 6-car field drives the same path */
+    A.back_m = n_ai + nh - 1 > 8 ? 7.5 * (double)(n_ai + nh - 1) + 22.5 : RA_BACK_M;
     if (!ra_build_path()) { TD5_LOG_W(LOG_TAG, "ROAM_AI: no driver path (route too short?)"); ra_free_path(); return 0; }
     memset(&A.stats, 0, sizeof A.stats);
     A.bend_trims = 0;
@@ -1318,7 +1340,7 @@ static int ra_cop_target(const RaCar *c, double x, double z, double *tx, double 
 {
     int j, best = -1, total = td5_game_get_total_actor_count();
     double bd = 1e300;
-    if (total > TD5_LEGACY_RACE_SLOTS) total = TD5_LEGACY_RACE_SLOTS;
+    if (total > TD5_ROAM_FIELD_MAX) total = TD5_ROAM_FIELD_MAX;
     for (j = 0; j < total; j++) {
         const TD5_Actor *b;
         double bx, bz, d, f;
@@ -1617,7 +1639,7 @@ static void ra_rank(void)
         A.st[n].along_m = A.h_along[i]; A.st[n].car_index = td5_game_get_slot_car_index(i);
         n++;
     }
-    for (i = 0; i < A.n && n < TD5_LEGACY_RACE_SLOTS; i++) {
+    for (i = 0; i < A.n && n < TD5_ROAM_FIELD_MAX; i++) {
         const RaCar *c = &A.car[i];
         if (!c->live) continue;
         A.st[n].slot = c->slot; A.st[n].finished = c->finished; A.st[n].finish_ticks = c->finish_ticks;
