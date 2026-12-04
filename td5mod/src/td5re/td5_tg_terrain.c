@@ -5987,3 +5987,10 @@ void tg_r9_bridge_report(const TG_NodeList *nl)
     s_r9_wet_ready = 0; s_r9_wet_rejected = 0;
     memset(s_r9_wet_kind, 0, sizeof(s_r9_wet_kind));
 }
+
+/* [round F FD feature 4] an upright tree page picked by `pick` (the roundabout island), -1 when none exists */
+int tg_flora_upright_tree_page(unsigned int pick)
+{
+    const int v = tg_flora_upright_index(pick);
+    return (v < 0) ? -1 : tg_flora_tree_slot(v);
+}

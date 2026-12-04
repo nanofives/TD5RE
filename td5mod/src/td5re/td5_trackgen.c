@@ -3907,6 +3907,9 @@ static int tg_scenery_entry(int e)
                         /* [R7 item 10] Dress the grass verge with the biome's own
                          * roadside trees. No-op on paved biomes (no billboard set)
                          * and inherently clear of the branch (clear_gap). */
+                        /* [round F FD feature 4] a roundabout corridor's flank scenery would be placed off the MAIN
+                         * node's frame, i.e. inside the island: the island carries its own dressing */
+                        if (s_forks[fi].kind == TG_FORK_ROUNDABOUT) continue;
                         if (ok && !tg_emit_branch_flora(nl, mb, cb, &meshes,
                                                         moff, &nmesh, si)) ok = 0;
                         /* [R22 CORRIDOR item 4] the corridor's own tree line,
@@ -3951,6 +3954,9 @@ static int tg_scenery_entry(int e)
                                            tg_fork_main_shift(fi, nl->v[si].width),
                                            tg_fork_main_shift(fi, nl->v[si + 1].width),
                                            tg_fork_main_wscale(fi), tg_road_page(si), &meshes))
+                        ok = 0;
+                    if (ok && s_forks[fi].kind == TG_FORK_ROUNDABOUT &&   /* [round F FD feature 4] the island */
+                        !tg_ra_island_span(nl, fi, j, si, &meshes, moff, &nmesh, TG_MAX_MESHES_PER_ENTRY))
                         ok = 0;
                     if (ok && s_forks[fi].kind != TG_FORK_ROUNDABOUT) {   /* [round F FD feature 4] no gore: an island */
                         /* Branch half widths from the SAME helper the corridor

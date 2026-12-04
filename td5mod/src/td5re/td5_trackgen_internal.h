@@ -1573,6 +1573,7 @@ typedef struct {   /* [round F FD feature 4] a ROUNDABOUT corridor's own per-row
 extern TG_RaFrame s_ra_frame[];
 const TG_Node *tg_fork_corr_node(int fi, int k, const TG_Node *main, TG_Node *tmp, double *shift);
 void tg_fork_corr_centre(int fi, int k, const TG_Node *main, double *x, double *z);
+int tg_flora_upright_tree_page(unsigned int pick);
 int    tg_fork_is_bypass(int fi);
 int    tg_fork_side(int fi);            /* -1 right (default) / +1 left      */
 int    tg_fork_side_at(int si);         /* side of the fork whose clear region holds si, else -1 */
@@ -2463,6 +2464,8 @@ int tg_emit_billboard_mesh(TG_Buf *blk, double wx, double wy, double wz, double 
  * the clamp in tg_side_geom. */
 #define TD5_TG_FACADE_MAX_ROWS 10
 int tg_write_quad_mesh(TG_Buf *blk, const double *px, const double *py, const double *pz, const double *uu, const double *vv, int n, const int *seg_page, const int *seg_nq, int nseg);
+/* [round F FD feature 4] */
+int tg_ra_island_span(const TG_NodeList *nl, int fi, int j, int si, TG_Buf *blk, size_t *moff, int *nmesh, int maxmesh);
 int tg_write_quad_mesh_col(TG_Buf *blk, const double *px, const double *py, const double *pz, const double *uu, const double *vv, const unsigned int *col, int n, const int *seg_page, const int *seg_nq, int nseg);
 /* [GEOMLIB] Place a shipped-geometry PREFAB. Handles triangles as well as
  * quads, preserves baked per-vertex ARGB, and rebases the prefab's LOCAL page

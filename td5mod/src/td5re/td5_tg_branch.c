@@ -2032,3 +2032,170 @@ int tg_emit_avenue_divider(const TG_NodeList *nl, int si, int fork_index,
     moff[(*nmesh)++] = blk->len;
     return tg_write_quad_mesh(blk, px, py, pz, uu, vv, n, seg_page, seg_nq, 2);
 }
+
+/* [round F FD feature 4] THE ISLAND of a roundabout, one main span (window row j -> j + 1) at a time: a raised top
+ * between the main half's inner edge and the corridor's inner edge (the biome's ground page), kerb faces down both
+ * edges, and the dressing (TD5RE_TG_ROUNDABOUT_DRESS: 0 grass only, 1 auto = a monument on a city island up to 35 m,
+ * else rings of trees scaled to the island, 2 trees, 3 monument). Rows where the two edges have not yet parted (the
+ * mouths) carry nothing. Each tree / the monument is emitted with the rung nearest to it along the entry line. */
+static int tg_ra_edges(const TG_NodeList *nl, int fi, int k, double *mx, double *mz, double *cx, double *cz, double *y)
+{
+    const TG_Fork *f = &s_forks[fi];
+    const TG_Node *n = &nl->v[f->F + 1 + k];
+    const double sd = (f->side > 0) ? 1.0 : -1.0, w = n->width;
+    const double ms = -sd * w * (1.0 - f->fm) * 0.5, hm = w * f->fm * 0.5;
+    const double hb = w * tg_fork_br_wscale(fi, k) * 0.5;
+    TG_Node t;
+    double sh = 0.0, g;
+    const TG_Node *c = tg_fork_corr_node(fi, k, n, &t, &sh);
+    *mx = n->x + n->tz * (ms + sd * hm); *mz = n->z - n->tx * (ms + sd * hm);
+    *cx = c->x + c->tz * (sh - sd * hb);  *cz = c->z - c->tx * (sh - sd * hb);
+    *y = n->y;
+    g = ((*cx - *mx) * n->tz - (*cz - *mz) * n->tx) * sd;   /* the island's width along the main normal */
+    return g > 300.0;
+}
+static long s_ra_trees, s_ra_monuments;
+int tg_ra_island_span(const TG_NodeList *nl, int fi, int j, int si, TG_Buf *blk, size_t *moff, int *nmesh, int maxmesh)
+{
+    const TG_Fork *f;
+    const TG_Biome *bio = &k_biomes[tg_biome_for_span(si)];
+    const double kh = 180.0;
+    double m0x, m0z, c0x, c0z, y0, m1x, m1z, c1x, c1z, y1;
+    int L, dress, ok0, ok1;
+    if (fi < 0 || fi >= s_fork_count || s_forks[fi].kind != TG_FORK_ROUNDABOUT) return 1;
+    f = &s_forks[fi]; L = f->len;
+    if (j < 0 || j + 1 > L || *nmesh + 8 >= maxmesh) return 1;
+    ok0 = tg_ra_edges(nl, fi, j, &m0x, &m0z, &c0x, &c0z, &y0);
+    ok1 = tg_ra_edges(nl, fi, j + 1, &m1x, &m1z, &c1x, &c1z, &y1);
+    if (!ok0 && !ok1) {
+        /* the mouth: the two carriageways have not parted yet; a sliver between them is paved flush as road */
+        const TG_Node *n0 = &nl->v[f->F + 1 + j];
+        const double sd = (f->side > 0) ? 1.0 : -1.0;
+        const double g0 = ((c0x - m0x) * n0->tz - (c0z - m0z) * n0->tx) * sd;
+        const double g1 = ((c1x - m1x) * n0->tz - (c1z - m1z) * n0->tx) * sd;
+        if (g0 > 0.0 || g1 > 0.0) {
+            const int hi_c = f->side > 0;
+            double px[4], py[4], pz[4], uu[4], vv[4];
+            int sp = tg_road_page(si), sn = 1, q;
+            const double ax[4] = { hi_c ? c0x : m0x, hi_c ? m0x : c0x, hi_c ? m1x : c1x, hi_c ? c1x : m1x };
+            const double az[4] = { hi_c ? c0z : m0z, hi_c ? m0z : c0z, hi_c ? m1z : c1z, hi_c ? c1z : m1z };
+            for (q = 0; q < 4; q++) {
+                px[q] = ax[q]; py[q] = ((q < 2) ? y0 : y1) - 3.0; pz[q] = az[q];
+                uu[q] = (q == 0 || q == 3) ? 1.0 : 0.0; vv[q] = (q < 2) ? 0.0 : 1.0;
+            }
+            moff[(*nmesh)++] = blk->len;
+            if (!tg_write_quad_mesh(blk, px, py, pz, uu, vv, 4, &sp, &sn, 1)) return 0;
+        }
+    } else if (!ok0 || !ok1) {
+        /* the island's TIP: the end that has not parted yet closes to one point */
+        if (!ok0) { m0x = c0x = (m0x + c0x) * 0.5; m0z = c0z = (m0z + c0z) * 0.5; }
+        else      { m1x = c1x = (m1x + c1x) * 0.5; m1z = c1z = (m1z + c1z) * 0.5; }
+        ok0 = ok1 = 1;
+    }
+    if (ok0 && ok1) {
+        const int hi_c = f->side > 0;   /* corridor on the left = the higher lateral */
+        double px[12], py[12], pz[12], uu[12], vv[12];
+        int seg_page[3], seg_nq[3], n = 0, q;
+        /* top: near-high, near-low, far-low, far-high (up-facing, as tg_emit_gore) */
+        const double ax[4] = { hi_c ? c0x : m0x, hi_c ? m0x : c0x, hi_c ? m1x : c1x, hi_c ? c1x : m1x };
+        const double az[4] = { hi_c ? c0z : m0z, hi_c ? m0z : c0z, hi_c ? m1z : c1z, hi_c ? c1z : m1z };
+        const double ay[4] = { y0, y0, y1, y1 };
+        for (q = 0; q < 4; q++) {
+            px[n] = ax[q]; py[n] = ay[q] + kh; pz[n] = az[q]; uu[n] = ax[q] / 3000.0; vv[n] = az[q] / 3000.0; n++;
+        }
+        seg_page[0] = bio->ground_page; seg_nq[0] = 1;
+        /* kerb faces, both windings: main edge then corridor edge */
+        {
+            const double ex[2][2] = { { m0x, m1x }, { c0x, c1x } }, ez[2][2] = { { m0z, m1z }, { c0z, c1z } };
+            int e;
+            for (e = 0; e < 1; e++) {   /* the main edge here; the corridor edge is its own mesh below */
+                const double l = hypot(ex[e][1] - ex[e][0], ez[e][1] - ez[e][0]) / 1500.0;
+                int wnd;
+                for (wnd = 0; wnd < 2; wnd++) {
+                    const int a = wnd ? 1 : 0, b = wnd ? 0 : 1;
+                    px[n] = ex[e][a]; py[n] = y0 - 200.0; pz[n] = ez[e][a]; uu[n] = 0.0; vv[n] = 0.0; n++;
+                    px[n] = ex[e][b]; py[n] = y1 - 200.0; pz[n] = ez[e][b]; uu[n] = l;   vv[n] = 0.0; n++;
+                    px[n] = ex[e][b]; py[n] = y1 + kh;    pz[n] = ez[e][b]; uu[n] = l;   vv[n] = 0.25; n++;
+                    px[n] = ex[e][a]; py[n] = y0 + kh;    pz[n] = ez[e][a]; uu[n] = 0.0; vv[n] = 0.25; n++;
+                }
+            }
+        }
+        /* the 12-point buffer holds the top + the main kerb (both windings); the corridor kerb follows */
+        seg_page[1] = TD5_TG_PAGE_SIDEWALK; seg_nq[1] = 2;
+        moff[(*nmesh)++] = blk->len;
+        if (!tg_write_quad_mesh(blk, px, py, pz, uu, vv, 12, seg_page, seg_nq, 2)) return 0;
+        {
+            const double l = hypot(c1x - c0x, c1z - c0z) / 1500.0;
+            n = 0;
+            for (q = 0; q < 2; q++) {
+                const int a = q ? 1 : 0, b = q ? 0 : 1;
+                const double xa = a ? c1x : c0x, za = a ? c1z : c0z, xb = b ? c1x : c0x, zb = b ? c1z : c0z;
+                px[n] = xa; py[n] = y0 - 200.0; pz[n] = za; uu[n] = 0.0; vv[n] = 0.0; n++;
+                px[n] = xb; py[n] = y1 - 200.0; pz[n] = zb; uu[n] = l;   vv[n] = 0.0; n++;
+                px[n] = xb; py[n] = y1 + kh;    pz[n] = zb; uu[n] = l;   vv[n] = 0.25; n++;
+                px[n] = xa; py[n] = y0 + kh;    pz[n] = za; uu[n] = 0.0; vv[n] = 0.25; n++;
+            }
+            seg_page[0] = TD5_TG_PAGE_SIDEWALK; seg_nq[0] = 2;
+            moff[(*nmesh)++] = blk->len;
+            if (!tg_write_quad_mesh(blk, px, py, pz, uu, vv, 8, seg_page, seg_nq, 1)) return 0;
+        }
+    }
+    /* dressing, placed off the middle row: centre, island radius, the entry line */
+    dress = td5_env_int("TD5RE_TG_ROUNDABOUT_DRESS", 1, 0, 3);
+    if (j == L - 1)
+        TD5_LOG_I(LOG_TAG, "trackgen: [ROUNDABOUT] island F=%d dress=%d urbanity=%d real_tex=%d trees so far %ld monuments %ld",
+                  f->F, dress, bio->urbanity, tg_real_textures_enabled(), s_ra_trees, s_ra_monuments);
+    if (dress > 0) {
+        double mmx, mmz, cmx, cmz, ym, ox, oz, r, lx, lz, ll, pj, pj0, pj1;
+        if (!tg_ra_edges(nl, fi, L / 2, &mmx, &mmz, &cmx, &cmz, &ym)) return 1;
+        ox = (mmx + cmx) * 0.5; oz = (mmz + cmz) * 0.5; r = hypot(cmx - mmx, cmz - mmz) * 0.5;
+        lx = nl->v[f->R].x - nl->v[f->F].x; lz = nl->v[f->R].z - nl->v[f->F].z; ll = hypot(lx, lz);
+        if (ll < 1.0 || r < 1500.0) return 1;
+        lx /= ll; lz /= ll;
+        /* this rung's slice of the entry line: between the projections of rows j and j+1 (row midpoints lie on it) */
+        {
+            double a1, a2, a3, a4, a5;
+            tg_ra_edges(nl, fi, j, &a1, &a2, &a3, &a4, &a5);
+            pj0 = (((a1 + a3) * 0.5) - nl->v[f->F].x) * lx + (((a2 + a4) * 0.5) - nl->v[f->F].z) * lz;
+            tg_ra_edges(nl, fi, j + 1, &a1, &a2, &a3, &a4, &a5);
+            pj1 = (((a1 + a3) * 0.5) - nl->v[f->F].x) * lx + (((a2 + a4) * 0.5) - nl->v[f->F].z) * lz;
+        }
+        if (dress == 3 || (dress == 1 && bio->urbanity >= 2 && r <= 35.0 * TD5_TG_RA_RAW_PER_M)) {
+            pj = (ox - nl->v[f->F].x) * lx + (oz - nl->v[f->F].z) * lz;
+            if (pj >= pj0 && pj < pj1 && *nmesh + 2 < maxmesh) {
+                const double pr = (r * 0.3 < 2600.0) ? r * 0.3 : 2600.0;
+                moff[(*nmesh)++] = blk->len;
+                if (!tg_emit_box_mesh(blk, ox, ym + kh + 250.0, oz, pr, 250.0, pr, lx, lz,
+                                      TD5_TG_PAGE_SIDEWALK, 1500.0, 0xFFFFFFFFu)) return 0;
+                moff[(*nmesh)++] = blk->len;
+                if (!tg_emit_box_mesh(blk, ox, ym + kh + 500.0 + 3000.0, oz, 380.0, 3000.0, 380.0, lx, lz,
+                                      TD5_TG_PAGE_SIDEWALK, 1500.0, 0xFFE8E0D0u)) return 0;
+                s_ra_monuments++;
+            }
+        } else if (tg_real_textures_enabled()) {
+            /* rings of trees: 0.72 r, then 0.38 r on islands over 25 m; one tree per ~4500 of ring */
+            int ring, t;
+            for (ring = 0; ring < 2; ring++) {
+                const double rr = r * (ring ? 0.38 : 0.72);
+                int nt;
+                if (ring == 1 && r < 25.0 * TD5_TG_RA_RAW_PER_M) break;
+                nt = (int)(2.0 * TD5_TG_PI * rr / 4500.0);
+                if (nt < 3) nt = 3;
+                if (nt > 20) nt = 20;
+                for (t = 0; t < nt; t++) {
+                    const unsigned int hh = (unsigned)(f->F * 2654435761u) ^ (unsigned)((ring * 64 + t) * 40503u);
+                    const double an = 2.0 * TD5_TG_PI * ((double)t + 0.5 * ring) / (double)nt;
+                    const double tx = ox + cos(an) * rr, tz = oz + sin(an) * rr;
+                    const double jit = 1.2 + (double)((hh >> 9) % 41) * 0.01;
+                    const int page = tg_flora_upright_tree_page(hh >> 13);
+                    pj = (tx - nl->v[f->F].x) * lx + (tz - nl->v[f->F].z) * lz;
+                    if (page < 0 || pj < pj0 || pj >= pj1 || *nmesh + 2 >= maxmesh) continue;
+                    moff[(*nmesh)++] = blk->len;
+                    if (!tg_emit_billboard_mesh(blk, tx, ym + kh, tz, 1300.0 * jit, 5200.0 * jit, page, 1)) return 0;
+                    s_ra_trees++;
+                }
+            }
+        }
+    }
+    return 1;
+}
