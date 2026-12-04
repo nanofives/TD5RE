@@ -271,6 +271,9 @@ int  td5_game_cop_chase_is_suspect(int slot);
 int  td5_game_car_index_is_cop_car(int car_index);
 /* Roster car index driven by `slot`, or -1 if the slot is out of range. */
 int  td5_game_get_slot_car_index(int slot);
+int  td5_game_get_slot_driven_car(int slot);   /* [round F FB] the car really driven (a police-car swap), for names */
+void td5_game_note_slot_car_swap(int slot, int car_index);
+void td5_game_clear_slot_car_swaps(void);
 /* Active racer count for an MP cop chase (human suspects + an AI-cop slot when
  * the cop is an AI). 0 = not an MP cop chase -> callers keep the faithful SP
  * wanted-mode 2-slot field. Keeps the field-size decisions (g_racer_count,

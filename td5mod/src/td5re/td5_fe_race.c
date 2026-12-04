@@ -10767,7 +10767,7 @@ static const char *frontend_summary_car_name(int slot) {
      * g_td5.car_index (td5_game.c cop-car forcing loop), not in ai_car_indices[0]:
      * read the car the slot really drove, or the cop row names the menu pick. */
     if (td5_game_is_wanted_mode()) {
-        int real = td5_game_get_slot_car_index(slot);
+        int real = td5_game_get_slot_driven_car(slot);   /* [round F FB] a mid-race police-car swap counts */
         if (real >= 0) car = real;
     }
     if (s_loaded[slot] && s_for_car[slot] == car) return s_name[slot];

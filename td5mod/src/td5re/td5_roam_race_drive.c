@@ -194,6 +194,7 @@ static struct {
     int      natural_end;         /* [round VE] 1 = no end hold: the finished race ends the normal way at once */
     int      cops;                /* [round F FB] 1 + the COPS row the race starts with (0 = TD5RE_ROAM_SPRINT_COPS) */
     int      tt;                  /* [round F FB item 2] the race is a TIME TRIAL */
+    int      cc;                  /* [round F FB item 3] the race is a single-player COP CHASE */
     char     shot_done[12][24];
     int      nshot;
     int      exit_ok;             /* ENTER on the results panel returned to free roam, barriers cleared */
@@ -367,6 +368,7 @@ void td5_roam_sprint_test_disarm(void)
  * wait); the self-test then follows it through the fade into the results screen and its menu */
 void td5_roam_sprint_test_set_cops(int on) { D.cops = on ? 2 : 1; }
 void td5_roam_sprint_test_set_time_trial(int on) { D.tt = on ? 1 : 0; }
+void td5_roam_sprint_test_set_cop_chase(int on) { D.cc = on ? 1 : 0; }
 
 void td5_roam_sprint_test_set_natural_end(int on)
 {
@@ -897,12 +899,13 @@ void td5_roam_sprint_test_frame(void)
             TD5_RoamRaceSetup s;
             TD5_RoamPhysStats st;
             memset(&s, 0, sizeof s);
-            s.laps = D.laps; s.traffic = 1;
+            s.laps = D.laps; s.traffic = td5_env_int("TD5RE_ROAM_SPRINT_TRAFFIC", 1, 0, 2);   /* [round F FB] DEV: the level */
             s.cops = D.cops ? D.cops - 1 : td5_env_int("TD5RE_ROAM_SPRINT_COPS", 0, 0, 1);   /* [F10] DEV: the sprint with COPS on */
             s.opponents = SD_IS_CIRC(D.mode) ? SD_CIRC_AI_N : (SD_IS_AI(D.mode) ? SD_AI_N : 0);   /* [F7] [F9a] */
             if (s.opponents > TD5_LEGACY_RACE_SLOTS - td5_roam_humans())       /* [roam RA] the humans take grid slots */
                 s.opponents = TD5_LEGACY_RACE_SLOTS - td5_roam_humans();
             s.time_trial = D.tt;   /* [round F FB item 2] */
+            s.cop_chase = D.cc;    /* [round F FB item 3] */
             if (!td5_roam_race_start(&s)) { sd_finish("race start refused", 1); return; }
             td5_roam_barriers_stats(&D.bst);
             td5_roam_physics_stats(&st);
