@@ -31,6 +31,12 @@ static const TD5_ChangelogLine k_changelog_lines[] = {
 
     { CL_SECTION, "LAST 7 DAYS" },
     { CL_BLANK,   "" },
+    { CL_DATE,    "December 4 (round F)" },
+    { CL_ITEM,    "Races with more than 6 cars no longer lose" },
+    { CL_ITEM,    "  their engine sounds after a few races, and" },
+    { CL_ITEM,    "  police sirens stay on when the engine sounds" },
+    { CL_ITEM,    "  move to the nearest cars." },
+    { CL_BLANK,   "" },
     { CL_DATE,    "December 3 (round F)" },
     { CL_ITEM,    "City races: up to 32 pins on the route (was" },
     { CL_ITEM,    "  24) and up to 9 opponents (was 5), so a" },
