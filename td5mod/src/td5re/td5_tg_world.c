@@ -8,6 +8,7 @@
 #include "td5_trackgen_internal.h"
 #include "td5_tg_world.h"
 #include "td5_geo.h"      /* GEO TRACK: real-world terrain source */
+#include "td5_config.h"   /* [round F FD follow-up] TD5RE_TG_GRID_ON_LAND */
 
 /* ------------------------------------------------------------------ noise -- */
 
@@ -578,6 +579,26 @@ static double tg_w_start_badness(double ox, double oz)
         s = fabs(hr - hl) / 12000.0;
         if (s > 0.10) bad += (s - 0.10) * 20000.0;
     }
+    /* [round F FD follow-up] THE START GRID STANDS ON LAND. The score above lets a flat start with a little water
+     * under it beat a dry one on a slope: 16 of the first 100 seeds of the 200-seed audit ended their 900-offset search
+     * with no perfect start, and seed 2094 kept one with the sea under grid spans 16..18 (a grid is never a bridge, so
+     * the road ran open over it). Water under the grid straight -- its centre line or either kerb, sea or river -- now
+     * outweighs any slope, so the search keeps a dry start whenever one exists in its 900 offsets. A start that scored
+     * 0 is dry already, so every seed whose search found a perfect start keeps it (same bytes).
+     * TD5RE_TG_GRID_ON_LAND=0 = the old score. */
+    if (bad > 0.0 && td5_env_flag_on("TD5RE_TG_GRID_ON_LAND")) {
+        const double kerb = 4500.0;   /* half the widest grid road + a verge */
+        int wet = 0;
+        for (i = 0; i <= TD5_TG_GRID_SPAN + 24; i++) {
+            const double rx = ox + (double)i * TG_WORLD_CELL;
+            int q;
+            for (q = -1; q <= 1; q++) {
+                const double rz = oz + (double)q * kerb;
+                if (tg_w_raw(rx, rz) < s_w.sea_abs + 200.0 || tg_w_river_t(rx, rz) < 1.0) wet++;
+            }
+        }
+        bad += (double)wet * 1.0e7;
+    }
     return bad;
 }
 
@@ -640,7 +661,11 @@ int tg_world_build(unsigned int seed, int target_spans)
     {
         double best = 1e30, bx = 0.0, bz = 0.0;
         int k;
-        for (k = 0; k < 900; k++) {
+        /* [round F FD follow-up] with TD5RE_TG_GRID_ON_LAND a search whose best start is still WET (1e7 per wet grid
+         * cell, see tg_w_start_badness) goes on along the same spiral to 3600 offsets (a 60 x 60 square); a dry start
+         * found in the first 900 stops exactly where it always did */
+        const int kmax_dry = 900, kmax_wet = td5_env_flag_on("TD5RE_TG_GRID_ON_LAND") ? 3600 : 900;
+        for (k = 0; k < kmax_wet && (k < kmax_dry || best >= 1.0e7); k++) {
             /* square spiral index -> (i,j) */
             int r = (int)floor((sqrt((double)k) + 1.0) / 2.0), i, j, side;
             int base = (2 * r - 1) * (2 * r - 1), d = k - base;
@@ -670,6 +695,17 @@ int tg_world_build(unsigned int seed, int target_spans)
                   "badness=%.0f after %d candidate(s)",
                   seed, s_w.relief, s_w.sea_abs - s_w.h0, sea_pct, mtn_pct,
                   river_pct, bx, bz, best, k + 1);
+        /* [round F FD follow-up] last resort, no dry start in 3600 offsets: the ground under the grid straight is made
+         * land (a road-bed conform at the start height, which tg_world_is_water reads as dry), so the grid still never
+         * stands over water. Logged; counted by the 200-seed audit. */
+        if (best >= 1.0e7 && td5_env_flag_on("TD5RE_TG_GRID_ON_LAND")) {
+            const double gl = (double)(TD5_TG_GRID_SPAN + 24) * TG_WORLD_CELL;
+            tg_world_conform_seg(0.0, 0.0, 0.0, gl, 0.0, 0.0, 4500.0, 3500.0);
+            TD5_LOG_W(LOG_TAG, "trackgen: [GRID] no dry start in %d offsets (badness %.0f): the grid straight's ground "
+                      "is raised to land (0..%.0f)", k, best, gl);
+        } else if (k > 900) {
+            TD5_LOG_I(LOG_TAG, "trackgen: [GRID] a dry start found only after widening the search to %d offsets", k + 1);
+        }
     }
     return 1;
 }
