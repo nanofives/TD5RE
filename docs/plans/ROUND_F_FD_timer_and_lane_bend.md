@@ -43,3 +43,28 @@ long branch moved the span number.
 **Fix.** `TD5RE_TG_LANE_BEND_GUARD` (default on, td5_tg_road.c): a lane change is kept only when both sections at
 the seam have radius >= 1.25 x the wider road width (the inside edge keeps 60% of the span). Every block turn fails
 it. Seed 99991: 14 lane changes (36 before), 27 refused in a tight bend.
+
+## C. No road span open over water
+
+**Found (40 seeds, master cb8a697c, `[WATER OPEN]` log per span).** 260 spans open over water outside fork windows
+(6 seeds fail the network audit's water check: 1008, 1030, 1031, 1033, 1035, 1041), 639 more inside fork windows
+(the audit exempts those) and 532 wet spans in forced conforms (causeways). Three causes:
+1. A PLANNED fork window bans every structure (`tg_road_classify`); the fork is often skipped later (lanes), so the
+   ban protected nothing (1031: fork planned at 814, deck cut at 805, 806-817 open, fork skipped).
+2. The per-seed BRIDGES roll OFF (12% of seeds) turned every water crossing into a causeway (1008, 1030, 1033).
+3. A water crossing longer than the 56-span cap: the walk rejects such sections (20-81 rejects on those seeds) and
+   after 20 attempts forces a conform, which drops the deck; where a deck past 56 does survive, the audit fails
+   struct-len (1010, 1014, 1034: water decks of 62-66 spans).
+
+**Fix (three knobs, default = new, all three at 0 = the fixes A+B bytes).**
+- `TD5RE_TG_WATER_OVER_FORK`: a water deck survives a planned fork window. Fork placement then keeps a fork only
+  when its fork proper (first widened span to the rejoin) is free of structures; a deck in the approach moves the
+  fork forward past it (up to 16 spans, same lane count, curvature no worse); otherwise the fork is skipped.
+  The next fork keeps its planned position.
+- `TD5RE_TG_WATER_DECK_ALWAYS`: a wet node takes a deck whatever the BRIDGES roll (the roll governs dry viaducts).
+- `TD5RE_TG_BRIDGE_WATER_MAX` (96, 0 = old causeway): a forced conform keeps its wet spans decked and that deck may
+  chain up to 96 spans (the bridge art is per span: a girder every span, piers on the style pitch). Normal sections
+  keep the 56 cap, so the walk still steers round a long crossing when it can.
+- NETWORK.JSON carries `bridge_max` / `bridge_water_max` / `tunnel_max` (`tg_road_bridge_caps`), and
+  `re/tools/tg_network_audit.py` checks land decks against `bridge_max` and water decks against `bridge_water_max`
+  (it passes 96 water / 56 land, fails 97 water / 57 land).

@@ -3586,6 +3586,11 @@ void tg_network_write(const char *dir, const TG_NodeList *nl, int nspans_main)
     if (!fp) return;
     fprintf(fp, "{\"seed\":%u,\"sea_level\":%.1f,\"span_length\":%d,\"ring\":%d,\n",
             tg_gen_seed(), tg_world_sea_y(), TD5_TG_SPAN_LENGTH, nspans_main);
+    {   /* [round F FD item C] the structure caps the walk used, read by tg_network_audit.py's struct-len check */
+        int bl = 0, bw = 0, tm = 0;
+        tg_road_bridge_caps(&bl, &bw, &tm);
+        fprintf(fp, "\"bridge_max\":%d,\"bridge_water_max\":%d,\"tunnel_max\":%d,\n", bl, bw, tm);
+    }
     fprintf(fp, "\"spans\":[");
     for (i = 0; i < nspans_main && i < nl->count; i++) {
         const TG_Node *n = &nl->v[i];

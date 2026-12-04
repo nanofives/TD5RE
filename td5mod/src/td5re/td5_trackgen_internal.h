@@ -1493,6 +1493,7 @@ int tg_build_centerline(const TD5_TrackGenSpec *spec, TG_NodeList *nl, int secti
  * td5_tg_road.c and held in a per-span table; there is no run stride. */
 enum { TG_ST_NONE = 0, TG_ST_BRIDGE, TG_ST_TUNNEL };
 int  tg_struct_kind(int si);                       /* TG_ST_* for main span si */
+void tg_road_bridge_caps(int *land, int *water, int *tunnel);   /* [round F FD item C] deck caps -> NETWORK.JSON */
 void tg_struct_run_bounds(int si, int *s0, int *s1); /* contiguous same-kind run */
 double tg_road_ground_y(int i);                    /* world ground under node i */
 int    tg_road_node_wet(int i);                    /* water under node i        */

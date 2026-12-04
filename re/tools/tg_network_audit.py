@@ -34,6 +34,9 @@ def main(path):
     d = json.load(open(path))
     spans = d["spans"]; edges = d["edges"]; structs = d["structs"]
     sl = d["span_length"]; bad = 0
+    # [round F FD item C] the caps the walk used (tg_road_bridge_caps): land decks keep TD5RE_TG_BRIDGE_MAX, a WATER
+    # deck may chain to TD5RE_TG_BRIDGE_WATER_MAX. Files from before round F FD carry neither: the old constants.
+    bmax = d.get("bridge_max", BRIDGE_MAX); wmax = d.get("bridge_water_max", bmax); tmax = d.get("tunnel_max", TUNNEL_MAX)
     kind = {s[0]: s[5] for s in spans}
     # 1. planarity
     segs = []
@@ -76,7 +79,7 @@ def main(path):
     # 4. structure lengths + interlock
     sbad = 0; prev = None
     for st in structs:
-        mx = TUNNEL_MAX if st["kind"] == "tunnel" else BRIDGE_MAX
+        mx = tmax if st["kind"] == "tunnel" else (wmax if st["water"] else bmax)
         mn = TUNNEL_MIN if st["kind"] == "tunnel" else (BRIDGE_MIN if st["water"] else 6)
         if st["len"] > mx or st["len"] < mn: sbad += 1; print(f"  struct {st}")
         if prev and prev["kind"] != st["kind"] and st["s0"] - prev["s1"] - 1 < CLEAR:
