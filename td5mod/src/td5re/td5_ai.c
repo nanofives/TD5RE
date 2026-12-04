@@ -5509,7 +5509,7 @@ static void td5_ai_smart_race_init(void) {
         }
     }
     g_smart_inited = 1;
-    s_branch_rng_mix = td5_env_int("TD5RE_AI_BRANCH_RNG_MIX", 0, 0, 1);   /* [round F FD] */
+    s_branch_rng_mix = td5_env_int("TD5RE_AI_BRANCH_RNG_MIX", 1, 0, 1);   /* [round F FD] default ON; 0 = the old draws */
     TD5_LOG_I(LOG_TAG, "branch_rng_mix: %d (TD5RE_AI_BRANCH_RNG_MIX)", s_branch_rng_mix);
     TD5_LOG_I(LOG_TAG, "smart_ai_init: tier=%d base_skill=%.2f aggression=%d leash=%d",
               tier, (double)base, g_td5.ini.smart_ai_aggression,

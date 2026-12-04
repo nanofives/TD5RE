@@ -3467,8 +3467,8 @@ static int tg_emit_corridor_flora(const TG_NodeList *nl, int mb, int ck, int L,
  * second corridor span gets one block on the OUTBOARD flank: set back past the corridor's carriageway and a
  * pavement, depth / floors / facade page rolled from tg_roll_hash_at (no tg_rand draw), dropped onto the ground
  * and vetoed over water like a tree (tg_flora_plant), and skipped where the occupancy raster has any road, street
- * or drivable tarmac under it. Marked TG_GK_BUILDING for the on-road guard. TD5RE_TG_CORRIDOR_BUILDINGS=1 turns
- * it on (default OFF until accepted). */
+ * or drivable tarmac under it. Marked TG_GK_BUILDING for the on-road guard. TD5RE_TG_CORRIDOR_BUILDINGS=0 turns
+ * it off (default ON since round F FD). */
 #define TD5_TG_SALT_FD_CORR_BLD   0x2F040200u
 static long s_fd_corr_bld, s_fd_corr_bld_skip;
 static double fd_obb_proj(double ax, double az, double ux, double uz, double hx, double hz)
@@ -3522,7 +3522,7 @@ static int tg_emit_corridor_buildings(const TG_NodeList *nl, int mb, int ck, int
     FdBld c, prev;
     size_t b0;
     (void)mb; (void)b;
-    if (!td5_env_flag_off("TD5RE_TG_CORRIDOR_BUILDINGS")) return 1;
+    if (!td5_env_flag_on("TD5RE_TG_CORRIDOR_BUILDINGS")) return 1;   /* default ON since round F FD */
     if ((ck & 1) || *nmesh + 2 >= TG_MAX_MESHES_PER_ENTRY) return 1;
     if (!fd_bld_candidate(nl, fi, ck, &c)) {
         if (!(ck & 1)) s_fd_corr_bld_skip++;
@@ -4431,7 +4431,7 @@ static int tg_scenery_end(TG_Buf *out)
                 TD5_LOG_I(LOG_TAG, "trackgen: [R22 CORRIDOR] %ld tree(s) on %ld "
                           "corridor span(s) (kinds: tree)",
                           s_r22_corr_trees, s_r22_corr_spans);
-            if (s_scn.branch_active && td5_env_flag_off("TD5RE_TG_CORRIDOR_BUILDINGS"))
+            if (s_scn.branch_active && td5_env_flag_on("TD5RE_TG_CORRIDOR_BUILDINGS"))
                 TD5_LOG_I(LOG_TAG, "trackgen: [FD CORRIDOR] %ld building(s) along corridors, %ld skipped (water, "
                           "road or street under them, or another corridor block)", s_fd_corr_bld, s_fd_corr_bld_skip);
             /* WARN, not INFO: any non-zero count means some spans are missing

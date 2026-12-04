@@ -1215,8 +1215,8 @@ static const RaceScenario k_races[] = {
     { .name="fd1-left-race",               .track=60, .car=-1, .game_type=0, .player_is_ai=1,
       .traffic=1, .opponents=-1, .difficulty=0, .checkpoint_timers=0, .car_damage=0,
       .lane_assist=0, .auto_gearbox=1, .mp_mode=-1, .natural_finish=1, .depth=ST_DEPTH_RUN_FINISH, .u_check=501 },
-    /* [round F FD item 1] the PLAYER (human slot, LANE ASSIST, auto throttle) on seed 99991 (TD5RE_TG_NET_LEFT=1: left
-     * fork F=639 R=700, corridor 1955..2014) spawns ~24 spans before the fork in grid lane 1 (TD5RE_GRID_MAIN_LANE=0 for
+    /* [round F FD item 1] the PLAYER (human slot, LANE ASSIST, auto throttle) on seed 99991 (defaults since round F FD feature 2:
+     * left fork F=779 R=840, corridor 2095..2154; it was F=639 before the long branch) spawns ~24 spans before the fork in grid lane 1 (TD5RE_GRID_MAIN_LANE=0 for
      * this row, so the grid does not move it into the main band): lane assist holds the low band = the left corridor.
      * PASS = it entered and left the left corridor, 0 rejoin ticks off its lane, no stall, 60+ spans. Seed-bound.
      * (A start ON the corridor via the span offset is judged finished at once: corridor raw spans are past the ring.) */
@@ -1227,7 +1227,7 @@ static const RaceScenario k_races[] = {
       .traffic=0, .opponents=-1, .difficulty=0, .checkpoint_timers=0, .car_damage=0,
       .lane_assist=0, .auto_gearbox=1, .mp_mode=-1, .natural_finish=1, .depth=ST_DEPTH_RUN_FINISH, .u_check=501 },
     { .name="fd1-left-assist",             .track=60, .car=-1, .game_type=0, .player_is_ai=0,
-      .traffic=0, .opponents=0, .difficulty=0, .checkpoint_timers=0, .car_damage=0, .span_offset=600,
+      .traffic=0, .opponents=0, .difficulty=0, .checkpoint_timers=0, .car_damage=0, .span_offset=740,
       .lane_assist=1, .auto_gearbox=1, .mp_mode=-1, .depth=ST_DEPTH_RUN_20S, .u_check=502 },
     { .name="za-td6-branch-pelton",        .track=26, .car=-1, .reverse=0, .game_type=0, .player_is_ai=1,
       .traffic=0, .opponents=5, .difficulty=0, .checkpoint_timers=0, .mp_mode=-1,

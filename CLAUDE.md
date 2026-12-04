@@ -152,9 +152,13 @@ includers, no new compiler warnings per -W class.
   **A fresh worktree is NOT a variable**: the same exe and seed give the same
   bytes in the main tree and in fresh worktrees; only a knob that changes
   generation moves them. Synthetic level090 reference (seed 99991): MODELS
-  sha256 `F40774B3…`, md5 `45338A44…`, STRIP `4E9973B4…` (round F FD, 2026-12-03:
-  bypasses may lie on the LEFT, `TD5RE_TG_NET_LEFT` default 1, and every bypass bow
-  is rounded, `TD5RE_TG_BYPASS_SMOOTH` default 2). With `TD5RE_TG_NET_LEFT=0
+  sha256 `9EAD1564…`, md5 `77E81821…`, STRIP `E7EDE510…` (round F FD feature 2,
+  2026-12-04: the 260-span long branch, `TD5RE_R8_SHAPE_LONGBRANCH` default 1, and
+  buildings along city corridors, `TD5RE_TG_CORRIDOR_BUILDINGS` default 1). With
+  those two at 0 it is the round F FD feature 1 bytes: sha256 `F40774B3…`, md5
+  `45338A44…`, STRIP `4E9973B4…` (bypasses may lie on the LEFT, `TD5RE_TG_NET_LEFT`
+  default 1, and every bypass bow is rounded, `TD5RE_TG_BYPASS_SMOOTH` default 2);
+  every older value below also needs those two at 0. With `TD5RE_TG_NET_LEFT=0
   TD5RE_TG_BYPASS_SMOOTH=0` it is the round Z bytes: sha256 `63F4D047…`, md5
   `20E55F6F…`, STRIP `0641EDB7…` (round Z ZI, 2026-12-02: seed 99991 rolls
   RUN-OFF NONE and its finish now sits 12 spans before the end wall, so the

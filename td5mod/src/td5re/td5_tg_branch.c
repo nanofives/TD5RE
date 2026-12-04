@@ -167,7 +167,9 @@ int tg_r8_longbranch_enabled(void)
      *
      * TD5RE_R8_SHAPE_LONGBRANCH=1 turns it on. Flip the default to
      * td5_env_flag_on once the round's span-referenced items are closed. */
-    return td5_env_flag_off("TD5RE_R8_SHAPE_LONGBRANCH");
+    /* [round F FD item 2] DEFAULT ON since round F FD (R8's span-referenced items are long closed; the one defect
+     * it exposed, an underpass crossing inside the fork window, is fixed). TD5RE_R8_SHAPE_LONGBRANCH=0 = 120 spans. */
+    return td5_env_flag_on("TD5RE_R8_SHAPE_LONGBRANCH");
 }
 
 /* THE fork length table. Both the stateless run gate (tg_span_in_fork_run,
