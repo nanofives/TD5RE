@@ -3680,6 +3680,17 @@ static BackendPixelShader *fx_ensure_shader(TD5_FxShader which)
     return s_fx_ps[i];
 }
 
+/* [round F FC item 5] Create the four FX pixel shaders at race load, in a fixed order, instead of at their
+ * first draw: their pipelines can then be built on the loading screen (td5_plat_pso_prewarm), and their
+ * custom-shader ids no longer depend on which effect is drawn first. */
+void td5_plat_fx_prewarm(void)
+{
+    (void)fx_ensure_shader(TD5_FX_SMOKE);
+    (void)fx_ensure_shader(TD5_FX_RAIN);
+    (void)fx_ensure_shader(TD5_FX_DECAL);
+    (void)fx_ensure_shader(TD5_FX_GLOW);
+}
+
 int td5_plat_fx_begin(TD5_FxShader which, float time_seconds, float p0)
 {
     if (!Backend_HasContext()) return 0;
@@ -4405,6 +4416,14 @@ void td5_plat_rt_alloc_stats(TD5_RTAllocStats *out)
     memcpy(out, &b, sizeof(*out) < sizeof(b) ? sizeof(*out) : sizeof(b));
 }
 void td5_plat_rt_alloc_stats_reset(void) { Backend_RTAllocStatsReset(); }
+void td5_plat_rt_bench_window(int on) { Backend_RTBenchWindow(on); }
+int      td5_plat_pso_prewarm(void) { return Backend_PsoPrewarm(); }
+unsigned td5_plat_pso_midframe_count(void) { return Backend_PsoMidframeCount(); }
+unsigned td5_plat_pso_create_count(void) { return Backend_PsoCreateCount(); }
+void     td5_plat_pso_mark(void) { Backend_PsoMark(); }
+void     td5_plat_pso_since_mark(unsigned *c, unsigned *m) { Backend_PsoSinceMark(c, m); }
+int  td5_plat_rt_bench_stats(float *rt_p50, float *rt_p95, float *total_p95)
+{ return Backend_RTBenchStats(rt_p50, rt_p95, total_p95); }
 
 void td5_plat_render_apply_shadow(const float cam_pos[3], const float basis9[9],
                                   float focal, float center_x, float center_y,

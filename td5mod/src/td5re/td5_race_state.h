@@ -40,6 +40,7 @@ int  td5_game_get_slot_state(int slot);
 int  td5_game_slot_is_empty_racer(int slot);
 int  td5_game_get_racer_count(void);
 int  td5_game_get_player_slot(int viewport);
+void td5_game_request_race_exit(void);   /* [round F FC item 4] QUIT TO MENU without the menu (td5_game.c) */
 int  td5_game_get_view_pan(int vp);
 
 /* --- Mode queries ------------------------------------------------------- */
@@ -50,12 +51,16 @@ int  td5_game_resume_countdown_ticks(void);   /* [GEO FREE ROAM F6-B] resume / r
 /* [GEO FREE ROAM F7] the one roam-only MUTATOR here: slot 0 + n_ai opponents live, the rest parked.
  * No-op (0) outside a roam session. Returns the field size set. */
 int  td5_game_roam_set_racer_field(int n_ai);
+void td5_game_roam_cop_chase(int on, int mp);   /* [round F FB item 3] the city cop chase mode switch (td5_game.c) */
 int  td5_game_cop_chase_is_cop(int slot);
 int  td5_game_cop_chase_is_suspect(int slot);
 /* Police car by IDENTITY (roster 33-36 TD5, 46-49 TD6 cp1..cp4), not by role. */
 int  td5_game_car_index_is_cop_car(int car_index);
 /* Roster car index driven by `slot`, or -1 if the slot is out of range. */
 int  td5_game_get_slot_car_index(int slot);
+int  td5_game_get_slot_driven_car(int slot);          /* [round F FB] names only: a mid-race police-car swap counts */
+void td5_game_note_slot_car_swap(int slot, int car_index);
+void td5_game_clear_slot_car_swaps(void);
 int  td5_game_get_cop_actor_index(void);
 int  td5_game_mp_traffic_fair(void);
 int  td5_game_battle_mode_active(void);

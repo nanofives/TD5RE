@@ -74,6 +74,13 @@ int  td5_roam_ai_racing(void);               /* opponents still running (not fin
 
 /* Once per sim tick BEFORE physics (td5_game.c, the roam branch of the AI tick): commands. */
 void td5_roam_ai_tick(void);
+/* [round F FB item 3] city cop chase: COP MODE on an AI racer / test-player pilot (chases the free suspects at
+ * TD5RE_ROAM_COPCHASE_AI_PACE % of the speed profile, no rubber band, no yielding), and HELD (brake, no driving:
+ * a busted suspect, a cop in its head start). 1 = the slot is an AI car of this race. */
+int  td5_roam_ai_set_cop(int slot, int on);
+int  td5_roam_ai_set_held(int slot, int on);
+int  td5_roam_ai_cop_target(int slot);          /* the suspect slot a COP MODE car aims at, -1 none */
+int  td5_roam_ai_is_cop(int slot);              /* 1 = an AI car of this race in COP MODE */
 /* Once per sim tick AFTER physics (td5_roam_race_tick): progress, finishes, positions. `racing` = the
  * race clock runs (RACING, or FINISHED for the humans while opponents still run). [roam RA] One entry per
  * local human (slot h): distance along, crossed the line, race ticks at the line (1 entry in single player). */

@@ -668,7 +668,9 @@ const char *frontend_human_display_name(int slot) {
      * machine's name. Prefer the replicated lobby-roster nickname (racer slot ==
      * net slot). Falls through to the local sources / generic "P<n>" when empty. */
     if (g_td5.network_active) {
-        const char *nn = td5_net_get_slot_name(slot);
+        /* [round F FA item 3] the race-frozen DXPSTART copy first (identical on
+         * every peer), the lobby roster otherwise */
+        const char *nn = td5_net_get_race_slot_name(slot);
         if (nn && nn[0]) return nn;
     }
     if (slot >= 0 && slot < TD5_MAX_HUMAN_PLAYERS && s_mp_player_name[slot][0])
@@ -3864,6 +3866,25 @@ void frontend_build_speed_pool(void) {
  * -> InitializeFrontendDisplayModeState. Any divergence from the original's
  * attract-mode demo path reappears as a sim_tick=1 spawn-state mismatch in
  * /diff-race, so keep this in lockstep with the Frida hook. */
+/* [round F FC item 4] The lighting benchmark races through AutoRace, which copies its race setup into the
+ * frontend's selections: save them before (save = 1) and put them back after (save = 0), so the player's
+ * menus show what they chose, and a later options commit cannot write the benchmark's setup to td5re.ini. */
+void td5_frontend_bench_snapshot(int save)
+{
+    static int v[20], have;
+    int *f[20] = { &s_selected_car, &s_selected_track, &s_selected_game_type, &s_selected_paint,
+                   &s_selected_transmission, &s_track_direction, &s_two_player_mode, &s_game_option_laps,
+                   &s_game_option_checkpoint_timers, &s_game_option_traffic, &s_game_option_cops,
+                   &s_game_option_difficulty, &s_game_option_collisions, &s_game_option_car_deform,
+                   &s_game_option_car_damage, &s_game_option_laneassist, &s_game_option_ai_model,
+                   &s_game_option_tutorial, &s_return_screen, &g_td5.reverse_direction };
+    int i;
+    if (save) { for (i = 0; i < 20; i++) v[i] = *f[i]; have = 1; return; }
+    if (!have) return;
+    for (i = 0; i < 20; i++) *f[i] = v[i];
+    have = 0;
+}
+
 void td5_frontend_auto_race_setup(void) {
     /* Apply INI values to frontend statics (normally done in init_resources) */
     s_selected_car       = g_td5.ini.default_car;
@@ -10777,13 +10798,14 @@ static void frontend_render_network_lobby_overlay(float sx, float sy) {
             snprintf(line, sizeof(line), "%d. %s%s   %dms", slot + 1, name, tag, lat);
         else
             snprintf(line, sizeof(line), "%d. %s%s   --", slot + 1, name, tag);
-        /* [MP NAME INDICATOR 2026-06 — parity] Per-slot accent swatch. Net play
-         * does not replicate identity colours (kept out of the deterministic
-         * config), so the swatch is the default palette colour keyed by slot. */
+        /* [round F FA item 3] Per-slot swatch in that player's CAR colour (the
+         * host relays every player's CAR_INFO colour in ROSTER_INFO, proto v6);
+         * a player with no chosen colour gets a fixed per-slot colour, the same
+         * one the in-race positions list uses. */
         fe_draw_quad((FE_LOBBY_X + 8.0f) * sx,
                      (float)(FE_LOBBY_ROW0_Y + row * FE_LOBBY_ROW_H + 3) * sy,
                      10.0f * sx, 10.0f * sy,
-                     0xFF000000u | (k_mp_player_colors[slot % TD5_MAX_HUMAN_PLAYERS] & 0x00FFFFFFu),
+                     0xFF000000u | (td5_net_get_slot_display_rgb(slot) & 0x00FFFFFFu),
                      -1, 0.0f, 0.0f, 1.0f, 1.0f);
         fe_draw_small_text((FE_LOBBY_X + 22.0f) * sx,
                            (float)(FE_LOBBY_ROW0_Y + row * FE_LOBBY_ROW_H + 4) * sy,

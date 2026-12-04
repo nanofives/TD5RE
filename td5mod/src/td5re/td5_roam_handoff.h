@@ -36,6 +36,8 @@ typedef struct {
     int opponents;   /* 0..5 */
     int traffic;     /* 0 off / 1 low / 2 high */
     int cops;        /* 0 off / 1 on */
+    int time_trial;  /* [round F FB item 2] 1 = TIME TRIAL (solo, traffic and cops off; circuit / laps as above) */
+    int cop_chase;   /* [round F FB item 3] 1 = COP CHASE (the player is the cop; OPPONENTS = the suspects; a sprint) */
 } TD5_RoamRacePrefs;
 void td5_roam_prefs_get(TD5_RoamRacePrefs *out);
 void td5_roam_prefs_set(const TD5_RoamRacePrefs *in);   /* clamps every field */
@@ -58,6 +60,9 @@ void td5_roam_free_prefs_set(const TD5_RoamFreePrefs *in);   /* clamps every fie
 int  td5_roam_handoff_set(const double (*ll)[2], int n, int type, int laps, int mode,
                           int opponents, int traffic, int cops);
 void td5_roam_handoff_clear(void);
+/* [round F FB item 2] the handed-over race is a TIME TRIAL. Call after td5_roam_handoff_set (which clears it). */
+void td5_roam_handoff_set_time_trial(int on);
+void td5_roam_handoff_set_cop_chase(int on);   /* [round F FB item 3] the same, for a single-player COP CHASE */
 int  td5_roam_handoff_pending(void);
 void td5_roam_handoff_frame(void);
 

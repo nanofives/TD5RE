@@ -85,6 +85,21 @@ static void frontend_net_build_join_fail(int nak) {
     /* [NET PROTO PHASE 0 2026-08-19] Name the real cause -- a build mismatch
      * used to present as a generic timeout, or (worse) as a mid-race desync. */
     case 3:  why = TR("DIFFERENT GAME VERSION"); break;
+    /* [round F FA] same build, different sim-affecting TD5RE_* test knobs */
+    case 5:  why = TR("DIFFERENT TEST SETTINGS"); break;
+    /* [round F FA] race-affecting mods differ: name the host's mods when they fit */
+    case 6: {
+        static char mods_why[120];
+        const char *det = td5_net_get_join_nak_detail();
+        if (det && det[0] && strcmp(det, "NONE") != 0)
+            snprintf(mods_why, sizeof mods_why, TR("DIFFERENT MODS (HOST: %s)"), det);
+        else if (det && strcmp(det, "NONE") == 0)
+            snprintf(mods_why, sizeof mods_why, "%s", TR("DIFFERENT MODS (HOST: NONE)"));
+        else
+            snprintf(mods_why, sizeof mods_why, "%s", TR("DIFFERENT MODS"));
+        why = mods_why;
+        break;
+    }
     default: why = TR("HOST UNREACHABLE (NO RESPONSE)"); break;
     }
     snprintf(s_net_join_fail_msg, sizeof(s_net_join_fail_msg),
@@ -872,6 +887,7 @@ void Screen_DirectConnect(void) {
         } else if (td5_net_get_join_nak_reason() == 2) {  /* host needs a password */
             s_inner_state = 7;                            /* prompt + retry */
         } else if (td5_net_get_join_nak_reason() == 1 ||  /* session full */
+                   td5_net_get_join_nak_reason() >= 3 ||  /* [round F FA] version / knobs */
                    td5_net_is_connection_lost() ||
                    (td5_plat_time_ms() - s_net_join_wait_start) > 8000) {
             /* [ITEM 5] Show WHY before bouncing out: full vs no-response. The
@@ -1101,6 +1117,7 @@ void Screen_SessionPicker(void) {
         } else if (td5_net_get_join_nak_reason() == 2) {  /* host needs a password */
             s_inner_state = 8;                            /* prompt + retry */
         } else if (td5_net_get_join_nak_reason() == 1 ||  /* session full */
+                   td5_net_get_join_nak_reason() >= 3 ||  /* [round F FA] version / knobs */
                    td5_net_is_connection_lost() ||
                    (td5_plat_time_ms() - s_net_join_wait_start) > 8000) {
             int nak = td5_net_get_join_nak_reason();
@@ -1708,8 +1725,10 @@ void Screen_NetworkLobby(void) {
         {
             static int s_dev_autostart_done = 0;
             const char *as = getenv("TD5RE_NET_AUTOSTART");
+            /* [round F FA] a number >= 2 waits for that many players (4-peer loopback) */
+            int as_need = (as && as[0] >= '2' && as[0] <= '6') ? (as[0] - '0') : 2;
             if (!s_dev_autostart_done && as && as[0] &&   /* empty = unset */
-                frontend_net_is_host() && td5_net_get_player_count() >= 2) {
+                frontend_net_is_host() && td5_net_get_player_count() >= as_need) {
                 s_dev_autostart_done = 1;
                 TD5_LOG_I(LOG_TAG, "NetworkLobby: dev autostart (players=%d)",
                           td5_net_get_player_count());
@@ -2084,6 +2103,14 @@ void Screen_NetworkLobby(void) {
                 memset(&cfg, 0, sizeof(cfg));
                 cfg.rng_seed          = (uint32_t)td5_plat_time_ms() ^
                                         ((uint32_t)rand() << 16);
+#ifndef TD5RE_RELEASE
+                /* [round F FA] DEV: TD5RE_RACE_SEED pins the net race seed too
+                 * (the AI car fill re-seeds from it), so loopback runs repeat. */
+                {
+                    const char *rs = getenv("TD5RE_RACE_SEED");
+                    if (rs && rs[0]) cfg.rng_seed = (uint32_t)strtoul(rs, NULL, 0);
+                }
+#endif
                 cfg.track_index       = s_selected_track;
                 cfg.reverse_direction = s_track_direction;
                 /* [NET PROTO PHASE 0 2026-08-19] Stamp the protocol version and
@@ -2148,6 +2175,42 @@ void Screen_NetworkLobby(void) {
                 /* [MP GAME MODES 2026-06-22] Replicate the host's chosen game
                  * mode + per-mode options so every peer boots the same mode. */
                 cfg.mode_config = g_td5.mp_mode_config;
+#ifndef TD5RE_RELEASE
+                /* [round F FA] DEV, host only: force the replicated game mode for the
+                 * loopback harness (the clients adopt it from this config):
+                 * TD5RE_NET_FORCE_MODE=<TD5_MpMode>, TD5RE_NET_FORCE_COP_MASK=<slots>
+                 * (host-picked cop roles, cop_random off), TD5RE_NET_FORCE_INFECT=0|1. */
+                {
+                    const char *fm = getenv("TD5RE_NET_FORCE_MODE");
+                    const char *fc = getenv("TD5RE_NET_FORCE_COP_MASK");
+                    const char *fi = getenv("TD5RE_NET_FORCE_INFECT");
+                    if (fm && fm[0]) cfg.mode_config.mode = atoi(fm);
+                    if (fc && fc[0]) {
+                        cfg.mode_config.cop_random    = 0;
+                        cfg.mode_config.cop_is_ai     = 0;
+                        cfg.mode_config.cop_slot_mask = (int32_t)strtol(fc, NULL, 0);
+                    }
+                    if (fi && fi[0]) cfg.mode_config.cop_infect_enabled = atoi(fi) ? 1 : 0;
+                    {
+                        const char *fw = getenv("TD5RE_NET_FORCE_COP_WIN");
+                        if (fw && fw[0]) cfg.mode_config.cop_win_condition = atoi(fw);
+                    }
+                    if ((fm && fm[0]) || (fc && fc[0]) || (fi && fi[0]))
+                        TD5_LOG_I(LOG_TAG, "NET dev force: mode=%d cop_random=%d cop_mask=0x%X infect=%d",
+                                  cfg.mode_config.mode, cfg.mode_config.cop_random,
+                                  (unsigned)cfg.mode_config.cop_slot_mask,
+                                  cfg.mode_config.cop_infect_enabled);
+                }
+#endif
+                /* [round F FA, proto v5] the race roster rides the reliable START */
+                cfg.roster_mask = 0;
+                for (slot = 0; slot < 6; slot++)
+                    if (td5_net_is_slot_active(slot)) cfg.roster_mask |= 1u << slot;
+                /* [round F FA item 3, proto v6] ...and so do the nicknames */
+                for (slot = 0; slot < 6; slot++)
+                    if (cfg.roster_mask & (1u << slot))
+                        snprintf(cfg.names[slot], sizeof cfg.names[slot], "%s",
+                                 td5_net_get_slot_name(slot));
                 /* [NET GAME MODES 2026-07-04] Net cup TEAMS: there is no per-slot
                  * team-pick screen over the net, so auto-assign the net players
                  * round-robin to the chosen number of teams. Rides mode_config to

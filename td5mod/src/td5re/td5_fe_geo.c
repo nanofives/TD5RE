@@ -1025,11 +1025,27 @@ static void geo_rr_value(int row, char *buf, size_t cap)
     TD5_RoamRacePrefs p;
     td5_roam_prefs_get(&p);
     switch (row) {
-    case 0: snprintf(buf, cap, "%s", p.circuit ? TR("CIRCUIT") : TR("SPRINT")); break;
+    /* [round F FB item 2] RACE TYPE: SPRINT, CIRCUIT, SPRINT TIME TRIAL, CIRCUIT TIME TRIAL; a time trial is solo with
+     * traffic and cops off (the rows show it and do not step) */
+    case 0:
+        if (p.cop_chase) snprintf(buf, cap, "%s", TR("COP CHASE"));   /* [round F FB item 3] */
+        else if (p.time_trial) snprintf(buf, cap, "%s", p.circuit ? TR("CIRCUIT TIME TRIAL") : TR("SPRINT TIME TRIAL"));
+        else snprintf(buf, cap, "%s", p.circuit ? TR("CIRCUIT") : TR("SPRINT"));
+        break;
     case 1: if (p.circuit) snprintf(buf, cap, "%d", p.laps); else snprintf(buf, cap, "%s", TR("1 (CIRCUIT ONLY)")); break;
-    case 2: snprintf(buf, cap, "%d", p.opponents); break;
-    case 3: snprintf(buf, cap, "%s", p.traffic >= 2 ? TR("HIGH") : (p.traffic == 1 ? TR("LOW") : TR("OFF"))); break;
-    default: snprintf(buf, cap, "%s", p.cops ? TR("ON") : TR("OFF")); break;
+    case 2:
+        if (p.time_trial) snprintf(buf, cap, "%s", TR("0 (TIME TRIAL)"));
+        else if (p.cop_chase) snprintf(buf, cap, "%d %s", p.opponents < 1 ? 1 : p.opponents, TR("SUSPECTS"));
+        else snprintf(buf, cap, "%d", p.opponents);
+        break;
+    case 3:
+        if (p.time_trial) snprintf(buf, cap, "%s", TR("OFF (TIME TRIAL)"));
+        else snprintf(buf, cap, "%s", p.traffic >= 2 ? TR("HIGH") : (p.traffic == 1 ? TR("LOW") : TR("OFF")));
+        break;
+    default:
+        snprintf(buf, cap, "%s", p.time_trial ? TR("OFF (TIME TRIAL)") : p.cop_chase ? TR("YOU ARE THE COP")
+                                 : (p.cops ? TR("ON") : TR("OFF")));
+        break;
     }
 }
 
@@ -1046,16 +1062,23 @@ static void geo_rr_step(int row, int d)
     td5_roam_prefs_get(&p);
     if (d == 0) d = 1;
     switch (row) {
-    case 0: p.circuit = !p.circuit; break;
+    case 0: {   /* [round F FB item 2] SPRINT -> CIRCUIT -> SPRINT TIME TRIAL -> CIRCUIT TIME TRIAL (and back) */
+        int t = p.cop_chase ? 4 : (p.time_trial ? 2 : 0) + (p.circuit ? 1 : 0);
+        t = (t + (d > 0 ? 1 : 4)) % 5;            /* [round F FB item 3] + COP CHASE (a sprint) */
+        p.cop_chase = t == 4;
+        p.time_trial = t == 2 || t == 3;
+        p.circuit = t == 1 || t == 3;
+        break;
+    }
     case 1:
         if (!p.circuit) return;                       /* a sprint is one run A to B */
         p.laps += d;
         if (p.laps < 1) p.laps = TD5_ROUTE_MAX_LAPS;
         if (p.laps > TD5_ROUTE_MAX_LAPS) p.laps = 1;
         break;
-    case 2: p.opponents = (p.opponents + d + 6) % 6; break;   /* 0..5 */
-    case 3: p.traffic = (p.traffic + d + 3) % 3; break;       /* OFF / LOW / HIGH */
-    default: p.cops = !p.cops; break;
+    case 2: if (p.time_trial) return; p.opponents = (p.opponents + d + 6) % 6; break;   /* 0..5 */
+    case 3: if (p.time_trial) return; p.traffic = (p.traffic + d + 3) % 3; break;       /* OFF / LOW / HIGH */
+    default: if (p.time_trial || p.cop_chase) return; p.cops = !p.cops; break;
     }
     td5_roam_prefs_set(&p);
 #ifndef TD5RE_RELEASE
@@ -2034,6 +2057,8 @@ static void geo_do_race_city(void)
         frontend_play_sfx(10);
         return;
     }
+    td5_roam_handoff_set_time_trial(p.time_trial);   /* [round F FB item 2] */
+    td5_roam_handoff_set_cop_chase(p.cop_chase);     /* [round F FB item 3] */
     frontend_play_sfx(3);
     TD5_LOG_I(LOG_TAG, "GEO GENERATOR: RACE ROUTE %d point(s) from %.5f,%.5f (%s) %s laps=%d opponents=%d traffic=%d cops=%d",
               s_n_pts, s_pts[0].lat, s_pts[0].lon, sp.place, p.circuit ? "circuit" : "sprint", p.laps,

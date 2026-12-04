@@ -41,6 +41,8 @@ typedef struct {
     /* [roam JC2] relation outlines built, courtyard rings walled, holed caps (and the ones that fell back to a
      * lidded outer cap), civic facades, base masses under parts */
     long   s3d_rel, s3d_holes, s3d_cap_holed, s3d_cap_lidded, s3d_civic, s3d_base, s3d_portals;
+    long   s3d_vaults, s3d_needles;   /* [round F FE] */
+    double s3d_vault_x, s3d_vault_z;  /* [round F FE] the last mass's first vault (dev census) */
 } TG_GeoBldStats;
 
 typedef struct {
@@ -121,6 +123,8 @@ typedef struct {
     unsigned short cmd[6]; int ncmd;
     int how, rows, tint_roof, tint_wall;
     int holes, cap_holed, cap_lidded, civic, portals;
+    int vaults, needles;          /* [round F FE] arched openings, spire needles */
+    double vault_x, vault_z;      /* [round F FE] where the first vault stands (dev census)   */
     double rise;
 } TG_S3dMesh;
 int  tg_s3d_eligible(const TD5_GeoBuilding *gb);
@@ -134,6 +138,12 @@ void tg_s3d_free(TG_S3dMesh *m);
 /* One shipped set piece written into blk, no census counter (td5_tg_prefab.c). */
 int tg_prefab_write_piece(TG_Buf *blk, int pf, double ox, double oy, double oz,
                           double ca, double sa);
+/* [round F FE] 1 = the piece may stand in the free-roam city (passes the parking audit, fills included) */
+int tg_prefab_city_ok(int pf);
+/* [round F FE] tg_prefab_write_piece for a park: the piece's own flat ground plate is left out
+ * (TD5RE_ROAM_SETPIECE_GROUND=1 keeps it) */
+int tg_prefab_write_piece_park(TG_Buf *blk, int pf, double ox, double oy, double oz,
+                               double ca, double sa);
 
 /* OSM describes this landmark in 3D (height, levels, roof shape or parts). */
 int tg_geo_landmark_is_real(const TD5_GeoBuilding *b);

@@ -271,6 +271,9 @@ int  td5_game_cop_chase_is_suspect(int slot);
 int  td5_game_car_index_is_cop_car(int car_index);
 /* Roster car index driven by `slot`, or -1 if the slot is out of range. */
 int  td5_game_get_slot_car_index(int slot);
+int  td5_game_get_slot_driven_car(int slot);   /* [round F FB] the car really driven (a police-car swap), for names */
+void td5_game_note_slot_car_swap(int slot, int car_index);
+void td5_game_clear_slot_car_swaps(void);
 /* Active racer count for an MP cop chase (human suspects + an AI-cop slot when
  * the cop is an AI). 0 = not an MP cop chase -> callers keep the faithful SP
  * wanted-mode 2-slot field. Keeps the field-size decisions (g_racer_count,
@@ -294,6 +297,12 @@ int  td5_game_cop_chase_infect_enabled(void);
 void td5_game_infect_request(int suspect_slot);
 void td5_game_process_pending_infections(void);
 void td5_game_reset_infect_state(void);
+/* [round F FA item 2] 1 = INFECT conversions at a sim tick (TD5RE_INFECT_PER_TICK). */
+int  td5_game_infect_per_tick(void);
+#ifndef TD5RE_RELEASE
+/* [round F FA] DEV: TD5RE_TEST_ARREST scripted arrests, called at each race tick. */
+void td5_game_test_arrest_tick(void);
+#endif
 /* [MP COP CHASE results 2026-06-25] Per-suspect "time of arrest" (race-timer
  * ticks). set() stamps the elapsed time once at the bust transition; get()
  * returns 0 for a suspect that was never arrested (results screen shows '-').

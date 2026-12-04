@@ -636,7 +636,7 @@ static int sc_rel_ring(const cJSON *pts, double *x, double *z, int cap)
             && cJSON_GetNumberValue(cJSON_GetObjectItem(a, "z")) == cJSON_GetNumberValue(cJSON_GetObjectItem(b, "z")))
             raw--;
     }
-    if (raw < 3) return 0;
+    if (raw < 3 || cap < 3) return 0;
     stride = (raw + cap - 1) / cap;
     for (q = pts->child; q && i < raw && n < cap; q = q->next, i++) {
         if (i % stride) continue;
@@ -734,7 +734,7 @@ static void sc_rel_load(TD5_RoamScnSource *s)
             /* the inner rings this outer holds (first point inside), CW */
             for (h = inner ? inner->child : NULL; h && x->nh < TG_S3D_HOLES_MAX; h = h->next) {
                 double hx[TD5_GEOB_RING_MAX], hz[TD5_GEOB_RING_MAX];
-                const int hn = sc_rel_ring(h, hx, hz, TD5_GEOB_RING_MAX);
+                const int hn = sc_rel_ring(h, hx, hz, td5_geob_ring_cap());
                 int hf;
                 if (hn < 3 || !td5_geob_point_in_ring(rx, rz, n, hx[0], hz[0])) continue;
                 if (td5_geob_ring_area(hx, hz, hn) > 0.0)
@@ -864,7 +864,7 @@ static void sc_prel_load(TD5_RoamScnSource *s)
             TD5_GeoArea *a = &c->a[c->n];
             cJSON *rec, *pa;
             /* the holes this outer holds (first point inside its 48-point outline) */
-            on = sc_rel_ring(o, ox, oz, TD5_GEOB_RING_MAX);
+            on = sc_rel_ring(o, ox, oz, td5_geob_ring_cap());
             if (on < 3) continue;
             for (h = inner ? inner->child : NULL; h; h = h->next) {
                 double tx2[SC_PREL_HOLE_PTS], tz2[SC_PREL_HOLE_PTS];
@@ -882,12 +882,12 @@ static void sc_prel_load(TD5_RoamScnSource *s)
                 for (m = k - 1; m >= 0 && ha[ord[m]] < ha[t]; m--) ord[m + 1] = ord[m];
                 ord[m + 1] = t;
             }
-            while (take < nho && TD5_GEOB_RING_MAX - (used + hn[ord[take]] + 2) >= SC_PREL_OUTER_MIN) {
+            while (take < nho && td5_geob_ring_cap() - (used + hn[ord[take]] + 2) >= SC_PREL_OUTER_MIN) {
                 used += hn[ord[take]] + 2;
                 take++;
             }
             nh_drop += nho - take;
-            on = sc_rel_ring(o, ox, oz, TD5_GEOB_RING_MAX - used);
+            on = sc_rel_ring(o, ox, oz, td5_geob_ring_cap() - used);
             if (on < 3) continue;
             sc_prel_orient(ox, oz, on, 1);
             for (m = 0; m < on; m++) { X[m] = ox[m]; Z[m] = oz[m]; cx += ox[m]; cz += oz[m]; }
@@ -1115,6 +1115,10 @@ struct TG_TileCtx {
     struct ScLawnCover *lcov;            /* [roam QB] the plaza lawns of the 3x3 that draw (SECTION plazas)  */
     int      nlcov, lcov_self, lawn_dedup;
     double   dg_drop;
+    /* [round F FE] the set pieces this tile stamped in its parks (td5_roam_setpiece.c): footprints + pad, 4 corners
+     * x then z, tile-local; the plaza trees of the same park keep off them */
+    double   sp_rect[16][8];
+    int      nsp;
     /* [G5] every pavement slab / island quad this tile emitted (x y z per corner, tile-local), so a footpath
      * laid after the pavement stands on top of one it crosses */
     double  *pvq;
@@ -1170,6 +1174,7 @@ struct TG_TileCtx {
 
 static int st_push_pos(TG_TileCtx *c, double x, double z, double r);   /* [roam LA] SECTION trees */
 static int st_push_ring(TG_TileCtx *c, const double *rx, const double *rz, int n);   /* [roam PD] SECTION trees */
+static int sc_sp_in_quad(const double *x, const double *z, double px, double pz, double pad);   /* [round F FE] SECTION plazas */
 static int st_push_plaza_cand(TG_TileCtx *c, double x, double y, double z, double hw, double th, int var);   /* [integ L] */
 
 static int sc_grow(void **p, int *cap, int need, size_t elem)
@@ -2251,6 +2256,33 @@ static double sc_seg_need(TG_TileCtx *c, double x, double z, double gap, double 
  * the cathedral outline; the outline's recessed portal flanks reach 2.49 m back along
  * its 7 m ribbon, inside the last 3.5 m row). The road layer keeps the stub whole (no
  * hole); the cathedral keeps its outline. */
+/* [round F FE feature 4] a JUNCTION PATCH triangle where only SERVICE ways meet: every ribbon within its reach
+ * (half width + 2 m of the triangle's centre) is a service way. A relation outline (an S3D multipolygon) stands over
+ * it like over the service ribbons themselves (its walls open into carriage arches). MEASURED: 3 relations were
+ * refused for the patch where two service drives meet inside them (the Ministerio de Economia, 1649709; 16788567;
+ * 16826959). TD5RE_ROAM_REL_SERVICE_PATCH=0: refused as before. */
+static double sc_seg_dist(double px, double pz, double ax, double az, double bx, double bz, double *t_out);
+static int sc_patch_service_only(const TG_TileCtx *c, const ScPrim *p)
+{
+    /* the ribbons within reach of the triangle's corners or centre: a big junction patch's centre can sit far
+     * from every ribbon */
+    double qx[4], qz[4];
+    int q, v, found = 0;
+    if (!p || p->seg >= 0 || !td5_env_flag_on("TD5RE_ROAM_REL_SERVICE_PATCH")) return 0;
+    for (v = 0; v < 3; v++) { qx[v] = p->x[v]; qz[v] = p->z[v]; }
+    qx[3] = (p->x[0] + p->x[1] + p->x[2]) / 3.0; qz[3] = (p->z[0] + p->z[1] + p->z[2]) / 3.0;
+    for (q = 0; q < c->nseg; q++) {
+        const ScSeg *g = &c->seg[q];
+        int reach = 0;
+        for (v = 0; v < 4 && !reach; v++)
+            reach = sc_seg_dist(qx[v], qz[v], g->ax, g->az, g->bx, g->bz, NULL) <= g->hw + 2.0 * SC_UPM;
+        if (!reach) continue;
+        if (c->edge[g->edge].klass != TD5_GEO_RC_SERVICE) return 0;
+        found = 1;
+    }
+    return found;
+}
+
 static int sc_lm_stub_ok(const TG_TileCtx *c, const ScPrim *p, const double *rx, const double *rz, int n)
 {
     const double lim = SC_LM_STUB_M * SC_UPM;
@@ -2326,17 +2358,45 @@ static int sc_bld_clear(TG_TileCtx *c, ScBldU *u, double gap, double *rx, double
         for (g = 0; g < 64; g++) {
             if (!sc_on_road(c, rx, rz, n, &hit)) break;
             if (!sc_lm_stub_ok(c, hit, rx, rz, n)
-                && !(lm_wins == 2 && hit->seg >= 0 && c->edge[c->seg[hit->seg].edge].klass == TD5_GEO_RC_SERVICE)) break;
+                && !(lm_wins == 2 && hit->seg >= 0 && c->edge[c->seg[hit->seg].edge].klass == TD5_GEO_RC_SERVICE)
+                && !(lm_wins == 2 && hit->seg < 0 && sc_patch_service_only(c, hit))) {
+                if (hit->seg >= 0)   /* [round F FE] what keeps an outline off: the first hit not let through */
+                    TD5_LOG_I(LOG_TAG, "[ROAM LM] tile %d,%d outline (wins %d) stopped by the ribbon of way %lld class %d",
+                              c->tx, c->tz, lm_wins, (long long)(c->edge[c->seg[hit->seg].edge].key >> 16),
+                              c->edge[c->seg[hit->seg].edge].klass);
+                else {
+                    /* the classes of the ways the patch joins (bit per TD5_GEO_RC_*), as sc_patch_service_only sees them */
+                    unsigned cls = 0;
+                    int q, v;
+                    for (q = 0; q < c->nseg; q++)
+                        for (v = 0; v < 3; v++)
+                            if (sc_seg_dist(hit->x[v], hit->z[v], c->seg[q].ax, c->seg[q].az, c->seg[q].bx, c->seg[q].bz,
+                                            NULL) <= c->seg[q].hw + 2.0 * SC_UPM) {
+                                cls |= 1u << (c->edge[c->seg[q].edge].klass & 15);
+                                break;
+                            }
+                    TD5_LOG_I(LOG_TAG, "[ROAM LM] tile %d,%d outline (wins %d) stopped by a junction patch at local (%.0f,%.0f), "
+                              "way classes 0x%x", c->tx, c->tz, lm_wins, (hit->x[0] + hit->x[1] + hit->x[2]) / 3.0,
+                              (hit->z[0] + hit->z[1] + hit->z[2]) / 3.0, cls);
+                }
+                break;
+            }
             marked[nm] = (ScPrim *)hit;
             marked[nm++]->lm_ok = 1;
         }
         clear = !sc_on_road(c, rx, rz, n, NULL);
         c->skip_lm = 0;
         if (clear) {
-            for (g = 0; g < nm; g++)
+            for (g = 0; g < nm; g++) {
+                if (marked[g]->seg < 0) {   /* [round F FE] a service-only junction patch (sc_patch_service_only) */
+                    TD5_LOG_I(LOG_TAG, "[ROAM LM] tile %d,%d relation outline kept over a service-only junction patch",
+                              c->tx, c->tz);
+                    continue;
+                }
                 TD5_LOG_I(LOG_TAG, "[ROAM LM] tile %d,%d landmark kept over the dead-end quad of way %lld (within %.1f m "
                           "of its cap): the road layer keeps the stub", c->tx, c->tz,
                           (long long)(c->edge[c->seg[marked[g]->seg].edge].key >> 16), SC_LM_STUB_M);
+            }
             c->st.bld_lm_stub += nm;
             return 0;
         }
@@ -3062,6 +3122,7 @@ static int sc_emit_buildings(TD5_RoamScnSource *s, TG_TileCtx *c, ScCache **bc, 
             const long emitted0 = c->bst.emitted, prefab0 = c->bst.lm_prefab, apron0 = c->bst.lm_apron;
             long how0[6];
             const long s3d0 = c->bst.s3d_n, shaped0 = c->bst.roof_shaped;
+            const long vault0 = c->bst.s3d_vaults;
             memcpy(how0, c->bst.s3d_how, sizeof how0);
             if (!lm_skip_core && (!tg_geo_emit_building_core(&e, gb, rx, rz, n, cx, cz, shift) || b->blk.oom)) {
                 td5_roam_gh_end(gh); free(set); free(fc); return 0;
@@ -3075,6 +3136,9 @@ static int sc_emit_buildings(TD5_RoamScnSource *s, TG_TileCtx *c, ScCache **bc, 
                     td5_roam_gh_end(gh); free(set); free(fc); return 0;
                 }
             }
+            if (getenv("TD5RE_S3D_VAULT_LOG") && c->bst.s3d_vaults > vault0)   /* dev: the tile origin for [S3D VAULT] */
+                TD5_LOG_I(LOG_TAG, "[S3D VAULT] tile %d,%d id %.0f first vault at place (%.0f,%.0f)", c->tx, c->tz, set[i].id,
+                          c->bst.s3d_vault_x + (double)c->org_x, c->bst.s3d_vault_z + (double)c->org_z);
             if (gb->part || gb->roof3d != TD5_GEOB_R3_NONE || gb->roof_only) {
                 /* [JC] every footprint OSM models in 3D, by either builder: what its roof became */
                 int q, how = -1;
@@ -3197,6 +3261,8 @@ static int sc_emit_buildings(TD5_RoamScnSource *s, TG_TileCtx *c, ScCache **bc, 
         c->st.s3d_base = (int)c->bst.s3d_base;
         c->st.s3d_rel_built = (int)c->bst.s3d_rel;
         c->st.s3d_portals = (int)c->bst.s3d_portals;
+        c->st.s3d_vaults = (int)c->bst.s3d_vaults;
+        c->st.s3d_needles = (int)c->bst.s3d_needles;
     }
     return 1;
 }
@@ -3968,6 +4034,11 @@ static int sc_emit_trees(TG_TileCtx *c, const TD5_GeoArea *a, const double *rx, 
                     int ok;
                     if (!td5_geob_point_in_ring(rx, rz, n, gx, gz)) continue;
                     if (!sc_in_reach(c, gx, gz)) continue;
+                    {   /* [round F FE] not under a set piece the park hosts */
+                        int q, under = 0;
+                        for (q = 0; q < c->nsp && !under; q++) under = sc_sp_in_quad(c->sp_rect[q], c->sp_rect[q] + 4, gx, gz, 0.0);
+                        if (under) { if (pass == 1) c->st.setp.tree_skip++; continue; }
+                    }
                     if (sc_canopy_m(c, gx, gz) >= 0) {
                         int ddx, ddz, best = 0;
                         for (ddz = -1; ddz <= 1; ddz++)
@@ -4064,9 +4135,85 @@ static int sc_lcov_build(TG_TileCtx *c, const ScArea *ar, int nar, int *map)
     return 1;
 }
 
-static int sc_emit_plazas(TG_TileCtx *c, const ScArea *ar, int nar)
+/* [round F FE] is a set piece footprint (4 corners, tile-local) blocked by a mapped footway / path of the 3x3 or a
+ * plaza furniture item? (td5_roam_setpiece.c asks for every candidate spot) */
+typedef struct { TD5_RoamScnSource *s; TG_TileCtx *c; ScCache **fc; int nfc; ScCache **bc; int nbc; } ScSpU;
+
+static int sc_sp_in_quad(const double *x, const double *z, double px, double pz, double pad)
+{
+    int k, pos = 0, neg = 0;
+    for (k = 0; k < 4; k++) {
+        const int k2 = (k + 1) % 4;
+        const double ex = x[k2] - x[k], ez = z[k2] - z[k], L = hypot(ex, ez);
+        const double c = (ex * (pz - z[k]) - ez * (px - x[k])) / (L > 1e-9 ? L : 1.0);
+        if (c > pad) pos = 1; else if (c < -pad) neg = 1;
+        else {   /* within pad of the edge line: inside the padded quad when also within the edge's span */
+            const double t = L > 1e-9 ? ((px - x[k]) * ex + (pz - z[k]) * ez) / (L * L) : 0.0;
+            if (t >= 0.0 && t <= 1.0) return 1;
+        }
+    }
+    return !(pos && neg);
+}
+
+static int sc_sp_blocked(void *uv, const double *x, const double *z)
+{
+    const ScSpU *u = (const ScSpU *)uv;
+    const TG_TileCtx *c = u->c;
+    const double ox = (double)c->org_x, oz = (double)c->org_z;
+    double x0 = x[0], x1 = x[0], z0 = z[0], z1 = z[0], mx = 0.0, mz = 0.0, r = 0.0;
+    int k, l, j;
+    for (k = 0; k < 4; k++) {
+        if (x[k] < x0) x0 = x[k];
+        if (x[k] > x1) x1 = x[k];
+        if (z[k] < z0) z0 = z[k];
+        if (z[k] > z1) z1 = z[k];
+        mx += 0.25 * x[k]; mz += 0.25 * z[k];
+    }
+    for (k = 0; k < 4; k++) { const double d = hypot(x[k] - mx, z[k] - mz); if (d > r) r = d; }
+    if (u->s->plaza && td5_roam_plaza_item_near(u->s->plaza, mx + ox, mz + oz, r + 3.0 * SC_UPM)) return 1;
+    for (l = 0; l < u->nbc; l++) {          /* a real footprint of the 3x3 (the building pass runs after the plazas) */
+        const ScCache *bcc = u->bc[l];
+        for (j = 0; j < bcc->n; j++) {
+            const TD5_GeoBuilding *b = &bcc->b[j];
+            const double *bx = &bcc->px[b->first], *bz = &bcc->pz[b->first];
+            const double cx = b->cx - ox, cz = b->cz - oz;
+            int q;
+            if (b->n < 3 || hypot(cx - mx, cz - mz) > b->radius + r) continue;
+            for (k = 0; k < 4; k++) if (td5_geob_point_in_ring(bx, bz, b->n, x[k] + ox, z[k] + oz)) return 1;
+            if (td5_geob_point_in_ring(bx, bz, b->n, mx + ox, mz + oz)) return 1;
+            for (q = 0; q < b->n; q++) if (sc_sp_in_quad(x, z, bx[q] - ox, bz[q] - oz, 0.0)) return 1;
+        }
+    }
+    for (l = 0; l < u->nfc; l++) {
+        const ScCache *fc = u->fc[l];
+        for (j = 0; j < fc->n; j++) {
+            const ScFoot *f = &fc->f[j];
+            const double hw = 0.5 * (f->width_m > 0.0 ? f->width_m : 1.6) * SC_UPM;
+            int q;
+            if (f->maxx - ox < x0 - hw || f->minx - ox > x1 + hw || f->maxz - oz < z0 - hw || f->minz - oz > z1 + hw) continue;
+            for (q = 0; q + 1 < f->count; q++) {
+                const double ax = fc->px[f->first + q] - ox, az = fc->pz[f->first + q] - oz;
+                const double bx = fc->px[f->first + q + 1] - ox, bz = fc->pz[f->first + q + 1] - oz;
+                const double L = hypot(bx - ax, bz - az);
+                const int ns = 1 + (int)(L / (1.5 * SC_UPM));
+                int t;
+                for (t = 0; t <= ns; t++) {
+                    const double px = ax + (bx - ax) * t / ns, pz = az + (bz - az) * t / ns;
+                    if (sc_sp_in_quad(x, z, px, pz, hw)) return 1;
+                }
+            }
+        }
+    }
+    return 0;
+}
+
+static int sc_emit_plazas(TD5_RoamScnSource *s, TG_TileCtx *c, const ScArea *ar, int nar, ScCache **fc, int nfc,
+                          ScCache **bc, int nbc)
 {
     int i, k, *lmap = NULL;
+    ScSpU spu;
+    c->nsp = 0;
+    spu.s = s; spu.c = c; spu.fc = fc; spu.nfc = nfc; spu.bc = bc; spu.nbc = nbc;
     if (!td5_env_flag_on("TD5RE_GEO_PLAZAS")) return 1;
     c->lcov_self = -1;
     if (c->lawn_dedup && c->lawn_dg) {   /* [roam QB] */
@@ -4100,6 +4247,20 @@ static int sc_emit_plazas(TG_TileCtx *c, const ScArea *ar, int nar)
         }
         if ((c->sport_on & 1) && ar[i].spt == TD5_RPS_STADIUM) { c->st.sp_tree_skip++; continue; }   /* [roam PB] */
         if ((c->sport_on & 2) && (ar[i].srf & SC_SRF_PITCH)) { c->st.sp_tree_skip++; continue; }
+        /* [round F FE] a set piece in a PARK, not in a designed square: a park whose outline holds a mapped statue /
+         * monument / memorial / fountain (La Plata's plazas, Plaza Moreno first) is left as it is */
+        if (a->kind == TD5_GEOA_KIND_PARK && td5_roam_setpiece_enabled() && c->nsp < 16 &&
+            !(s->plaza && td5_roam_plaza_monument_in(s->plaza, ar[i].px, ar[i].pz, n) && (c->st.setp.square++, 1))) {
+            const int no = a->n_outer ? a->n_outer : n;
+            const double m2 = fabs(td5_geob_ring_area(rx, rz, no)) / (SC_UPM * SC_UPM);
+            const int r = td5_roam_setpiece_area(c, ar[i].id, m2, rx, rz, n, sc_sp_blocked, &spu, &c->st.setp,
+                                                 c->sp_rect[c->nsp]);
+            if (r < 0) { free(lmap); free(c->lcov); c->lcov = NULL; return 0; }
+            if (r > 0) {
+                if (!st_push_ring(c, c->sp_rect[c->nsp], c->sp_rect[c->nsp] + 4, 4)) { free(lmap); return 0; }   /* street + lot trees */
+                c->nsp++;
+            }
+        }
         {
             int xs[TD5_ROAM_SCN_NSB];
             sc_xc_snap(c, xs);
@@ -10173,7 +10334,7 @@ TD5_RoamScenery *td5_roam_scn_build(TD5_RoamScnSource *s, const RoamTile *self, 
     }
     t1 = td5_plat_time_ms();
     c->st.ms_src = t1 - t0;
-    if (td5_env_int("TD5RE_ROAM_SCN_PLAZAS", 1, 0, 1) && !sc_emit_plazas(c, ar, nar)) goto out;
+    if (td5_env_int("TD5RE_ROAM_SCN_PLAZAS", 1, 0, 1) && !sc_emit_plazas(s, c, ar, nar, fc, nfc, bc, nbc)) goto out;
     if (td5_env_int("TD5RE_ROAM_SCN_BUILDINGS", 1, 0, 1) && !sc_emit_buildings(s, c, bc, nbc, ar, nar)) goto out;
     if (!sc_emit_pavement(s, c, bc, nbc, ar, nar)) goto out;            /* [F4b] */
     if (!sc_shops_deferred(s, c)) goto out;                             /* [roam PE] after the infill */
@@ -10791,6 +10952,45 @@ int td5_roam_scn_dev_cli(const char *cmdline)
                  "/ street %d / entry %d | guard_overlaps %d | tiles hash %08X (TD5RE_ROAM_LM_LIB=%d)",
                  L.matched, L.placed, L.by_mesh, L.base_override, L.pieces, L.piece_road, L.detail_drop, L.cap_warn, L.hidden,
                  L.meshes, L.quads, L.facing_plaza, L.facing_road, L.facing_fixed, guard, hall, td5_roam_lmlib_enabled());
+        TD5_LOG_I(LOG_TAG, "%s", ln);
+        if (f) fprintf(f, "# %s\n", ln);
+        fprintf(stderr, "%s\n", ln);
+    }
+    {   /* [round F FE feature 4] roof and outline limits */
+        char ln[400];
+        long nv = 0, nn = 0, nrel = 0;
+        int q;
+        for (q = 0; q < j.n; q++) {
+            if (!j.ok[q]) continue;
+            nv += j.rows[q].s3d_vaults; nn += j.rows[q].s3d_needles; nrel += j.rows[q].s3d_rel_built;
+        }
+        snprintf(ln, sizeof ln, "roam roofs [round F FE]: ring cap %d points, relation outlines built %ld, spire needles %ld, "
+                 "vaulted arches %ld (TD5RE_ROAM_S3D_NEEDLE=%d TD5RE_ROAM_S3D_VAULT=%d TD5RE_ROAM_REL_SERVICE_PATCH=%d)",
+                 td5_geob_ring_cap(), nrel, nn, nv, td5_env_flag_on("TD5RE_ROAM_S3D_NEEDLE"),
+                 td5_env_flag_on("TD5RE_ROAM_S3D_VAULT"), td5_env_flag_on("TD5RE_ROAM_REL_SERVICE_PATCH"));
+        TD5_LOG_I(LOG_TAG, "%s", ln);
+        if (f) fprintf(f, "# %s\n", ln);
+        fprintf(stderr, "%s\n", ln);
+    }
+    {   /* [round F FE feature 3] the set pieces in the parks */
+        char ln[900], bp[400];
+        TD5_RoamSetpieceStats P;
+        int q, w = 0;
+        memset(&P, 0, sizeof P);
+        for (q = 0; q < j.n; q++) {
+            const TD5_RoamSetpieceStats *r = &j.rows[q].setp;
+            int k;
+            if (!j.ok[q]) continue;
+            P.parks += r->parks; P.eligible += r->eligible; P.gated += r->gated; P.no_fit += r->no_fit;
+            P.placed += r->placed; P.tree_skip += r->tree_skip; P.square += r->square; P.faced += r->faced; P.turned += r->turned;
+            for (k = 0; k < 32; k++) P.by_piece[k] += r->by_piece[k];
+        }
+        bp[0] = '\0';
+        for (q = 0; q < 32 && q < TD5_TG_PREFAB_N; q++)
+            if (P.by_piece[q] && w < (int)sizeof bp - 24) w += snprintf(bp + w, sizeof bp - (size_t)w, " %s x%d", tg_prefab_name(q), P.by_piece[q]);
+        snprintf(ln, sizeof ln, "roam set pieces [round F FE]: designed squares left out %d, parks %d, >= 1200 m2 %d, gated in %d, "
+                 "no spot %d, placed %d (%s ), faced to their street %d (turned round %d), plaza trees left out under them %d (TD5RE_ROAM_SETPIECES=%d)",
+                 P.square, P.parks, P.eligible, P.gated, P.no_fit, P.placed, bp, P.faced, P.turned, P.tree_skip, td5_roam_setpiece_enabled());
         TD5_LOG_I(LOG_TAG, "%s", ln);
         if (f) fprintf(f, "# %s\n", ln);
         fprintf(stderr, "%s\n", ln);

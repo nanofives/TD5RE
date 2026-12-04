@@ -18,10 +18,12 @@
 #include "td5_platform.h"
 #include "td5_upnp.h"
 #include "td5_track_registry.h"   /* custom-track identity for the net track check */
+#include "td5_mods.h"             /* [round F FA] td5_mods_sim_hash in the join handshake */
 
 #include <string.h>
 #include <stdlib.h>
 #include <stdio.h>
+#include <stddef.h>
 
 /* ========================================================================
  * Win32 threading primitives (matches original M2DX.dll architecture)
@@ -37,6 +39,8 @@
 #include <ws2tcpip.h>
 #include <windows.h>
 
+#include "td5_config.h"        /* [round F FA] TD5RE_NET_* reliability knobs */
+
 /* ========================================================================
  * Constants
  * ======================================================================== */
@@ -47,6 +51,10 @@
 #define RING_ENTRY_COUNT    TD5_NET_RING_BUFFER_SIZE   /* 16 */
 #define RING_PAYLOAD_MAX    0x23C                       /* 572 bytes */
 #define RING_ENTRY_SIZE     0x244                       /* 580 bytes total */
+/** [round F FA, proto v6] Largest datagram the game sends or receives (the
+ *  DXPSTART race config with the six nicknames is 4 + 680 bytes; the ring
+ *  above only queues lobby messages, which stay <= RING_PAYLOAD_MAX). */
+#define NET_MAX_DATAGRAM    1024
 
 /** Per-frame message size on wire */
 #define FRAME_MSG_SIZE      TD5_NET_FRAME_MSG_SIZE      /* 0x80 = 128 bytes */
@@ -90,6 +98,8 @@
 #define WS2_NAK_PASSWORD     2
 #define WS2_NAK_VERSION      3   /* peer speaks a different TD5_NET_PROTO_VERSION */
 #define WS2_NAK_TRACK        4   /* host's track resolves to something else here  */
+#define WS2_NAK_KNOBS        5   /* [round F FA] different sim-affecting TD5RE_* knobs */
+#define WS2_NAK_MODS         6   /* [round F FA] different race-affecting mods (td5_mods_sim_hash) */
 
 /* Worker thread event indices for WaitForMultipleObjects */
 #define EVT_RECEIVE         0
@@ -281,10 +291,20 @@ typedef struct DiscoveryMsg {
      * with a real JOIN_NAK instead of dropping it on a size check and leaving
      * it to spin on "connecting" until it times out. */
     uint32_t    proto_version;       /* TD5_NET_PROTO_VERSION; absent => 0 */
+    /* [round F FA, proto v3] JOIN_REQ: hash of the joiner's sim-affecting
+     * TD5RE_* knobs (net_sim_knob_hash). Appended after proto_version, so a
+     * v1/v2 peer's shorter packet still parses up to its version field. */
+    uint32_t    sim_knob_hash;
+    /* [round F FA, proto v4] JOIN_REQ: td5_mods_sim_hash() of the joiner (0 = no
+     * race-affecting mod). JOIN_NAK(MODS): the host's td5_mods_sim_summary() rides
+     * in session_name so the refused player sees which mods the host runs. */
+    uint64_t    mods_hash;
 } DiscoveryMsg;
-/* Wire size of a v0 (pre-versioning) DiscoveryMsg -- everything but the
- * trailing proto_version. Receivers accept >= this and infer version 0. */
-#define WS2_DISCOVERY_MSG_V0_SIZE ((int)sizeof(DiscoveryMsg) - 4)
+/* Wire size of a v0 (pre-versioning) DiscoveryMsg -- everything before the
+ * proto_version field. Receivers accept >= this and infer version 0. */
+#define WS2_DISCOVERY_MSG_V0_SIZE ((int)offsetof(DiscoveryMsg, proto_version))
+/* A packet this long carries proto_version (v1+). */
+#define WS2_DISCOVERY_MSG_VER_SIZE ((int)offsetof(DiscoveryMsg, proto_version) + 4)
 
 /* PING/PONG RTT probe (small; magic-tagged on the game socket). */
 typedef struct CarInfoMsg {          /* S31: client announces its car pick */
@@ -319,6 +339,9 @@ typedef struct RosterInfoMsg {
     uint32_t    latency_ms[TD5_NET_MAX_PLAYERS];
     char        names[TD5_NET_MAX_PLAYERS][32];
     uint32_t    host_slot;
+    /* [round F FA item 3, proto v6] each slot's announced TD6 body colour
+     * (CAR_INFO, -1 = none), so every lobby shows every player's colour */
+    int32_t     td6_color[TD5_NET_MAX_PLAYERS];
 } RosterInfoMsg;
 #pragma pack(pop)
 
@@ -381,10 +404,12 @@ static const SOCKADDR_IN *ws2_get_target_addr(uint32_t target_id);
 static int              ws2_discovery_init(void);
 static void             ws2_discovery_shutdown(void);
 static void             ws2_handle_join_request(const SOCKADDR_IN *from_addr,
-                                                uint32_t peer_proto_version);
+                                                uint32_t peer_proto_version,
+                                                uint32_t peer_knob_hash);
 static void             ws2_accept_join(const SOCKADDR_IN *from_addr, const char *name,
                                         const char *password, SOCKET reply_socket,
-                                        uint32_t peer_proto_version);
+                                        uint32_t peer_proto_version, uint32_t peer_knob_hash,
+                                        uint64_t peer_mods_hash);
 static void             ws2_handle_game_control(const void *buf, int size,
                                                 const SOCKADDR_IN *from_addr);
 static int              ws2_send_join_request(const char *player_name);
@@ -408,6 +433,7 @@ static void handle_disconnect(uint32_t sender, const void *data, int size);
 static void handle_resync_req(uint32_t sender, const void *data, int size);
 static void handle_resync(uint32_t sender, const void *data, int size);
 static void handle_resync_ack(uint32_t sender, const void *data, int size);
+static void handle_heartbeat(uint32_t sender, const void *data, int size);
 
 /* Internal helpers */
 static void             send_frame_to_all(const TD5_NetFrame *frame);
@@ -425,7 +451,7 @@ static int              run_resync_barrier_client(void);
 
 typedef void (*MsgHandler)(uint32_t sender, const void *data, int size);
 
-static const MsgHandler s_handlers[13] = {
+static const MsgHandler s_handlers[14] = {
     /* 0  DXPFRAME          */ handle_frame,
     /* 1  DXPDATA           */ handle_data,
     /* 2  DXPCHAT           */ handle_chat,
@@ -439,7 +465,453 @@ static const MsgHandler s_handlers[13] = {
     /* 10 DXPRESYNCREQ      */ handle_resync_req,
     /* 11 DXPRESYNC         */ handle_resync,
     /* 12 DXPRESYNCACK      */ handle_resync_ack,
+    /* 13 DXPHEARTBEAT      */ handle_heartbeat,   /* [round F FA, proto v3] */
 };
+#define NET_MSG_TYPE_MAX 13   /* highest DXPTYPE this build dispatches */
+
+/* ========================================================================
+ * SECTION: LOCKSTEP RELIABILITY (round F FA, proto v3, TD5RE-only)
+ *
+ * The lockstep stays star-shaped with ONE round in flight: a client sends its
+ * input for round R, the host merges every slot's input for R and broadcasts
+ * the merged frame R, and only then can anyone sample input for R+1. So the
+ * repair is retransmission, not redundancy (there is no "last K inputs" to
+ * repeat: input R+1 does not exist before broadcast R arrives).
+ *
+ *  - Round numbers both ways (TD5_NetFrame.sync_sequence). The host takes a
+ *    client input only for the round it is collecting; an input for an OLDER
+ *    round means that client missed that broadcast, so the host re-sends it
+ *    from s_ls_hist. A client takes only the broadcast it expects.
+ *  - The client re-sends its open input every TD5RE_NET_RESEND_MS until the
+ *    broadcast arrives: one timer repairs a lost input AND a lost broadcast.
+ *  - The worker thread sends a DXPHEARTBEAT every LS_HB_MS while lockstep is
+ *    active, so liveness does not depend on the game thread (a peer loading
+ *    its level is alive). Silence for TD5RE_NET_DROP_MS = gone: the host drops
+ *    that client as a lockstep event (bits 0 from the round it decides, the
+ *    slot rides in dropped_mask), a client loses its host.
+ *  - DXPSTART / ACK_REPLY / START_CONFIRM are retransmitted and de-duplicated
+ *    per slot (a duplicated ACK used to count twice; a duplicated CONFIRM
+ *    reset a running client's round to 0).
+ *  - The roster stays frozen while lockstep runs; a client that leaves or is
+ *    dropped is removed from it once the race is over (td5_net_tick).
+ * TD5RE_NET_RELIABLE=0 restores the v2 behaviour (A/B; still proto v3).
+ * ======================================================================== */
+#define LS_HIST           64      /* merged frames kept for re-sends           */
+#define LS_HB_MS          250     /* heartbeat period (worker thread)          */
+#define LS_START_RESEND_MS 250    /* DXPSTART / ACK_REPLY re-send period       */
+#define LS_START_RESENDS  120     /* ~30 s of handshake re-sends, then give up */
+
+static CRITICAL_SECTION s_ls_cs;
+static int              s_ls_cs_init;
+static TD5_NetFrame     s_ls_hist[LS_HIST];      /* host: merged frame by round % LS_HIST */
+static int              s_ls_hist_valid[LS_HIST];
+static volatile LONG    s_ls_dropped;            /* host: slots dropped this race (in every broadcast) */
+static volatile LONG    s_ls_drop_req;           /* host: slots to drop at the next merge */
+static volatile LONG    s_ls_leave_deferred;     /* host: slots that left mid-race (roster cleanup after) */
+static volatile LONG    s_ls_rx_dropped;         /* client: dropped_mask of the last accepted broadcast */
+static uint32_t         s_ls_applied_dropped;    /* game thread: dropped mask of the last completed round */
+static volatile LONG    s_ls_heard_ms[TD5_NET_MAX_PLAYERS]; /* host: last datagram per slot */
+static volatile LONG    s_ls_host_wait_mask;     /* client: host's wait mask (last heartbeat) */
+static uint32_t         s_ls_round_start_ms;     /* game thread: when the open round began */
+static TD5_NetFrame     s_ls_client_frame;       /* client: open round's input, for re-sends */
+static uint32_t         s_ls_client_last_send_ms;
+static uint32_t         s_ls_hb_last_ms;         /* worker */
+static uint8_t          s_ls_start_pkt[NET_MAX_DATAGRAM];
+static int              s_ls_start_len;
+static volatile LONG    s_ls_start_unacked;      /* host: slots that have not ACKed DXPSTART */
+static uint32_t         s_ls_start_last_ms;      /* worker */
+static int              s_ls_start_resends;      /* worker */
+static volatile LONG    s_ls_cl_start_acked;     /* client: ACKed a DXPSTART, waiting for CONFIRM */
+static uint32_t         s_ls_cl_ack_last_ms;     /* worker */
+static int              s_ls_cl_ack_resends;     /* worker */
+static uint32_t         s_sim_knob_hash;         /* net_sim_knob_hash() at init */
+static char             s_join_nak_detail[64];   /* client: host's mod list on a MODS refusal */
+static int              s_sim_knob_count;
+
+typedef struct LsStats {
+    uint32_t rounds;          /* rounds completed                               */
+    uint32_t resends;         /* client: input re-sends                         */
+    uint32_t dup_in;          /* duplicate / old frames received and ignored    */
+    uint32_t stale_replies;   /* host: broadcasts re-sent for a stale input     */
+    uint32_t future_drops;    /* frames for a round not open yet (ignored)      */
+    uint32_t start_resends;   /* DXPSTART / ACK_REPLY / CONFIRM re-sends        */
+    uint32_t max_wait_ms;     /* longest round (input sampled -> merged frame), round 0 excluded */
+    uint32_t first_round_ms;  /* round 0: mostly the slowest peer's level load  */
+    uint32_t waits_over_100;  /* rounds that took > 100 ms                      */
+    uint64_t sum_wait_ms;
+} LsStats;
+static LsStats s_ls_stats;
+static int     s_ls_stats_logged;
+/* [round F FA] pause-menu race actions in the lockstep (TD5_NET_ACTION_*) */
+static volatile LONG s_ls_action_req;          /* this machine's pending request        */
+static volatile LONG s_ls_slot_action[TD5_NET_MAX_PLAYERS]; /* host: requests of the round */
+static volatile LONG s_ls_rx_action;           /* client: action of the last broadcast  */
+static volatile LONG s_ls_rx_action_arg;
+static int           s_ls_round_action;        /* game thread: action of the round just done */
+static uint32_t      s_ls_round_action_arg;
+/* Client re-send timer: smoothed round trip (send -> merged frame) and its
+ * mean deviation, sampled only on rounds that needed no re-send (Karn), so the
+ * re-send interval follows the link: TD5RE_NET_RESEND_MS on a LAN, longer on a
+ * jittery link instead of re-sending every 50 ms into a 200 ms round trip. */
+static int     s_ls_srtt_ms;
+static int     s_ls_rttvar_ms;
+static int     s_ls_round_resent;
+
+static uint32_t ls_now(void)
+{
+    uint32_t t = td5_plat_time_ms();
+    return t ? t : 1u;   /* 0 stays reserved for "never" */
+}
+
+/* ms from `then` to `now`, never negative. The stamps are written by the
+ * worker thread while the game thread holds an older `now`; an unsigned
+ * now - then then wrapped to ~4294967295 ms and read as "silent for 49 days"
+ * (a 5% loss loopback run dropped its client that way). */
+static uint32_t ls_since(uint32_t now, uint32_t then)
+{
+    int32_t d = (int32_t)(now - then);
+    return d < 0 ? 0u : (uint32_t)d;
+}
+
+/* Knobs (read once; the first read happens in td5_net_init on the game thread). */
+static int net_ls_reliable(void)
+{
+    static int v = -1;
+    if (v < 0) v = td5_env_flag_on("TD5RE_NET_RELIABLE");   /* default ON */
+    return v;
+}
+static int net_ls_resend_ms(void)
+{
+    static int v = -1;
+    if (v < 0) v = td5_env_int("TD5RE_NET_RESEND_MS", 25, 10, 1000);
+    return v;
+}
+static int net_ls_drop_ms(void)
+{
+    static int v = -1;
+    if (v < 0) v = td5_env_int("TD5RE_NET_DROP_MS", 10000, 2000, 120000);
+    return v;
+}
+/* [round F FA item 4] who may pause a net race: everyone (0, default) or only
+ * the host (1). Read on the host only; the merged frame carries the result. */
+static int net_pause_host_only(void)
+{
+    static int v = -1;
+    if (v < 0) v = td5_env_int("TD5RE_NET_PAUSE_HOST_ONLY", 0, 0, 1);
+    return v;
+}
+
+int td5_net_wait_show_ms(void)
+{
+    static int v = -1;
+    if (v < 0) v = td5_env_int("TD5RE_NET_WAIT_SHOW_MS", 1000, 0, 60000);
+    return v;
+}
+
+static void ls_lock(void)   { if (s_ls_cs_init) EnterCriticalSection(&s_ls_cs); }
+static void ls_unlock(void) { if (s_ls_cs_init) LeaveCriticalSection(&s_ls_cs); }
+
+/* Fresh lockstep: called right BEFORE s_active goes 1 (host: last ACK in;
+ * client: START_CONFIRM). The game thread is in the lobby then, so resetting
+ * its round state (s_nb_*) from the worker is safe. */
+static void ls_begin_lockstep(void)
+{
+    int i;
+    uint32_t now = ls_now();
+    ls_lock();
+    memset(s_ls_hist_valid, 0, sizeof(s_ls_hist_valid));
+    InterlockedExchange(&s_ls_dropped, 0);
+    InterlockedExchange(&s_ls_drop_req, 0);
+    InterlockedExchange(&s_ls_rx_dropped, 0);
+    InterlockedExchange(&s_ls_host_wait_mask, 0);
+    s_ls_applied_dropped = 0;
+    for (i = 0; i < TD5_NET_MAX_PLAYERS; i++) {
+        InterlockedExchange(&s_ls_heard_ms[i], (LONG)now);
+        s_player_sync_received[i] = 0;
+    }
+    s_nb_host_started = 0;
+    s_nb_client_sent  = 0;
+    s_ls_round_start_ms = 0;
+    s_ls_client_last_send_ms = 0;
+    s_ls_srtt_ms = 0;
+    s_ls_rttvar_ms = 0;
+    s_ls_round_resent = 0;
+    InterlockedExchange(&s_ls_action_req, 0);
+    InterlockedExchange(&s_ls_rx_action, 0);
+    InterlockedExchange(&s_ls_rx_action_arg, 0);
+    for (i = 0; i < TD5_NET_MAX_PLAYERS; i++) InterlockedExchange(&s_ls_slot_action[i], 0);
+    s_ls_round_action = 0;
+    s_ls_round_action_arg = 0;
+    memset(&s_ls_stats, 0, sizeof(s_ls_stats));
+    s_ls_stats_logged = 0;
+    /* The generation-counted resync barrier exists for topology changes in a
+     * running lockstep. Lobby joins armed it, so it fired on the first race
+     * round: clients reset their round to 0 and re-sent round 0 (and one that
+     * had already taken broadcast 0 could take it twice). The START handshake
+     * above is the barrier now; the roster cannot change during a race. */
+    if (net_ls_reliable())
+        InterlockedExchange(&s_sync_generation, 0);
+    ls_unlock();
+}
+
+static int ls_client_rto_ms(void)
+{
+    int rto = s_ls_srtt_ms ? s_ls_srtt_ms + 4 * s_ls_rttvar_ms : 0;
+    if (rto < net_ls_resend_ms()) rto = net_ls_resend_ms();
+    if (rto > 500) rto = 500;
+    return rto;
+}
+
+void td5_net_log_stats(const char *why)
+{
+    double mean;
+    if (s_ls_stats_logged || s_ls_stats.rounds == 0) return;
+    s_ls_stats_logged = 1;
+    mean = s_ls_stats.rounds > 1
+               ? (double)s_ls_stats.sum_wait_ms / (double)(s_ls_stats.rounds - 1) : 0.0;
+    TD5_LOG_I(NET_LOG, "[NETSTAT] %s role=%s reliable=%d rounds=%u resends=%u dup_in=%u "
+              "stale_replies=%u future=%u start_resends=%u wait_max=%ums wait_mean=%.1fms "
+              "waits_over_100ms=%u first_round=%ums rto=%dms dropped=0x%X",
+              why ? why : "-", s_is_host ? "host" : "client", net_ls_reliable(),
+              s_ls_stats.rounds, s_ls_stats.resends, s_ls_stats.dup_in,
+              s_ls_stats.stale_replies, s_ls_stats.future_drops, s_ls_stats.start_resends,
+              s_ls_stats.max_wait_ms, mean, s_ls_stats.waits_over_100,
+              s_ls_stats.first_round_ms, ls_client_rto_ms(), (unsigned)s_ls_applied_dropped);
+}
+
+/* One completed round: per-round wait for the stats (game thread). */
+static void ls_round_done(void)
+{
+    uint32_t w = s_ls_round_start_ms ? ls_since(ls_now(), s_ls_round_start_ms) : 0;
+    if (s_ls_stats.rounds == 0) {
+        s_ls_stats.first_round_ms = w;
+        s_ls_stats.rounds++;
+        s_ls_round_start_ms = 0;
+        return;
+    }
+    s_ls_stats.rounds++;
+    s_ls_stats.sum_wait_ms += w;
+    if (w > s_ls_stats.max_wait_ms) s_ls_stats.max_wait_ms = w;
+    if (w > 100) s_ls_stats.waits_over_100++;
+    s_ls_round_start_ms = 0;
+}
+
+/* Host: the remote slots the open round still lacks input from. */
+static uint32_t ls_host_wait_mask(void)
+{
+    uint32_t m = 0, dropped = (uint32_t)s_ls_dropped;
+    int i;
+    for (i = 0; i < TD5_NET_MAX_PLAYERS; i++) {
+        if (i == s_local_slot || !s_roster[i].active) continue;
+        if (dropped & (1u << i)) continue;
+        if (!s_player_sync_received[i]) m |= 1u << i;
+    }
+    return m;
+}
+
+/* Host, game thread, while a round waits: turn drop requests (a client left
+ * mid-race) and silent clients into lockstep drops. A dropped slot merges as
+ * 0 from this round on, on every peer (the mask rides in the broadcast). */
+static void ls_host_apply_drops(void)
+{
+    uint32_t req = (uint32_t)InterlockedExchange(&s_ls_drop_req, 0);
+    uint32_t now = ls_now();
+    uint32_t dropped = (uint32_t)s_ls_dropped;
+    int drop_ms = net_ls_drop_ms();
+    int i;
+    for (i = 0; i < TD5_NET_MAX_PLAYERS; i++) {
+        uint32_t bit = 1u << i;
+        if (i == s_local_slot || !s_roster[i].active || (dropped & bit)) continue;
+        if (ls_since(now, (uint32_t)s_ls_heard_ms[i]) > (uint32_t)drop_ms) req |= bit;
+    }
+    for (i = 0; i < TD5_NET_MAX_PLAYERS; i++) {
+        uint32_t bit = 1u << i;
+        uint32_t msg = TD5_DXPDISCONNECT;
+        if (!(req & bit) || (dropped & bit) || i == s_local_slot || !s_roster[i].active) continue;
+        TD5_LOG_W(NET_LOG, "lockstep: dropping slot %d (%s) at round %u: %s", i,
+                  s_roster[i].name[0] ? s_roster[i].name : "?", (unsigned)s_sync_sequence,
+                  (ls_since(now, (uint32_t)s_ls_heard_ms[i]) > (uint32_t)drop_ms) ? "silent" : "left");
+        /* Tell it (it may still be alive behind a long outage) before it stops
+         * getting anything from us. */
+        if (s_transport_send) s_transport_send(s_roster[i].id, &msg, 4);
+        InterlockedOr(&s_ls_dropped, (LONG)bit);
+        InterlockedOr(&s_ls_leave_deferred, (LONG)bit);
+    }
+}
+
+/* Worker thread, every wake (<= 100 ms): heartbeats + handshake re-sends. */
+static void ls_worker_service(void)
+{
+    uint32_t now;
+    if (!net_ls_reliable() || !s_transport_send || s_ws2_socket == INVALID_SOCKET)
+        return;
+    now = ls_now();
+
+    /* Host: re-send DXPSTART to the clients that have not ACKed it. */
+    if (s_is_host && !s_active && s_ls_start_unacked && s_ls_start_len > 0 &&
+        ls_since(now, s_ls_start_last_ms) >= LS_START_RESEND_MS && s_ls_start_resends < LS_START_RESENDS) {
+        uint32_t m = (uint32_t)s_ls_start_unacked;
+        int i;
+        for (i = 0; i < TD5_NET_MAX_PLAYERS; i++)
+            if ((m & (1u << i)) && s_roster[i].active)
+                s_transport_send(s_roster[i].id, s_ls_start_pkt, s_ls_start_len);
+        s_ls_start_last_ms = now;
+        s_ls_start_resends++;
+        s_ls_stats.start_resends++;
+    }
+    /* Client: re-send ACK_REPLY until START_CONFIRM arrives. */
+    if (!s_is_host && s_is_client && !s_active && s_ls_cl_start_acked &&
+        ls_since(now, s_ls_cl_ack_last_ms) >= LS_START_RESEND_MS && s_ls_cl_ack_resends < LS_START_RESENDS) {
+        uint32_t one = TD5_DXPACK_REPLY;
+        s_transport_send(0, &one, 4);
+        s_ls_cl_ack_last_ms = now;
+        s_ls_cl_ack_resends++;
+        s_ls_stats.start_resends++;
+    }
+    /* Heartbeat while lockstep runs. */
+    if (s_active && ls_since(now, s_ls_hb_last_ms) >= LS_HB_MS) {
+        uint32_t hb[4];
+        hb[0] = TD5_DXPHEARTBEAT;
+        hb[1] = s_sync_sequence;
+        hb[2] = s_is_host ? ls_host_wait_mask() : 0u;
+        hb[3] = 0;
+        s_transport_send(0, hb, (int)sizeof(hb));   /* host: every live client; client: the host */
+        s_ls_hb_last_ms = now;
+    }
+}
+
+/* ---- Sim-knob handshake ---------------------------------------------------
+ * Env-only knobs that change the simulation (TD5RE_ACTOR_ORDER_FAITHFUL and
+ * friends) must match on every peer or the lockstep desyncs with no error.
+ * Hash every TD5RE_* variable except the ones that only touch this machine
+ * (presentation, logs, test harness, net transport timing). Sorted, so the
+ * environment's order does not matter. */
+static int net_knob_is_local_only(const char *e)
+{
+    static const char *const k_local[] = {
+        "TD5RE_WINDOW_TITLE", "TD5RE_CONTROL_PORT", "TD5RE_TICK_HASH", "TD5RE_FRAMEDUMP",
+        "TD5RE_FRAME_CAP", "TD5RE_RT=", "TD5RE_RT_", "TD5RE_D3D12_", "TD5RE_FREECAM_",
+        "TD5RE_CAM_", "TD5RE_MINIMAP_", "TD5RE_LOBBY_", "TD5RE_MP_DEVICE_DEDUP",
+        "TD5RE_LAN_JOIN_WAIT", "TD5RE_NET_LOBBY", "TD5RE_NET_AUTOSTART", "TD5RE_NET_SELFTEST",
+        "TD5RE_NET_RESEND_MS", "TD5RE_NET_DROP_MS", "TD5RE_NET_TEST_INPUT",
+        "TD5RE_NET_WAIT_SHOW_MS", "TD5RE_RAND_AUDIT", "TD5RE_TG_REPORTS", "TD5RE_R14_GENPROF",
+        "TD5RE_CLI_PERSIST", "TD5RE_HITCH", "TD5RE_PROFILE", "TD5RE_ALLOC_LOG", "TD5RE_LOG",
+        "TD5RE_TRACE_CAP_QUIT_ON_FINISH", "TD5RE_SELFTEST_",
+        "TD5RE_MODS",   /* + TD5RE_MODS_DIR: a local path; the mods hash covers the content */
+        "TD5RE_NET_FORCE_",   /* host-only dev overrides of the replicated race config */
+        "TD5RE_NET_BIND_ADDR", "TD5RE_NET_PAUSE_HOST_ONLY",
+    };
+    size_t i;
+    for (i = 0; i < sizeof(k_local) / sizeof(k_local[0]); i++)
+        if (strncmp(e, k_local[i], strlen(k_local[i])) == 0) return 1;
+    return 0;
+}
+static int net_knob_cmp(const void *a, const void *b)
+{
+    return strcmp(*(const char *const *)a, *(const char *const *)b);
+}
+/* The hash covers the environment AS LAUNCHED: the game itself writes TD5RE_*
+ * variables later from menu / INI choices (render scale, geo place, the auto
+ * track sliders, RT tiers), and those are either replicated in the race config
+ * or not sim state, so they must not refuse a join. A constructor runs after
+ * the CRT built _environ and before main(), i.e. before any _putenv. */
+static uint32_t s_knob_boot_hash;
+static int      s_knob_boot_count;
+static char     s_knob_boot_names[512];
+static int      s_knob_boot_done;
+static void net_sim_knob_snapshot(void)
+{
+    const char *list[256];
+    int n = 0, i;
+    size_t nl = 0;
+    uint32_t h = 2166136261u;
+    char **e;
+    for (e = _environ; e && *e && n < 256; e++)
+        if (strncmp(*e, "TD5RE_", 6) == 0 && !net_knob_is_local_only(*e))
+            list[n++] = *e;
+    qsort(list, (size_t)n, sizeof(list[0]), net_knob_cmp);
+    s_knob_boot_names[0] = '\0';
+    for (i = 0; i < n; i++) {
+        const unsigned char *p = (const unsigned char *)list[i];
+        const char *eq = strchr(list[i], '=');
+        size_t len = eq ? (size_t)(eq - list[i]) : strlen(list[i]);
+        while (*p) { h ^= *p++; h *= 16777619u; }
+        h ^= 0xFFu; h *= 16777619u;   /* separator */
+        if (nl + len + 2 < sizeof(s_knob_boot_names)) {
+            if (nl) s_knob_boot_names[nl++] = ',';
+            memcpy(s_knob_boot_names + nl, list[i], len);
+            nl += len;
+            s_knob_boot_names[nl] = '\0';
+        }
+    }
+    s_knob_boot_hash  = h;
+    s_knob_boot_count = n;
+    s_knob_boot_done  = 1;
+}
+__attribute__((constructor)) static void net_sim_knob_boot(void)
+{
+    net_sim_knob_snapshot();
+}
+static uint32_t net_sim_knob_hash(int *count_out)
+{
+    if (!s_knob_boot_done) net_sim_knob_snapshot();   /* no constructor: best effort */
+    TD5_LOG_I(NET_LOG, "sim knob hash 0x%08X over %d TD5RE_ knob(s) set at launch: %s",
+              (unsigned)s_knob_boot_hash, s_knob_boot_count,
+              s_knob_boot_count ? s_knob_boot_names : "(none)");
+    if (count_out) *count_out = s_knob_boot_count;
+    return s_knob_boot_hash;
+}
+
+int td5_net_request_race_action(int code)
+{
+    if (code == TD5_NET_ACTION_RESTART && !s_is_host) return 0;
+    if (code < TD5_NET_ACTION_RESTART || code > TD5_NET_ACTION_ENDRACE) return 0;
+    InterlockedExchange(&s_ls_action_req, (LONG)code);
+    TD5_LOG_I(NET_LOG, "lockstep: race action %d requested at round %u", code,
+              (unsigned)s_sync_sequence);
+    return 1;
+}
+
+int td5_net_take_round_action(uint32_t *arg)
+{
+    int a = s_ls_round_action;
+    if (arg) *arg = s_ls_round_action_arg;
+    s_ls_round_action = 0;
+    s_ls_round_action_arg = 0;
+    return a;
+}
+
+int td5_net_race_action_pending(void)
+{
+    return s_ls_action_req != 0;
+}
+
+uint32_t td5_net_current_round(void)
+{
+    return s_sync_sequence;
+}
+
+uint32_t td5_net_dropped_mask(void)
+{
+    return s_ls_applied_dropped;
+}
+
+uint32_t td5_net_stall_info(uint32_t *who)
+{
+    uint32_t m = 0;
+    if (who) *who = 0;
+    if (!s_active || !s_ls_round_start_ms) return 0;
+    if (s_is_host) {
+        if (!s_nb_host_started) return 0;
+        m = ls_host_wait_mask();
+    } else {
+        if (!s_nb_client_sent) return 0;
+        m = (uint32_t)s_ls_host_wait_mask & ~(1u << (s_local_slot & 31));
+        if (!m) m = 1u;   /* waiting on the host itself (slot 0) */
+    }
+    if (who) *who = m;
+    return ls_since(ls_now(), s_ls_round_start_ms);
+}
 
 /* ========================================================================
  * Ring Buffer Implementation
@@ -520,7 +992,12 @@ static DWORD WINAPI worker_thread_proc(LPVOID param)
         wait_handles[EVT_RECEIVE] = s_evt_receive;
         wait_handles[EVT_STOP]    = s_evt_stop;
 
-        DWORD result = WaitForMultipleObjects(EVT_COUNT, wait_handles, FALSE, INFINITE);
+        /* [round F FA] Wake at least every 100 ms for the heartbeat + the
+         * start-handshake re-sends (ls_worker_service). */
+        DWORD result = WaitForMultipleObjects(EVT_COUNT, wait_handles, FALSE, 100);
+
+        if (result != WAIT_OBJECT_0 + EVT_STOP)
+            ls_worker_service();
 
         if (result == WAIT_OBJECT_0 + EVT_STOP) {
             /* Stop event signaled -- exit thread */
@@ -532,7 +1009,7 @@ static DWORD WINAPI worker_thread_proc(LPVOID param)
             /* Receive event signaled -- drain all pending messages.
              * +NET_TOKEN_SIZE: a DXPTYPE datagram arrives token-enveloped and is
              * stripped down to <=RING_ENTRY_SIZE in ws2_transport_recv. */
-            uint8_t recv_buf[RING_ENTRY_SIZE + NET_TOKEN_SIZE];
+            uint8_t recv_buf[NET_MAX_DATAGRAM + NET_TOKEN_SIZE];
             uint32_t sender_id = 0;
             int bytes_read;
 
@@ -587,9 +1064,17 @@ static void handle_app_message(uint32_t sender_id, const void *data, int size)
     header = (const uint32_t *)data;
     msg_type = header[0];
 
-    if (msg_type > 12) {
+    if (msg_type > NET_MSG_TYPE_MAX) {
         TD5_LOG_W(NET_LOG, "Unknown DXPTYPE %u from sender %u", msg_type, sender_id);
         return;
+    }
+
+    /* [round F FA] Host: any datagram from a joined client proves it is alive
+     * (heartbeats keep coming while it loads its level). */
+    if (s_is_host) {
+        int hs = find_slot_by_id(sender_id);
+        if (hs >= 0 && hs < TD5_NET_MAX_PLAYERS)
+            InterlockedExchange(&s_ls_heard_ms[hs], (LONG)ls_now());
     }
 
     /* [ITEM 3 2026-06-16] On a client, any datagram is proof the host is still
@@ -637,6 +1122,76 @@ static void handle_frame(uint32_t sender, const void *data, int size)
         return;
 
     frame = (const TD5_NetFrame *)data;
+
+    /* [round F FA, proto v3] Round-numbered path. The sender's slot comes from
+     * its source address (ws2_transport_recv validated it), never from the
+     * packet, so a client can only submit for its own slot. */
+    if (net_ls_reliable()) {
+        uint32_t r = frame->sync_sequence;
+        if (s_is_host) {
+            int slot = find_slot_by_id(sender);
+            TD5_NetFrame resend;
+            int have_resend = 0;
+            if (slot < 0 || slot >= TD5_NET_MAX_PLAYERS || slot == s_local_slot)
+                return;
+            if ((uint32_t)s_ls_dropped & (1u << slot))
+                return;                               /* dropped: ignored for the rest of the race */
+            ls_lock();
+            if (r == s_sync_sequence) {
+                if (!s_player_sync_received[slot]) {
+                    s_player_sync_table[slot] = frame->control_bits[slot];
+                    s_player_sync_received[slot] = 1;
+                    InterlockedExchange(&s_ls_slot_action[slot], (LONG)frame->action);
+                    if (ls_host_wait_mask() == 0)
+                        SetEvent(s_evt_frame_ack);
+                } else {
+                    s_ls_stats.dup_in++;
+                }
+            } else if (r < s_sync_sequence) {
+                /* That client is still on round r: it missed broadcast r. */
+                int idx = (int)(r % LS_HIST);
+                if (s_ls_stats.stale_replies < 6)
+                    TD5_LOG_I(NET_LOG, "lockstep: slot %d input for round %u while collecting %u "
+                              "(flags 0x%X) -> re-send broadcast %u", slot, (unsigned)r,
+                              (unsigned)s_sync_sequence, (unsigned)frame->flags, (unsigned)r);
+                if (s_ls_hist_valid[idx] && s_ls_hist[idx].sync_sequence == r) {
+                    resend = s_ls_hist[idx];
+                    resend.flags |= TD5_NETFRAME_F_RESEND;
+                    have_resend = 1;
+                    s_ls_stats.stale_replies++;
+                } else {
+                    s_ls_stats.dup_in++;
+                }
+            } else {
+                s_ls_stats.future_drops++;
+            }
+            ls_unlock();
+            if (have_resend && s_transport_send)
+                s_transport_send(sender, &resend, FRAME_MSG_SIZE);
+        } else {
+            int i;
+            if (r == s_sync_sequence) {
+                for (i = 0; i < TD5_NET_MAX_PLAYERS; i++)
+                    s_player_sync_table[i] = frame->control_bits[i];
+                s_received_frame_dt = frame->frame_delta_time;
+                InterlockedExchange(&s_ls_rx_dropped, (LONG)frame->dropped_mask);
+                InterlockedExchange(&s_ls_rx_action, (LONG)frame->action);
+                InterlockedExchange(&s_ls_rx_action_arg, (LONG)frame->action_arg);
+                MemoryBarrier();   /* table + dt visible before the round moves */
+                s_sync_sequence = r + 1;
+                SetEvent(s_evt_frame_ack);
+            } else if (r < s_sync_sequence) {
+                s_ls_stats.dup_in++;                  /* duplicate / re-sent copy */
+            } else {
+                /* The host cannot be past a round we have not submitted
+                 * unless it dropped us. Never adopt it. */
+                if (s_ls_stats.future_drops++ < 4)
+                    TD5_LOG_W(NET_LOG, "lockstep: ignored broadcast for round %u, expecting %u",
+                              (unsigned)r, (unsigned)s_sync_sequence);
+            }
+        }
+        return;
+    }
 
     if (s_is_host) {
         /* Host receiving a client's input submission */
@@ -814,12 +1369,43 @@ static void handle_start(uint32_t sender, const void *data, int size)
 {
     (void)sender;
 
+    /* [round F FA] The host re-sends DXPSTART until we ACK it. A copy that
+     * lands after our ACK only needs the ACK again (it was lost); one that
+     * lands after START_CONFIRM is stale. Neither re-publishes the config or
+     * re-queues the start for the lobby. */
+    if (net_ls_reliable() && !s_is_host) {
+        if (s_active) {
+            s_ls_stats.dup_in++;
+            return;
+        }
+        if (s_ls_cl_start_acked) {
+            uint32_t one = TD5_DXPACK_REPLY;
+            s_ls_stats.dup_in++;
+            if (s_transport_send) s_transport_send(0, &one, 4);
+            return;
+        }
+    }
+
     TD5_LOG_I(NET_LOG, "Received DXPSTART");
 
     /* S31: the payload (after the type dword) carries the host's race config
      * -- adopt it so this machine launches the same track/cars/seed. */
     if (data && size >= 4 + (int)sizeof(TD5_NetRaceConfig)) {
         race_config_publish((const uint8_t *)data + 4);
+        /* [round F FA, proto v5] Adopt the host's race roster (see roster_mask
+         * in td5_net.h): the slots every peer marks human at InitRace. */
+        if (!s_is_host && s_race_config.proto_version == (uint32_t)TD5_NET_PROTO_VERSION) {
+            uint32_t m = s_race_config.roster_mask;
+            int i, n = 0;
+            for (i = 0; i < TD5_NET_MAX_PLAYERS; i++) {
+                int on = (m >> i) & 1u;
+                if (on && s_roster[i].id == 0) s_roster[i].id = (uint32_t)(i + 1);
+                s_roster[i].active = on ? 1u : 0u;
+                n += on;
+            }
+            s_player_count = n;
+            TD5_LOG_I(NET_LOG, "DXPSTART roster: mask 0x%X (%d players)", (unsigned)m, n);
+        }
         TD5_LOG_I(NET_LOG, "DXPSTART config: seed=0x%08X track=%d dir=%d",
                   s_race_config.rng_seed, s_race_config.track_index,
                   s_race_config.reverse_direction);
@@ -860,6 +1446,10 @@ static void handle_start(uint32_t sender, const void *data, int size)
     if (!s_is_host && s_transport_send) {
         uint32_t one[1] = { TD5_DXPACK_REPLY };
         s_transport_send(0, one, 4); /* id 0 routes to the host on clients */
+        /* [round F FA] the worker re-sends it until START_CONFIRM lands */
+        s_ls_cl_ack_last_ms = ls_now();
+        s_ls_cl_ack_resends = 0;
+        InterlockedExchange(&s_ls_cl_start_acked, 1);
     }
 }
 
@@ -897,6 +1487,36 @@ static void handle_ack_reply(uint32_t sender, const void *data, int size)
 
     TD5_LOG_D(NET_LOG, "Received DXPACK_REPLY from %u", sender);
 
+    /* [round F FA] Per-slot ACK set instead of a counter: the client re-sends
+     * its ACK until START_CONFIRM arrives, so duplicates are normal. An ACK
+     * after the lockstep started means that client lost the CONFIRM. */
+    if (s_is_host && net_ls_reliable()) {
+        int slot = find_slot_by_id(sender);
+        uint32_t bit, left;
+        if (slot < 0 || slot >= TD5_NET_MAX_PLAYERS || slot == s_local_slot)
+            return;
+        bit = 1u << slot;
+        if (s_active) {
+            uint32_t confirm = TD5_DXPSTART_CONFIRM;
+            s_ls_stats.start_resends++;
+            if (s_transport_send) s_transport_send(sender, &confirm, 4);
+            return;
+        }
+        if (!((uint32_t)s_ls_start_unacked & bit))
+            return;                                   /* duplicate, or not this race */
+        left = (uint32_t)InterlockedAnd(&s_ls_start_unacked, ~(LONG)bit) & ~bit;
+        TD5_LOG_I(NET_LOG, "DXPACK_REPLY: slot %d acked (waiting on 0x%X)", slot, (unsigned)left);
+        if (left == 0) {
+            uint32_t confirm[1] = { TD5_DXPSTART_CONFIRM };
+            ls_begin_lockstep();
+            s_sync_sequence = 0;
+            s_active = 1;
+            send_to_all(TD5_DXPSTART_CONFIRM, confirm, 4);
+            SetEvent(s_evt_sync);
+        }
+        return;
+    }
+
     if (s_is_host) {
         s_pending_ack_count--;
         if (s_pending_ack_count <= 0) {
@@ -925,10 +1545,22 @@ static void handle_start_confirm(uint32_t sender, const void *data, int size)
     (void)data;
     (void)size;
 
+    /* [round F FA] A re-sent CONFIRM after we started must not reset the
+     * running round to 0 (that froze the race on the next broadcast). */
+    if (net_ls_reliable()) {
+        if (s_active || s_is_host) {
+            s_ls_stats.dup_in++;
+            return;
+        }
+        ls_begin_lockstep();
+        InterlockedExchange(&s_ls_cl_start_acked, 0);
+        s_client_last_host_ms = ls_now();
+    }
+
     TD5_LOG_I(NET_LOG, "Received DXPSTART_CONFIRM -- race starting");
 
-    s_active = 1;
     s_sync_sequence = 0;
+    s_active = 1;
 
     /* Queue for game thread */
     ring_push(TD5_DXPSTART_CONFIRM, NULL, 0);
@@ -951,6 +1583,13 @@ static void handle_roster(uint32_t sender, const void *data, int size)
 
     if (size < (int)sizeof(TD5_NetRoster))
         return;
+
+    /* [round F FA] The race roster came with DXPSTART; a late (delayed or
+     * re-ordered) lobby roster must not change it under the sim. */
+    if (net_ls_reliable() && !s_is_host && (s_active || s_ls_cl_start_acked)) {
+        TD5_LOG_W(NET_LOG, "DXPROSTER ignored: race starting or running");
+        return;
+    }
 
     roster = (const TD5_NetRoster *)data;
 
@@ -976,6 +1615,43 @@ static void handle_roster(uint32_t sender, const void *data, int size)
     ring_push(TD5_DXPROSTER, (const uint8_t *)data + 4, size - 4);
 }
 
+/* Host: free a client's roster slot and tell everyone (lobby, or after a race
+ * for a slot that left / was dropped mid-race). */
+static void host_remove_slot(int slot)
+{
+    int i, n = 0;
+    if (slot <= 0 || slot >= TD5_NET_MAX_PLAYERS) return;
+    s_roster[slot].active  = 0;
+    s_roster[slot].id      = 0;
+    s_roster[slot].name[0] = '\0';
+    s_ws2_peer_valid[slot] = 0;
+    s_slot_car[slot]   = -1;
+    s_slot_paint[slot] = 0;
+    for (i = 0; i < TD5_NET_MAX_PLAYERS; i++)
+        if (s_roster[i].active) n++;
+    s_player_count = n;
+    s_slot_td6_color[slot] = -1;
+    s_slot_td6_color2[slot] = -1;
+    s_slot_td6_pattern[slot] = 0;
+    ws2_broadcast_roster_info();
+}
+
+/**
+ * [round F FA, proto v3] Type 13 -- DXPHEARTBEAT (16 bytes):
+ * [type][round][wait_mask][0]. Liveness is stamped in handle_app_message for
+ * any datagram; a client also keeps the host's wait mask for the
+ * WAITING FOR <name> overlay. Source-validated like every DXPTYPE (a client
+ * only accepts it from the dialled host).
+ */
+static void handle_heartbeat(uint32_t sender, const void *data, int size)
+{
+    const uint32_t *hb = (const uint32_t *)data;
+    (void)sender;
+    if (size < 16 || s_is_host)
+        return;
+    InterlockedExchange(&s_ls_host_wait_mask, (LONG)hb[2]);
+}
+
 /**
  * Type 9 -- DXPDISCONNECT (4 bytes)
  * Explicit disconnect / connection-loss notification.
@@ -995,21 +1671,19 @@ static void handle_disconnect(uint32_t sender, const void *data, int size)
         int slot = find_slot_by_id(sender);
         TD5_LOG_W(NET_LOG, "Received DXPDISCONNECT from id=%u (slot %d)",
                   sender, slot);
+        /* [round F FA] Mid-race the roster must not change under the sim (the
+         * host would see the slot vanish at a different tick than the
+         * clients). Drop it through the lockstep instead (bits 0 from the next
+         * merged round, on every peer) and clean the roster after the race. */
+        if (s_active && net_ls_reliable() && slot > 0 && slot < TD5_NET_MAX_PLAYERS) {
+            InterlockedOr(&s_ls_drop_req, (LONG)(1u << slot));
+            InterlockedOr(&s_ls_leave_deferred, (LONG)(1u << slot));
+            SetEvent(s_evt_frame_ack);
+            ring_push(TD5_DXPDISCONNECT, NULL, 0);
+            return;
+        }
         if (slot > 0 && slot < TD5_NET_MAX_PLAYERS) {
-            int i, n = 0;
-            s_roster[slot].active  = 0;
-            s_roster[slot].id      = 0;
-            s_roster[slot].name[0] = '\0';
-            s_ws2_peer_valid[slot] = 0;
-            s_slot_car[slot]   = -1;
-            s_slot_paint[slot] = 0;
-            for (i = 0; i < TD5_NET_MAX_PLAYERS; i++)
-                if (s_roster[i].active) n++;
-            s_player_count = n;
-            s_slot_td6_color[slot] = -1;
-            s_slot_td6_color2[slot] = -1;
-            s_slot_td6_pattern[slot] = 0;
-            ws2_broadcast_roster_info();
+            host_remove_slot(slot);
             /* Mid-race: the lockstep barrier may be blocked waiting on this
              * client's input. Wake it -- the freed slot is no longer counted,
              * so the host merges the remaining players and races on (the
@@ -1047,6 +1721,12 @@ static void handle_resync_req(uint32_t sender, const void *data, int size)
     (void)size;
 
     TD5_LOG_I(NET_LOG, "Received DXPRESYNCREQ");
+
+    /* [round F FA] no mid-race barrier in reliable mode (see ls_begin_lockstep) */
+    if (net_ls_reliable() && s_active) {
+        TD5_LOG_W(NET_LOG, "DXPRESYNCREQ ignored: lockstep running (reliable mode)");
+        return;
+    }
 
     InterlockedIncrement(&s_sync_generation);
 
@@ -1252,6 +1932,36 @@ static int ws2_transport_init(void)
     return 1;
 }
 
+/* [round F FA] TD5RE_NET_BIND_ADDR: the local address EVERY netplay socket binds
+ * (game, LAN browse, LAN discovery). Unset = all interfaces (real LAN / internet
+ * play, unchanged). 127.0.0.1 = loopback only: Windows never asks to let the exe
+ * through the firewall for a loopback-only socket, so the loopback harness (a new
+ * exe path per run) raised no dialog; broadcasts go to 127.0.0.1 instead of the LAN
+ * and UPnP is skipped. Read once; local-only (not in the join knob hash). */
+static u_long net_bind_addr(void)
+{
+    static int init = 0;
+    static u_long a = 0;   /* network order; 0 = INADDR_ANY */
+    if (!init) {
+        const char *e = getenv("TD5RE_NET_BIND_ADDR");
+        init = 1;
+        a = htonl(INADDR_ANY);
+        if (e && e[0]) {
+            u_long v = inet_addr(e);
+            if (v != INADDR_NONE) a = v;
+            else TD5_LOG_W(NET_LOG, "TD5RE_NET_BIND_ADDR '%s' is not an IPv4 address: all interfaces", e);
+        }
+        TD5_LOG_I(NET_LOG, "netplay sockets bind %s%s",
+                  a == htonl(INADDR_ANY) ? "all interfaces" : e,
+                  (a == htonl(INADDR_LOOPBACK)) ? " (loopback only: no LAN broadcast, no UPnP)" : "");
+    }
+    return a;
+}
+static int net_bind_loopback(void)
+{
+    return net_bind_addr() == htonl(INADDR_LOOPBACK);
+}
+
 static int ws2_bind_socket(u_short port)
 {
     SOCKADDR_IN local_addr;
@@ -1265,7 +1975,7 @@ static int ws2_bind_socket(u_short port)
 
     memset(&local_addr, 0, sizeof(local_addr));
     local_addr.sin_family = AF_INET;
-    local_addr.sin_addr.s_addr = htonl(INADDR_ANY);
+    local_addr.sin_addr.s_addr = net_bind_addr();   /* [round F FA] */
     local_addr.sin_port = htons(port);
 
     if (bind(s_ws2_socket, (const struct sockaddr *)&local_addr, sizeof(local_addr)) == SOCKET_ERROR) {
@@ -1274,6 +1984,23 @@ static int ws2_bind_socket(u_short port)
     }
 
     s_ws2_socket_bound = 1;
+
+    /* [round F FA] Windows reports an ICMP "port unreachable" for an earlier
+     * sendto as WSAECONNRESET on the NEXT recvfrom of a UDP socket. One peer
+     * that quit or crashed therefore made the host flag connection_lost and
+     * abandon the race for everyone (a 3-player loopback run: client killed
+     * -> host and the other client back at the menu). Turn the report off;
+     * liveness (heartbeats + TD5RE_NET_DROP_MS) decides who is gone. */
+    if (net_ls_reliable()) {
+#ifndef SIO_UDP_CONNRESET
+#define SIO_UDP_CONNRESET _WSAIOW(IOC_VENDOR, 12)
+#endif
+        BOOL report = FALSE;
+        DWORD ret_bytes = 0;
+        if (WSAIoctl(s_ws2_socket, SIO_UDP_CONNRESET, &report, sizeof(report),
+                     NULL, 0, &ret_bytes, NULL, NULL) == SOCKET_ERROR)
+            TD5_LOG_W(NET_LOG, "SIO_UDP_CONNRESET off failed: %d", (int)WSAGetLastError());
+    }
     return 1;
 }
 
@@ -1443,7 +2170,7 @@ static int ws2_browse_init(void)
     ioctlsocket(s_ws2_browse_socket, FIONBIO, &nonblocking);
     memset(&bind_addr, 0, sizeof(bind_addr));
     bind_addr.sin_family = AF_INET;
-    bind_addr.sin_addr.s_addr = htonl(INADDR_ANY);
+    bind_addr.sin_addr.s_addr = net_bind_addr();   /* [round F FA] */
     bind_addr.sin_port = 0;   /* ephemeral: replies come back uniquely to us */
     if (bind(s_ws2_browse_socket, (const struct sockaddr *)&bind_addr,
              (int)sizeof(bind_addr)) == SOCKET_ERROR) {
@@ -1468,8 +2195,9 @@ static void ws2_send_disc_query(void)
     bcast_addr.sin_family = AF_INET;
     bcast_addr.sin_addr.s_addr = htonl(INADDR_BROADCAST);
     bcast_addr.sin_port = htons(WS2_DISCOVERY_PORT);
-    sendto(s_ws2_browse_socket, (const char *)&query, sizeof(query), 0,
-           (const struct sockaddr *)&bcast_addr, (int)sizeof(bcast_addr));
+    if (!net_bind_loopback())   /* [round F FA] loopback-only: no LAN broadcast */
+        sendto(s_ws2_browse_socket, (const char *)&query, sizeof(query), 0,
+               (const struct sockaddr *)&bcast_addr, (int)sizeof(bcast_addr));
 
     memset(&lo_addr, 0, sizeof(lo_addr));
     lo_addr.sin_family = AF_INET;
@@ -1681,6 +2409,9 @@ static int ws2_transport_recv(uint32_t *sender_id, void *buf, int buf_size)
             if (err == WSAEWOULDBLOCK) {
                 return 0;
             }
+            if (err == WSAECONNRESET && net_ls_reliable()) {
+                continue;   /* [round F FA] an old ICMP port-unreachable, not a lost link */
+            }
             TD5_LOG_W(NET_LOG, "recvfrom failed: %d", err);
             if (err == WSAECONNRESET) {
                 s_connection_lost = 1;
@@ -1776,7 +2507,7 @@ static int ws2_transport_send(uint32_t target_id, const void *data, int size)
     const SOCKADDR_IN *target_addr;
     int sent;
     int i;
-    uint8_t pkt[RING_ENTRY_SIZE + NET_TOKEN_SIZE];
+    uint8_t pkt[NET_MAX_DATAGRAM + NET_TOKEN_SIZE];
     int     pkt_len;
 
     if (s_ws2_socket == INVALID_SOCKET || !data || size <= 0 || !s_ws2_socket_bound) {
@@ -1800,6 +2531,10 @@ static int ws2_transport_send(uint32_t target_id, const void *data, int size)
             int sent_any = 0;
             for (i = 0; i < TD5_NET_MAX_PLAYERS; i++) {
                 if (i == s_local_slot || !s_roster[i].active || !s_ws2_peer_valid[i]) {
+                    continue;
+                }
+                /* [round F FA] a slot dropped from the lockstep gets nothing more */
+                if ((uint32_t)s_ls_dropped & (1u << i)) {
                     continue;
                 }
                 sent = sendto(s_ws2_socket, (const char *)pkt, pkt_len, 0,
@@ -1887,7 +2622,7 @@ static int ws2_discovery_init(void)
 
     memset(&bind_addr, 0, sizeof(bind_addr));
     bind_addr.sin_family = AF_INET;
-    bind_addr.sin_addr.s_addr = htonl(INADDR_ANY);
+    bind_addr.sin_addr.s_addr = net_bind_addr();   /* [round F FA] */
     bind_addr.sin_port = htons(WS2_DISCOVERY_PORT);
 
     if (bind(s_ws2_disc_socket, (const struct sockaddr *)&bind_addr,
@@ -1935,7 +2670,8 @@ static void ws2_send_join_nak(const SOCKADDR_IN *from_addr, int reason)
  */
 static void ws2_accept_join(const SOCKADDR_IN *from_addr, const char *name,
                             const char *password, SOCKET reply_socket,
-                            uint32_t peer_proto_version)
+                            uint32_t peer_proto_version, uint32_t peer_knob_hash,
+                            uint64_t peer_mods_hash)
 {
     int slot = -1, active_count = 0;
     int i;
@@ -1943,6 +2679,41 @@ static void ws2_accept_join(const SOCKADDR_IN *from_addr, const char *name,
 
     if (!s_is_host || !from_addr)
         return;
+
+    /* [round F FA] Same build but different sim-affecting TD5RE_* knobs: the
+     * two machines would run different simulations from the first tick. The
+     * version gate below runs first, so a v1/v2 peer still gets VERSION. */
+    if (peer_proto_version == (uint32_t)TD5_NET_PROTO_VERSION &&
+        peer_knob_hash != s_sim_knob_hash) {
+        TD5_LOG_W(NET_LOG, "Join rejected: sim knob hash 0x%08X, ours 0x%08X "
+                  "(the TD5RE_ knob lists are in each side's net log)",
+                  (unsigned)peer_knob_hash, (unsigned)s_sim_knob_hash);
+        ws2_send_join_nak(from_addr, WS2_NAK_KNOBS);
+        return;
+    }
+    /* [round F FA] Race-affecting mods (car tuning, tracks, any non-cosmetic
+     * file) must match too; a cosmetic-only difference hashes to the same value.
+     * The refusal carries the host's mod list so the player knows what to get. */
+    if (peer_proto_version == (uint32_t)TD5_NET_PROTO_VERSION &&
+        peer_mods_hash != td5_mods_sim_hash()) {
+        DiscoveryMsg nak;
+        char summary[160];
+        if (!td5_mods_sim_summary(summary, sizeof summary)) summary[0] = 0;
+        TD5_LOG_W(NET_LOG, "Join rejected: mods hash %016llX, ours %016llX (ours: %s)",
+                  (unsigned long long)peer_mods_hash, (unsigned long long)td5_mods_sim_hash(),
+                  summary[0] ? summary : "no race-affecting mod");
+        memset(&nak, 0, sizeof(nak));
+        nak.magic = WS2_DISCOVERY_MAGIC;
+        nak.disc_type = WS2_DISC_JOIN_NAK;
+        nak.nak_reason = WS2_NAK_MODS;
+        nak.proto_version = (uint32_t)TD5_NET_PROTO_VERSION;
+        snprintf(nak.session_name, sizeof nak.session_name, "%s",
+                 summary[0] ? summary : "NONE");
+        if (s_ws2_socket != INVALID_SOCKET)
+            sendto(s_ws2_socket, (const char *)&nak, sizeof(nak), 0,
+                   (const struct sockaddr *)from_addr, (int)sizeof(*from_addr));
+        return;
+    }
 
     /* [NET PROTO PHASE 0] Version gate FIRST -- before the password and
      * capacity gates. A peer on a different protocol cannot be allowed into
@@ -2035,9 +2806,11 @@ static void ws2_accept_join(const SOCKADDR_IN *from_addr, const char *name,
 
 /** Legacy discovery-socket join entry; delegates to the shared accept path. */
 static void ws2_handle_join_request(const SOCKADDR_IN *from_addr,
-                                    uint32_t peer_proto_version)
+                                    uint32_t peer_proto_version,
+                                    uint32_t peer_knob_hash)
 {
-    ws2_accept_join(from_addr, NULL, NULL, s_ws2_disc_socket, peer_proto_version);
+    ws2_accept_join(from_addr, NULL, NULL, s_ws2_disc_socket, peer_proto_version,
+                    peer_knob_hash, 0u);   /* legacy discovery path: no v4 client uses it */
 }
 
 /** Host: broadcast per-slot names + latency so clients can render the roster. */
@@ -2054,6 +2827,7 @@ static void ws2_broadcast_roster_info(void)
         info.active[i] = s_roster[i].active ? 1u : 0u;
         info.latency_ms[i] = (s_slot_latency[i] >= 0) ? (uint32_t)s_slot_latency[i] : 0u;
         snprintf(info.names[i], sizeof(info.names[i]), "%s", s_roster[i].name);
+        info.td6_color[i] = s_slot_td6_color[i];
     }
     for (i = 0; i < TD5_NET_MAX_PLAYERS; i++) {
         if (i == s_local_slot || !s_roster[i].active || !s_ws2_peer_valid[i]) continue;
@@ -2152,10 +2926,12 @@ static void ws2_handle_game_control(const void *buf, int size, const SOCKADDR_IN
         if (s_is_host && size >= WS2_DISCOVERY_MSG_V0_SIZE) {
             const DiscoveryMsg *dm = (const DiscoveryMsg *)buf;
             char name[64], pw[32];
-            uint32_t ver = (size >= (int)sizeof(DiscoveryMsg)) ? dm->proto_version : 0u;
+            uint32_t ver = (size >= WS2_DISCOVERY_MSG_VER_SIZE) ? dm->proto_version : 0u;
+            uint32_t kh  = (size >= (int)offsetof(DiscoveryMsg, mods_hash)) ? dm->sim_knob_hash : 0u;
+            uint64_t mh  = (size >= (int)sizeof(DiscoveryMsg)) ? dm->mods_hash : 0u;
             strncpy(name, dm->session_name, sizeof(name) - 1); name[sizeof(name) - 1] = '\0';
             strncpy(pw, dm->password, sizeof(pw) - 1);         pw[sizeof(pw) - 1] = '\0';
-            ws2_accept_join(from_addr, name, pw, s_ws2_socket, ver);
+            ws2_accept_join(from_addr, name, pw, s_ws2_socket, ver, kh, mh);
         }
         break;
 
@@ -2188,10 +2964,14 @@ static void ws2_handle_game_control(const void *buf, int size, const SOCKADDR_IN
         if (!s_is_host && size >= WS2_DISCOVERY_MSG_V0_SIZE) {
             const DiscoveryMsg *dm = (const DiscoveryMsg *)buf;
             s_join_nak_reason = (int)dm->nak_reason;
+            /* [round F FA] MODS refusal: the host's mod list rides in session_name */
+            snprintf(s_join_nak_detail, sizeof s_join_nak_detail, "%.*s",
+                     (int)sizeof(dm->session_name) - 1,
+                     (s_join_nak_reason == WS2_NAK_MODS) ? dm->session_name : "");
             s_join_pending = 0;
             TD5_LOG_W(NET_LOG, "JOIN_NAK: reason=%d (host proto v%u, ours v%d)",
                       s_join_nak_reason,
-                      (size >= (int)sizeof(DiscoveryMsg)) ? (unsigned)dm->proto_version : 0u,
+                      (size >= WS2_DISCOVERY_MSG_VER_SIZE) ? (unsigned)dm->proto_version : 0u,
                       TD5_NET_PROTO_VERSION);
         }
         break;
@@ -2245,8 +3025,11 @@ static void ws2_handle_game_control(const void *buf, int size, const SOCKADDR_IN
         if (!s_is_host && size >= (int)sizeof(RosterInfoMsg)) {
             const RosterInfoMsg *ri = (const RosterInfoMsg *)buf;
             int i;
+            /* [round F FA] names + latency only once the race roster is set */
+            int roster_frozen = net_ls_reliable() && (s_active || s_ls_cl_start_acked);
             for (i = 0; i < TD5_NET_MAX_PLAYERS; i++) {
-                s_roster[i].active = ri->active[i] ? 1 : 0;
+                if (!roster_frozen)
+                    s_roster[i].active = ri->active[i] ? 1 : 0;
                 s_slot_latency[i] = (int)ri->latency_ms[i];
                 /* [SEC 2026-06-15] Bound the read: ri->names[i] is wire data
                  * and may not be NUL-terminated within its 32 bytes; a bare
@@ -2256,6 +3039,8 @@ static void ws2_handle_game_control(const void *buf, int size, const SOCKADDR_IN
                          (int)sizeof(ri->names[i]) - 1, ri->names[i]);
                 snprintf(s_roster[i].name, sizeof(s_roster[i].name), "%.*s",
                          (int)sizeof(ri->names[i]) - 1, ri->names[i]);
+                if (i != s_local_slot)   /* [round F FA] remote colours for the lobby */
+                    s_slot_td6_color[i] = ri->td6_color[i];
             }
         }
         break;
@@ -2292,6 +3077,8 @@ static int ws2_send_join_request(const char *player_name)
     req.magic = WS2_DISCOVERY_MAGIC;
     req.disc_type = WS2_DISC_JOIN_REQ;
     req.proto_version = (uint32_t)TD5_NET_PROTO_VERSION;
+    req.sim_knob_hash = s_sim_knob_hash;   /* [round F FA] */
+    req.mods_hash = td5_mods_sim_hash();   /* [round F FA, v4] */
     if (player_name && player_name[0])
         strncpy(req.session_name, player_name, sizeof(req.session_name) - 1);
     strncpy(req.password, s_join_password, sizeof(req.password) - 1);
@@ -2583,6 +3370,21 @@ int td5_net_init(void)
     s_nb_host_started = 0;   /* [#5] reset non-blocking lockstep round state */
     s_nb_client_sent  = 0;
 
+    /* [round F FA] lockstep reliability state + the sim-knob hash */
+    if (!s_ls_cs_init) {
+        InitializeCriticalSection(&s_ls_cs);
+        s_ls_cs_init = 1;
+    }
+    InterlockedExchange(&s_ls_start_unacked, 0);
+    InterlockedExchange(&s_ls_cl_start_acked, 0);
+    InterlockedExchange(&s_ls_leave_deferred, 0);
+    s_ls_start_len = 0;
+    ls_begin_lockstep();
+    s_sim_knob_hash = net_sim_knob_hash(&s_sim_knob_count);
+    TD5_LOG_I(NET_LOG, "lockstep reliability: %s (resend %d ms, drop after %d ms silent, "
+              "waiting shown after %d ms)", net_ls_reliable() ? "ON" : "OFF (v2 behaviour)",
+              net_ls_resend_ms(), net_ls_drop_ms(), td5_net_wait_show_ms());
+
     s_evt_receive = NULL;
     s_evt_stop = NULL;
     s_evt_frame_ack = NULL;
@@ -2631,6 +3433,7 @@ void td5_net_shutdown(void)
         return;
 
     TD5_LOG_I(NET_LOG, "Shutting down network subsystem");
+    td5_net_log_stats("shutdown");
 
     /* S31: tell the peers we're leaving BEFORE tearing the transport down,
      * so a host quit doesn't leave clients sitting in a dead lobby (the
@@ -2678,6 +3481,19 @@ void td5_net_tick(void)
 
     now = td5_plat_time_ms();
 
+    /* [round F FA] Clients that left or were dropped mid-race leave the
+     * roster only once the lockstep is over (the roster is sim state). */
+    if (s_is_host && !s_active && s_ls_leave_deferred) {
+        uint32_t m = (uint32_t)InterlockedExchange(&s_ls_leave_deferred, 0);
+        int i;
+        for (i = 1; i < TD5_NET_MAX_PLAYERS; i++)
+            if ((m & (1u << i)) && s_roster[i].active) {
+                TD5_LOG_I(NET_LOG, "lockstep over: removing slot %d (left / dropped mid-race)", i);
+                host_remove_slot(i);
+            }
+        InterlockedExchange(&s_ls_dropped, 0);
+    }
+
     /* Poll the discovery socket for QUERY (-> ANNOUNCE) and the legacy
        discovery-socket join path. The primary join now rides the game socket. */
     if (s_ws2_disc_socket != INVALID_SOCKET) {
@@ -2694,8 +3510,10 @@ void td5_net_tick(void)
                 break;
             /* v0 peers omit the trailing proto_version; zero it so the join
              * gate sees 0 rather than whatever the last packet left behind. */
-            if (ret < (int)sizeof(DiscoveryMsg))
+            if (ret < WS2_DISCOVERY_MSG_VER_SIZE)
                 disc_msg.proto_version = 0u;
+            if (ret < (int)sizeof(DiscoveryMsg))
+                disc_msg.sim_knob_hash = 0u;   /* [round F FA] pre-v3 */
             if (disc_msg.magic != WS2_DISCOVERY_MAGIC)
                 continue;
 
@@ -2723,7 +3541,8 @@ void td5_net_tick(void)
 
             case WS2_DISC_JOIN_REQ:
                 if (s_is_host)
-                    ws2_handle_join_request(&from_addr, disc_msg.proto_version);
+                    ws2_handle_join_request(&from_addr, disc_msg.proto_version,
+                                            disc_msg.sim_knob_hash);
                 break;
 
             case WS2_DISC_JOIN_ACK:
@@ -2776,7 +3595,9 @@ void td5_net_tick(void)
         announce.proto_version = (uint32_t)TD5_NET_PROTO_VERSION;
         memset(&bcast, 0, sizeof(bcast));
         bcast.sin_family = AF_INET;
-        bcast.sin_addr.s_addr = htonl(INADDR_BROADCAST);
+        /* [round F FA] loopback-only: the beacon goes to 127.0.0.1, not the LAN */
+        bcast.sin_addr.s_addr = net_bind_loopback() ? htonl(INADDR_LOOPBACK)
+                                                    : htonl(INADDR_BROADCAST);
         bcast.sin_port = htons(WS2_DISCOVERY_PORT);
         sendto(s_ws2_disc_socket, (const char *)&announce, sizeof(announce), 0,
                (const struct sockaddr *)&bcast, (int)sizeof(bcast));
@@ -2984,6 +3805,10 @@ int td5_net_create_session_ex(const char *name, const char *player_name,
     /* S10: the transport host path reads s_game_port / s_enable_upnp. */
     s_game_port = (game_port > 0 && game_port <= 65535) ? game_port : WS2_GAME_PORT;
     s_enable_upnp = enable_upnp ? 1 : 0;
+    if (s_enable_upnp && net_bind_loopback()) {   /* [round F FA] loopback-only: no router mapping */
+        TD5_LOG_I(NET_LOG, "UPnP skipped: netplay bound to loopback (TD5RE_NET_BIND_ADDR)");
+        s_enable_upnp = 0;
+    }
     s_upnp_status = TD5_NET_UPNP_IDLE;
 
     /* [SEC 2026-06-15] Mint this session's auth token. Sent to each client in
@@ -3203,6 +4028,11 @@ void td5_net_set_join_password(const char *password)
     }
 }
 
+const char *td5_net_get_join_nak_detail(void)
+{
+    return s_join_nak_detail;
+}
+
 int td5_net_get_join_nak_reason(void)
 {
     return s_join_nak_reason;
@@ -3242,6 +4072,7 @@ void td5_net_seal_session(int sealed)
  */
 void td5_net_unsync(void)
 {
+    td5_net_log_stats("unsync");
     s_active = 0;
     TD5_LOG_I(NET_LOG, "Frame sync deactivated (unsync)");
 }
@@ -3272,10 +4103,27 @@ void td5_net_unsync(void)
  *                      Unchanged on return (host is authoritative).
  * @return 1 on success, 0 on timeout/failure.
  */
+/* [round F FA] The blocking (TD5RE_NET_RENDER_DECOUPLE=0) path, reliable
+ * mode: the same round logic as the non-blocking path, polled until the round
+ * completes. Liveness (TD5RE_NET_DROP_MS) replaces the fixed 20 s timeout. */
+static int net_ls_blocking_round(uint32_t *control_bits, float *frame_dt)
+{
+    for (;;) {
+        int r = s_is_host ? td5_net_host_frame_nb(control_bits, frame_dt)
+                          : td5_net_client_frame_nb(control_bits, frame_dt);
+        if (r > 0) return 1;
+        if (r < 0) return 0;
+        WaitForSingleObject(s_evt_frame_ack, 5);   /* wake early on a frame */
+    }
+}
+
 int td5_net_handle_host_frame(uint32_t *control_bits, float *frame_dt)
 {
     DWORD wait_result;
     int i;
+
+    if (net_ls_reliable() && s_active && s_is_host)
+        return net_ls_blocking_round(control_bits, frame_dt);
 
     if (!s_active || !s_is_host)
         return 0;
@@ -3409,6 +4257,9 @@ int td5_net_handle_client_frame(uint32_t *control_bits, float *frame_dt)
     uint32_t host_id = 0;
     int i;
 
+    if (net_ls_reliable() && s_active && !s_connection_lost)
+        return net_ls_blocking_round(control_bits, frame_dt);
+
     if (!s_active || s_connection_lost)
         return 0;
 
@@ -3516,6 +4367,76 @@ int td5_net_host_frame_nb(uint32_t *control_bits, float *frame_dt)
     if (s_connection_lost)
         return -1;
 
+    if (net_ls_reliable()) {
+        TD5_NetFrame out;
+        uint32_t dropped;
+        if (!s_nb_host_started) {
+            ls_lock();
+            s_player_sync_table[s_local_slot]    = control_bits[s_local_slot];
+            s_player_sync_received[s_local_slot] = 1;
+            ls_unlock();
+            s_nb_host_started = 1;
+            s_ls_round_start_ms = ls_now();
+        }
+        ls_host_apply_drops();
+        ls_lock();
+        if (ls_host_wait_mask() != 0) {
+            ls_unlock();
+            return 0;   /* pending */
+        }
+        /* Merge, archive for re-sends and open the next round under the lock,
+         * so a client input for the next round that lands right after the
+         * broadcast is already taken as the next round's. */
+        dropped = (uint32_t)s_ls_dropped;
+        memset(&out, 0, sizeof(out));
+        out.msg_type = TD5_DXPFRAME;
+        for (i = 0; i < TD5_NET_MAX_PLAYERS; i++)
+            out.control_bits[i] = (s_roster[i].active && !(dropped & (1u << i)))
+                                      ? s_player_sync_table[i] : 0u;
+        /* [round F FA item 4] TD5RE_NET_PAUSE_HOST_ONLY=1: only the host's pause
+         * request reaches the merged frame (decided here, once, for every peer). */
+        if (net_pause_host_only())
+            for (i = 0; i < TD5_NET_MAX_PLAYERS; i++)
+                if (i != s_local_slot) out.control_bits[i] &= ~(uint32_t)TD5_INPUT_NET_PAUSE;
+        out.frame_delta_time = *frame_dt;
+        out.sync_sequence    = s_sync_sequence;
+        out.dropped_mask     = dropped;
+        {   /* [round F FA] stamp at most one race action into this round: the host's own
+             * request first, then the first slot asking (RESTART only from the host) */
+            int act = (int)s_ls_action_req;
+            for (i = 0; i < TD5_NET_MAX_PLAYERS && !act; i++) {
+                int a = (int)s_ls_slot_action[i];
+                if (i == s_local_slot || (dropped & (1u << i))) continue;
+                if (a == TD5_NET_ACTION_LOBBY || a == TD5_NET_ACTION_ENDRACE) act = a;
+            }
+            for (i = 0; i < TD5_NET_MAX_PLAYERS; i++) InterlockedExchange(&s_ls_slot_action[i], 0);
+            if (act) {
+                out.action = (uint32_t)act;
+                out.action_arg = (act == TD5_NET_ACTION_RESTART)
+                    ? (ls_now() ^ (s_sync_sequence * 0x9E3779B9u) ^ 0x5D1C0A3Bu) : 0u;
+                InterlockedExchange(&s_ls_action_req, 0);
+                TD5_LOG_I(NET_LOG, "lockstep: race action %d stamped into round %u", act,
+                          (unsigned)s_sync_sequence);
+            }
+        }
+        s_ls_hist[s_sync_sequence % LS_HIST] = out;
+        s_ls_hist_valid[s_sync_sequence % LS_HIST] = 1;
+        for (i = 0; i < TD5_NET_MAX_PLAYERS; i++)
+            s_player_sync_received[i] = 0;
+        s_sync_sequence++;
+        s_outbound_frame = out;
+        ls_unlock();
+        send_frame_to_all(&out);
+        for (i = 0; i < TD5_NET_MAX_PLAYERS; i++)
+            control_bits[i] = out.control_bits[i];
+        s_ls_applied_dropped = dropped;
+        s_ls_round_action = (int)out.action;
+        s_ls_round_action_arg = out.action_arg;
+        s_nb_host_started = 0;
+        ls_round_done();
+        return 1;
+    }
+
     if (!s_nb_host_started) {
         s_player_sync_table[s_local_slot]    = control_bits[s_local_slot];
         s_player_sync_received[s_local_slot] = 1;
@@ -3560,6 +4481,75 @@ int td5_net_client_frame_nb(uint32_t *control_bits, float *frame_dt)
         if (!run_resync_barrier_client())
             return -1;
         s_nb_client_sent = 0;
+    }
+
+    /* [round F FA] Round-numbered client path. "Round received" is read from
+     * state (the worker moved s_sync_sequence past the round we submitted),
+     * not from the auto-reset event, so nothing that waits on the event can
+     * swallow a completed round. */
+    if (net_ls_reliable()) {
+        uint32_t now = ls_now();
+        if (!s_nb_client_sent) {
+            memset(&s_ls_client_frame, 0, sizeof(s_ls_client_frame));
+            s_ls_client_frame.msg_type = TD5_DXPFRAME;
+            s_ls_client_frame.sync_sequence = *(volatile uint32_t *)&s_sync_sequence;
+            s_ls_client_frame.action = (uint32_t)s_ls_action_req;   /* [round F FA] until it comes back */
+            if (s_local_slot >= 0 && s_local_slot < TD5_NET_MAX_PLAYERS)
+                s_ls_client_frame.control_bits[s_local_slot] = control_bits[s_local_slot];
+            s_waiting_for_frame_ack = 1;
+            if (s_transport_send)
+                s_transport_send(0, &s_ls_client_frame, FRAME_MSG_SIZE);   /* 0 = the host */
+            s_nb_client_sent = 1;
+            s_ls_round_start_ms = now;
+            s_ls_client_last_send_ms = now;
+            s_ls_round_resent = 0;
+        }
+        MemoryBarrier();
+        if (*(volatile uint32_t *)&s_sync_sequence == s_ls_client_frame.sync_sequence) {
+            /* Pending. The host gone silent -> give up; else re-send on the timer. */
+            if (s_client_last_host_ms &&
+                ls_since(now, s_client_last_host_ms) > (uint32_t)net_ls_drop_ms()) {
+                TD5_LOG_W(NET_LOG, "lockstep: host silent for %u ms at round %u -> connection lost",
+                          (unsigned)ls_since(now, s_client_last_host_ms),
+                          (unsigned)s_ls_client_frame.sync_sequence);
+                s_connection_lost = 1;
+                return -1;
+            }
+            if (ls_since(now, s_ls_client_last_send_ms) >= (uint32_t)ls_client_rto_ms()) {
+                TD5_NetFrame again = s_ls_client_frame;
+                again.flags |= TD5_NETFRAME_F_RESEND;
+                if (s_transport_send)
+                    s_transport_send(0, &again, FRAME_MSG_SIZE);
+                s_ls_client_last_send_ms = now;
+                s_ls_stats.resends++;
+                s_ls_round_resent = 1;
+            }
+            return 0;
+        }
+        MemoryBarrier();
+        s_waiting_for_frame_ack = 0;
+        s_nb_client_sent = 0;
+        for (i = 0; i < TD5_NET_MAX_PLAYERS; i++)
+            control_bits[i] = s_player_sync_table[i];
+        *frame_dt = s_received_frame_dt;
+        s_ls_applied_dropped = (uint32_t)s_ls_rx_dropped;
+        s_ls_round_action = (int)s_ls_rx_action;
+        s_ls_round_action_arg = (uint32_t)s_ls_rx_action_arg;
+        if (s_ls_round_action) InterlockedExchange(&s_ls_action_req, 0);   /* delivered */
+        if (!s_ls_round_resent && s_ls_stats.rounds > 0 && s_ls_round_start_ms) {
+            int sample = (int)ls_since(now, s_ls_round_start_ms);
+            if (!s_ls_srtt_ms) {
+                s_ls_srtt_ms = sample > 0 ? sample : 1;
+                s_ls_rttvar_ms = sample / 2;
+            } else {
+                int d = sample - s_ls_srtt_ms;
+                s_ls_rttvar_ms += ((d < 0 ? -d : d) - s_ls_rttvar_ms) / 4;
+                s_ls_srtt_ms += d / 8;
+                if (s_ls_srtt_ms < 1) s_ls_srtt_ms = 1;
+            }
+        }
+        ls_round_done();
+        return 1;
     }
 
     if (!s_nb_client_sent) {
@@ -3687,6 +4677,9 @@ int td5_net_enumerate_sessions(void)
 void td5_net_set_local_car(int car_index, int paint_index, int td6_color,
                            int td6_color2, int td6_pattern)
 {
+    TD5_LOG_I(NET_LOG, "local car announce: slot %d car %d paint %d color %06X color2 %06X pat %d",
+              s_local_slot, car_index, paint_index, (unsigned)td6_color & 0xFFFFFFu,
+              (unsigned)td6_color2 & 0xFFFFFFu, td6_pattern);
     if (s_local_slot >= 0 && s_local_slot < TD5_NET_MAX_PLAYERS) {
         s_slot_car[s_local_slot]        = car_index;
         s_slot_paint[s_local_slot]      = paint_index;
@@ -3712,6 +4705,29 @@ void td5_net_set_local_car(int car_index, int paint_index, int td6_color,
 }
 
 /** The latest announced TD6 body colour for a slot (-1 = none chosen). */
+/* [round F FA item 3] Race-frozen nickname: the DXPSTART copy while a race
+ * runs (identical on every peer), else the lobby roster. */
+const char *td5_net_get_race_slot_name(int slot)
+{
+    if (slot < 0 || slot >= TD5_NET_MAX_PLAYERS) return "";
+    if (s_race_config_valid && s_race_config.proto_version == (uint32_t)TD5_NET_PROTO_VERSION &&
+        s_race_config.names[slot][0])
+        return s_race_config.names[slot];
+    return td5_net_get_slot_name(slot);
+}
+
+uint32_t td5_net_get_slot_display_rgb(int slot)
+{
+    static const uint32_t k_slot_rgb[TD5_NET_MAX_PLAYERS] = {
+        0xE03030u, 0x3070E0u, 0x30B040u, 0xE0C020u, 0xA040D0u, 0xF08020u
+    };
+    int32_t c;
+    if (slot < 0 || slot >= TD5_NET_MAX_PLAYERS) return 0xB0B0B0u;
+    c = s_active && s_race_config_valid ? s_race_config.td6_color[slot] : s_slot_td6_color[slot];
+    if (c < 0 || (uint32_t)c == 0x00FFFFFFu) return k_slot_rgb[slot];
+    return (uint32_t)c & 0x00FFFFFFu;
+}
+
 int td5_net_get_slot_td6_color(int slot)
 {
     if (slot < 0 || slot >= TD5_NET_MAX_PLAYERS)
@@ -3776,7 +4792,7 @@ int td5_net_get_race_config(TD5_NetRaceConfig *out)
 
 int td5_net_send(TD5_NetMsgType type, const void *data, int size)
 {
-    uint8_t buf[RING_ENTRY_SIZE];
+    uint8_t buf[NET_MAX_DATAGRAM];
     int total_size;
     int i;
 
@@ -3836,14 +4852,27 @@ int td5_net_send(TD5_NetMsgType type, const void *data, int size)
         if (data && size >= (int)sizeof(TD5_NetRaceConfig)) {
             race_config_publish(data);
         }
-        for (i = 0; i < TD5_NET_MAX_PLAYERS; i++) {
-            if (i == s_local_slot) continue;
-            if (s_roster[i].active) {
-                /* S31: the full payload (race config) rides with the START */
-                s_transport_send(s_roster[i].id, buf, total_size);
-                s_pending_ack_count++;
-                s_expected_ack_count++;
+        {
+            uint32_t unacked = 0;
+            for (i = 0; i < TD5_NET_MAX_PLAYERS; i++) {
+                if (i == s_local_slot) continue;
+                if (s_roster[i].active) {
+                    /* S31: the full payload (race config) rides with the START */
+                    s_transport_send(s_roster[i].id, buf, total_size);
+                    s_pending_ack_count++;
+                    s_expected_ack_count++;
+                    unacked |= 1u << i;
+                }
             }
+            /* [round F FA] keep the packet; the worker re-sends it to every
+             * client that has not ACKed it yet (ls_worker_service). */
+            if (total_size <= (int)sizeof(s_ls_start_pkt)) {
+                memcpy(s_ls_start_pkt, buf, (size_t)total_size);
+                s_ls_start_len = total_size;
+            }
+            s_ls_start_last_ms = ls_now();
+            s_ls_start_resends = 0;
+            InterlockedExchange(&s_ls_start_unacked, (LONG)unacked);
         }
         break;
 
@@ -3978,8 +5007,13 @@ void td5_net_race_done(void)
     int i;
     if (!s_active)
         return;
+    td5_net_log_stats("race_done");
     s_active = 0;
-    s_sync_sequence = 0;
+    /* [round F FA] reliable mode keeps the round counter: a peer that missed the
+     * last merged round (e.g. the one carrying BACK TO LOBBY) keeps re-sending its
+     * input and the worker answers it from the history, which needs r < this.
+     * The next race start resets it (START_CONFIRM / last ACK). */
+    if (!net_ls_reliable()) s_sync_sequence = 0;
     s_waiting_for_frame_ack = 0;
     for (i = 0; i < TD5_NET_MAX_PLAYERS; i++)
         s_player_sync_received[i] = 0;

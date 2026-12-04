@@ -74,6 +74,9 @@ void td5_roam_session_spawn(int slot, void *actor);    /* places a human's actor
  * g_td5.num_human_players (the frontend's local MP flow, or AutoRace DefaultPlayers); 1 outside a session. */
 #define TD5_ROAM_MAX_HUMANS 6
 int  td5_roam_humans(void);
+/* [round F FB item 3] 1 when the session was armed from the lobby's COP CHASE game mode (local split screen): its
+ * city races are cop chases with the lobby's roles. Fixed at session start (the overrides force the MP mode to RACE). */
+int  td5_roam_lobby_cop_chase(void);
 /* 1 when human slot `slot` is a simulated test player (g_td5.mp_ai_player_mask): the roam route driver
  * steers it (td5_roam_ai.c "pilots"), it still races as a human (pane, HUD, progress, results). */
 int  td5_roam_human_ai_driven(int slot);

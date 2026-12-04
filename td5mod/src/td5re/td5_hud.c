@@ -2269,8 +2269,8 @@ void td5_hud_draw_net_pause_overlay(void)
 
     td5_vui_quad(L, T, w, h, 0x90000000u, -1, 0.0f, 0.0f, 0.0f, 0.0f);
 
-    nm = td5_net_get_slot_name(slot);
-    snprintf(l1, sizeof l1, "PAUSED BY %s", (nm && nm[0]) ? nm : "PLAYER");
+    nm = td5_net_get_race_slot_name(slot);   /* [round F FA] race-frozen name */
+    snprintf(l1, sizeof l1, TR("PAUSED BY %s"), (nm && nm[0]) ? nm : TR("A PLAYER"));
 
     float ts = w / 640.0f;
     if (ts > 1.5f)  ts = 1.5f;
@@ -2284,7 +2284,76 @@ void td5_hud_draw_net_pause_overlay(void)
     float cy = (T + B) * 0.5f;
     float line_h = 26.0f * ts;
     td5_vui_text_centered(cx, cy - line_h * 0.5f, l1, 0xFFFFFFFFu, ts, ts);
-    td5_vui_text_centered(cx, cy + line_h * 0.6f, "WAITING FOR THEM TO CONTINUE",
+    td5_vui_text_centered(cx, cy + line_h * 0.6f, TR("WAITING FOR THEM TO CONTINUE"),
+                          0xFFFFC050u, ts * 0.7f, ts * 0.7f);
+}
+
+/* [round F FA] Net-race lockstep stall + dropped-player notice. Render-only:
+ * reads the net layer's wall-clock stall time, never touches sim state. */
+void td5_hud_draw_net_wait_overlay(void)
+{
+    static uint32_t s_seen_dropped;
+    static uint32_t s_dropped_note_ms;
+    static int      s_dropped_note_slot = -1;
+    const TD5_HudViewLayout *vl;
+    float L, T, R, B, w, h, ts, cx, cy, line_h;
+    uint32_t who = 0, stall, dropped;
+    char l1[96];
+    int slot;
+
+    if (!g_td5.network_active || !td5_net_is_active()) {
+        s_seen_dropped = 0;
+        s_dropped_note_slot = -1;
+        return;
+    }
+    vl = &s_view_layout[0];   /* net races: 1 pane */
+    L = vl->vp_int_left;  T = vl->vp_int_top;
+    R = vl->vp_int_right; B = vl->vp_int_bottom;
+    w = R - L; h = B - T;
+    if (w < 2.0f || h < 2.0f) return;
+    ts = w / 640.0f;
+    if (ts > 1.5f)  ts = 1.5f;
+    if (ts < 0.35f) ts = 0.35f;
+    cx = (L + R) * 0.5f;
+    cy = (T + B) * 0.5f;
+    line_h = 26.0f * ts;
+
+    /* A newly dropped slot: name it for 5 s near the top of the view. */
+    dropped = td5_net_dropped_mask();
+    if (dropped & ~s_seen_dropped) {
+        uint32_t fresh = dropped & ~s_seen_dropped;
+        for (slot = 0; slot < TD5_NET_MAX_PLAYERS; slot++)
+            if (fresh & (1u << slot)) break;
+        s_dropped_note_slot = slot;
+        s_dropped_note_ms = td5_plat_time_ms();
+        s_seen_dropped = dropped;
+    }
+    if (s_dropped_note_slot >= 0 && td5_plat_time_ms() - s_dropped_note_ms < 5000u) {
+        const char *nm = td5_net_get_slot_name(s_dropped_note_slot);
+        snprintf(l1, sizeof l1, TR("%s LEFT THE RACE"), (nm && nm[0]) ? nm : TR("A PLAYER"));
+        td5_vui_text_centered(cx, T + h * 0.18f, l1, 0xFFFFC050u, ts * 0.8f, ts * 0.8f);
+    }
+
+    stall = td5_net_stall_info(&who);
+    if (!who || stall < (uint32_t)td5_net_wait_show_ms()) return;
+    for (slot = 0; slot < TD5_NET_MAX_PLAYERS; slot++)
+        if (who & (1u << slot)) break;
+    if (slot >= TD5_NET_MAX_PLAYERS) return;
+    {
+        const char *nm = td5_net_get_slot_name(slot);
+        snprintf(l1, sizeof l1, TR("WAITING FOR %s"), (nm && nm[0]) ? nm : TR("A PLAYER"));
+    }
+    td5_vui_quad(L, T, w, h, 0x90000000u, -1, 0.0f, 0.0f, 0.0f, 0.0f);
+    {
+        float maxw = w * 0.88f;
+        int guard;
+        for (guard = 0; guard < 10; guard++) {
+            if (td5_vui_text_width(l1, ts) <= maxw) break;
+            ts *= 0.88f;
+        }
+    }
+    td5_vui_text_centered(cx, cy - line_h * 0.5f, l1, 0xFFFFFFFFu, ts, ts);
+    td5_vui_text_centered(cx, cy + line_h * 0.6f, TR("CONNECTION PROBLEM - ESC TO LEAVE"),
                           0xFFFFC050u, ts * 0.7f, ts * 0.7f);
 }
 
@@ -5111,6 +5180,46 @@ static void hud_filler_draw_standings(float cl, float ct, float cr, float cb)
         float ny = ry + row_h * 0.5f - 15.5f * ts;   /* cell-top anchor -> caps centred */
         td5_vui_text(x0 + 6.0f * ts, ny, line, tcol, ts, ts);
     }
+}
+
+/* [round F FA item 3] Network race: a compact positions list (live race order,
+ * each net player by nickname in their car colour, AI as CAR n) at the right edge
+ * of the single pane. Names and colours come from the race identities set at
+ * race start from the DXPSTART config, so every peer shows the same list.
+ * TD5RE_NET_STANDINGS=0 hides it. */
+static int hud_net_standings_on(void)
+{
+    static int v = -1;
+    if (v < 0) v = td5_env_int("TD5RE_NET_STANDINGS", 1, 0, 1);
+    return v;
+}
+
+void td5_hud_draw_net_standings(void)
+{
+    const TD5_HudViewLayout *vl;
+    float L, T, R, B, w, h, row_h, cl, cr, ct, cb;
+    int n = 0, pos;
+    if (!g_td5.network_active || !s_hud_id_active || !hud_net_standings_on()) return;
+    if (g_demo_mode != 0) return;
+    for (pos = 0; pos < g_racer_count && pos < TD5_MAX_RACER_SLOTS; pos++) {
+        int slot = td5_game_get_race_order(pos);
+        if (slot < 0 || slot >= TD5_MAX_RACER_SLOTS) continue;
+        if (td5_game_get_slot_state(slot) == 3) continue;
+        n++;
+    }
+    if (n < 2) return;
+    vl = &s_view_layout[0];
+    L = vl->vp_int_left;  T = vl->vp_int_top;
+    R = vl->vp_int_right; B = vl->vp_int_bottom;
+    w = R - L; h = B - T;
+    if (w < 100.0f || h < 100.0f) return;
+    row_h = h * 0.042f;
+    if (row_h < 10.0f) row_h = 10.0f;
+    cr = R - w * 0.012f;
+    cl = cr - w * 0.19f;
+    ct = T + h * 0.30f;
+    cb = ct + (row_h + 2.0f) * (float)n + (cr - cl) * 0.12f;
+    hud_filler_draw_standings(cl, ct, cr, cb);
 }
 
 /* Fill every grid cell NOT occupied by a player viewport (per the authoritative

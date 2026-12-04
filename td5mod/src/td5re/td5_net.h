@@ -64,8 +64,12 @@ int  td5_net_get_max_players(void);
 /* Client: set the password to send with the JOIN request (before joining). */
 void td5_net_set_join_password(const char *password);
 /* Last join rejection reason: 0=none, 1=session full, 2=wrong/again password,
- * 3=protocol version mismatch (peer runs a different td5re build). */
+ * 3=protocol version mismatch (peer runs a different td5re build),
+ * 5=[round F FA] different sim-affecting TD5RE_* test knobs,
+ * 6=[round F FA] different race-affecting mods (detail: the host's mod list). */
 int  td5_net_get_join_nak_reason(void);
+/* [round F FA] Reason 6 (MODS): the host's "id@version,..." list, else "". */
+const char *td5_net_get_join_nak_detail(void);
 const char *td5_net_get_slot_name(int slot);    /* "" if empty */
 int  td5_net_get_slot_latency_ms(int slot);     /* -1 = unknown (e.g. self/host) */
 
@@ -119,8 +123,51 @@ int  td5_net_get_enum_session_info(int index, int *player_count, int *max_player
  *   2 -- TD6 secondary paint over the net. Adds TD5_NetRaceConfig
  *        .{td6_color2,td6_pattern}[6] (436 -> 484) and the CarInfoMsg
  *        .{td6_color2,td6_pattern} fields, so remote cars render the chosen
- *        two-tone / stripe / split livery instead of a solid primary. */
-#define TD5_NET_PROTO_VERSION 2
+ *        two-tone / stripe / split livery instead of a solid primary.
+ *   3 -- [round F FA] lockstep reliability: TD5_NetFrame.sync_sequence is the
+ *        round number in BOTH directions (client inputs too), plus
+ *        .dropped_mask / .flags; new DXPHEARTBEAT (type 13); the DXPSTART /
+ *        ACK_REPLY / START_CONFIRM handshake is retransmitted; DiscoveryMsg
+ *        gains .sim_knob_hash (JOIN_NAK reason 5 on a mismatch).
+ *   4 -- [round F FA] DiscoveryMsg.mods_hash (td5_mods_sim_hash) in JOIN_REQ;
+ *        JOIN_NAK reason 6 (MODS) carries the host's mod list in session_name.
+ *   5 -- [round F FA] TD5_NetRaceConfig.roster_mask (484 -> 488): clients take
+ *        the race roster from the reliable DXPSTART, not from ROSTER_INFO.
+ *   6 -- [round F FA item 3] TD5_NetRaceConfig.names[6][32] (488 -> 680, the
+ *        datagram limit is now 1024 bytes); RosterInfoMsg.color[6] (each
+ *        player's car colour for the lobby).
+ *   7 -- [round F FA] TD5_NetFrame.action/.action_arg: RESTART / BACK TO LOBBY /
+ *        END RACE ride the lockstep (were one-shot DXPDATA 0x19/0x17/0x1A). */
+#define TD5_NET_PROTO_VERSION 7
+
+/* [round F FA] Pause-menu race actions carried in the lockstep frames. */
+#define TD5_NET_ACTION_RESTART 1   /* host only; action_arg = the new race seed */
+#define TD5_NET_ACTION_LOBBY   2   /* the race ends, everyone back to the lobby  */
+#define TD5_NET_ACTION_ENDRACE 3   /* force-finish: results for everyone          */
+/* Ask for an action; it reaches every peer in a merged round and is applied there.
+ * Returns 0 when refused (a client asking for RESTART). */
+int  td5_net_request_race_action(int code);
+/* The action carried by the round that just completed (0 = none); consumed. */
+int  td5_net_take_round_action(uint32_t *arg);
+/* 1 while this machine's own request has not come back in a merged round. */
+int  td5_net_race_action_pending(void);
+
+/* --- [round F FA] lockstep reliability (TD5RE-only) ----------------------
+ * The lockstep round the next exchange is for (host: the round it collects;
+ * client: the broadcast it expects). Deterministic: the same on every peer
+ * for the same sim tick. */
+uint32_t td5_net_current_round(void);
+/* Stall query for the HUD: returns how long (ms) the open round has been
+ * waiting, 0 when no round is waiting. *who gets the slots it waits for
+ * (a client waiting on the host itself gets the host's slot bit). */
+uint32_t td5_net_stall_info(uint32_t *who);
+/* Slots dropped from the lockstep as of the last completed round (identical
+ * on every peer: it rides in the host's merged frame). */
+uint32_t td5_net_dropped_mask(void);
+/* Wait (ms) after which the HUD shows WAITING FOR <name> (TD5RE_NET_WAIT_SHOW_MS). */
+int      td5_net_wait_show_ms(void);
+/* Log the per-race lockstep statistics line ([NETSTAT]) once. */
+void     td5_net_log_stats(const char *why);
 
 /* --- S31 network race config (2026-06-10) -------------------------------
  * Host-authoritative race parameters broadcast in the DXPSTART payload so
@@ -196,18 +243,37 @@ typedef struct TD5_NetRaceConfig {
      * int32, same wire rules as the fields above. */
     int32_t  td6_color2[6];       /* per-slot TD6 secondary body RGB (-1 = solid) */
     int32_t  td6_pattern[6];      /* per-slot paint pattern (0=SOLID..3=SPLIT) */
+    /* [round F FA, proto v5] The host's roster at START (bit = net slot). The
+     * lobby roster reaches clients only through the 1 Hz ROSTER_INFO, which has
+     * no retry: a client that missed the last one built a race with one human
+     * slot fewer and desynced from tick 0 (20% burst-loss loopback run). The
+     * DXPSTART is re-sent until ACKed, so this copy always arrives. */
+    uint32_t roster_mask;
+    /* [round F FA item 3, proto v6] Each net slot's nickname as the HOST knows it
+     * (its roster: the JOIN_REQ name), frozen for the race. The HUD name plates,
+     * the positions list and the results read THIS copy, so every peer shows the
+     * same names even if a lobby ROSTER_INFO was lost. NUL-terminated, "" = empty. */
+    char     names[6][32];
 } TD5_NetRaceConfig;
 /* WIRE CONTRACT -- host->client race setup, exchanged by whole-struct memcpy
  * of sizeof(TD5_NetRaceConfig). All-int32 layout by design (see note above),
  * so it is identical on 32- and 64-bit builds. Adding a member changes the
  * protocol; bump BOTH this number and TD5_NET_PROTO_VERSION deliberately and
  * in step with both endpoints. 428 -> 436 at proto version 1; 436 -> 484 at
- * proto version 2 (td6_color2[6] + td6_pattern[6]). */
-_Static_assert(sizeof(TD5_NetRaceConfig) == 484, "TD5_NetRaceConfig is a wire format -- size must not change");
+ * proto version 2 (td6_color2[6] + td6_pattern[6]); 484 -> 488 at proto
+ * version 5 (roster_mask); 488 -> 680 at proto version 6 (names[6][32]). */
+_Static_assert(sizeof(TD5_NetRaceConfig) == 680, "TD5_NetRaceConfig is a wire format -- size must not change");
 
 void td5_net_set_local_car(int car_index, int paint_index, int td6_color,
                            int td6_color2, int td6_pattern);
 int  td5_net_get_slot_td6_color(int slot);
+/* [round F FA item 3] A net slot's nickname for THIS race (the DXPSTART copy),
+ * falling back to the lobby roster; "" when unknown. */
+const char *td5_net_get_race_slot_name(int slot);
+/* [round F FA item 3] A slot's display colour as 0xRRGGBB: its chosen TD6 body
+ * colour when set, else a fixed per-slot colour. Host: from CAR_INFO; client:
+ * from ROSTER_INFO (lobby) or the race config (race). */
+uint32_t td5_net_get_slot_display_rgb(int slot);
 int  td5_net_get_slot_td6_color2(int slot);
 int  td5_net_get_slot_td6_pattern(int slot);
 int  td5_net_get_slot_car(int slot, int *car_index, int *paint_index);

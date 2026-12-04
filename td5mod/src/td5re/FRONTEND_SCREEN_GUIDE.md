@@ -193,7 +193,8 @@ centred on their row.
 - **[RT2 P8] LIGHTING OPTIONS (screen 51, `Screen_LightingOptions` in
   `td5_fe_menu.c`)** — the RT-lighting per-feature sub-screen. **Since round UA
   (2026-11-08) it is reached from PERFORMANCE (53) row 3 "LIGHTING OPTIONS"**
-  (rows there: 0 AUTO-SELECT, 1 GRAPHICS ◄►, 2 LIGHTING ◄►, 3 LIGHTING OPTIONS
+  (rows there: 0 AUTO-SELECT (round F FC: on a DXR GPU it also runs the lighting benchmark race,
+  td5_rt_bench.c, and the screen draws a "LIGHTING MEASURED" line under OK), 1 GRAPHICS ◄►, 2 LIGHTING ◄►, 3 LIGHTING OPTIONS
   nav, 4 CUSTOM nav, 5 OK); its OK and BACK return to PERFORMANCE
   (`frontend_get_parent_screen`), and the selftest screen walk reaches it via
   `k_ssw_light_opts` (td5_game.c). GRAPHICS OPTIONS (16) no longer has the row:

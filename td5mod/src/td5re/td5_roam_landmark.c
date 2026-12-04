@@ -661,9 +661,9 @@ static int lm_cap_quad(LmEm *e, int pal, const double *X, const double *Y, const
 static int lm_min_box(const double *x, const double *z, int n, double *ux, double *uz, double *cx, double *cz,
                       double *ha, double *hb)
 {
-    double hx[64], hz[64], best = 1e300;
-    int idx[64], nh = 0, i, j, start = 0;
-    if (n < 3 || n > 64) return 0;
+    double hx[TD5_GEOB_RING_MAX], hz[TD5_GEOB_RING_MAX], best = 1e300;
+    int idx[TD5_GEOB_RING_MAX], nh = 0, i, j, start = 0;
+    if (n < 3 || n > TD5_GEOB_RING_MAX) return 0;
     /* gift wrap (n <= 64): the leftmost point, then the most clockwise successor */
     for (i = 1; i < n; i++) if (x[i] < x[start] || (x[i] == x[start] && z[i] < z[start])) start = i;
     i = start;
@@ -675,7 +675,7 @@ static int lm_min_box(const double *x, const double *z, int n, double *ux, doubl
             if (c < 0.0 || (c == 0.0 && hypot(x[j] - x[i], z[j] - z[i]) > hypot(x[q] - x[i], z[q] - z[i]))) q = j;
         }
         i = q;
-    } while (i != start && nh < 64);
+    } while (i != start && nh < TD5_GEOB_RING_MAX);
     (void)idx;
     if (nh < 3) return 0;
     for (i = 0; i < nh; i++) {

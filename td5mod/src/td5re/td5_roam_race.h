@@ -53,6 +53,9 @@ typedef struct {
     int traffic;     /* [F8] 0 off / 1 low / 2 high (td5_roam_traffic.c) */
     int cops;        /* [F10] 0 off (the default) / 1 on: police on the route corridor (td5_roam_cops.c) */
     int opponents;   /* [F7] AI racers 0..5 (td5_roam_ai.h); 0 = a solo sprint */
+    int time_trial;  /* [round F FB] 1 = TIME TRIAL: solo, traffic and cops off, best + ghost per route */
+    int cop_chase;   /* [round F FB item 3] 1 = COP CHASE, single player (the player is the cop); split screen
+                      * takes the lobby's COP CHASE mode (td5_roam_lobby_cop_chase) */
 } TD5_RoamRaceSetup;
 
 /* The last finished (or abandoned) run, for the results panel and the self-test. */
@@ -93,6 +96,40 @@ int  td5_roam_race_state(void);
 int  td5_roam_race_traffic_level(void);      /* [F8] the running race's TRAFFIC row: 0 off / 1 low / 2 high */
 int  td5_roam_race_cops(void);               /* [F10] the running race's COPS row: 1 on / 0 off (default) */
 int  td5_roam_race_running(void);            /* COUNTDOWN or RACING */
+int  td5_roam_race_go_serial(void);
+/* ---- [round F FB item 2] TIME TRIAL (plan docs/plans/ROUND_F_FB_time_trial.md) ----
+ * A time trial is a race with time_trial = 1: no opponents, traffic and cops off (TD5RE_ROAM_TT_TRAFFIC=1
+ * keeps the race's own rows). Its best lives in routes/tt/<id>.best (+ <id>.ghost), id = FNV-1a of the
+ * driven edge hash, the route type and the laps, so it follows the streets, not the route's name. */
+#define TD5_TT_NONE      0
+#define TD5_TT_FIRST     1   /* no best before: this run set it */
+#define TD5_TT_NEW_BEST  2
+#define TD5_TT_SLOWER    3   /* not beaten (equal counts as not beaten) */
+typedef struct {
+    int      active;          /* the running / last race is a time trial */
+    uint32_t id;
+    long     prev_best;       /* best before this run, 0 = none */
+    long     ticks;           /* this run, 0 = not finished */
+    int      verdict;         /* TD5_TT_* once finished */
+    long     delta;           /* ticks - prev_best (negative = faster) */
+    int      ghost_frames;    /* frames of the ghost loaded for this run, 0 = none */
+    int      ghost_saved;     /* frames written at this finish, 0 = none */
+} TD5_RoamTTInfo;
+int  td5_roam_race_time_trial(void);                         /* the running race is a time trial */
+/* ---- [round F FB item 3] COP CHASE in the city (plan docs/plans/ROUND_F_FB_copchase_city.md) ---- */
+#define TD5_CC_FREE     0
+#define TD5_CC_BUSTED   1
+#define TD5_CC_FINISH   2    /* escaped: through the FINISH */
+#define TD5_CC_LOST     3    /* escaped: far from every cop long enough */
+#define TD5_CC_TIMEOUT  4    /* escaped: still free at the time cap */
+int  td5_roam_race_cop_chase(void);                          /* the running / last race is a city cop chase */
+int  td5_roam_race_cc_free(int slot);                        /* 1 = a suspect still free (cops aim at these) */
+int  td5_roam_race_cc_state(int slot);                       /* TD5_CC_* of racer slot `slot` (-1 = not a suspect) */
+void td5_roam_race_tt_info(TD5_RoamTTInfo *out);             /* kept after the session ends (results screen) */
+int  td5_roam_race_tt_verdict_text(char *buf, size_t cap);   /* 1 = the last finished race was a time trial */
+#ifndef TD5RE_RELEASE
+void td5_roam_race_dev_tt_reset(int on);   /* DEV: the next time trial deletes its routes/tt files first (rows) */
+#endif          /* [round F FB] bumped at every GO (process lifetime; the replay recorder) */
 int  td5_roam_race_barriers_live(void);      /* barrier collision on (COUNTDOWN, RACING; FINISHED while opponents still run) */
 void td5_roam_race_reset(void);              /* roam session start / end: back to OFF, barriers cleared */
 const TD5_RoamRaceResult *td5_roam_race_result(void);
@@ -200,6 +237,10 @@ void     td5_roam_sprint_test_disarm(void);
 /* [roam RA] the split-screen rows: n humans (slot 0 this test, the others simulated test players); per-human checks */
 void     td5_roam_sprint_test_set_humans(int n);
 void     td5_roam_sprint_test_set_natural_end(int on);   /* [round VE] the v12 row: no end hold, judged at the line */
+void     td5_roam_sprint_test_set_cops(int on);          /* [round F FB] the replay field row: COPS on (after _arm) */
+void     td5_roam_sprint_test_set_time_trial(int on);    /* [round F FB item 2] the tt rows (after _arm) */
+void     td5_roam_sprint_test_set_cop_chase(int on);     /* [round F FB item 3] the single-player cc rows (after _arm) */
+void     td5_roam_race_dev_cc_params(int head_s, int esc_m);   /* [round F FB item 3] DEV: -1 = the knob */
 int      td5_roam_sprint_test_mode(void);
 uint32_t td5_roam_sprint_test_bits(struct TD5_Actor *a);   /* slot 0 control bits, 0 when idle */
 int      td5_roam_sprint_test_done(void);

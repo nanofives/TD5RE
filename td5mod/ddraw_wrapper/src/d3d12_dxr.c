@@ -318,9 +318,45 @@ static void dxr_prewarm_join(void); /* [round UA] forward: shutdown / device cha
 
 /* ---- descriptor-handle helpers (aggregate-return -> explicit out-param) ----- */
 
+/* [round F FC] ONE FIXED-TABLE COPY PER FRAME (the 2026-12-03 GPU hang). The fixed slots 0..15 of the shader-visible
+ * heap (output/mask UAVs, TLAS t0, depth/G-buffer t1/t2, masks' SRVs, VB/IB/GeoRecord t3-t5) were ONE copy that the
+ * CPU rewrote while recorded lists could still read it: the GPU reads a descriptor when it EXECUTES. Every TLAS build
+ * rewrote slot 3 to its own buffer, so during the two-frame loading warmup frame A's second dispatch could traverse
+ * the OTHER TLAS buffer, still holding the previous race's TLAS whose BLAS ranges the pool had given to new BLAS:
+ * garbage traversal, a hang without a fault. Now (TD5RE_RT_TLAS_TABLE_PER_BUFFER=1, default) every write to a fixed
+ * slot goes to a CPU-only staging heap, and every GPU handle to a fixed slot points into one of two shader-visible
+ * copies, chosen by the frame serial's parity and refreshed from staging when the staging changed: a copy is only
+ * rewritten by the frame that binds it, whose previous user (two frames back) has completed. 0 = the old single
+ * table, with a dev log (TABLE HAZARD) when a TLAS / depth / G-buffer slot is rewritten while a frame that bound
+ * the table is not finished. */
+#define DXR_FIXED_SLOTS     16
+#define DXR_TABLE_COPY_BASE 2048            /* copies at 2048 and 2064 (past the bindless + scratch slots) */
+static ID3D12DescriptorHeap *s_fixed_staging;   /* CPU-only, DXR_FIXED_SLOTS descriptors */
+static unsigned s_staging_ver = 1;              /* bumped by every staging write */
+static unsigned s_copy_ver[2];                  /* staging version each copy holds */
+static UINT64   s_copy_serial[2] = { ~(UINT64)0, ~(UINT64)0 };   /* frame that last refreshed each copy */
+static UINT64   s_table_bind_serial = ~(UINT64)0;                 /* frame that last bound the table (mode 0) */
+static unsigned s_table_hazards;
+
+static int dxr_table_per_buffer(void)
+{
+    static int v = -1;
+    if (v < 0) {
+        const char *e = getenv("TD5RE_RT_TLAS_TABLE_PER_BUFFER");
+        v = (e && e[0] == '0') ? 0 : 1;
+    }
+    return v;
+}
+
 static D3D12_CPU_DESCRIPTOR_HANDLE dxr_cpu(ID3D12DescriptorHeap *h, UINT idx)
 {
     D3D12_CPU_DESCRIPTOR_HANDLE c;
+    if (h == g_dxr.heap && idx < DXR_FIXED_SLOTS && dxr_table_per_buffer() && s_fixed_staging) {
+        s_fixed_staging->lpVtbl->GetCPUDescriptorHandleForHeapStart(s_fixed_staging, &c);
+        c.ptr += (SIZE_T)idx * g_dxr.heap_inc;
+        s_staging_ver++;
+        return c;
+    }
     h->lpVtbl->GetCPUDescriptorHandleForHeapStart(h, &c);
     c.ptr += (SIZE_T)idx * g_dxr.heap_inc;
     return c;
@@ -329,8 +365,53 @@ static D3D12_GPU_DESCRIPTOR_HANDLE dxr_gpu(ID3D12DescriptorHeap *h, UINT idx)
 {
     D3D12_GPU_DESCRIPTOR_HANDLE g;
     h->lpVtbl->GetGPUDescriptorHandleForHeapStart(h, &g);
+    if (h == g_dxr.heap && idx < DXR_FIXED_SLOTS) {
+        if (dxr_table_per_buffer() && s_fixed_staging) {
+            UINT64 serial = d3d12_priv_frame_serial();
+            int sel = (int)(serial & 1u);
+            UINT base = DXR_TABLE_COPY_BASE + (UINT)sel * DXR_FIXED_SLOTS;
+            if (s_copy_ver[sel] != s_staging_ver) {
+                D3D12_CPU_DESCRIPTOR_HANDLE dst, src;
+                if (s_copy_serial[sel] != serial && s_copy_serial[sel] != ~(UINT64)0 && serial >= 2) {
+                    /* guard: the copy's previous user (serial - 2) must have completed */
+                    UINT64 next = 0, done = 0, f = d3d12_priv_serial_fence(serial - 2);
+                    d3d12_priv_fence(&next, &done);
+                    if (!(f && f <= done) && s_table_hazards++ < 8)
+                        dxr_log("TABLE HAZARD: copy %d refreshed while frame %llu may still read it", sel,
+                                (unsigned long long)(serial - 2));
+                }
+                h->lpVtbl->GetCPUDescriptorHandleForHeapStart(h, &dst);
+                dst.ptr += (SIZE_T)base * g_dxr.heap_inc;
+                s_fixed_staging->lpVtbl->GetCPUDescriptorHandleForHeapStart(s_fixed_staging, &src);
+                ID3D12Device_CopyDescriptorsSimple((ID3D12Device *)g_dxr.device5, DXR_FIXED_SLOTS, dst, src,
+                                                   D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+                s_copy_ver[sel] = s_staging_ver;
+                s_copy_serial[sel] = serial;
+            }
+            g.ptr += (UINT64)(base + idx) * g_dxr.heap_inc;
+            return g;
+        }
+        s_table_bind_serial = d3d12_priv_frame_serial();   /* mode 0: the guard's reference */
+    }
     g.ptr += (UINT64)idx * g_dxr.heap_inc;
     return g;
+}
+
+/* mode 0 guard: a per-frame slot (TLAS, depth, G-buffer) rewritten with NEW content while the frame that last bound
+ * the single table has not completed. key = what the slot will point at. */
+static void dxr_table_guard(UINT slot, UINT64 key)
+{
+    static UINT64 s_key[DXR_FIXED_SLOTS];
+    UINT64 next = 0, done = 0, f;
+    if (dxr_table_per_buffer() || slot >= DXR_FIXED_SLOTS) return;
+    if (s_key[slot] == key) return;
+    s_key[slot] = key;
+    if (s_table_bind_serial == ~(UINT64)0) return;
+    f = d3d12_priv_serial_fence(s_table_bind_serial);
+    d3d12_priv_fence(&next, &done);
+    if (!(f && f <= done) && s_table_hazards++ < 16)
+        dxr_log("TABLE HAZARD: slot %u rewritten (key %llx) while frame %llu that bound the table is in flight",
+                slot, (unsigned long long)key, (unsigned long long)s_table_bind_serial);
 }
 
 static void dxr_barrier(ID3D12GraphicsCommandList *cl, ID3D12Resource *res,
@@ -611,6 +692,22 @@ static int dxr_create_heap(void)
             &IID_ID3D12DescriptorHeap, (void **)&g_dxr.heap))) { dxr_log("CreateDescriptorHeap FAILED"); return 0; }
     g_dxr.heap_inc = ID3D12Device_GetDescriptorHandleIncrementSize((ID3D12Device *)g_dxr.device5,
                         D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+    {   /* [round F FC] CPU-only staging for the fixed slots (per-frame table copies) */
+        D3D12_DESCRIPTOR_HEAP_DESC sd;
+        ZeroMemory(&sd, sizeof(sd));
+        sd.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
+        sd.NumDescriptors = DXR_FIXED_SLOTS;
+        sd.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_NONE;
+        if (FAILED(ID3D12Device_CreateDescriptorHeap((ID3D12Device *)g_dxr.device5, &sd,
+                &IID_ID3D12DescriptorHeap, (void **)&s_fixed_staging))) {
+            s_fixed_staging = NULL;
+            dxr_log("fixed-slot staging heap FAILED: single table (TD5RE_RT_TLAS_TABLE_PER_BUFFER ignored)");
+        }
+        s_copy_ver[0] = s_copy_ver[1] = 0; s_staging_ver = 1;
+        s_copy_serial[0] = s_copy_serial[1] = ~(UINT64)0;
+        dxr_log("fixed descriptor table: %s (TD5RE_RT_TLAS_TABLE_PER_BUFFER)",
+                (dxr_table_per_buffer() && s_fixed_staging) ? "one copy per frame" : "single copy (old)");
+    }
     return 1;
 }
 
@@ -879,6 +976,7 @@ static void dxr_refresh_tlas_srv(ID3D12Resource *tlas)
     srv.ViewDimension = D3D12_SRV_DIMENSION_RAYTRACING_ACCELERATION_STRUCTURE;
     srv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
     srv.RaytracingAccelerationStructure.Location = ID3D12Resource_GetGPUVirtualAddress(tlas);
+    dxr_table_guard(DXR_SLOT_TLAS_SRV, (UINT64)srv.RaytracingAccelerationStructure.Location);
     ID3D12Device_CreateShaderResourceView((ID3D12Device *)g_dxr.device5, NULL, &srv, dxr_cpu(g_dxr.heap, DXR_SLOT_TLAS_SRV));
 }
 
@@ -987,7 +1085,8 @@ typedef struct {
 } DxrArena;
 
 static DxrArena s_arena[2];
-static struct { unsigned char arena, chunk; UINT off, size; UINT64 fence; } s_pend[DXR_PEND_MAX];
+static struct { unsigned char arena, chunk; UINT off, size; UINT64 serial, old_fence; } s_pend[DXR_PEND_MAX];
+static unsigned s_early_prevented[2];   /* [round F FC] reclaims the old rule (fence s_fence_val+1) would have done too early */
 static int s_npend;
 static BackendRTAllocStats s_as;   /* counters (Backend_RTAllocStats) */
 
@@ -998,13 +1097,17 @@ static double dxr_now_ms(void)
     return (double)t.QuadPart * 1000.0 / (double)f.QuadPart;
 }
 
+/* [round F FC, Mariano 2026-12-03] OFF by default: the pool exposed a GPU hang (a fixed descriptor slot rewritten
+ * while a recorded list could still read it let a TLAS reach reused BLAS memory). TD5RE_RT_BLAS_POOL=1 turns it on.
+ * Read on every call (cheap) so a selftest row can turn it on for itself; ranges already placed keep their kind. */
 static int dxr_pool_on(void)
 {
-    static int v = -1;
-    if (v < 0) {
-        const char *e = getenv("TD5RE_RT_BLAS_POOL");
-        v = (e && e[0] == '0') ? 0 : 1;
-        dxr_log("BLAS/staging pool: %s (TD5RE_RT_BLAS_POOL)", v ? "ON" : "OFF (one committed resource per mesh)");
+    static int s_last = -1;
+    const char *e = getenv("TD5RE_RT_BLAS_POOL");
+    int v = (e && e[0] == '1') ? 1 : 0;
+    if (v != s_last) {
+        s_last = v;
+        dxr_log("BLAS/staging pool: %s (TD5RE_RT_BLAS_POOL)", v ? "ON" : "OFF (one committed resource per mesh, default)");
     }
     return v;
 }
@@ -1017,7 +1120,18 @@ static void dxr_arena_reclaim(void)
     if (!s_npend) return;
     d3d12_priv_fence(&next, &done);
     while (i < s_npend) {
-        if (s_pend[i].fence <= done) {
+        /* [round F FC] the frame that freed it must be PRESENTED and its own fence passed (see d3d12_priv_frame_serial) */
+        UINT64 f = d3d12_priv_serial_fence(s_pend[i].serial);
+        if (!(f && f <= done) && s_pend[i].old_fence && s_pend[i].old_fence <= done) {
+            /* the old rule would have handed this range out now, before its frame was even presented */
+            s_early_prevented[s_pend[i].arena]++;
+            if (s_early_prevented[0] + s_early_prevented[1] <= 8)
+                dxr_log("arena %d: early reuse PREVENTED (freed in frame %llu, not yet presented; old fence %llu done %llu)",
+                        s_pend[i].arena, (unsigned long long)s_pend[i].serial,
+                        (unsigned long long)s_pend[i].old_fence, (unsigned long long)done);
+            s_pend[i].old_fence = 0;   /* count each range once */
+        }
+        if (f && f <= done) {
             DxrArenaChunk *c = &s_arena[s_pend[i].arena].c[s_pend[i].chunk];
             dxr_ra_free(&c->ra, s_pend[i].off, s_pend[i].size);
             c->live -= s_pend[i].size;
@@ -1037,8 +1151,9 @@ static void dxr_arena_free_later(int arena, int chunk, UINT off, UINT size)
         return;
     }
     d3d12_priv_fence(&next, &done);
+    s_pend[s_npend].old_fence = next;   /* diagnostic only: what the old rule waited for */
     s_pend[s_npend].arena = (unsigned char)arena; s_pend[s_npend].chunk = (unsigned char)chunk;
-    s_pend[s_npend].off = off; s_pend[s_npend].size = size; s_pend[s_npend].fence = next;
+    s_pend[s_npend].off = off; s_pend[s_npend].size = size; s_pend[s_npend].serial = d3d12_priv_frame_serial();
     s_npend++;
 }
 
@@ -1074,11 +1189,42 @@ static int dxr_arena_new_chunk(int arena)
     }
     if (!c->res) { dxr_log("arena %d chunk alloc FAILED", arena); return -1; }
     c->va = ID3D12Resource_GetGPUVirtualAddress(c->res);
+    {   /* [round F FC] named for DRED */
+        WCHAR nm[64];
+        swprintf(nm, 64, arena == DXR_ARENA_BLAS ? L"TD5 BLAS arena chunk %d" : L"TD5 staging arena chunk %d", A->n);
+        ID3D12Resource_SetName(c->res, nm);
+    }
     dxr_ra_init(&c->ra, A->chunk_bytes);
     s_as.chunk_ms += dxr_now_ms() - t0;
     if (arena == DXR_ARENA_BLAS) s_as.blas_chunks++; else s_as.stage_chunks++;
     dxr_log("arena %s: chunk %d created (%u MB)", arena == DXR_ARENA_BLAS ? "BLAS" : "staging", A->n, A->chunk_bytes >> 20);
     return A->n++;
+}
+
+/* [round F FC] DIAGNOSTIC (the 2026-12-03 hang): 1 = [off, off+size) of (arena, chunk) overlaps a range a live mesh
+ * holds or a range still waiting for its fence. Logged; the caller then does not use the range. */
+static int dxr_arena_overlaps(int arena, int chunk, UINT off, UINT size)
+{
+    int i, bad = 0;
+    for (i = 0; i < DXR_MAX_MESHES && !bad; i++) {
+        const DxrMesh *m = &g_dxr.meshes[i];
+        UINT o2, s2;
+        if (!m->used) continue;
+        if (arena == DXR_ARENA_BLAS) { if (m->blas_c1 != chunk + 1) continue; o2 = m->blas_off; s2 = m->blas_size; }
+        else { if (m->stage_c1 != chunk + 1) continue; o2 = m->stage_off; s2 = m->vb_bytes + m->ib_bytes; }
+        if (off < o2 + s2 && o2 < off + size) {
+            dxr_log("ARENA OVERLAP arena %d chunk %d [%u,+%u) vs live mesh %d [%u,+%u)", arena, chunk, off, size, i, o2, s2);
+            bad = 1;
+        }
+    }
+    for (i = 0; i < s_npend && !bad; i++)
+        if (s_pend[i].arena == arena && s_pend[i].chunk == chunk &&
+            off < s_pend[i].off + s_pend[i].size && s_pend[i].off < off + size) {
+            dxr_log("ARENA OVERLAP arena %d chunk %d [%u,+%u) vs pending free [%u,+%u) serial %llu",
+                    arena, chunk, off, size, s_pend[i].off, s_pend[i].size, (unsigned long long)s_pend[i].serial);
+            bad = 1;
+        }
+    return bad;
 }
 
 /* First-fit over the chunks, a new chunk when none fits. 1 = got (chunk, off). */
@@ -1092,9 +1238,13 @@ static int dxr_arena_alloc(int arena, UINT size, UINT align, int *chunk, UINT *o
     if (size > A->chunk_bytes) return 0;
     dxr_arena_reclaim();
     for (k = 0; k < A->n; k++)
-        if (dxr_ra_alloc(&A->c[k].ra, size, align, off)) { *chunk = k; A->c[k].live += size; return 1; }
+        if (dxr_ra_alloc(&A->c[k].ra, size, align, off)) {
+            if (dxr_arena_overlaps(arena, k, *off, size)) return 0;   /* range kept out of the allocator */
+            *chunk = k; A->c[k].live += size; return 1;
+        }
     k = dxr_arena_new_chunk(arena);
     if (k < 0 || !dxr_ra_alloc(&A->c[k].ra, size, align, off)) return 0;
+    if (dxr_arena_overlaps(arena, k, *off, size)) return 0;
     *chunk = k; A->c[k].live += size;
     return 1;
 }
@@ -1119,6 +1269,7 @@ void Backend_RTAllocStats(BackendRTAllocStats *out)
     s_as.stage_pool_mb = (unsigned)(((UINT64)s_arena[DXR_ARENA_STAGE].n * DXR_STAGE_CHUNK_BYTES) >> 20);
     for (k = 0; k < s_arena[DXR_ARENA_BLAS].n; k++) live += s_arena[DXR_ARENA_BLAS].c[k].live;
     s_as.blas_live_mb = (unsigned)(live >> 20);
+    s_as.early_prevented = s_early_prevented[0] + s_early_prevented[1];
     *out = s_as;
 }
 void Backend_RTAllocStatsReset(void)
@@ -1139,6 +1290,8 @@ static int dxr_ensure_pools(void)
     g_dxr.vb_pool = dxr_default_buffer(DXR_VB_POOL_BYTES, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_FLAG_NONE);
     g_dxr.ib_pool = dxr_default_buffer(DXR_IB_POOL_BYTES, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_FLAG_NONE);
     if (!g_dxr.vb_pool || !g_dxr.ib_pool) { dxr_log("pool alloc FAILED"); return 0; }
+    ID3D12Resource_SetName(g_dxr.vb_pool, L"TD5 RT vertex pool");   /* [round F FC] named for DRED */
+    ID3D12Resource_SetName(g_dxr.ib_pool, L"TD5 RT index pool");
     g_dxr.vb_cap = DXR_VB_POOL_BYTES; g_dxr.ib_cap = DXR_IB_POOL_BYTES;
     g_dxr.vb_used = g_dxr.ib_used = 0;
     g_dxr.vb_state = g_dxr.ib_state = D3D12_RESOURCE_STATE_COMMON;
@@ -1426,6 +1579,7 @@ static void dxr_build_pending(ID3D12GraphicsCommandList *cl, ID3D12GraphicsComma
             g_dxr.blas_scratch = dxr_default_buffer(pi.ScratchDataSizeInBytes,
                     D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
             g_dxr.blas_scratch_cap = g_dxr.blas_scratch ? pi.ScratchDataSizeInBytes : 0;
+            if (g_dxr.blas_scratch) ID3D12Resource_SetName(g_dxr.blas_scratch, L"TD5 BLAS scratch");
         }
         {   /* [round F FC item 3] the BLAS arena first (same state + flags, 256-aligned), else committed */
             int bc = -1; UINT boff = 0;
@@ -1442,6 +1596,7 @@ static void dxr_build_pending(ID3D12GraphicsCommandList *cl, ID3D12GraphicsComma
                             D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
                 if (!m->blas || !g_dxr.blas_scratch) { if (m->blas){d3d12_priv_retire(m->blas);m->blas=NULL;} free(geo); continue; }
                 m->blas_va = ID3D12Resource_GetGPUVirtualAddress(m->blas);
+                { WCHAR nm[48]; swprintf(nm, 48, L"TD5 BLAS mesh %u", i); ID3D12Resource_SetName(m->blas, nm); }
                 s_as.blas_commit++;
                 s_as.blas_commit_ms += dxr_now_ms() - t0;
             }
@@ -1572,6 +1727,8 @@ void Backend_RTSceneEnd(void)
             g_dxr.tlas_scratch_cap = g_dxr.tlas_scratch ? pi.ScratchDataSizeInBytes : 0;
         }
         if (!g_dxr.tlas[cur] || !g_dxr.tlas_scratch) { dxr_log("TLAS alloc FAILED"); g_dxr.scene_open = 0; return; }
+        ID3D12Resource_SetName(g_dxr.tlas[cur], cur ? L"TD5 TLAS 1" : L"TD5 TLAS 0");
+        ID3D12Resource_SetName(g_dxr.tlas_scratch, L"TD5 TLAS scratch");
     }
 
     ZeroMemory(&build, sizeof(build));
@@ -2089,8 +2246,10 @@ static int dxr_lighting_pass(const void *cb, UINT cb_size, int mode)
     ZeroMemory(&srvd, sizeof(srvd)); srvd.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
     srvd.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING; srvd.Texture2D.MipLevels = 1;
     srvd.Format = DXGI_FORMAT_R32_FLOAT;
+    dxr_table_guard(DXR_SLOT_DEPTH_SRV, (UINT64)(uintptr_t)scene.depth);
     ID3D12Device_CreateShaderResourceView((ID3D12Device *)g_dxr.device5, scene.depth, &srvd, dxr_cpu(g_dxr.heap, DXR_SLOT_DEPTH_SRV));
     srvd.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    dxr_table_guard(DXR_SLOT_GBUF_SRV, (UINT64)(uintptr_t)scene.gbuffer);
     ID3D12Device_CreateShaderResourceView((ID3D12Device *)g_dxr.device5, scene.gbuffer, &srvd, dxr_cpu(g_dxr.heap, DXR_SLOT_GBUF_SRV));
 
     /* Pane rect from the CB. Shadow/SSR: vpX/Y=misc.y/z (idx17,18), paneW=params.w(27),
@@ -2307,6 +2466,15 @@ void Backend_RTWarmupBegin(void)
     if (!g_dxr.refl_pso)   g_dxr.refl_pso   = dxr_make_composite_pso(SH_BC(ps_ssr_rt),    SH_LEN(ps_ssr_rt),    3);
     dxr_ensure_p3_srvs();       /* reflection VB/IB/GeoRecord SRVs */
     dxr_ensure_denoise_psos();  /* à-trous compute PSOs (best-effort) */
+    /* [round F FC item 5] the half-res upsample PSOs (LIGHTING MEDIUM's first frame compiled them) and the
+     * G-buffer texture: created here, before the race, like the PSOs above. TD5RE_RT_COLD_PREWARM=0 = old. */
+    {
+        const char *pe = getenv("TD5RE_RT_COLD_PREWARM");
+        if (!(pe && pe[0] == '0')) {
+            dxr_ensure_upsample_psos();
+            d3d12_priv_gbuffer_prewarm();
+        }
+    }
 
     /* Force RT-pipeline DRIVER RESIDENCY now: the first DispatchRays against the
      * state object is where the driver finalizes/pages the RT shaders, a stall
@@ -2701,6 +2869,7 @@ void d3d12_dxr_shutdown(void)
     if (g_dxr.so)        { ID3D12StateObject_Release(g_dxr.so);        g_dxr.so = NULL; }
     if (g_dxr.global_rs) { ID3D12RootSignature_Release(g_dxr.global_rs);g_dxr.global_rs = NULL; }
     if (g_dxr.heap)      { ID3D12DescriptorHeap_Release(g_dxr.heap);   g_dxr.heap = NULL; }
+    if (s_fixed_staging) { ID3D12DescriptorHeap_Release(s_fixed_staging); s_fixed_staging = NULL; }
     g_dxr.out_w = g_dxr.out_h = 0;
     g_dxr.sbt_va = 0;
     g_dxr.inited = 0;

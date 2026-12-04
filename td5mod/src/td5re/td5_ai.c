@@ -6779,15 +6779,67 @@ static void td5_ai_smart_lane_bias(int slot) {
             const uint8_t *rt4 = td5_ai_route_table(rs[RS_ROUTE_TABLE_PTR]);
             if (rt4) rb4 = (double)ai_route_byte(rt4, ls, 0) / 256.0;
             if (smart_span_frame(ls, &flx, &flz, &fex, &fez, &fw) && fw > 1.0) w4 = fw;
+            /* [round F FF item 3] LANES: one line for the whole field puts every car on the same
+             * apex, and the field piles up where it converges (Jarash 239-242, slot 18 at 349,
+             * Lake Tahoe 29: 3-5 cars stalled on one span with the line, none without it). A car
+             * keeps TD5RE_AI_SMART_LINE_LANES % of its own route line's offset from the
+             * reference route the line was built on (g_route_tables[0]), so a RIGHT-table car
+             * drives the line shifted by the offset it already had. 0 = one shared line. */
+            static int s_line_lanes = -1;
+            if (s_line_lanes < 0) {
+                s_line_lanes = td5_env_int("TD5RE_AI_SMART_LINE_LANES", 0, 0, 100);
+                TD5_LOG_I(LOG_TAG, "smart_line: TD5RE_AI_SMART_LINE_LANES=%d (%% of a car's own route offset kept)",
+                          s_line_lanes);
+            }
+            if (s_line_lanes > 0 && g_route_tables[0]) {
+                const double ref4 = (double)ai_route_byte(g_route_tables[0], ls, 0) / 256.0;
+                rb4 = rb4 + (ref4 - rb4) * (double)s_line_lanes / 100.0;   /* (lu - rb4) keeps k of (rb4 - ref4) */
+            }
             if (lu >= 0.0 && cwidth > 1.0) {
                 const double lt = u_base + (lu - rb4) * w4 / cwidth;
                 target_u = co.u_line + td5_ai_line_weight(ls) * (lt - co.u_line) + se.avoid_u;
             } else {
                 target_u = co.u_line + se.avoid_u;
             }
+#ifndef TD5RE_RELEASE
+            {   /* [round F FF item 3] DEV: per-tick aim trace of one slot (TD5RE_AI_LINE_TRACE=<slot>) */
+                static int s_aim_trace = -2;
+                if (s_aim_trace == -2) s_aim_trace = td5_env_int("TD5RE_AI_LINE_TRACE", -1, -1, 15);
+                if (slot == s_aim_trace)
+                {
+                    TD5_Actor *ta = (TD5_Actor *)actor;
+                    int yerr = ((((int)ta->euler_accum.yaw >> 8) & 0xFFF) - td5_track_get_primary_route_heading(span)) & 0xFFF;
+                    if (yerr > 0x800) yerr -= 0x1000;
+                    TD5_LOG_I(LOG_TAG, "line_aim: slot=%d tick=%d span=%d u_self=%.3f tgt=%.3f lu4=%.3f rb4=%.3f "
+                              "u_base=%.3f avoid=%.3f w=%.0f w4=%.0f lv=%.0f lR=%.0f fwd=%d yerr=%d steer=%d lat=%d",
+                              slot, g_td5.simulation_tick_counter, span, u_self, target_u, lu, rb4, u_base,
+                              se.avoid_u, cwidth, w4, td5_ai_line_speed(span), td5_ai_line_radius(span),
+                              (int)g_actor_forward_track_component[slot], yerr, (int)ta->steering_command,
+                              (int)ta->lateral_speed);
+                }
+            }
+#endif
         } else {
             target_u = co.u_line + se.avoid_u;             /* racing line + ray avoidance */
         }
+#ifndef TD5RE_RELEASE
+        {   /* [round F FF item 3] DEV: which aim branch ran (TD5RE_AI_LINE_TRACE=<slot>) */
+            static int s_br_trace = -2;
+            if (s_br_trace == -2) s_br_trace = td5_env_int("TD5RE_AI_LINE_TRACE", -1, -1, 15);
+            if (slot == s_br_trace) {
+                TD5_Actor *ta = (TD5_Actor *)actor;
+                int yerr = ((((int)ta->euler_accum.yaw >> 8) & 0xFFF) - td5_track_get_primary_route_heading(span) - 0x800) & 0xFFF;
+                if (yerr > 0x800) yerr -= 0x1000;
+                TD5_LOG_I(LOG_TAG, "line_br: slot=%d tick=%d span=%d raw=%d mode=%s bpull=%.2f u_self=%.3f tgt=%.3f "
+                          "u_base=%.3f u_line=%.3f fwd=%d herr=%d steer=%d",
+                          slot, g_td5.simulation_tick_counter, span, span_raw,
+                          on_branch ? "branch" : (bpull != 0.0 ? "fork" :
+                          ((td5_ai_line_aim_on() && span_raw < ring_len) ? "line" : "ray")),
+                          bpull, u_self, target_u, u_base, co.u_line,
+                          (int)g_actor_forward_track_component[slot], yerr, (int)ta->steering_command);
+            }
+        }
+#endif
         if ((g_ai_frame_counter % 60u) == 0u)
             TD5_LOG_I(LOG_TAG, "smart_ray: slot=%d skill=%.2f span=%d u_base=%.2f "
                       "u_line=%.2f avoid=%.2f tgt=%.2f turn=%d sharp=%.2f apex=%d "

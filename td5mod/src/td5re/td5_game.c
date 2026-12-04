@@ -12,6 +12,7 @@
 #include "td5_mods.h"   /* [round F FF] MODS folder: td5_mods_fopen */
 #include "td5_track.h"
 #include "td5_rt.h"
+#include "td5_rt_bench.h"   /* [round F FC item 4] */
 #include "td5_track_registry.h"
 #include "td5_trackgen_stream.h" /* streamed scenery: completion passes + countdown hold */
 #include "td5_fmv.h"
@@ -850,6 +851,7 @@ static int      s_resume_countdown_state;   /* last digit pushed to the HUD */
  * audio hold / music restart at GO (the field is already live and audible). */
 static int      s_resume_countdown_per_digit = TD5_RESUME_COUNTDOWN_TICKS_PER_DIGIT;
 static int      s_resume_countdown_roam;
+static int      s_net_pause_prev;   /* [round F FA item 4] last round's merged net pause */
 /* [PAUSED-BY INDICATOR 2026-08-05] 0-based player slot that opened the
  * currently-active local pause menu, for the "PLAYER N PAUSED" label above the
  * shared split-screen pause panel. -1 = unknown. Only surfaced when >1 human. */
@@ -1650,6 +1652,10 @@ int td5_game_tick(void) {
             g_td5.frontend_init_pending = 0;
         }
 
+        /* [round F FC item 4] lighting benchmark: launches its race through AutoRace below, lands the
+         * frontend back where it was afterwards, and arms the first-boot run */
+        td5_rt_bench_menu_tick();
+
         /* AutoRace: skip frontend, set up race from INI and go straight to loading */
         if (g_td5.ini.auto_race && !g_td5.race_requested) {
             td5_frontend_auto_race_setup();
@@ -1796,6 +1802,7 @@ int td5_game_tick(void) {
              * so the results / cup-standings screen shows the genuine outcome (not
              * the replay's partial result), and clear the replay flags so the next
              * race is treated as a normal race. */
+            const int was_replay = s_replay_mode;   /* [round F FB] a city race's replay goes back to its results */
             if (s_replay_results_saved) {
                 restore_replay_results_snapshot();
                 td5_game_set_replay_mode(0);
@@ -1809,7 +1816,7 @@ int td5_game_tick(void) {
             if (td5_roam_active()) {
                 /* [round VE] a FINISHED city race (roam_check_completion) ends like a normal race: the
                  * results screen and its post-race menu, which re-arms the route for RACE AGAIN */
-                const int roam_results = (result == 1 && s_roam_finish_results);
+                const int roam_results = (result == 1 && s_roam_finish_results) || was_replay;
                 s_roam_finish_results = 0;
                 td5_roam_end();
                 g_td5.game_state = TD5_GAMESTATE_MENU;
@@ -1945,8 +1952,23 @@ TD5_GameState td5_game_get_state(void) {
     return g_td5.game_state;
 }
 
-#ifndef TD5RE_RELEASE
 static TD5_Actor *td5_game_local_player_actor(void);  /* defined below */
+
+/* [round F FC item 4] The pause-menu QUIT TO MENU sequence without the menu, in every build: the lighting
+ * benchmark (td5_rt_bench.c) leaves its measuring race with it. Same recipe as the selftest's exit below. */
+void td5_game_request_race_exit(void)
+{
+    if (g_td5.game_state != TD5_GAMESTATE_RACE) return;
+    if (s_pause_exit_pending) return;   /* exit already in flight */
+    TD5_Actor *pl = td5_game_local_player_actor();
+    s_pause_menu_active = 0;
+    s_pause_exit_pending = 1;
+    s_finish_position_display = pl ? (int)pl->race_position + 1 : 1;
+    td5_game_begin_fade_out(0);
+    TD5_LOG_I(LOG_TAG, "race exit requested by code (fade-out started)");
+}
+
+#ifndef TD5RE_RELEASE
 
 /* [SELFTEST 2026-07-02] Programmatic race exit for the self-test director:
  * the pause-menu QUIT TO MENU sequence without the menu (same recipe the
@@ -2293,7 +2315,7 @@ static void cop_chase_capture_outcomes(void)
         TD5_LOG_I(LOG_TAG,
                   "COP CHASE RESULT: slot=%d car=%d outcome=%s rams=%d damage_left=%d "
                   "arrest_time=%d arrests=%d points=%d finished=%d",
-                  s, td5_game_get_slot_car_index(s), td5_game_cop_chase_outcome_name(oc),
+                  s, td5_game_get_slot_driven_car(s), td5_game_cop_chase_outcome_name(oc),
                   (int)s_wanted_rams[s], (int)g_wanted_damage_state[s], (int)s_arrest_time[s],
                   td5_game_get_wanted_kills(s), (int)s_metrics[s].accumulated_score,
                   (int)s_slot_state[s].companion_1);
@@ -2545,8 +2567,22 @@ static void td5_game_assign_random_cop(uint32_t race_seed) {
      * race_seed + the same np, so the drawn cop mask is identical everywhere. */
     int nh = g_td5.network_active ? td5_net_get_player_count()
                                   : g_td5.num_human_players;
-    if (nh < 2) nh = 2;
-    if (nh > TD5_MAX_HUMAN_PLAYERS) nh = TD5_MAX_HUMAN_PLAYERS;
+    /* [round F FA item 2] Over the net the human slots are the race roster,
+     * which need not be 0..np-1 (a player who left keeps a hole). */
+    int slots[TD5_MAX_HUMAN_PLAYERS];
+    {
+        int k, n = 0;
+        if (g_td5.network_active) {
+            for (k = 0; k < TD5_NET_MAX_PLAYERS && n < TD5_MAX_HUMAN_PLAYERS; k++)
+                if (td5_net_is_slot_active(k)) slots[n++] = k;
+            nh = n;
+        }
+        if (!g_td5.network_active || nh < 2) {
+            if (nh < 2) nh = 2;
+            if (nh > TD5_MAX_HUMAN_PLAYERS) nh = TD5_MAX_HUMAN_PLAYERS;
+            for (k = 0; k < nh; k++) slots[k] = k;
+        }
+    }
 
     int want = 1;                                  /* one random cop by default */
     {
@@ -2570,8 +2606,9 @@ static void td5_game_assign_random_cop(uint32_t race_seed) {
     }
     int mask = 0, primary = -1;
     for (int i = 0; i < want; i++) {
-        mask |= (1 << order[i]);
-        if (primary < 0 || order[i] < primary) primary = order[i];  /* lowest set bit */
+        int sl = slots[order[i]];
+        mask |= (1 << sl);
+        if (primary < 0 || sl < primary) primary = sl;  /* lowest set bit */
     }
     c->cop_slot_mask = mask;
     c->cop_slot      = (primary >= 0) ? primary : 0;
@@ -2769,6 +2806,20 @@ static void init_race_modes_and_seed(void)
              * gating off this lands per work-package (TT/cup/cop-chase); here we
              * only propagate the replicated choice. */
             g_td5.mp_mode_config = ncfg_l.mode_config;
+            /* [round F FA item 3] Every net player's name + car colour for the HUD
+             * (positions list), from the DXPSTART copy: the same on every peer. */
+            {
+                int k;
+                td5_hud_clear_player_identities();
+                for (k = 0; k < TD5_NET_MAX_PLAYERS; k++) {
+                    if (!td5_net_is_slot_active(k)) continue;
+                    td5_hud_set_player_identity(k, td5_net_get_race_slot_name(k),
+                                                td5_net_get_slot_display_rgb(k));
+                    TD5_LOG_I(LOG_TAG, "NET NAMES: slot %d name='%s' rgb=%06X", k,
+                              td5_net_get_race_slot_name(k),
+                              (unsigned)td5_net_get_slot_display_rgb(k));
+                }
+            }
             /* [NET GAME MODES 2026-07-04] Net COP CHASE: cops are drawn from the
              * human players (an AI cop would need a slot beyond the net field, and
              * multiplayer cop chase is human-vs-human anyway). Force a random
@@ -2779,7 +2830,31 @@ static void init_race_modes_and_seed(void)
              * replicated seed — see td5_game_process_pending_infections). */
             if (g_td5.mp_mode_config.mode == TD5_MP_MODE_COP_CHASE) {
                 g_td5.mp_mode_config.cop_is_ai  = 0;
-                g_td5.mp_mode_config.cop_random = 1;
+                /* [round F FA item 2] The host may pick the roles (COP CHASE - ROLES
+                 * over the net); its cop_slot_mask rides mode_config. Keep it when it
+                 * names at least one cop and one suspect among the race roster (the
+                 * roster rides the same DXPSTART), else draw the cop at random as
+                 * before. Every peer runs this on the same replicated bytes. */
+                if (!g_td5.mp_mode_config.cop_random) {
+                    uint32_t roster = 0, m = (uint32_t)g_td5.mp_mode_config.cop_slot_mask;
+                    int k, prim = -1;
+                    for (k = 0; k < TD5_NET_MAX_PLAYERS; k++)
+                        if (td5_net_is_slot_active(k)) roster |= 1u << k;
+                    m &= roster;
+                    if (m == 0 || (roster & ~m) == 0) {
+                        TD5_LOG_W(LOG_TAG, "InitRace: net cop roles mask 0x%X invalid for roster 0x%X "
+                                  "-> random cop", (unsigned)g_td5.mp_mode_config.cop_slot_mask,
+                                  (unsigned)roster);
+                        g_td5.mp_mode_config.cop_random = 1;
+                    } else {
+                        for (k = 0; k < TD5_NET_MAX_PLAYERS && prim < 0; k++)
+                            if (m & (1u << k)) prim = k;
+                        g_td5.mp_mode_config.cop_slot_mask = (int32_t)m;
+                        g_td5.mp_mode_config.cop_slot      = prim;
+                        TD5_LOG_I(LOG_TAG, "InitRace: net cop roles from the host: cops 0x%X "
+                                  "suspects 0x%X", (unsigned)m, (unsigned)(roster & ~m));
+                    }
+                }
                 g_td5.wanted_mode_enabled       = 1;
                 g_td5.special_encounter_enabled = 0;   /* players are the cops */
                 td5_game_reset_infect_state();
@@ -4319,6 +4394,7 @@ static void init_race_track_resources(void)
     memset(s_arrest_time, 0, sizeof(s_arrest_time));   /* [MP COP CHASE results] clear arrest times */
     memset(s_wanted_rams, 0, sizeof(s_wanted_rams));   /* [round VC] rams per suspect */
     memset(s_chase_outcome, 0, sizeof(s_chase_outcome));
+    td5_game_clear_slot_car_swaps();   /* [round F FB] no police-car swap carries into the next race */
     for (int i = 0; i < TD5_MAX_RACER_SLOTS; i++) {
         s_race_order[i] = (uint8_t)i;
     }
@@ -5222,9 +5298,15 @@ static void init_race_race_systems(void)
      * cardef/model pointers from td5_ai_init_traffic_actors() below regardless
      * of replay mode, so posed traffic still renders with a real model.
      * No-op when TD5RE_GHOST_REPLAY=0 (legacy input re-sim replay). */
-    if (s_replay_mode) td5_replay_begin_playback();
-    else if (td5_roam_armed() || td5_roam_active())
-        td5_replay_discard();   /* [roam F8b] free roam has no View Replay: 30 slots a tick: 135 MB at 9 min, 270 MB at the cap */
+    if (td5_roam_armed() || td5_roam_active()) {
+        /* [roam F8b] the strip recorder never runs in roam (30 slots a tick: 135 MB at 9 min, 270 MB at the cap).
+         * [round F FB item 1] the roam recorder writes the RACE only (from its GO, live slots only), and a View
+         * Replay of a city race is a new session on the same route posed from it (td5_replay.h). */
+        td5_replay_discard();
+        if (s_replay_mode && td5_replay_roam_enabled()) td5_replay_roam_begin_playback();
+        else if (!s_replay_mode)                        td5_replay_roam_begin_record();
+    }
+    else if (s_replay_mode) td5_replay_begin_playback();
     else               td5_replay_begin_record();
 
     /* [REPLAY FIX #18 2026-06-15] Replay correctness guard + diagnostic.
@@ -6085,6 +6167,7 @@ int td5_game_init_race_session(void) {
      * driven — slated for cleanup. */
     s_pause_menu_active = 0;       /* clear stale pause menu from previous race */
     s_resume_countdown_ticks = 0;  /* [RESUME COUNTDOWN 2026-08-05] no stale 3-2-1 */
+    s_net_pause_prev = 0;          /* [round F FA item 4] */
     s_resume_countdown_roam = 0;   /* [GEO FREE ROAM F6-B] */
     s_resume_countdown_per_digit = TD5_RESUME_COUNTDOWN_TICKS_PER_DIGIT;
     s_resume_countdown_state = 0;
@@ -6167,6 +6250,18 @@ int td5_game_init_race_session(void) {
      * the sim/camera are seeded but before the countdown -- so it cannot perturb
      * the deterministic simulation, and the loading splash stays on screen. */
     rt_warmup_loading_pump();
+    /* [round F FC item 5] Build the race's known draw PSOs now, on the loading screen, instead of on the first
+     * race frames (a cold shader cache makes each one a stall). Every tier, RT or not. Render-only: no sim state.
+     * TD5RE_PSO_PREWARM=0 = old. */
+    {
+        uint32_t t0 = td5_plat_time_ms();
+        int built;
+        td5_plat_fx_prewarm();   /* the FX shaders exist before their pipelines are built */
+        built = td5_plat_pso_prewarm();
+        TD5_LOG_I(LOG_TAG, "PSO prewarm: %d draw PSO(s) built on the loading screen in %u ms (mid-frame so far %u)",
+                  built, (unsigned)(td5_plat_time_ms() - t0), td5_plat_pso_midframe_count());
+        td5_plat_pso_mark();   /* what is built after this is built during the race */
+    }
     /* [LOADSCREEN DETAIL] Last user of the cached splash pixels -- free them
      * here rather than at the end of each helper, so the ~20 phase frames and
      * the warmup pump all share one decode instead of one decode apiece. */
@@ -6690,6 +6785,133 @@ static void td5_photobooth_tick(void) {
 static int s_net_pause_round;  /* [S31] merged NET_PAUSE present this round  */
 static int s_net_pause_slot;   /* first REMOTE slot pausing (-1 = none/local) */
 
+/* [round F FA item 4] TD5RE_NET_RESUME_COUNTDOWN (default 1): when a net pause ends,
+ * every peer holds the field for the same 3-2-1 (TD5_RESUME_COUNTDOWN_TICKS sim
+ * ticks, one lockstep round each) before GO. 0 = resume at once (old). */
+static int net_resume_countdown_on(void)
+{
+    static int v = -1;
+    if (v < 0) v = td5_env_int("TD5RE_NET_RESUME_COUNTDOWN", 1, 0, 1);
+    return v;
+}
+
+/* [round F FA] Pause-menu race actions over the net (TD5RE_NET_RELIABLE): the
+ * request rides this player's lockstep input until the host stamps it into a
+ * merged round; EVERY peer applies it when it consumes that round, on the same
+ * tick. While a request waits, this player's pause bit stays set so the field
+ * stays frozen and no resume 3-2-1 starts in between. s_net_action_quit: the
+ * requester picked QUIT TO MENU (it leaves to the menu, the others go to the
+ * lobby). */
+static int s_net_action_wait;
+static int s_net_action_quit;
+
+static int net_actions_reliable(void)
+{
+    return g_td5.network_active && td5_net_is_active() &&
+           td5_env_flag_on("TD5RE_NET_RELIABLE");
+}
+
+/* Apply the action the round that just completed carries (identical on every peer). */
+static void net_apply_round_action(void)
+{
+    uint32_t arg = 0;
+    int act = td5_net_take_round_action(&arg);
+    if (!act) return;
+    if (s_pause_exit_pending || s_pause_lobby_pending || s_pause_restart_pending) return;
+    s_net_action_wait = 0;
+    s_pause_menu_active = 0;
+    s_pause_endrace_confirm = 0;
+    TD5_LOG_I(LOG_TAG, "NET ACTION: %s at sim tick %d",
+              act == TD5_NET_ACTION_RESTART ? "RESTART" :
+              act == TD5_NET_ACTION_LOBBY   ? "BACK TO LOBBY" : "END RACE",
+              (int)g_td5.simulation_tick_counter);
+    if (act == TD5_NET_ACTION_RESTART) {
+        td5_net_update_race_seed(arg);
+        s_pause_restart_pending = 1;
+        td5_game_begin_fade_out(0);
+    } else if (act == TD5_NET_ACTION_LOBBY) {
+        TD5_Actor *pl = td5_game_local_player_actor();
+        s_finish_position_display = pl ? (int)pl->race_position + 1 : 1;
+        if (s_net_action_quit) s_pause_exit_pending = 1;   /* the quitter goes to the menu */
+        else                   s_pause_lobby_pending = 1;
+        td5_game_begin_fade_out(0);
+    } else if (act == TD5_NET_ACTION_ENDRACE) {
+        td5_game_force_finish_race();
+    }
+    s_net_action_quit = 0;
+}
+
+#ifndef TD5RE_RELEASE
+/* [round F FA] DEV: TD5RE_NET_TEST_ACTION="slot:round:code" makes that net slot ask
+ * for race action `code` (TD5_NET_ACTION_*) when its next input is for `round`. */
+static void net_test_action_tick(int local)
+{
+    static int parsed = 0, ts = -1, tc = 0, done = 0;
+    static unsigned tr = 0;
+    if (!parsed) {
+        const char *e = getenv("TD5RE_NET_TEST_ACTION");
+        parsed = 1;
+        if (e && sscanf(e, "%d:%u:%d", &ts, &tr, &tc) != 3) ts = -1;
+    }
+    if (done || ts != local || td5_net_current_round() < tr) return;
+    done = 1;
+    if (td5_net_request_race_action(tc)) {
+        s_net_action_wait = 1;
+        TD5_LOG_I(LOG_TAG, "TEST ACTION: slot %d asks for race action %d at round %u",
+                  local, tc, (unsigned)td5_net_current_round());
+    }
+}
+#endif
+
+/* [round F FA item 4] Derive this round's pause state from the MERGED bits (the
+ * same on every machine), log the transitions and arm the resume countdown when
+ * the pause ends. A paused player who is dropped from the lockstep merges as 0,
+ * so their pause ends there and the rest race on after the countdown. */
+static void net_pause_update(const uint32_t *bits, int local)
+{
+    int i;
+    s_net_pause_round = 0;
+    s_net_pause_slot  = -1;
+    for (i = 0; i < TD5_NET_MAX_PLAYERS; i++) {
+        if (bits[i] & (uint32_t)TD5_INPUT_NET_PAUSE) {
+            if (!s_net_pause_round)
+                TD5_LOG_D(LOG_TAG, "net pause held by slot %d", i);
+            s_net_pause_round = 1;
+            if (i != local && s_net_pause_slot < 0)
+                s_net_pause_slot = i;
+        }
+    }
+    if (s_net_pause_round != s_net_pause_prev) {
+        int who = -1;
+        for (i = 0; i < TD5_NET_MAX_PLAYERS && who < 0; i++)
+            if (bits[i] & (uint32_t)TD5_INPUT_NET_PAUSE) who = i;
+        if (s_net_pause_round) {
+            TD5_LOG_I(LOG_TAG, "NET PAUSE: on at sim tick %d by slot %d",
+                      (int)g_td5.simulation_tick_counter, who);
+            /* a pause during the 3-2-1 restarts it when this pause ends */
+            if (s_resume_countdown_ticks > 0 && !s_resume_countdown_roam) {
+                s_resume_countdown_ticks = 0;
+                s_resume_countdown_state = 0;
+                set_countdown_indicator_state(0);
+            }
+        } else {
+            int arm = net_resume_countdown_on() && s_post_finish_cooldown == 0 &&
+                      s_race_countdown_state == 0 && g_cameraTransitionActive == 0;
+            TD5_LOG_I(LOG_TAG, "NET PAUSE: off at sim tick %d%s", (int)g_td5.simulation_tick_counter,
+                      arm ? " -> resume countdown" : "");
+            if (arm) {
+                s_resume_countdown_ticks     = TD5_RESUME_COUNTDOWN_TICKS;
+                s_resume_countdown_per_digit = TD5_RESUME_COUNTDOWN_TICKS_PER_DIGIT;
+                s_resume_countdown_state     = 0;
+                s_resume_countdown_roam      = 0;
+                td5_sound_set_sfx_muted(1);   /* GO (tick_resume_countdown) restores audio */
+                td5_sound_set_paused(1);
+            }
+        }
+        s_net_pause_prev = s_net_pause_round;
+    }
+}
+
 /* HUD query: a REMOTE player is holding the race paused and no local menu is
  * covering the screen -> draw the "PAUSED BY <name>" overlay. */
 int td5_game_net_remote_pause_slot(void)
@@ -6745,6 +6967,54 @@ static int net_render_decouple_enabled(void) {
     return on;
 }
 
+#ifndef TD5RE_RELEASE
+/* [round F FA] DEV: TD5RE_NET_TEST_INPUT=1 replaces this machine's net-slot
+ * input with a fixed function of (lockstep round, slot), so a loopback run
+ * repeats tick for tick whatever the timing, loss or jitter
+ * (verify/net_loopback.py compares the tick hashes of every peer and run). */
+static int net_test_input_on(void)
+{
+    static int v = -1;
+    if (v < 0) {
+        v = td5_env_int("TD5RE_NET_TEST_INPUT", 0, 0, 1);
+        if (v) TD5_LOG_I(LOG_TAG, "net: TD5RE_NET_TEST_INPUT=1, scripted input by round");
+    }
+    return v;
+}
+static uint32_t net_test_input_bits(uint32_t round, int slot)
+{
+    uint32_t b = (uint32_t)TD5_INPUT_THROTTLE;
+    uint32_t steer = (round + (uint32_t)slot * 37u) % 180u;
+    if (steer < 30u)                      b |= (uint32_t)TD5_INPUT_STEER_LEFT;
+    else if (steer >= 90u && steer < 120u) b |= (uint32_t)TD5_INPUT_STEER_RIGHT;
+    if ((round + (uint32_t)slot * 11u) % 400u >= 380u) {
+        b &= ~(uint32_t)TD5_INPUT_THROTTLE;
+        b |= (uint32_t)TD5_INPUT_BRAKE;
+    }
+    /* [round F FA item 4] TD5RE_NET_TEST_PAUSE="slot:from:to[,...]" holds the pause
+     * bit for those lockstep rounds (from inclusive, to exclusive) */
+    {
+        static int parsed = 0, n = 0;
+        static int ps[4]; static uint32_t pf[4], pt[4];
+        int k;
+        if (!parsed) {
+            const char *e = getenv("TD5RE_NET_TEST_PAUSE");
+            parsed = 1;
+            while (e && *e && n < 4) {
+                unsigned f = 0, t = 0; int sl = -1;
+                if (sscanf(e, "%d:%u:%u", &sl, &f, &t) == 3) { ps[n] = sl; pf[n] = f; pt[n] = t; n++; }
+                e = strchr(e, ',');
+                if (e) e++;
+            }
+        }
+        for (k = 0; k < n; k++)
+            if (ps[k] == slot && round >= pf[k] && round < pt[k])
+                b |= (uint32_t)TD5_INPUT_NET_PAUSE;
+    }
+    return b;
+}
+#endif
+
 /* apply_dt_correction: 1 = legacy once-per-frame call (the client adopts the
  * host's dt so its per-frame tick COUNT matches the host's). 0 = per-tick
  * decoupled call (one round == one tick, so the handshake already matches tick
@@ -6766,6 +7036,10 @@ static int td5_game_net_sync_frame(int apply_dt_correction) {
     for (i = 0; i < TD5_NET_MAX_PLAYERS; i++)
         bits[i] = 0;
     bits[local] = td5_input_get_control_bits(0);
+#ifndef TD5RE_RELEASE
+    if (net_test_input_on())
+        bits[local] = net_test_input_bits(td5_net_current_round(), local);
+#endif
 
     /* [S31 PAUSE SYNC] Hold the NET_PAUSE bit while the local pause menu is
      * open. The sim freeze keys on the MERGED bit (any slot) so every machine
@@ -6773,6 +7047,11 @@ static int td5_game_net_sync_frame(int apply_dt_correction) {
      * would diverge the tick counts permanently. */
     if (s_pause_menu_active)
         bits[local] |= (uint32_t)TD5_INPUT_NET_PAUSE;
+    if (s_net_action_wait && td5_net_race_action_pending())   /* [round F FA] */
+        bits[local] |= (uint32_t)TD5_INPUT_NET_PAUSE;
+#ifndef TD5RE_RELEASE
+    net_test_action_tick(local);
+#endif
 
     /* [S31] Drain in-race ring messages: RACE_LEFT (0x17) = a peer quit the
      * race from their pause menu. Lockstep cannot continue without them, so
@@ -6872,15 +7151,8 @@ static int td5_game_net_sync_frame(int apply_dt_correction) {
     /* [S31 PAUSE SYNC] Derive this round's synced pause state from the merged
      * bits -- identical on every machine, so every machine freezes/resumes on
      * the same round. */
-    s_net_pause_round = 0;
-    s_net_pause_slot  = -1;
-    for (i = 0; i < TD5_NET_MAX_PLAYERS; i++) {
-        if (bits[i] & (uint32_t)TD5_INPUT_NET_PAUSE) {
-            s_net_pause_round = 1;
-            if (i != local && s_net_pause_slot < 0)
-                s_net_pause_slot = i;
-        }
-    }
+    net_pause_update(bits, local);   /* [round F FA item 4] */
+    net_apply_round_action();        /* [round F FA] restart / lobby / end race */
 
     /* Mute engine/skid SFX on the machine that did NOT pause while a peer
      * holds the race frozen (the pauser's own menu handles its own mute). */
@@ -6914,8 +7186,17 @@ static int td5_game_net_try_sync(void) {
     td5_input_poll_race_session();
     for (i = 0; i < TD5_NET_MAX_PLAYERS; i++) bits[i] = 0;
     bits[local] = td5_input_get_control_bits(0);
+#ifndef TD5RE_RELEASE
+    if (net_test_input_on())
+        bits[local] = net_test_input_bits(td5_net_current_round(), local);
+#endif
     if (s_pause_menu_active)
         bits[local] |= (uint32_t)TD5_INPUT_NET_PAUSE;
+    if (s_net_action_wait && td5_net_race_action_pending())   /* [round F FA] */
+        bits[local] |= (uint32_t)TD5_INPUT_NET_PAUSE;
+#ifndef TD5RE_RELEASE
+    net_test_action_tick(local);
+#endif
 
     /* Drain in-race ring messages (peer back-to-lobby 0x17 / host restart 0x19),
      * same as td5_game_net_sync_frame. */
@@ -6961,8 +7242,28 @@ static int td5_game_net_try_sync(void) {
 
     r = td5_net_is_host() ? td5_net_host_frame_nb(bits, &dt)
                           : td5_net_client_frame_nb(bits, &dt);
-    if (r == 0)
+    if (r == 0) {
+        /* [round F FA] A round that waits long enough shows WAITING FOR
+         * <name> (td5_hud_draw_net_wait_overlay); from then on ESC leaves the
+         * race the same way a lost connection does. The pause menu cannot
+         * open here: the sim tick that would read ESC never starts. */
+        static int s_stall_esc_prev = 1;
+        uint32_t who = 0;
+        uint32_t stall = td5_net_stall_info(&who);
+        int esc = td5_plat_input_key_pressed(0x01);
+        if (stall >= (uint32_t)td5_net_wait_show_ms() && esc && !s_stall_esc_prev &&
+            !s_pause_exit_pending) {
+            TD5_Actor *pl = td5_game_local_player_actor();
+            TD5_LOG_W(LOG_TAG, "net: player left a stalled race (waited %u ms on 0x%X) -> menu",
+                      (unsigned)stall, (unsigned)who);
+            s_pause_menu_active = 0;
+            s_pause_exit_pending = 1;
+            s_finish_position_display = pl ? (int)pl->race_position + 1 : 1;
+            td5_game_begin_fade_out(0);
+        }
+        s_stall_esc_prev = esc;
         return 0;   /* round not ready -> render interpolated, retry next frame */
+    }
     if (r < 0) {
         /* Lockstep failed -> run the quit-to-menu fade (clone of the blocking
          * path's failure handling). */
@@ -6980,13 +7281,14 @@ static int td5_game_net_try_sync(void) {
     for (i = 0; i < TD5_NET_MAX_PLAYERS; i++)
         td5_input_set_control_bits(i, bits[i]);
     /* Derive this round's synced pause state from the merged bits. */
-    s_net_pause_round = 0;
-    s_net_pause_slot  = -1;
-    for (i = 0; i < TD5_NET_MAX_PLAYERS; i++) {
-        if (bits[i] & (uint32_t)TD5_INPUT_NET_PAUSE) {
-            s_net_pause_round = 1;
-            if (i != local && s_net_pause_slot < 0)
-                s_net_pause_slot = i;
+    net_pause_update(bits, local);   /* [round F FA item 4] */
+    net_apply_round_action();        /* [round F FA] restart / lobby / end race */
+    {   /* SFX mute on the machines that did not pause (as the blocking path) */
+        static int s_prev_net_pause_nb;
+        if (s_net_pause_round != s_prev_net_pause_nb) {
+            s_prev_net_pause_nb = s_net_pause_round;
+            if (!s_pause_menu_active && s_net_pause_round)
+                td5_sound_set_sfx_muted(1);
         }
     }
     return 1;
@@ -7285,7 +7587,10 @@ static void frame_check_completion_ex(uint32_t frame_accum)
     /* [GEO FREE ROAM F2-A] roam has no lap/checkpoint/finish detector of its own: free roam never
      * finishes. [round VE] A city RACE ends the normal way once every human is through its finish
      * (roam_check_completion: results tables, fade, place / star, then the results screen). */
-    if (td5_roam_active()) { roam_check_completion(); return; }
+    if (td5_roam_active()) {
+        if (!s_replay_mode) roam_check_completion();   /* [round F FB] a replay keeps the real results */
+        return;
+    }
     if (g_td5.race_end_fade_state == 0) {
         int pf;
         /* [INFECT 2026-06-25] Convert suspects arrested during last frame's sim
@@ -7293,7 +7598,7 @@ static void frame_check_completion_ex(uint32_t frame_accum)
          * car-swap runs OUTSIDE the sim loop, and BEFORE check_race_completion so
          * the "all suspects infected -> cops win" end condition sees the new state
          * (and a final arrest converts rather than triggering a premature end). */
-        td5_game_process_pending_infections();
+        if (!td5_game_infect_per_tick()) td5_game_process_pending_infections();
         for (pf = 0; pf < TD5_MAX_RACER_SLOTS; pf++) {
             if (s_slot_state[pf].state == 3) continue;  /* disabled */
             advance_pending_finish_state(pf, frame_accum);
@@ -7774,11 +8079,13 @@ static int frame_run_sim_loop(int net_lockstep, int net_decoupled)
          * only for the ghost path (legacy input re-sim ends via its own buffer
          * running out + coast-to-finish). */
         if (!s_replay_abort_pending && g_td5.race_end_fade_state == 0 &&
-            s_replay_mode && !s_demo_mode && td5_replay_ghost_enabled() &&
-            td5_replay_playback_at_end((uint32_t)g_td5.simulation_tick_counter)) {
+            s_replay_mode && !s_demo_mode &&
+            (td5_roam_active() ? td5_replay_roam_at_end()     /* [round F FB item 1] the city race's frames */
+                               : (td5_replay_ghost_enabled() &&
+                                  td5_replay_playback_at_end((uint32_t)g_td5.simulation_tick_counter)))) {
             s_replay_abort_pending = 1;
             TD5_LOG_I(LOG_TAG, "Replay: reached end of recording (%d frames) -> fade out to results",
-                      td5_replay_frame_count());
+                      td5_roam_active() ? td5_replay_roam_frames() : td5_replay_frame_count());
             td5_game_begin_fade_out(0);
         }
         /* [FREE CAMERA 2026-08-04] Esc (fresh keyboard) or Start (fresh pad read)
@@ -8021,11 +8328,18 @@ static int frame_run_sim_loop(int net_lockstep, int net_decoupled)
                          * reconcile. */
                         s_pause_endrace_confirm = 0;
                         s_pause_menu_active = 0;
+                        if (net_actions_reliable()) {
+                            /* [round F FA] in the lockstep: every machine ends the race
+                             * on the same tick (net_apply_round_action) */
+                            if (td5_net_request_race_action(TD5_NET_ACTION_ENDRACE))
+                                s_net_action_wait = 1;
+                        } else {
                         if (g_td5.network_active && td5_net_is_active()) {
                             uint8_t ff_msg[8] = {0x1A, 0, 0, 0, 0, 0, 0, 0};
                             td5_net_send(TD5_DXPDATA, ff_msg, 8);
                         }
                         td5_game_force_finish_race();
+                        }
                         TD5_LOG_I(LOG_TAG, "Pause menu: END RACE NOW confirmed -> force-finishing race");
                     } else if (s_pause_action_confirm) {
                         /* [PAUSE CONFIRM 2026-07-02] Second ENTER on the
@@ -8606,6 +8920,15 @@ static int frame_run_sim_loop(int net_lockstep, int net_decoupled)
         /* [round Y YK] race end per tick: the finish check (CheckRaceCompletionState @ 0x00409E80 runs once per
          * RunRaceFrame with the frame's accumulator) runs here at the head of every race tick with one tick of
          * delta, so the tick a finish is seen on no longer depends on how many ticks a frame drained. */
+        /* [round F FA item 2] INFECT conversions at a sim tick: the arrest happens
+         * inside a tick, so converting at the next tick (not at the next rendered
+         * frame) lands on the same tick on every netplay peer. frame_check_completion_ex
+         * runs them too; this covers TD5RE_RACE_END_PER_TICK=0. */
+#ifndef TD5RE_RELEASE
+        td5_game_test_arrest_tick();   /* [round F FA] DEV: TD5RE_TEST_ARREST (before the
+                                        * conversion below, like a ram from the last tick) */
+#endif
+        if (td5_game_infect_per_tick()) td5_game_process_pending_infections();
         if (td5_game_race_end_per_tick()) frame_check_completion_ex(TD5_TICK_ACCUMULATOR_ONE);
 
         /* Continue ticking the countdown timer through the post-paused level==0
@@ -8668,8 +8991,12 @@ static int frame_run_sim_loop(int net_lockstep, int net_decoupled)
          * spawned by the spawn logic -- so opponents AND traffic reproduce the
          * driven race exactly and cannot deviate. Otherwise run the normal sim
          * (this is also the legacy TD5RE_GHOST_REPLAY=0 input re-sim path). */
-        if (td5_game_is_replay_active() && td5_replay_ghost_enabled()) {
-            td5_replay_pose_tick((uint32_t)g_td5.simulation_tick_counter);
+        if (td5_roam_active() ? td5_replay_roam_playing()
+                              : (td5_game_is_replay_active() && td5_replay_ghost_enabled())) {
+            /* [round F FB item 1] a city-race replay poses AFTER td5_roam_race_tick (below): here only the
+             * check that last tick's posed actors came through this tick's rebase intact */
+            if (td5_roam_active()) td5_replay_roam_audit_tick();
+            else td5_replay_pose_tick((uint32_t)g_td5.simulation_tick_counter);
         } else {
         /* [GEO FREE ROAM F2-A] one human racer, no AI/traffic/rubber band/cops: gating the
          * whole tick also removes the phantom-peer search (every slot is span -1, dist 0) */
@@ -8765,8 +9092,11 @@ static int frame_run_sim_loop(int net_lockstep, int net_decoupled)
         /* --- Update race order (bubble sort by span position) --- */
         if (!td5_roam_active())    /* roam: one racer, nothing to order (all spans -1 tie) */
             update_race_order();
-        else
+        else {
             td5_roam_race_tick();  /* [GEO FREE ROAM F6-B] sprint progress on the route polyline */
+            td5_replay_roam_pose_tick();   /* [round F FB item 1] a city-race replay: frame k of the race (self-gated) */
+            td5_replay_ghost_pose_tick();  /* [round F FB item 2] the time-trial ghost (self-gated; render-only slot) */
+        }
 
         /* --- Per-viewport camera update (post-physics) ---
          * Must run AFTER physics + AI + track + update_race_order,
@@ -8808,6 +9138,7 @@ static int frame_run_sim_loop(int net_lockstep, int net_decoupled)
          * as a recorder. */
         if (td5_replay_is_recording())
             td5_replay_record_tick((uint32_t)g_td5.simulation_tick_counter);
+        td5_replay_roam_record_tick();   /* [round F FB item 1] the city race (self-gated: roam, RACING / FINISHED) */
 
         /* --- Per-actor race progression (sub-tick cadence) ---
          *
@@ -9502,9 +9833,11 @@ static void frame_render(void)
      * steering-direction arrow). Self-gated: no-op unless the optional aid is
      * enabled for the pane's player. */
     td5_hud_draw_laneassist_indicator();
-    td5_roam_route_ui_draw_hud();   /* [GEO FREE ROAM F5-A] route key hints + status; self-gated */
-    td5_roam_race_draw_hud();       /* [GEO FREE ROAM F6-B] sprint timer / checkpoints / results; self-gated */
-    td5_roam_cops_draw_hud();       /* [GEO FREE ROAM F10] pursuit panel, bust meter, toasts; self-gated */
+    if (!s_replay_mode) {           /* [round F FB] a replay hides the HUD, the city race's panels too */
+        td5_roam_route_ui_draw_hud();   /* [GEO FREE ROAM F5-A] route key hints + status; self-gated */
+        td5_roam_race_draw_hud();       /* [GEO FREE ROAM F6-B] sprint timer / checkpoints / results; self-gated */
+        td5_roam_cops_draw_hud();       /* [GEO FREE ROAM F10] pursuit panel, bust meter, toasts; self-gated */
+    }
     td5_police_draw_hud();          /* [round H HH] the same panel in the normal races, per pane; self-gated */
 
     /* [S27] Controller-disconnect modal: a semi-transparent "reconnect" panel
@@ -9512,6 +9845,8 @@ static void frame_render(void)
      * unless a controller is currently missing). Drawn on top of the HUD. */
     td5_hud_draw_disconnect_overlays();
     td5_hud_draw_net_pause_overlay();
+    td5_hud_draw_net_wait_overlay();   /* [round F FA] stalled round / dropped player */
+    td5_hud_draw_net_standings();      /* [round F FA item 3] names + colours */
 
     /* [PAUSE RENDER CACHE 2026-09-29] This is the last frame before the pause
      * menu goes up (or the first frame of a pause) -- bake the queued HUD glyphs
@@ -10109,6 +10444,58 @@ static const int k_infect_cop_cars[4] = { 33, 34, 35, 36 };
 
 void td5_game_reset_infect_state(void) { s_infected_mask = 0; s_infect_pending = 0; }
 
+/* [round F FA item 2] TD5RE_INFECT_PER_TICK (default 1): INFECT conversions run at
+ * the head of a sim tick. 0 = once per rendered frame, as before (not lockstep-safe). */
+int td5_game_infect_per_tick(void)
+{
+    static int v = -1;
+    if (v < 0) {
+        v = td5_env_int("TD5RE_INFECT_PER_TICK", 1, 0, 1);
+        TD5_LOG_I(LOG_TAG, "INFECT conversions: %s (TD5RE_INFECT_PER_TICK=%d)",
+                  v ? "at a sim tick" : "once per frame", v);
+    }
+    return v;
+}
+
+#ifndef TD5RE_RELEASE
+/* [round F FA] DEV: TD5RE_TEST_ARREST="<race tick>:<slot>[,<tick>:<slot>...]" arrests
+ * that suspect at that race tick through the real ram path (td5_ai_wanted_cop_hit,
+ * credited to the primary cop), so a scripted-input netplay test exercises arrests,
+ * INFECT and the COPS / SUSPECTS results. Sim-affecting: every peer must set the
+ * same value (it is part of the join knob hash). */
+void td5_game_test_arrest_tick(void)
+{
+    static int parsed = 0, n = 0;
+    static uint32_t at[8];
+    static int slot[8];
+    int i;
+    if (!parsed) {
+        const char *e = getenv("TD5RE_TEST_ARREST");
+        parsed = 1;
+        while (e && *e && n < 8) {
+            unsigned t = 0; int sl = -1;
+            if (sscanf(e, "%u:%d", &t, &sl) == 2) { at[n] = t; slot[n] = sl; n++; }
+            e = strchr(e, ',');
+            if (e) e++;
+        }
+        if (n) TD5_LOG_I(LOG_TAG, "TEST ARREST: %d scripted arrest(s) (TD5RE_TEST_ARREST)", n);
+    }
+    if (!n || !g_td5.wanted_mode_enabled) return;
+    for (i = 0; i < n; i++) {
+        int cop = td5_game_cop_chase_cop_slot(), k;
+        if ((uint32_t)g_td5.simulation_tick_counter != at[i] || cop < 0) continue;
+        if (!td5_game_cop_chase_is_suspect(slot[i])) {
+            TD5_LOG_W(LOG_TAG, "TEST ARREST: slot %d is not a suspect at tick %u", slot[i], (unsigned)at[i]);
+            continue;
+        }
+        for (k = 0; k < 8; k++)
+            if (td5_ai_wanted_cop_hit(cop, slot[i], 30000)) break;
+        TD5_LOG_I(LOG_TAG, "TEST ARREST: tick %u slot %d by cop %d (%d hits)",
+                  (unsigned)at[i], slot[i], cop, k + 1);
+    }
+}
+#endif
+
 /* 1 when INFECT mode is active for this cop chase (local or net). */
 int td5_game_cop_chase_infect_enabled(void) {
     return g_td5.wanted_mode_enabled
@@ -10153,6 +10540,7 @@ void td5_game_process_pending_infections(void) {
         ih ^= ih >> 15; ih *= 0x2C1B3C6Du; ih ^= ih >> 13;
         int pick = k_infect_cop_cars[ih % 4u];
         td5_asset_load_vehicle(pick, s, 0);
+        td5_game_note_slot_car_swap(s, pick);   /* [round F FB] the results name the police car */
 
         /* Flag as a cop and give it a fresh, healthy car. */
         s_infected_mask |= (1u << s);
@@ -10163,14 +10551,68 @@ void td5_game_process_pending_infections(void) {
          * Over the net every net slot (0..np-1) is a remote human, so use the net
          * player count — num_human_players is forced to 1 locally. */
         int is_human = g_td5.network_active
-                           ? (s < td5_net_get_player_count())
+                           ? td5_net_is_slot_active(s)   /* [round F FA] the race roster */
                            : ((s < humans) && !(g_td5.mp_ai_player_mask & (1u << s)));
-        if (!is_human)
+        if (td5_roam_active()) {
+            /* [round F FB item 3] the city: the roam route driver chases in COP MODE (the strip cop AI follows spans) */
+            td5_roam_ai_set_held(s, 0);
+            if (!is_human) td5_roam_ai_set_cop(s, 1);
+            td5_sound_cop_siren_set(s, 1);
+        } else if (!is_human)
             td5_ai_cop_chase_setup(s, 1);
 
         TD5_LOG_I(LOG_TAG, "INFECT: slot=%d converted to cop (car=%d, driver=%s)",
                   s, pick, is_human ? "human" : "AI");
     }
+}
+
+/* [round F FB item 3] COP CHASE in the city (plan docs/plans/ROUND_F_FB_copchase_city.md). A city race starts
+ * inside a running free-roam session, long after race init, so the mode is switched on at that moment: wanted
+ * mode on (the same V2V arrest hook, roles, INFECT and CHASE RESULTS as the strip chase), the lobby's MP mode
+ * for split screen (`mp` = 1: roles from mp_mode_config) or the single-player rule (slot 0 is the cop), and every
+ * per-race chase counter reset as InitRace does. Human cops get a police car (the INFECT swap, picked from the
+ * race seed so it is the same every run). `on` = 0 switches it off again (race end / abandon / session end). */
+void td5_game_roam_cop_chase(int on, int mp)
+{
+    int s;
+    if (!on) {
+        if (g_td5.wanted_mode_enabled) TD5_LOG_I(LOG_TAG, "city cop chase: off");
+        g_td5.wanted_mode_enabled = 0;
+        g_td5.mp_mode_config.mode = TD5_MP_MODE_RACE;
+        td5_game_reset_infect_state();
+        return;
+    }
+    g_td5.wanted_mode_enabled = 1;
+    g_td5.special_encounter_enabled = 0;
+    g_td5.mp_mode_config.mode = mp ? TD5_MP_MODE_COP_CHASE : TD5_MP_MODE_RACE;
+    td5_game_reset_infect_state();
+    td5_ai_reset_wanted_state();
+    td5_game_clear_slot_car_swaps();
+    memset(s_arrest_time, 0, sizeof(s_arrest_time));
+    memset(s_wanted_rams, 0, sizeof(s_wanted_rams));
+    memset(s_chase_outcome, 0, sizeof(s_chase_outcome));
+    for (s = 0; s < TD5_MAX_RACER_SLOTS; s++) {
+        g_wanted_damage_state[s] = 0x1000;
+        s_metrics[s].wanted_kills = 0;
+        s_metrics[s].accumulated_score = 0;
+    }
+    for (s = 0; s < td5_roam_humans() && s < TD5_MAX_RACER_SLOTS; s++) {
+        uint32_t ih;
+        int pick;
+        if (!td5_game_cop_chase_is_cop(s)) continue;
+        if (td5_game_car_index_is_cop_car(td5_game_get_slot_car_index(s))) continue;   /* already a police car */
+        ih = td5_game_get_race_seed() ^ (0x9E3779B9u * (uint32_t)(s + 1));
+        ih ^= ih >> 15; ih *= 0x2C1B3C6Du; ih ^= ih >> 13;
+        pick = k_infect_cop_cars[ih % 4u];
+        td5_asset_load_vehicle(pick, s, 0);
+        td5_game_note_slot_car_swap(s, pick);   /* [round F FB] the results name the police car */
+        TD5_LOG_I(LOG_TAG, "city cop chase: human cop slot %d drives police car %d", s, pick);
+    }
+    td5_sound_cop_chase_sirens_on();
+    TD5_LOG_I(LOG_TAG, "city cop chase: on (%s): cop slot %d, mask 0x%X, AI cop %d, INFECT %d",
+              mp ? "split screen, the lobby's roles" : "single player, the player is the cop",
+              td5_game_cop_chase_cop_slot(), (unsigned)g_td5.mp_mode_config.cop_slot_mask,
+              mp ? g_td5.mp_mode_config.cop_is_ai : 0, td5_game_cop_chase_infect_enabled());
 }
 
 /* Returns 1 when the cop-chase win condition ends the race early. BUST_ALL: cop
@@ -10206,6 +10648,18 @@ static int mp_cop_chase_resolved(void) {
         return 1;
     }
     return 0;
+}
+
+/* [round F FA item 2] TD5RE_NET_ALL_HUMANS_FINISH (default 1): see check_race_completion. */
+static int net_all_humans_finish(void)
+{
+    static int v = -1;
+    if (v < 0) {
+        v = td5_env_int("TD5RE_NET_ALL_HUMANS_FINISH", 1, 0, 1);
+        TD5_LOG_I(LOG_TAG, "net race end: %s (TD5RE_NET_ALL_HUMANS_FINISH=%d)",
+                  v ? "every net player (roster) must finish or be out" : "slot 0 only (old)", v);
+    }
+    return v;
 }
 
 static int check_race_completion(uint32_t sim_delta) {
@@ -10300,10 +10754,22 @@ static int check_race_completion(uint32_t sim_delta) {
          * via mp_cop_chase_resolved above). */
         const int cop_chase = (g_td5.mp_mode_config.mode == TD5_MP_MODE_COP_CHASE)
                               && g_td5.wanted_mode_enabled;
+        /* [round F FA item 2] In a NETWORK race num_human_players is forced to 1, so
+         * only slot 0 counted as human: the race ended for everyone when the HOST
+         * finished or (cop chase) was arrested, with the other players still driving.
+         * The humans of a net race are the race roster (replicated in DXPSTART); a
+         * slot dropped from the lockstep (feature 1) counts as done so it cannot hold
+         * the race forever. Same on every peer: roster and drops are lockstep state.
+         * TD5RE_NET_ALL_HUMANS_FINISH=0 = old (slot 0 only). */
+        const int net_roster = g_td5.network_active && net_all_humans_finish();
+        const uint32_t net_dropped = net_roster ? td5_net_dropped_mask() : 0u;
+        if (net_roster) humans = TD5_MAX_RACER_SLOTS;
 
         int all_humans_done = 1;
         for (i = 0; i < humans; i++) {
             if (s_slot_state[i].state == 3) continue;             /* disabled */
+            if (net_roster && (i >= TD5_NET_MAX_PLAYERS || !td5_net_is_slot_active(i))) continue;
+            if (net_dropped & (1u << i)) continue;                /* dropped from the lockstep */
             if (g_td5.mp_ai_player_mask & (1u << i)) continue;    /* AI-driven, not a real human */
             if (cop_chase && td5_game_cop_chase_is_suspect(i) &&
                 g_wanted_damage_state[i] <= 0) continue;          /* arrested -> done */
@@ -10322,6 +10788,10 @@ static int check_race_completion(uint32_t sim_delta) {
                 g_wanted_damage_state[i] <= 0) continue;          /* arrested -> done */
             int is_human = (i < humans) &&
                            !(g_td5.mp_ai_player_mask & (1u << i));
+            if (net_roster)
+                is_human = (i < TD5_NET_MAX_PLAYERS) && td5_net_is_slot_active(i) &&
+                           !(net_dropped & (1u << i));
+            if (net_dropped & (1u << i)) continue;   /* dropped player: done */
             /* [CAR BROKE DOWN 2026-07-10] A knocked-out NON-human (AI/traffic) is
              * treated as done (it can't recover). A knocked-out HUMAN is NOT — it
              * blocks completion so the race waits for the CONTINUE press. */
@@ -12106,7 +12576,13 @@ static void td5_game_pause_execute_action(int which)
              * fresh seed, adopting it locally (td5_net_update_race_seed), and
              * riding it in bytes 4-7 of this same broadcast so every client
              * adopts the identical new seed before its own re-init. */
-            if (td5_net_is_host()) {
+            if (td5_net_is_host() && net_actions_reliable()) {
+                /* [round F FA] in the lockstep: the host stamps RESTART + a new seed into a
+                 * merged round, every machine restarts on that tick (net_apply_round_action) */
+                s_pause_menu_active = 0;
+                if (td5_net_request_race_action(TD5_NET_ACTION_RESTART)) s_net_action_wait = 1;
+                TD5_LOG_I(LOG_TAG, "Pause menu: net RESTART (host) requested in the lockstep");
+            } else if (td5_net_is_host()) {
                 uint32_t new_seed = (uint32_t)td5_plat_time_ms() ^ ((uint32_t)rand() << 16);
                 uint8_t rs_msg[8] = {0x19, 0, 0, 0, 0, 0, 0, 0};
                 memcpy(rs_msg + 4, &new_seed, 4);
@@ -12126,6 +12602,19 @@ static void td5_game_pause_execute_action(int which)
             TD5_LOG_I(LOG_TAG, "Pause menu: RESTART RACE selected, starting fade-out");
             td5_game_begin_fade_out(0);
         }
+    } else if (which == 2 && net_actions_reliable()) {
+        /* [round F FA] QUIT TO MENU in a net race: the others go back to the lobby on the
+         * tick the request comes back in a merged round; this machine goes to the menu */
+        s_pause_menu_active = 0;
+        s_net_action_quit = 1;
+        if (td5_net_request_race_action(TD5_NET_ACTION_LOBBY)) s_net_action_wait = 1;
+        TD5_LOG_I(LOG_TAG, "Pause menu: QUIT TO MENU requested in the lockstep");
+    } else if (which == 4 && net_actions_reliable()) {
+        /* [round F FA] BACK TO LOBBY in a net race: in the lockstep, same tick everywhere */
+        s_pause_menu_active = 0;
+        s_net_action_quit = 0;
+        if (td5_net_request_race_action(TD5_NET_ACTION_LOBBY)) s_net_action_wait = 1;
+        TD5_LOG_I(LOG_TAG, "Pause menu: BACK TO LOBBY requested in the lockstep");
     } else if (which == 2) {
         /* QUIT TO MENU — leave the race, return to the frontend. */
         s_pause_menu_active = 0;
@@ -13866,6 +14355,22 @@ int td5_game_get_slot_car_index(int slot) {
     if (slot < 0 || slot >= TD5_MAX_RACER_SLOTS) return -1;
     if (slot == 0 && !g_td5.network_active) return g_td5.car_index;
     return g_td5.ai_car_indices[slot];
+}
+
+/* [round F FB] The car a slot really DROVE this race: a mid-race swap to a police car (INFECT, the city cop chase's
+ * police car for a human cop) is recorded here, so the results tables and logs name the police car instead of the
+ * car picked in the menu. Names only: td5_game_get_slot_car_index (the menu / roster car) is unchanged for every
+ * sim reader. Cleared at race init and at a city chase start. */
+static int s_slot_driven_car[TD5_MAX_RACER_SLOTS];   /* 0 = no swap, else car index + 1 */
+void td5_game_note_slot_car_swap(int slot, int car_index) {
+    if (slot < 0 || slot >= TD5_MAX_RACER_SLOTS) return;
+    s_slot_driven_car[slot] = car_index >= 0 ? car_index + 1 : 0;
+}
+void td5_game_clear_slot_car_swaps(void) { memset(s_slot_driven_car, 0, sizeof s_slot_driven_car); }
+int td5_game_get_slot_driven_car(int slot) {
+    if (slot < 0 || slot >= TD5_MAX_RACER_SLOTS) return -1;
+    if (s_slot_driven_car[slot] > 0) return s_slot_driven_car[slot] - 1;
+    return td5_game_get_slot_car_index(slot);
 }
 
 /* [MP COP CHASE results 2026-06-25] True when a cop chase is running — the gate

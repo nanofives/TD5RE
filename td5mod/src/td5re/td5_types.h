@@ -330,7 +330,8 @@ typedef enum TD5_NetMsgType {
     TD5_DXPDISCONNECT       = 9,
     TD5_DXPRESYNCREQ        = 10,
     TD5_DXPRESYNC           = 11,
-    TD5_DXPRESYNCACK        = 12
+    TD5_DXPRESYNCACK        = 12,
+    TD5_DXPHEARTBEAT        = 13   /* [round F FA, proto v3] lockstep liveness + host wait mask */
 } TD5_NetMsgType;
 
 /** Render state presets */
@@ -1056,9 +1057,20 @@ typedef struct TD5_NetFrame {
     uint32_t msg_type;              /* always 0 */
     uint32_t control_bits[6];       /* per-slot input bitmask */
     float    frame_delta_time;      /* host's normalized dt */
-    uint32_t sync_sequence;         /* monotonic frame counter */
-    uint8_t  _reserved[92];
+    uint32_t sync_sequence;         /* [proto v3] the lockstep ROUND this frame is for, both directions */
+    /* [round F FA, proto v3] host->all: slots the host has dropped from the lockstep as of this round
+     * (their bits are 0 from here on, on every peer). client->host: 0. */
+    uint32_t dropped_mask;
+    uint32_t flags;                 /* [proto v3] TD5_NETFRAME_F_* */
+    /* [round F FA, proto v7] pause-menu race action (TD5_NET_ACTION_*): client->host =
+     * this player's pending request; host->all = the action EVERY peer applies at this
+     * round (restart / back to lobby / end race), with action_arg = the new race seed
+     * for a restart. Rides the lockstep, so it is re-sent until delivered. */
+    uint32_t action;
+    uint32_t action_arg;
+    uint8_t  _reserved[76];
 } TD5_NetFrame;
+#define TD5_NETFRAME_F_RESEND  0x1u /* this datagram is a retransmission (stats only) */
 
 /** DXPROSTER message (56 bytes on wire) */
 typedef struct TD5_NetRoster {

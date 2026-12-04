@@ -31,6 +31,7 @@
 #include "td5_rt.h"     /* [RT] LIGHTING QUALITY row: available/set_quality */
 #include "td5_light.h"  /* [GFXOPT] CAR LIGHTS row: td5_light_set_car_lights */
 #include "td5_light2.h" /* [LOW-END PERF] PERFORMANCE rows: sun-shadow/SSR/wet setters */
+#include "td5_rt_bench.h" /* [round F FC item 4] AUTO-SELECT measures the LIGHTING tier */
 
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -2346,6 +2347,16 @@ void frontend_render_performance_options_overlay(float sx, float sy)
                  ">", 0xFF8890A0u, sx * PERF_VALUE_SCALE, sy * PERF_VALUE_SCALE);
     fe_draw_text(PERF_VALUE_X * sx, (float)(PP_BASE_Y + PP_STEP_Y * PP_ROW_CUSTOM + 6) * sy,
                  ">", 0xFF8890A0u, sx * PERF_VALUE_SCALE, sy * PERF_VALUE_SCALE);
+    {   /* [round F FC item 4] the stored lighting benchmark: what it measured and picked */
+        int bt = -1; float bm = -1.0f, bh = -1.0f;
+        if (td5_rt_bench_last(&bt, &bm, &bh) && bt >= 0) {
+            char line[96];
+            snprintf(line, sizeof line, "%s: %s  (%.1f / %.1f MS)", td5_tr("LIGHTING MEASURED"),
+                     td5_tr(td5_perf_tier_name(bt)), (double)bm, (double)bh);
+            fe_draw_text((float)FE_MENU_BTN_X * sx, (float)(PP_BASE_Y + PP_STEP_Y * (PP_ROWS + 1) + 6) * sy,
+                         line, 0xFF8890A0u, sx * PERF_VALUE_SCALE, sy * PERF_VALUE_SCALE);
+        }
+    }
 }
 
 void Screen_PerformanceOptions(void) {
@@ -2379,10 +2390,14 @@ void Screen_PerformanceOptions(void) {
             int active_button = (s_button_index >= 0) ? s_button_index : s_selected_button;
             int delta = frontend_option_delta();
             if (s_button_index == PP_ROW_AUTO) {
-                /* AUTO-SELECT: re-probe and apply both tiers live. */
+                /* AUTO-SELECT: re-probe and apply both tiers live. [round F FC item 4] On a ray-tracing GPU
+                 * the LIGHTING tier is then MEASURED: a ~10 s benchmark race (td5_rt_bench.c) that lands back
+                 * here with the tier that fits (TD5RE_RT_BENCH_BUTTON=0 = the name-based tier only). */
                 td5_perf_auto_select(1);
                 td5_ini_persist_options();
                 frontend_play_sfx(3);
+                if (td5_rt_available() && td5_env_int("TD5RE_RT_BENCH_BUTTON", 1, 0, 1))
+                    td5_rt_bench_request(TD5_SCREEN_PERFORMANCE_OPTIONS);
                 s_inner_state = 4;
             } else if ((active_button == PP_ROW_GFX || active_button == PP_ROW_LIGHT) && delta != 0) {
                 pp_row_apply(active_button, delta);

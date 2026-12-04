@@ -157,8 +157,12 @@ const char *td5_geob_lmsrc_name(int src);
 
 /* Ring points kept per polygon. OSM rings run to 182 points here (the La Plata
  * cathedral); past this the ring is DECIMATED, never truncated, so the
- * silhouette survives and only its detail is lost. */
-#define TD5_GEOB_RING_MAX 48
+ * silhouette survives and only its detail is lost. [round F FE feature 4] 48 -> 192: every
+ * ring of the cache fits whole (the cathedral's buttresses, apse and transepts; 11 footprints
+ * and 3 relations were decimated). TD5RE_GEO_RING_MAX (td5_geob_ring_cap, 3..192) lowers the
+ * runtime cap again; 48 = the old decimation, point for point. */
+#define TD5_GEOB_RING_MAX 192
+int td5_geob_ring_cap(void);
 
 typedef struct {
     int    first, n;          /* [first, first+n) in the shared point pool */

@@ -48,6 +48,7 @@
 #include "td5_roam_cops.h"      /* [F10] the cop slots end with the session */
 #include "td5_roam_route_ui.h"  /* [F8b] the planner session ends with the roam session */
 #include "td5_roam_handoff.h"   /* [F11a] a frontend route handed to the session ends with it */
+#include "td5_replay.h"         /* [round F FB] the city-race replay recorder ends with the session */
 
 #define LOG_TAG "roam"
 
@@ -293,6 +294,8 @@ void td5_roam_end(void)
 {
     if (s_roam.armed || s_roam.active)
         TD5_LOG_I(LOG_TAG, "roam: session ended (armed=%d active=%d)", s_roam.armed, s_roam.active);
+    if (s_roam.active) td5_replay_roam_session_end();   /* [round F FB] recording / playback stop, the frames stay */
+    td5_replay_ghost_clear();                           /* [round F FB item 2] the time-trial ghost goes with the session */
     s_roam.armed = 0;
     s_roam.active = 0;
     s_roam.host_track = -1;
@@ -584,6 +587,9 @@ void td5_roam_apply_overrides(void)
 
 int td5_roam_humans(void) { return (s_roam.active || s_roam.armed) ? s_roam.humans : 1; }
 
+static int s_lobby_cc;   /* [round F FB item 3] */
+int td5_roam_lobby_cop_chase(void) { return (s_roam.active || s_roam.armed) && s_lobby_cc; }
+
 int td5_roam_human_ai_driven(int slot)
 {
     return slot > 0 && slot < td5_roam_humans() && ((g_td5.mp_ai_player_mask >> slot) & 1u);
@@ -603,6 +609,10 @@ void td5_roam_session_start(void)
                   s_roam.humans, TD5_ROAM_MAX_HUMANS);
         s_roam.humans = TD5_ROAM_MAX_HUMANS;
     }
+    /* [round F FB item 3] the lobby's COP CHASE (read before the overrides set the MP mode to RACE) */
+    s_lobby_cc = g_td5.mp_mode_config.mode == TD5_MP_MODE_COP_CHASE && !g_td5.network_active &&
+                 td5_env_int("TD5RE_ROAM_COPCHASE", 1, 0, 1);
+    if (s_lobby_cc) TD5_LOG_I(LOG_TAG, "roam: the lobby's COP CHASE: the city races are cop chases (%d human(s))", s_roam.humans);
     td5_roam_race_reset();              /* [F6-B] a pause-menu RESTART re-inits the session: no race carries over */
     td5_roam_physics_session_begin();   /* task B: registers the resident set before the spawn (street yaw) */
     td5_roam_apply_overrides();
