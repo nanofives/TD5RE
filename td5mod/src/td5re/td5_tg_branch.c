@@ -266,8 +266,8 @@ void tg_fork_plan(int index, int *kind, int *len, double *sep)
  * ring in 2 m steps); the window is planned for the rolled ring and a smaller one is centred in it, the rest of the
  * window running as a plain split. The main road's path is three arcs: an entry arc of radius Rt bending away from the
  * straight line by phi, the ring (radius Rc = island + half a carriageway) bending back by 2 phi round the island,
- * an exit arc of Rt; Rt = Rc * TD5RE_TG_ROUNDABOUT_TAPER / 100 (default 100: phi = 60 degrees), so the split and
- * merge tapers scale with the ring. The corridor takes the mirror path (tg_fork_place), so the island is round. */
+ * an exit arc of Rt; Rt = Rc * TD5RE_TG_ROUNDABOUT_TAPER / 100 (default 50, at least 6000: tg_ra_rt), so the split
+ * and merge tapers scale with the ring. The corridor takes the mirror path (tg_fork_place), so the island is round. */
 #define TD5_TG_RA_RAW_PER_M (1500.0 / 3.65)
 static double s_ra_used_m[TD5_TG_BRANCH_MAX];   /* used island radius per plan index, set by tg_roundabout_fit */
 
@@ -287,12 +287,20 @@ static double tg_ra_rolled_m(int index)
     return (double)lo + (double)(((s_fork_plan_seed * 2654435761u + (unsigned)index * 40503u + 0x9E37u) >> 12)
                                  % (unsigned)(hi - lo + 1));
 }
-static double tg_ra_taper(void) { return (double)td5_env_int("TD5RE_TG_ROUNDABOUT_TAPER", 100, 40, 300) / 100.0; }
+static double tg_ra_taper(void) { return (double)td5_env_int("TD5RE_TG_ROUNDABOUT_TAPER", 50, 20, 300) / 100.0; }
+/* entry / exit arc radius: TAPER % of the ring (default 50: a 100 m ring's island stays round, its tips short), never
+ * under 6000 units (the walk's minimum corner, TD5RE_TG_ACUTE_MIN_RADIUS) nor over the ring itself unless TAPER asks */
+static double tg_ra_rt(double rc)
+{
+    double rt = rc * tg_ra_taper();
+    const double fl = (rc < 6000.0) ? rc : 6000.0;
+    return (rt < fl) ? fl : rt;
+}
 /* the ring's centreline radius and the arc length of the whole path for an island of r_m metres */
 static double tg_ra_rc(double r_m) { return r_m * TD5_TG_RA_RAW_PER_M + 2.0 * TD5_TG_LANE_WIDTH; }
 static double tg_ra_path_len(double r_m)
 {
-    const double rc = tg_ra_rc(r_m), rt = rc * tg_ra_taper(), phi = acos(rt / (rt + rc));
+    const double rc = tg_ra_rc(r_m), rt = tg_ra_rt(rc), phi = acos(rt / (rt + rc));
     return 2.0 * rt * phi + 2.0 * rc * phi;
 }
 int tg_roundabout_len(int index)   /* L: the path covers spans F .. R = F + 1 + L, i.e. L + 1 spans */
@@ -305,7 +313,7 @@ double tg_roundabout_heading(int index, int j, int L)
 {
     const double r_m = (index >= 0 && index < TD5_TG_BRANCH_MAX && s_ra_used_m[index] > 0.0) ? s_ra_used_m[index]
                                                                                              : tg_ra_rolled_m(index);
-    const double rc = tg_ra_rc(r_m), rt = rc * tg_ra_taper(), phi = acos(rt / (rt + rc));
+    const double rc = tg_ra_rc(r_m), rt = tg_ra_rt(rc), phi = acos(rt / (rt + rc));
     const double S = 2.0 * rt * phi + 2.0 * rc * phi, W = (double)(L + 1) * (double)TD5_TG_SPAN_LENGTH;
     const double s = ((double)j - 0.5) * (double)TD5_TG_SPAN_LENGTH - 0.5 * (W - S);   /* centred in the window */
     if (s <= 0.0 || s >= S) return 0.0;
@@ -2234,7 +2242,7 @@ int tg_ra_island_span(const TG_NodeList *nl, int fi, int j, int si, TG_Buf *blk,
                                       TD5_TG_PAGE_SIDEWALK, 1500.0, 0xFFE8E0D0u)) return 0;
                 s_ra_monuments++;
             }
-        } else if (tg_real_textures_enabled()) {
+        } else {   /* trees: the shipped upright pages, or the generator's own tree page without real textures */
             /* rings of trees: 0.72 r, then 0.38 r on islands over 25 m; one tree per ~4500 of ring */
             int ring, t;
             for (ring = 0; ring < 2; ring++) {
@@ -2249,7 +2257,7 @@ int tg_ra_island_span(const TG_NodeList *nl, int fi, int j, int si, TG_Buf *blk,
                     const double an = 2.0 * TD5_TG_PI * ((double)t + 0.5 * ring) / (double)nt;
                     const double tx = ox + cos(an) * rr, tz = oz + sin(an) * rr;
                     const double jit = 1.2 + (double)((hh >> 9) % 41) * 0.01;
-                    const int page = tg_flora_upright_tree_page(hh >> 13);
+                    const int page = tg_real_textures_enabled() ? tg_flora_upright_tree_page(hh >> 13) : TD5_TG_PAGE_TREE;
                     pj = (tx - nl->v[f->F].x) * lx + (tz - nl->v[f->F].z) * lz;
                     if (page < 0 || pj < pj0 || pj >= pj1 || *nmesh + 2 >= maxmesh) continue;
                     moff[(*nmesh)++] = blk->len;
@@ -2306,4 +2314,25 @@ int tg_ra_outer_point(const TG_NodeList *nl, int fi, int k, int corr_half, doubl
         *x = c->x + c->tz * (sh + sd * hb); *z = c->z - c->tx * (sh + sd * hb);
     }
     return 1;
+}
+
+/* [round F FD feature 4] the island: centre and radius (half the gap between the inner edges at the middle row) */
+int tg_ra_island(const TG_NodeList *nl, int fi, double *ox, double *oz, double *r)
+{
+    double mmx, mmz, cmx, cmz, ym;
+    if (fi < 0 || fi >= s_fork_count || s_forks[fi].kind != TG_FORK_ROUNDABOUT) return 0;
+    if (!tg_ra_edges(nl, fi, s_forks[fi].len / 2, &mmx, &mmz, &cmx, &cmz, &ym)) return 0;
+    *ox = (mmx + cmx) * 0.5; *oz = (mmz + cmz) * 0.5; *r = hypot(cmx - mmx, cmz - mmz) * 0.5;
+    return 1;
+}
+
+/* [round F FD feature 4] main span si lies in a roundabout and `side` (+1 left) faces its island */
+int tg_ra_island_side(int si, double side)
+{
+    int f;
+    for (f = 0; f < s_fork_count; f++)
+        if (s_forks[f].kind == TG_FORK_ROUNDABOUT && si >= s_forks[f].F && si <= s_forks[f].R &&
+            side * (double)(s_forks[f].side > 0 ? 1 : -1) > 0.0)
+            return 1;
+    return 0;
 }

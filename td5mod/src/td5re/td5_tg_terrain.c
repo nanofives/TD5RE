@@ -2911,6 +2911,9 @@ int tg_emit_fb_flora(const TG_FBHook *h)
         const TG_Node *n1 = &nl->v[si + 1];
         const double lx0 = n0->tz * side, lz0 = -n0->tx * side;
         const double lx1 = n1->tz * side, lz1 = -n1->tx * side;
+        /* [round F FD feature 4] a roundabout's island side: a wall at a fixed setback off the main half would run
+         * through the island and across the far half of the ring */
+        if (tg_ra_island_side(si, side)) continue;
         /* Clear of any branch carriageway, same rule as the trees. [R12 item 9]
          * PER NODE: the far end takes span si+1's own setback, which is the
          * value the NEXT quad computes for its near end, so the two abut

@@ -1571,7 +1571,9 @@ typedef struct {   /* [round F FD feature 4] a ROUNDABOUT corridor's own per-row
     double cx[TD5_TG_BYPASS_MAXK], cz[TD5_TG_BYPASS_MAXK], tx[TD5_TG_BYPASS_MAXK], tz[TD5_TG_BYPASS_MAXK];
     double arm_len[3];   /* side arms: built length (0 = none), set by the network (tg_net_roundabout_arms) */
 } TG_RaFrame;
-int tg_ra_arm_plan(int fi, int a, int *k, int *corr_half);   /* arm a of roundabout fork fi: row + half; 0 = none */
+int tg_ra_arm_plan(int fi, int a, int *k, int *corr_half);
+int tg_ra_island(const TG_NodeList *nl, int fi, double *ox, double *oz, double *r);   /* island centre + radius */
+int tg_ra_island_side(int si, double side);   /* main span si of a roundabout, side facing its island */   /* arm a of roundabout fork fi: row + half; 0 = none */
 int tg_ra_outer_point(const TG_NodeList *nl, int fi, int k, int corr_half, double *x, double *z, double *y,
                       double *ox, double *oz);                  /* arm root on the outer edge + island centre */
 extern TG_RaFrame s_ra_frame[];

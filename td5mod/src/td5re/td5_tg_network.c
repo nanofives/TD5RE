@@ -641,7 +641,10 @@ static void tg_net_roundabout_arms(const TG_NodeList *nl)
     const double per_m = 1500.0 / 3.65;
     int f, a, made = 0, cut = 0;
     for (f = 0; f < s_fork_count; f++) {
+        double icx, icz, ir;
         if (s_forks[f].kind != TG_FORK_ROUNDABOUT) continue;
+        /* the island is taken: no other street or lane is laid across it */
+        if (tg_ra_island(nl, f, &icx, &icz, &ir)) tg_world_occ_disc(icx, icz, ir, TG_WO_DRIVABLE);
         for (a = 0; a < 3; a++) {
             int k, ch, why = 0, an, bn, m, msi;
             double x, z, y, ox, oz, dx, dz, dl, reach;
