@@ -306,6 +306,7 @@ int tg_emit_guardrail(const TG_NodeList *nl, int si, TG_Buf *blk,
         /* side 0 = left edge (outward = +unit), side 1 = right (outward = -). */
         const double s  = side ? -1.0 : 1.0;
         const double ex = side ? nrx : nlx, ey = side ? nry : nly;
+        if (tg_ra_island_side(si, s)) continue;   /* [round F FD feature 4] a ring's island side: the island kerb */
         const double ez = side ? nrz : nlz;
         const double gx = side ? frx : flx, gy = side ? fry : fly;
         const double gz = side ? frz : flz;
@@ -923,6 +924,9 @@ int tg_emit_fb_track(const TG_FBHook *h)
         for (k = 0; k + 1 < n && k < 3; k++)
             if (h->si == cp[k]) word = 2 + k;
     }
+    /* [round F FD feature 4] no STAGE gantry inside a roundabout: it spans the whole road, and on a ring one leg
+     * would stand in the island (the checkpoint itself is unchanged) */
+    if (word >= 2 && tg_ra_span_near(h->si, 2)) return 1;
     if (word < 0) return 1;
     if (!td5_env_flag_on("TD5RE_AUTOTRACK_BANNERS")) return 1;
     if (*h->nmesh + 1 >= h->maxmesh) return 1;

@@ -2198,7 +2198,7 @@ int tg_ra_island_span(const TG_NodeList *nl, int fi, int j, int si, TG_Buf *blk,
             }
             moff[(*nmesh)++] = blk->len;
             if (!tg_write_quad_mesh(blk, px, py, pz, uu, vv, n, &sp, &sn, 1)) return 0;
-            tg_guard_mark(moff[*nmesh - 1], blk->len, TG_GK_BRANCHROAD, si);   /* MESHTAG: fill between the halves */
+            tg_guard_mark(moff[*nmesh - 1], blk->len, TG_GK_ISLAND, si);   /* MESHTAG: fill between the halves (island) */
         }
     }
     if (!ok0 && !ok1) {
