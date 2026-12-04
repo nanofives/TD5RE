@@ -1148,6 +1148,11 @@ static const RaceScenario k_races[] = {
       .traffic=0, .opponents=0, .difficulty=0, .checkpoint_timers=0,
       .car_damage=0, .lane_assist=0, .auto_gearbox=1,
       .mp_mode=0, .mp_ai_players=1, .roam=18, .depth=ST_DEPTH_ROAM_SPRINT, .wx_check=1 },
+    /* 3 panes (the original drew rain in 2): drops in every pane */
+    { .name="f-fb-rain-split3",            .track=0,  .car=-1, .game_type=0, .player_is_ai=0,
+      .traffic=0, .opponents=0, .difficulty=0, .checkpoint_timers=0,
+      .car_damage=0, .lane_assist=0, .auto_gearbox=1,
+      .mp_mode=0, .mp_ai_players=2, .roam=18, .depth=ST_DEPTH_ROAM_SPRINT, .wx_check=1 },
     /* [round X item 12] strip surface overrides. Expected FNVs from x12_check_a.py (exe lists applied to the
      * strips inside original/levelNNN.zip). Full suite only; run alone with TD5RE_SELFTEST_ROWS. */
     { .name="x12-overrides-fwd",           .track=0,  .car=-1, .game_type=0, .player_is_ai=1,   /* Moscow, list 23 */
@@ -5596,7 +5601,7 @@ static struct {
     long reloads0, reloads;
     int  siren_lost, siren_ticks;          /* ticks after the first steal the row's sirens read off / were checked */
     int  wx_ticks, wx_wet, wx_weather_bad, wx_grip, wx_grip_bad;
-    int  wx_act[2];                        /* rain particles live, most seen, pane 0 / pane 1 */
+    int  wx_act[TD5_MAX_VIEWPORTS];        /* rain particles live, most seen, per pane */
 } s_fbv;
 
 static void st_fbv_tick(const RaceScenario *sc, int rel)
@@ -5641,7 +5646,7 @@ static void st_fbv_tick(const RaceScenario *sc, int rel)
         if (s_fbv.wx_grip < 0) s_fbv.wx_grip = td5_weather_grip_pct();
         if (td5_weather_grip_pct() != (sc->wx_check == 2 ? 100 : s_fbv.wx_grip) || (sc->wx_check == 1 && s_fbv.wx_grip >= 100))
             s_fbv.wx_grip_bad++;
-        for (v = 0; v < 2; v++) {
+        for (v = 0; v < TD5_MAX_VIEWPORTS; v++) {
             const int a = td5_vfx_get_weather_active_count(v);
             if (a > s_fbv.wx_act[v]) s_fbv.wx_act[v] = a;
         }
@@ -5939,13 +5944,15 @@ static void st_tick_races(uint32_t now)
                     snprintf(note, sizeof note, "%.119s", fn);
                 }
                 if (sc->wx_check) {   /* [round F FB item 5] the rain rows: the race's own verdict, then the weather's */
-                    const int two = sc->mp_ai_players > 0;
-                    const int ok = s_fbv.wx_ticks > 0 && s_fbv.wx_wet == s_fbv.wx_ticks && s_fbv.wx_weather_bad == 0 &&
-                                   s_fbv.wx_grip_bad == 0 && s_fbv.wx_act[0] > 0 && (!two || s_fbv.wx_act[1] > 0);
+                    const int panes = 1 + (sc->mp_ai_players > 0 ? sc->mp_ai_players : 0);
+                    int ok = s_fbv.wx_ticks > 0 && s_fbv.wx_wet == s_fbv.wx_ticks && s_fbv.wx_weather_bad == 0 &&
+                             s_fbv.wx_grip_bad == 0, pv;
+                    for (pv = 0; pv < panes && pv < TD5_MAX_VIEWPORTS; pv++) if (s_fbv.wx_act[pv] <= 0) ok = 0;
                     char base[120], wn[200];
                     snprintf(base, sizeof base, "%s", note);
-                    snprintf(wn, sizeof wn, "rain %s: wet %d/%d, grip %d%%, drops %d/%d; %.90s", ok ? "ok" : "BAD",
-                             s_fbv.wx_wet, s_fbv.wx_ticks, s_fbv.wx_grip, s_fbv.wx_act[0], s_fbv.wx_act[1], base);
+                    snprintf(wn, sizeof wn, "rain %s: wet %d/%d, grip %d%%, drops %d/%d/%d; %.90s", ok ? "ok" : "BAD",
+                             s_fbv.wx_wet, s_fbv.wx_ticks, s_fbv.wx_grip, s_fbv.wx_act[0], s_fbv.wx_act[1], s_fbv.wx_act[2],
+                             base);
                     TD5_LOG_I(LOG_TAG, "f-fb-rain: %s (weather bad %d, grip bad %d)", wn, s_fbv.wx_weather_bad, s_fbv.wx_grip_bad);
                     if (!ok && status < ST_FAIL) status = ST_FAIL;
                     snprintf(note, sizeof note, "%.119s", wn);

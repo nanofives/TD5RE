@@ -9076,7 +9076,7 @@ static int frame_run_sim_loop(int net_lockstep, int net_decoupled)
          * match the original's cadence. */
         {
             int wview = g_td5.viewport_count > 0 ? g_td5.viewport_count : 1;
-            if (wview > 2) wview = 2;
+            if (wview > TD5_MAX_VIEWPORTS) wview = TD5_MAX_VIEWPORTS;   /* [round F FB item 5] rain in every pane (was 2) */
             for (int wv = 0; wv < wview; wv++) {
                 TD5_Actor *wa = td5_game_get_actor(g_actorSlotForView[wv]);
                 if (wa) td5_vfx_update_ambient_density(wa, wv);   /* [round F FB item 5] roam: the session's WEATHER */

@@ -1242,15 +1242,27 @@ void td5_vfx_update_particles(int view_index) {
  * per-view particle buffers, seeds initial random positions, and builds
  * sprite quad templates (rain only -- snow is a cut feature).
  */
+/* [round F FB item 5] rain in every split-screen pane (the original sized it for 2). Panes 1-2 keep drawing their
+ * drops from the CRT rand() exactly as before; panes 3+ use this private generator so no extra pane ever moves the
+ * sim's random sequence. */
+static uint32_t s_wx_lcg = 0x2545F491u;
+static float s_wx_min_streak;   /* [round F FB item 5] px, 0 = off (strip) */
+static int wx_rand(int vi)
+{
+    if (vi < 2) return rand();
+    s_wx_lcg = s_wx_lcg * 1103515245u + 12345u;
+    return (int)((s_wx_lcg >> 16) & 0x7FFF);
+}
+static int wx_view(int view_index) { return (view_index < 0 || view_index >= TD5_MAX_VIEWPORTS) ? 0 : view_index; }
+
 void td5_vfx_init_weather(TD5_WeatherType type) {
     s_weather_type = (int)type;
-    s_weather_target_density[0] = 0;
-    s_weather_target_density[1] = 0;
-    s_weather_active_count[0] = 0;
-    s_weather_active_count[1] = 0;
+    memset(s_weather_target_density, 0, sizeof s_weather_target_density);   /* [round F FB item 5] every pane */
+    memset(s_weather_active_count, 0, sizeof s_weather_active_count);
+    s_wx_lcg = 0x2545F491u;
 
     /* Free any previous buffers */
-    for (int v = 0; v < 2; v++) {
+    for (int v = 0; v < TD5_MAX_VIEWPORTS; v++) {
         if (s_weather_buf[v]) {
             td5_plat_heap_free(s_weather_buf[v]);
             s_weather_buf[v] = NULL;
@@ -1258,8 +1270,8 @@ void td5_vfx_init_weather(TD5_WeatherType type) {
     }
 
     if (type == TD5_WEATHER_RAIN) {
-        /* Allocate 2 x 0x6400-byte particle buffers (one per viewport) */
-        for (int v = 0; v < 2; v++) {
+        /* Allocate a 0x6400-byte particle buffer per viewport ([round F FB item 5] every pane, was 2) */
+        for (int v = 0; v < TD5_MAX_VIEWPORTS; v++) {
             s_weather_buf[v] = (VfxWeatherParticle *)td5_plat_heap_alloc(
                 TD5_VFX_WEATHER_BUFFER_SIZE);
             if (!s_weather_buf[v]) {
@@ -1285,12 +1297,12 @@ void td5_vfx_init_weather(TD5_WeatherType type) {
 
         /* Seed 128 particles per buffer with random positions */
         /* Rain init ranges: X [-4000,4000], Y [-3000,3000], Z [-1947,1947] */
-        for (int v = 0; v < 2; v++) {
+        for (int v = 0; v < TD5_MAX_VIEWPORTS; v++) {
             VfxWeatherParticle *buf = s_weather_buf[v];
             for (int i = 0; i < TD5_VFX_MAX_WEATHER_PARTICLES; i++) {
-                buf[i].pos_x = (float)(rand() % 8000) - 4000.0f;
-                buf[i].pos_y = (float)(rand() % 6000) - 3000.0f;
-                buf[i].pos_z = (float)(rand() % 3895) - 1947.0f;
+                buf[i].pos_x = (float)(wx_rand(v) % 8000) - 4000.0f;   /* panes 1-2: rand() as before */
+                buf[i].pos_y = (float)(wx_rand(v) % 6000) - 3000.0f;
+                buf[i].pos_z = (float)(wx_rand(v) % 3895) - 1947.0f;
                 buf[i].visible = 1.0f;
 
                 /* Build sprite quad template for this particle using RAINDROP UVs */
@@ -1359,7 +1371,7 @@ void td5_vfx_init_weather(TD5_WeatherType type) {
  */
 void td5_vfx_update_ambient_density(TD5_Actor *actor, int view_index) {
     if (!actor) return;
-    int vi = view_index & 1;
+    int vi = wx_view(view_index);   /* [round F FB item 5] was view_index & 1 */
 
     /* Read actor's current track segment from actor+0x80 (int16 span index)
      * In the clean struct: actor->track_span_raw */
@@ -1453,7 +1465,7 @@ void td5_vfx_render_ambient_streaks(TD5_Actor *actor, float sim_budget,
      * This matches the JNZ at 0x4465F4 in the original. */
     if (s_weather_type != 0) return;
 
-    int vi = view_index & 1;
+    int vi = wx_view(view_index);   /* [round F FB item 5] was view_index & 1 */
     int active_count = s_weather_active_count[vi];
     if (active_count <= 0) return;
     if (!s_weather_buf[vi]) return;
@@ -1604,6 +1616,17 @@ void td5_vfx_render_ambient_streaks(TD5_Actor *actor, float sim_budget,
      * per-quad submit_translucent_hud draws below inherit the PS override). */
     int rain_fx = proc_rain && td5_plat_fx_begin(TD5_FX_RAIN, td5_vfx_anim_time(), 0.0f);
 
+    {
+        static int s_px = -1;
+        if (s_px < 0) {
+            s_px = td5_env_int("TD5RE_ROAM_RAIN_STREAK_PX", 14, 0, 64);
+            TD5_LOG_I(LOG_TAG, "weather: roam_rain_streak: TD5RE_ROAM_RAIN_STREAK_PX=%d (shortest drop in the city, px "
+                      "at 640x480; 0 = the original one-frame streak)", s_px);
+        }
+        s_wx_min_streak = td5_roam_active()
+                        ? (float)s_px * (float)td5_render_get_center_y() / 240.0f : 0.0f;   /* scaled to the pane */
+    }
+
     /* Per-particle update and render loop */
     VfxWeatherParticle *buf = s_weather_buf[vi];
     for (int i = 0; i < active_count; i++) {
@@ -1633,9 +1656,9 @@ void td5_vfx_render_ambient_streaks(TD5_Actor *actor, float sim_budget,
         if (out_of_bounds || p->visible == 0.0f) {
             /* Re-seed with new random position */
             p->visible = 1.4e-45f; /* tiny nonzero = just spawned */
-            p->pos_x = (float)(rand() % 8000) - 4000.0f;
-            p->pos_y = (float)(rand() % 6000) - 3000.0f;
-            p->pos_z = (float)(rand() % 3895) - 1947.0f;
+            p->pos_x = (float)(wx_rand(vi) % 8000) - 4000.0f;
+            p->pos_y = (float)(wx_rand(vi) % 6000) - 3000.0f;
+            p->pos_z = (float)(wx_rand(vi) % 3895) - 1947.0f;
             continue; /* skip rendering this frame */
         }
 
@@ -1673,6 +1696,18 @@ void td5_vfx_render_ambient_streaks(TD5_Actor *actor, float sim_budget,
          * top-left origin). */
         top_x += screen_cx; top_y += screen_cy;
         bot_x += screen_cx; bot_y += screen_cy;
+
+        /* [round F FB item 5] In the city a streak is at least TD5RE_ROAM_RAIN_STREAK_PX long: a streak is one frame's
+         * fall, so at 144 fps it shrank to a dot and the rain could not be seen. Strip rain tracks keep the original. */
+        if (s_wx_min_streak > 0.0f) {
+            float dx = bot_x - top_x, dy = bot_y - top_y;
+            const float len = sqrtf(dx * dx + dy * dy);
+            if (len < s_wx_min_streak) {
+                if (len < 0.01f) { dx = 0.0f; dy = -1.0f; } else { dx /= len; dy /= len; }
+                bot_x = top_x + dx * s_wx_min_streak;
+                bot_y = top_y + dy * s_wx_min_streak;
+            }
+        }
 
         /* Build a 1-pixel-wide quad connecting the two projected points.
          * Original sets vertex positions with +/- HALF_PIXEL X offset. */
@@ -3701,7 +3736,7 @@ void td5_vfx_render_wheel_billboards(int view_index)
 
 int td5_vfx_get_weather_active_count(int view_index)
 {
-    int vi = view_index & 1;
+    int vi = wx_view(view_index);   /* [round F FB item 5] every pane */
     return s_weather_active_count[vi];
 }
 
