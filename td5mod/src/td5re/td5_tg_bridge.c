@@ -338,6 +338,15 @@ static int tg_underpass_run_selected(int si)
     hi = t1 + TD5_TG_BRIDGE_TUNNEL_CLEAR;
     for (s = lo; s <= hi; s++)
         if (tg_struct_kind(s) != TG_ST_NONE) return 0;
+    /* [round F FD item 2] No crossing inside a fork window: its arms (12000 out each side) and its deck cut
+     * through the corridor that runs beside the main road there. Measured with the 260-span long branch:
+     * seeds 99991 and 1050 got an underpass across the bypass corridor (NETWORK.JSON planarity crossing).
+     * Every caller asks after tg_fork_place. TD5RE_TG_UNDERPASS_FORK_CLEAR=0 = the old rule. */
+    if (td5_env_flag_on("TD5RE_TG_UNDERPASS_FORK_CLEAR")) {
+        int f;
+        for (f = 0; f < s_fork_count; f++)
+            if (hi >= s_forks[f].F - TD5_TG_BRANCH_WIDEN - 2 && lo <= s_forks[f].R + 2) return 0;
+    }
     return 1;
 }
 

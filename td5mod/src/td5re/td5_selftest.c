@@ -1220,6 +1220,12 @@ static const RaceScenario k_races[] = {
      * this row, so the grid does not move it into the main band): lane assist holds the low band = the left corridor.
      * PASS = it entered and left the left corridor, 0 rejoin ticks off its lane, no stall, 60+ spans. Seed-bound.
      * (A start ON the corridor via the span offset is judged finished at once: corridor raw spans are past the ring.) */
+    /* [round F FD item 2] Moscow (shipped forks), full AI field to the real finish: the fork-choice census
+     * (TD5RE_AI_BRANCH_RNG_MIX A/B; vary TD5RE_RACE_SEED). Reuses the fd1 census for stalls / finishes; its
+     * left-fork verdict means nothing here (Moscow has no left fork), read the counts. */
+    { .name="fd2-forks-moscow",            .track=0,  .car=-1, .game_type=0, .player_is_ai=1,
+      .traffic=0, .opponents=-1, .difficulty=0, .checkpoint_timers=0, .car_damage=0,
+      .lane_assist=0, .auto_gearbox=1, .mp_mode=-1, .natural_finish=1, .depth=ST_DEPTH_RUN_FINISH, .u_check=501 },
     { .name="fd1-left-assist",             .track=60, .car=-1, .game_type=0, .player_is_ai=0,
       .traffic=0, .opponents=0, .difficulty=0, .checkpoint_timers=0, .car_damage=0, .span_offset=600,
       .lane_assist=1, .auto_gearbox=1, .mp_mode=-1, .depth=ST_DEPTH_RUN_20S, .u_check=502 },
@@ -1648,6 +1654,8 @@ static void st_fd1_tick(int rel)
         raw = (int)a->track_span_raw;
         cls = td5_track_corridor_side(raw);
         if (s_fd1_cls[s] >= 0 && cls != s_fd1_cls[s]) {
+            if (cls != 0 && s_fd1_cls[s] == 0 && racer)   /* [round F FD item 2] every racer corridor entry, for the commit census */
+                TD5_LOG_I(LOG_TAG, "fd1: slot %d entered %s corridor at raw %d rel=%d", s, cls == 1 ? "LEFT" : "right", raw, rel);
             if (cls == 1 && racer) s_fd1_entries++;
             if (cls == 1 && !racer) s_fd1_trf_entries++;
             if (s_fd1_cls[s] != 0 && cls == 0) {     /* left a corridor (onto the wide rejoin / fork span) */
