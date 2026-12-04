@@ -14302,7 +14302,7 @@ int td5_game_roam_set_racer_field(int n_ai)
     const int humans = td5_roam_humans();
     int i, loaded = g_racer_count;
     if (!td5_roam_active() || !g_actor_table_base) return 0;
-    if (loaded > TD5_LEGACY_RACE_SLOTS) loaded = TD5_LEGACY_RACE_SLOTS;
+    if (loaded > TD5_ROAM_FIELD_MAX) loaded = TD5_ROAM_FIELD_MAX;   /* [round F FB item 4] 6 -> 10 */
     if (n_ai < 0) n_ai = 0;
     if (n_ai > loaded - humans) n_ai = loaded - humans;
     if (n_ai < 0) n_ai = 0;
@@ -14310,7 +14310,7 @@ int td5_game_roam_set_racer_field(int n_ai)
         s_slot_state[i].state = (uint8_t)(i < humans + n_ai ? 0 : 3);
         s_slot_state[i].companion_1 = 0;
         s_slot_state[i].companion_2 = 0;
-        if (i < TD5_LEGACY_RACE_SLOTS) td5_physics_set_race_slot_state(i, 0);
+        if (i < TD5_ROAM_FIELD_MAX) td5_physics_set_race_slot_state(i, 0);
     }
     g_td5.total_actor_count = humans + n_ai;
     /* [GEO FREE ROAM F8] the ambient traffic pool sits past the racer slots: keep it in the field */

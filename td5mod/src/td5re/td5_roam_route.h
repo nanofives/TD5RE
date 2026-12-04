@@ -30,8 +30,9 @@
 #include <stdint.h>
 #include <stddef.h>
 
-#define TD5_ROUTE_MAX_WP     24
+#define TD5_ROUTE_MAX_WP     32      /* [round F FB item 4] 24 -> 32: the geo map's own limit (GEO_MAX_PTS) */
 #define TD5_ROUTE_NAME_MAX   32
+int td5_route_max_pins(void);   /* [round F FB item 4] pins a city route takes (TD5RE_ROUTE_MAX_PINS 24..32, 32) */
 
 #define TD5_ROUTE_WP_START   1
 #define TD5_ROUTE_WP_MID     0

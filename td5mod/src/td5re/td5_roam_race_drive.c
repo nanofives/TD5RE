@@ -195,6 +195,10 @@ static struct {
     int      cops;                /* [round F FB] 1 + the COPS row the race starts with (0 = TD5RE_ROAM_SPRINT_COPS) */
     int      tt;                  /* [round F FB item 2] the race is a TIME TRIAL */
     int      cc;                  /* [round F FB item 3] the race is a single-player COP CHASE */
+    int      opp;                 /* [round F FB item 4] 1 + the opponents of an AI sprint row (0 = SD_AI_N)      */
+    int      pins;                /* [round F FB item 4] > 0: the route is re-planned through this many pins      */
+    int      pins_wp;             /*   the re-planned route's waypoints                                          */
+    double   pins_len0;           /*   the 3-pin route's length (m), before the re-plan                         */
     char     shot_done[12][24];
     int      nshot;
     int      exit_ok;             /* ENTER on the results panel returned to free roam, barriers cleared */
@@ -210,7 +214,7 @@ static struct {
     long     tick_min_lap;        /* best lap seen by the monitor (ticks)                          */
     int      mon_laps;            /* the monitor's last player lap count                           */
     long     mon_jumps;           /* monitor: ticks the player's lap count rose by more than 1     */
-    int      mon_ai_laps[8];
+    int      mon_ai_laps[TD5_ROAM_AI_MAX];
     long     mon_ai_jumps;
     int      mapping;             /* [F9b] partido rows: waypoints set, waiting for the region graph */
     int      free_drive;          /* [F9b] partido rows: the route driven in free roam (no race, no barriers) */
@@ -330,7 +334,7 @@ void td5_roam_sprint_test_arm(int mode)
     D.laps = SD_IS_CIRC(mode) ? td5_env_int("TD5RE_ROAM_CIRCUIT_LAPS", mode == TD5_RCIRCUIT_SMOKE ? 2 : 3, 1, TD5_RRACE_MAX_LAPS) : 1;
     td5_roam_ai_force_player_spot(SD_IS_CIRC(mode) ? 1 : (SD_IS_AI(mode) ? 3 : -1));   /* [F7] mid-pack, repeatable (play: random) */
     {   /* [round Y YG] DEV TD5RE_SELFTEST_ROAM_SPOT=0..5 puts the player on that grid spot instead (-1 = the row's) */
-        const int spot = td5_env_int("TD5RE_SELFTEST_ROAM_SPOT", -1, -1, 5);
+        const int spot = td5_env_int("TD5RE_SELFTEST_ROAM_SPOT", -1, -1, TD5_ROAM_AI_MAX);
         if (spot >= 0 && (SD_IS_CIRC(mode) || SD_IS_AI(mode))) {
             td5_roam_ai_force_player_spot(spot);
             TD5_LOG_I(LOG_TAG, "[ROAMSPRINT] player grid spot forced to %d by TD5RE_SELFTEST_ROAM_SPOT", spot);
@@ -369,6 +373,9 @@ void td5_roam_sprint_test_disarm(void)
 void td5_roam_sprint_test_set_cops(int on) { D.cops = on ? 2 : 1; }
 void td5_roam_sprint_test_set_time_trial(int on) { D.tt = on ? 1 : 0; }
 void td5_roam_sprint_test_set_cop_chase(int on) { D.cc = on ? 1 : 0; }
+void td5_roam_sprint_test_set_opponents(int n) { D.opp = n < 0 ? 0 : 1 + (n > TD5_ROAM_AI_MAX ? TD5_ROAM_AI_MAX : n); }
+void td5_roam_sprint_test_set_pins(int n) { D.pins = n < 2 ? 0 : (n > TD5_ROUTE_MAX_WP ? TD5_ROUTE_MAX_WP : n); }
+static int sd_ai_n(void) { return D.opp > 0 ? D.opp - 1 : SD_AI_N; }
 
 void td5_roam_sprint_test_set_natural_end(int on)
 {
@@ -389,6 +396,22 @@ static void sd_finish(const char *why, int aborted)
 }
 
 /* ------------------------------------------------------------ frame steps --------- */
+
+/* [round F FB item 4] distance along a planned route of the point (x, z), place frame; *off_m = metres off it */
+static double sd_route_along(const TD5_RouteResult *r, double x, double z, double *off_m)
+{
+    double bd = 1e300, ba = 0.0;
+    int i;
+    for (i = 0; i + 1 < r->npt; i++) {
+        const double sx = r->px[i + 1] - r->px[i], sz = r->pz[i + 1] - r->pz[i], l2 = sx * sx + sz * sz;
+        double t = l2 > 0.0 ? ((x - r->px[i]) * sx + (z - r->pz[i]) * sz) / l2 : 0.0, d;
+        t = t < 0.0 ? 0.0 : (t > 1.0 ? 1.0 : t);
+        d = hypot(r->px[i] + sx * t - x, r->pz[i] + sz * t - z);
+        if (d < bd) { bd = d; ba = r->dist_m[i] + (r->dist_m[i + 1] - r->dist_m[i]) * t; }
+    }
+    if (off_m) *off_m = bd / SD_M;
+    return ba;
+}
 
 static int sd_plan_save_load(void)
 {
@@ -427,6 +450,75 @@ static int sd_plan_save_load(void)
     }
 planned:
     if (!ok || !td5_roam_route_result()->ok) { sd_finish("could not plan the scripted route", 1); return 0; }
+    if (D.pins >= 2 && !SD_IS_CIRC(D.mode) && !SD_IS_PARTIDO(D.mode)) {
+        /* [round F FB item 4] f-fb-32pins: START, FINISH and D.pins - 2 via pins, each at the MIDDLE of a street piece
+         * of the planned route (pieces 30 m and longer, one per 35 m stretch, spread evenly), then planned again through all of
+         * them, as a player clicking 32 pins would. A pin near a junction snaps onto the crossing street and the
+         * planner loops round a block to reach it, so mid-piece points keep the same route. */
+        const TD5_RouteResult *r = td5_roam_route_result();
+        double qx[TD5_ROUTE_MAX_WP], qz[TD5_ROUTE_MAX_WP], mx[256], mz[256], last_along = -1e9;
+        const double L = r->length_m;
+        int k, m = 0, ncand = 0;
+        D.pins_len0 = L;
+        for (k = 0; k < r->nedge && m < 256; k++) {
+            TD5_RouteGEdge ev;
+            const int e = td5_roam_route_graph_edge_index(r->edge[k].key);
+            int i, q, nq;
+            if (e < 0 || !td5_roam_route_graph_edge_view(e, &ev) || ev.npt < 2 || ev.plen < 30.0 * SD_M) continue;
+            nq = (int)(ev.plen / (35.0 * SD_M));      /* one pin per 35 m stretch of a long piece, at its middle */
+            if (nq < 1) nq = 1;
+            for (q = 0; q < nq && m < 256; q++) {
+                /* the piece runs node[0] -> node[1]; a route against it (dir -1) meets the stretches in reverse */
+                const int qq = r->edge[k].dir < 0 ? nq - 1 - q : q;
+                const double at = ((double)qq + 0.5) * ev.plen / (double)nq;
+                for (i = 0; i < ev.npt - 2 && ev.cum[i + 1] < at; i++) {}
+                {
+                    const double d0 = ev.cum[i], d1 = ev.cum[i + 1];
+                    const double t = d1 > d0 ? (at - d0) / (d1 - d0) : 0.0;
+                    double off, along;
+                    mx[m] = ev.pt[2 * i] + (ev.pt[2 * i + 2] - ev.pt[2 * i]) * t;
+                    mz[m] = ev.pt[2 * i + 1] + (ev.pt[2 * i + 3] - ev.pt[2 * i + 1]) * t;
+                    /* only a point ON the route, between START and FINISH and past the last one kept: the pieces
+                     * START and FINISH snapped to reach behind START / past FINISH, whose middles sent the
+                     * re-plan round a block (3.19 km -> 3.96 km) */
+                    along = sd_route_along(r, mx[m], mz[m], &off);
+                    ncand++;
+                    if (off < 3.0 && along > 20.0 && along < L - 20.0 && along > last_along + 10.0) { last_along = along; m++; }
+                    else TD5_LOG_I(LOG_TAG, "[ROAMSPRINT] pins: candidate on piece %d skipped: %.1f m along, %.1f m off", k, along, off);
+                }
+            }
+        }
+        if (m < D.pins - 2) {
+            TD5_LOG_W(LOG_TAG, "[ROAMSPRINT] pins: only %d of %d candidate points on the route for %d via pins", m, ncand, D.pins - 2);
+            sd_finish("the route has too few street pieces for the pins", 1);
+            return 0;
+        }
+        qx[0] = r->px[0]; qz[0] = r->pz[0];
+        qx[D.pins - 1] = r->px[r->npt - 1]; qz[D.pins - 1] = r->pz[r->npt - 1];
+        for (k = 1; k < D.pins - 1; k++) {
+            const int pick = (int)(((double)k - 0.5) * (double)m / (double)(D.pins - 2));
+            qx[k] = mx[pick < m ? pick : m - 1]; qz[k] = mz[pick < m ? pick : m - 1];
+        }
+        for (k = 0; k < D.pins; k++) {   /* each pin's distance along the 3-pin route (the re-plan's checkpoints compare) */
+            double off;
+            const double ba = sd_route_along(r, qx[k], qz[k], &off);
+            TD5_LOG_I(LOG_TAG, "[ROAMSPRINT] pins: pin %d at %.1f m along the 3-pin route (%.1f m off it)", k + 1, ba, off);
+        }
+        td5_roam_route_clear();
+        for (k = 0; k < D.pins && ok; k++) {
+            const int32_t px = (int32_t)floor(qx[k] + 0.5), pz = (int32_t)floor(qz[k] + 0.5);
+            if (k == 0) ok = td5_roam_route_set_start_at(px, pz);
+            else if (k == D.pins - 1) ok = td5_roam_route_set_finish_at(px, pz);
+            else ok = td5_roam_route_add_at(px, pz);
+            if (!ok) TD5_LOG_W(LOG_TAG, "[ROAMSPRINT] pins: pin %d of %d refused at place (%d,%d)", k + 1, D.pins, px, pz);
+        }
+        if (ok) td5_roam_route_set_type(TD5_ROUTE_SPRINT, 1);
+        D.pins_wp = td5_roam_route_wp_count();
+        TD5_LOG_I(LOG_TAG, "[ROAMSPRINT] pins: %d pins (cap %d) re-planned: ok=%d, %.1f m (the 3-pin route %.1f m), %d edges",
+                  D.pins_wp, td5_route_max_pins(), td5_roam_route_result()->ok, td5_roam_route_result()->length_m, L,
+                  td5_roam_route_result()->nedge);
+        if (!ok || !td5_roam_route_result()->ok) { sd_finish("could not plan the 32-pin route", 1); return 0; }
+    }
     if (SD_IS_CIRC(D.mode) && !td5_roam_route_result()->closed) { sd_finish("the circuit has no closing leg back to START", 1); return 0; }
     D.saved_hash = td5_roam_route_result()->hash;
     if (!td5_roam_route_save(D.route_name)) { sd_finish("could not save the route", 1); return 0; }
@@ -625,11 +717,11 @@ static void sd_pick_wrong_turns(void)
  * 50 km/h */
 static void sd_ai_shots(void)
 {
-    TD5_RoamStanding st[6];
+    TD5_RoamStanding st[TD5_ROAM_FIELD_MAX];
     double me = 0.0;
     int n, i, ahead = 0;
     if (!D.shots) return;
-    n = td5_roam_ai_standings(st, 6);
+    n = td5_roam_ai_standings(st, TD5_ROAM_FIELD_MAX);
     for (i = 0; i < n; i++) if (st[i].slot == 0) me = st[i].along_m;
     for (i = 0; i < n; i++) {
         const double d = st[i].along_m - me;
@@ -792,7 +884,7 @@ static void sd_circ_monitor(void)
         TD5_LOG_W(LOG_TAG, "[ROAMCIRCUIT] player lap count jumped %d -> %d", D.mon_laps, rr->laps_done);
     }
     if (rr->laps_done > D.mon_laps) D.mon_laps = rr->laps_done;
-    for (k = 0; k < 8; k++) {
+    for (k = 0; k < TD5_ROAM_AI_MAX; k++) {
         const int l = td5_roam_ai_car_laps(k);
         if (l > D.mon_ai_laps[k] + 1) {
             D.mon_ai_jumps++;
@@ -901,9 +993,9 @@ void td5_roam_sprint_test_frame(void)
             memset(&s, 0, sizeof s);
             s.laps = D.laps; s.traffic = td5_env_int("TD5RE_ROAM_SPRINT_TRAFFIC", 1, 0, 2);   /* [round F FB] DEV: the level */
             s.cops = D.cops ? D.cops - 1 : td5_env_int("TD5RE_ROAM_SPRINT_COPS", 0, 0, 1);   /* [F10] DEV: the sprint with COPS on */
-            s.opponents = SD_IS_CIRC(D.mode) ? SD_CIRC_AI_N : (SD_IS_AI(D.mode) ? SD_AI_N : 0);   /* [F7] [F9a] */
-            if (s.opponents > TD5_LEGACY_RACE_SLOTS - td5_roam_humans())       /* [roam RA] the humans take grid slots */
-                s.opponents = TD5_LEGACY_RACE_SLOTS - td5_roam_humans();
+            s.opponents = SD_IS_CIRC(D.mode) ? SD_CIRC_AI_N : (SD_IS_AI(D.mode) ? sd_ai_n() : 0);   /* [F7] [F9a] [round F FB item 4] */
+            if (s.opponents > TD5_ROAM_FIELD_MAX - td5_roam_humans())       /* [roam RA] the humans take grid slots */
+                s.opponents = TD5_ROAM_FIELD_MAX - td5_roam_humans();
             s.time_trial = D.tt;   /* [round F FB item 2] */
             s.cop_chase = D.cc;    /* [round F FB item 3] */
             if (!td5_roam_race_start(&s)) { sd_finish("race start refused", 1); return; }
@@ -1332,7 +1424,7 @@ static int sd_ai_verdict(char *note, size_t n, const char *bad, const TD5_RoamRa
     int i;
     const long win = res->nfield > 0 ? res->field_ticks[0] : 0;
     td5_roam_ai_stats(&as);
-    for (i = 0; i < res->nfield && i < 6; i++) {
+    for (i = 0; i < res->nfield && i < TD5_ROAM_FIELD_MAX; i++) {
         const int slot = res->field_slot[i];
         const long ft = res->field_ticks[i];
         char who[16];
@@ -1390,7 +1482,7 @@ static int sd_circuit_verdict(char *note, size_t n, const char *bad, const TD5_R
         const long lt = res->lap_ticks[i] - (i > 0 ? res->lap_ticks[i - 1] : 0);
         if (ll < sizeof laps_s) ll += (size_t)snprintf(laps_s + ll, sizeof laps_s - ll, "%s%.2fs", i ? " " : "", (double)lt / 30.0);
     }
-    for (i = 0; i < res->nfield && i < 6; i++) {
+    for (i = 0; i < res->nfield && i < TD5_ROAM_FIELD_MAX; i++) {
         if (ol < sizeof ord)
             ol += (size_t)snprintf(ord + ol, sizeof ord - ol, "%s%d.%s L%d %.1fs", i ? " " : "", i + 1,
                                    res->field_slot[i] == 0 ? "YOU" : (res->field_slot[i] < D.nh ? "P2+" : "CPU"), res->field_laps[i],
@@ -1413,7 +1505,7 @@ static int sd_circuit_verdict(char *note, size_t n, const char *bad, const TD5_R
 /* [roam RA] opponents the row can have: the humans take grid slots of the 6 */
 static int sd_want_ai(int n)
 {
-    const int cap = TD5_LEGACY_RACE_SLOTS - (D.nh > 1 ? D.nh : 1);
+    const int cap = TD5_ROAM_FIELD_MAX - (D.nh > 1 ? D.nh : 1);
     return n < cap ? n : cap;
 }
 
@@ -1493,9 +1585,19 @@ int td5_roam_sprint_test_verdict(char *note, size_t n)
         /* [F7] every opponent placed and through the line, none stuck > 5 s */
         TD5_RoamAiStats as;
         td5_roam_ai_stats(&as);
-        if (as.n < sd_want_ai(SD_AI_N)) SD_BAD("grid %d/%d opponents; ", as.n, sd_want_ai(SD_AI_N));
+        if (as.n < sd_want_ai(sd_ai_n())) SD_BAD("grid %d/%d opponents; ", as.n, sd_want_ai(sd_ai_n()));
         if (as.finished < as.n) SD_BAD("opponents finished %d/%d; ", as.finished, as.n);
         if (as.stuck_long) SD_BAD("opponents stuck>5s %ld; ", as.stuck_long);
+    }
+    if (D.pins > 0) {
+        /* [round F FB item 4] the 32-pin route: every pin kept, pins - 1 checkpoints, each passed in order */
+        int k;
+        if (D.pins_wp != D.pins) SD_BAD("route has %d pins, row wants %d; ", D.pins_wp, D.pins);
+        if (res->ncp != D.pins - 1) SD_BAD("checkpoints %d, want %d; ", res->ncp, D.pins - 1);
+        for (k = 0; k < res->ncp && k < TD5_RRACE_MAX_CP; k++) {
+            if (res->split_ticks[k] <= 0) { SD_BAD("checkpoint %d not passed; ", k + 1); break; }
+            if (k > 0 && res->split_ticks[k] < res->split_ticks[k - 1]) { SD_BAD("checkpoint %d out of order; ", k + 1); break; }
+        }
     }
     if (D.nh > 1) {
         /* [roam RA] every human of the split-screen race: through the line (a circuit: every lap, no jump), a pane each */

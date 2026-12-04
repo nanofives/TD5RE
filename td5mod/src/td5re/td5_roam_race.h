@@ -36,6 +36,7 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include "td5_roam_mode.h"   /* [round F FB item 4] TD5_ROAM_FIELD_MAX */
 
 struct TD5_Actor;
 
@@ -44,7 +45,7 @@ struct TD5_Actor;
 #define TD5_RRACE_RACING     3
 #define TD5_RRACE_FINISHED   4
 
-#define TD5_RRACE_MAX_CP     24      /* checkpoints = via points + the finish */
+#define TD5_RRACE_MAX_CP     32      /* checkpoints = via points + the finish ([round F FB item 4] 24 -> 32) */
 #define TD5_RRACE_MAX_LAPS   10      /* [F9a] circuit laps 1..10 (= TD5_ROUTE_MAX_LAPS) */
 #define TD5_RRACE_TICK_HZ    30      /* sim ticks per second */
 
@@ -52,7 +53,7 @@ typedef struct {
     int laps;        /* 1 for a sprint; a circuit: 1..10 (mirrors the route's laps, td5_roam_route_set_type) */
     int traffic;     /* [F8] 0 off / 1 low / 2 high (td5_roam_traffic.c) */
     int cops;        /* [F10] 0 off (the default) / 1 on: police on the route corridor (td5_roam_cops.c) */
-    int opponents;   /* [F7] AI racers 0..5 (td5_roam_ai.h); 0 = a solo sprint */
+    int opponents;   /* [F7] AI racers 0..td5_roam_ai_max() (9, td5_roam_ai.h); 0 = a solo sprint */
     int time_trial;  /* [round F FB] 1 = TIME TRIAL: solo, traffic and cops off, best + ghost per route */
     int cop_chase;   /* [round F FB item 3] 1 = COP CHASE, single player (the player is the cop); split screen
                       * takes the lobby's COP CHASE mode (td5_roam_lobby_cop_chase) */
@@ -74,9 +75,9 @@ typedef struct {
     int      setup_traffic, setup_cops;
     /* [F7] the field: player + opponents in finishing order (rank 1 first), refreshed every tick */
     int      nfield;
-    int      field_slot[6];
-    long     field_ticks[6];          /* finish time, 0 = not finished (yet)           */
-    double   field_along_m[6];
+    int      field_slot[TD5_ROAM_FIELD_MAX];     /* [round F FB item 4] 6 -> 10 */
+    long     field_ticks[TD5_ROAM_FIELD_MAX];    /* finish time, 0 = not finished (yet)           */
+    double   field_along_m[TD5_ROAM_FIELD_MAX];
     int      player_rank;             /* 1-based, 0 = solo                             */
     /* [F9a] a CIRCUIT: laps of the route's closed loop (td5_roam_lap.h). ncp / split_ticks stay 0 / unused. */
     int      circuit;                 /* 1 = a circuit race                                              */
@@ -87,7 +88,7 @@ typedef struct {
     long     best_lap_prev;           /* fastest lap saved for this route before this race, 0 = none     */
     int      new_best_lap;
     long     lap_jumps;               /* ticks the lap count rose by more than 1 (must be 0)             */
-    int      field_laps[6];           /* laps each field entry completed                                 */
+    int      field_laps[TD5_ROAM_FIELD_MAX];   /* laps each field entry completed                         */
     double   lap_len_m;               /* the loop length                                                 */
 } TD5_RoamRaceResult;
 
@@ -240,6 +241,8 @@ void     td5_roam_sprint_test_set_natural_end(int on);   /* [round VE] the v12 r
 void     td5_roam_sprint_test_set_cops(int on);          /* [round F FB] the replay field row: COPS on (after _arm) */
 void     td5_roam_sprint_test_set_time_trial(int on);    /* [round F FB item 2] the tt rows (after _arm) */
 void     td5_roam_sprint_test_set_cop_chase(int on);     /* [round F FB item 3] the single-player cc rows (after _arm) */
+void     td5_roam_sprint_test_set_opponents(int n);      /* [round F FB item 4] an AI row's opponents (after _arm), 0..9 */
+void     td5_roam_sprint_test_set_pins(int n);           /* [round F FB item 4] re-plan the route through n pins (after _arm) */
 void     td5_roam_race_dev_cc_params(int head_s, int esc_m);   /* [round F FB item 3] DEV: -1 = the knob */
 int      td5_roam_sprint_test_mode(void);
 uint32_t td5_roam_sprint_test_bits(struct TD5_Actor *a);   /* slot 0 control bits, 0 when idle */
