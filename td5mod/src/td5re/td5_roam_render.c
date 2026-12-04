@@ -809,6 +809,48 @@ static void rr_face_normal_up(const TD5_MeshVertex *a, const TD5_MeshVertex *b, 
     out[0] = nx; out[1] = ny; out[2] = nz;
 }
 
+/* Flat normals for one mesh's commands into nn[0 .. total_vertex_count) (billboard opcode 4 left without). */
+static void rr_mesh_flat_normals(TD5_MeshHeader *m, TD5_VertexNormal *nn)
+{
+    int ci, cursor = 0;
+    for (ci = 0; ci < m->command_count; ci++) {
+        const TD5_PrimitiveCmd *cmd = &m->commands[ci];
+        const int needed = cmd->triangle_count * 3 + cmd->quad_count * 4;
+        int t, k;
+        float fn[3];
+        if (cursor + needed > m->total_vertex_count) break;
+        if (cmd->dispatch_type == 4) { cursor += needed; continue; }
+        for (t = 0; t < cmd->triangle_count; t++) {
+            const TD5_MeshVertex *v = m->vertices + cursor + t * 3;
+            rr_face_normal_up(&v[0], &v[1], &v[2], fn);
+            for (k = 0; k < 3; k++) { nn[cursor + t * 3 + k].nx = fn[0]; nn[cursor + t * 3 + k].ny = fn[1]; nn[cursor + t * 3 + k].nz = fn[2]; }
+        }
+        for (t = 0; t < cmd->quad_count; t++) {
+            const int q0 = cursor + cmd->triangle_count * 3 + t * 4;
+            const TD5_MeshVertex *v = m->vertices + q0;
+            rr_face_normal_up(&v[0], &v[1], &v[2], fn);
+            for (k = 0; k < 4; k++) { nn[q0 + k].nx = fn[0]; nn[q0 + k].ny = fn[1]; nn[q0 + k].nz = fn[2]; }
+        }
+        cursor += needed;
+    }
+    m->normals = nn;
+}
+
+/* [round F FB item 5] TD5RE_ROAM_ROAD_NORMALS: the road / ground / kerb / water batches get flat normals too when
+ * light2 is on. Without one the G-buffer normal of a road pixel is zero and the reflection passes (screen-space and
+ * ray traced) discard it before the wet-road term, so the city never looked wet in rain. 0 = the old normal-less,
+ * baked-only roads (A/B). */
+static int rr_road_normals_on(void)
+{
+    static int v = -1;
+    if (v < 0) {
+        v = td5_env_int("TD5RE_ROAM_ROAD_NORMALS", 1, 0, 1);
+        TD5_LOG_I(LOG_TAG, "roam: road_normals: TD5RE_ROAM_ROAD_NORMALS=%d (1 = road / ground batches carry flat "
+                  "normals under light2: wet sheen, reflections; 0 = baked only)", v);
+    }
+    return v;
+}
+
 static void rr_scenery_normals(RRTile *rt)
 {
     uint32_t i, total = 0, at = 0;
@@ -820,30 +862,9 @@ static void rr_scenery_normals(RRTile *rt)
     for (i = 0; i < rt->nscn; i++) {
         TD5_MeshHeader *m = &rt->smesh[i];
         TD5_VertexNormal *nn = rt->snorm + at;
-        int ci, cursor = 0;
         at += (uint32_t)m->total_vertex_count;
         if (m->texture_page_id == 1 || m->texture_page_id == 2 || !m->vertices || !m->commands) continue;
-        for (ci = 0; ci < m->command_count; ci++) {
-            const TD5_PrimitiveCmd *cmd = &m->commands[ci];
-            const int needed = cmd->triangle_count * 3 + cmd->quad_count * 4;
-            int t, k;
-            float fn[3];
-            if (cursor + needed > m->total_vertex_count) break;
-            if (cmd->dispatch_type == 4) { cursor += needed; continue; }
-            for (t = 0; t < cmd->triangle_count; t++) {
-                const TD5_MeshVertex *v = m->vertices + cursor + t * 3;
-                rr_face_normal_up(&v[0], &v[1], &v[2], fn);
-                for (k = 0; k < 3; k++) { nn[cursor + t * 3 + k].nx = fn[0]; nn[cursor + t * 3 + k].ny = fn[1]; nn[cursor + t * 3 + k].nz = fn[2]; }
-            }
-            for (t = 0; t < cmd->quad_count; t++) {
-                const int q0 = cursor + cmd->triangle_count * 3 + t * 4;
-                const TD5_MeshVertex *v = m->vertices + q0;
-                rr_face_normal_up(&v[0], &v[1], &v[2], fn);
-                for (k = 0; k < 4; k++) { nn[q0 + k].nx = fn[0]; nn[q0 + k].ny = fn[1]; nn[q0 + k].nz = fn[2]; }
-            }
-            cursor += needed;
-        }
-        m->normals = nn;
+        rr_mesh_flat_normals(m, nn);
     }
     rt->bytes += (size_t)total * sizeof(TD5_VertexNormal);
 }
@@ -1523,13 +1544,15 @@ static RRTile *rr_bake(const RoamTile *t, TD5_RoamHeight *hc, const RRNb *nb)
     rt->water_clear = wa.min_clear;
 
     /* ---- allocate one block per non-empty sub-block ---- */
+    const int rr_batch_normals = td5_light2_active() && rr_road_normals_on();   /* [round F FB item 5] */
     for (k = 0; k < RR_MAXMESH; k++) {
         const int nv = sb[k].nrt * 3 + (sb[k].nrq + sb[k].ngq + sb[k].nsq + sb[k].nwq) * 4;
         size_t hdr = (sizeof(TD5_MeshHeader) + 15u) & ~(size_t)15u;
         size_t bytes;
         uint8_t *blk;
         if (nv <= 0) continue;
-        bytes = hdr + (3u + RR_NCLS) * sizeof(TD5_PrimitiveCmd) + (size_t)nv * sizeof(TD5_MeshVertex);
+        bytes = hdr + (3u + RR_NCLS) * sizeof(TD5_PrimitiveCmd) + (size_t)nv * sizeof(TD5_MeshVertex)
+              + (rr_batch_normals ? (size_t)nv * sizeof(TD5_VertexNormal) : 0u);   /* [round F FB item 5] */
         blk = (uint8_t *)calloc(1, bytes);
         if (!blk) { ok = 0; break; }
         sb[k].m = (TD5_MeshHeader *)blk;
@@ -1718,6 +1741,9 @@ static RRTile *rr_bake(const RoamTile *t, TD5_RoamHeight *hc, const RRNb *nb)
         r = sqrtf(dx * dx + dy * dy + dz * dz) + 1.0f;
         m->bounding_center_x = cx; m->bounding_center_y = cy; m->bounding_center_z = cz;
         m->bounding_radius = r;
+        if (rr_batch_normals)   /* [round F FB item 5] the block's tail, after the vertices */
+            rr_mesh_flat_normals(m, (TD5_VertexNormal *)(void *)((uint8_t *)m->vertices +
+                                                                 (size_t)m->total_vertex_count * sizeof(TD5_MeshVertex)));
         rt->mesh[rt->nmesh] = m;
         rt->sph[rt->nmesh][0] = cx; rt->sph[rt->nmesh][1] = cy;
         rt->sph[rt->nmesh][2] = cz; rt->sph[rt->nmesh][3] = r;
