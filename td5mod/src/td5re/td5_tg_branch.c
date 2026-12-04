@@ -269,6 +269,7 @@ void tg_fork_plan(int index, int *kind, int *len, double *sep)
 #define TG_SC_MARGIN 500.0
 static long s_sc_rej[8];   /* 0 side/cap, 1 water, 2 steep, 3 street, 4 main road, 5 saving, 6 fold */
 static double s_sc_best_seen;   /* the best saving any geometrically valid window reached (log) */
+static double s_sc_last_arc, s_sc_last_ins, s_sc_last_cor;   /* the last evaluated window's lengths (log) */
 static int tg_shortcut_eval(const TG_NodeList *nl, int F, int L, int lanes, int br, double *lat_out, double *save_out,
                             int *side_out)
 {
@@ -282,6 +283,7 @@ static int tg_shortcut_eval(const TG_NodeList *nl, int F, int L, int lanes, int 
     const double rate = td5_env_int("TD5RE_TG_SHORTCUT_RATE", 80, 20, 150) / 100.0 * (double)TD5_TG_SPAN_LENGTH;
     const double dx = nb->x - na->x, dz = nb->z - na->z;
     double fs, mag[TD5_TG_BYPASS_MAXK], arc = 0.0, cor = 0.0, px0 = 0, pz0 = 0, ax0 = 0, az0 = 0;
+    double ins = 0.0, ix0 = 0, iz0 = 0;   /* the INSIDE racing line: the main road's inner lane centre */
     int k, j;
     if (L + 1 >= TD5_TG_BYPASS_MAXK || B >= nl->count) return 0;
     {   /* which side the chord lies on, from the middle of the bend */
@@ -337,11 +339,14 @@ static int tg_shortcut_eval(const TG_NodeList *nl, int F, int L, int lanes, int 
     for (k = 0; k <= L; k++) {
         const TG_Node *n = &nl->v[A + k];
         const double px = n->x + n->tz * fs * mag[k], pz = n->z - n->tx * fs * mag[k];
+        const double io = w * 0.5 - 0.5 * (double)TD5_TG_SPAN_LENGTH;   /* inner lane centre, on the chord's side */
+        const double ix = n->x + n->tz * fs * io, iz = n->z - n->tx * fs * io;
         if (k > 0) {
             arc += hypot(n->x - ax0, n->z - az0);
             cor += hypot(px - px0, pz - pz0);
+            ins += hypot(ix - ix0, iz - iz0);
         }
-        ax0 = n->x; az0 = n->z; px0 = px; pz0 = pz;
+        ax0 = n->x; az0 = n->z; px0 = px; pz0 = pz; ix0 = ix; iz0 = iz;
         if (k < 4 || k > L - 4) continue;                              /* the mouths sit on the road by design */
         if (tg_world_is_water(px, pz)) { s_sc_rej[1]++; return 0; }
         if (tg_world_slope(px, pz) >= TG_WORLD_STEEP_SLOPE) { s_sc_rej[2]++; return 0; }
@@ -352,9 +357,13 @@ static int tg_shortcut_eval(const TG_NodeList *nl, int F, int L, int lanes, int 
             if ((nl->v[j].x - px) * (nl->v[j].x - px) + (nl->v[j].z - pz) * (nl->v[j].z - pz) < r * r) { s_sc_rej[4]++; return 0; }
         }
     }
-    if (arc <= 1.0) return 0;
+    if (arc <= 1.0 || ins <= 1.0) return 0;
     for (k = 0; k <= L; k++) lat_out[k] = fs * mag[k];
-    *save_out = 1.0 - cor / arc;
+    /* [round F FD feature 3, orchestrator] the saving is measured against what a racer drives: the INSIDE line of
+     * the main road, not its centreline (a corridor one road width inside a shallow bend saves 15% of the centreline
+     * and ~0% of the inside line). TD5RE_TG_SHORTCUT_MEASURE=0 = the centreline (old). */
+    s_sc_last_arc = arc; s_sc_last_ins = ins; s_sc_last_cor = cor;
+    *save_out = 1.0 - cor / (td5_env_flag_on("TD5RE_TG_SHORTCUT_MEASURE") ? ins : arc);
     *side_out = fs > 0.0 ? 1 : -1;
     return 1;
 }
@@ -371,7 +380,7 @@ static void tg_shortcut_place(const TG_NodeList *nl, int ring)
     if (want <= 0) return;
     for (i = TD5_TG_GRID_SPAN + 60; made < want && s_fork_count < TD5_TG_BRANCH_MAX && i < ring - 60; i += 10) {
         int L, best_L = -1, best_side = 0, lanes = nl->v[i].lanes, br, mainl;
-        double best_save = 0.0;
+        double best_save = 0.0, best_arc = 0.0, best_ins = 0.0, best_cor = 0.0;
         tg_fork_split_lanes(TG_FORK_SHORTCUT, lanes, &mainl, &br);
         if (mainl < 1) continue;
         for (L = 30; L <= 160; L += 2) {
@@ -390,6 +399,7 @@ static void tg_shortcut_place(const TG_NodeList *nl, int ring)
             if (save < smin || save > smax) { s_sc_rej[5]++; continue; }
             if (save <= best_save) continue;
             best_save = save; best_L = L; best_side = side;
+            best_arc = s_sc_last_arc; best_ins = s_sc_last_ins; best_cor = s_sc_last_cor;
             for (q = 0; q <= L; q++) best_lat[q] = lat[q];
         }
         if (best_L < 0) continue;
@@ -401,8 +411,10 @@ static void tg_shortcut_place(const TG_NodeList *nl, int ring)
             fk->fm = (double)mainl / (double)lanes; fk->fb = (double)br / (double)lanes;
             fk->side = best_side; fk->clen = best_L;
             for (f = 0; f <= best_L; f++) s_bypass_lat[s_fork_count][f] = best_lat[f];
-            TD5_LOG_I(LOG_TAG, "trackgen: [SHORTCUT] F=%d L=%d R=%d side=%s saves %.0f%% of the road (lanes %d -> main %d "
-                      "+ shortcut %d)", fk->F, best_L, fk->R, best_side > 0 ? "L" : "R", best_save * 100.0, lanes, mainl, br);
+            TD5_LOG_I(LOG_TAG, "trackgen: [SHORTCUT] F=%d L=%d R=%d side=%s saves %.0f%% (centreline %.0f, inside line %.0f, "
+                      "shortcut %.0f units; vs centreline %.0f%%, vs inside line %.0f%%) lanes %d -> main %d + shortcut %d",
+                      fk->F, best_L, fk->R, best_side > 0 ? "L" : "R", best_save * 100.0, best_arc, best_ins, best_cor,
+                      (1.0 - best_cor / best_arc) * 100.0, (1.0 - best_cor / best_ins) * 100.0, lanes, mainl, br);
             s_fork_count++; made++;
             i = fk->R + 24;
         }
