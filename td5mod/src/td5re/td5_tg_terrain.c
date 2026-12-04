@@ -1082,6 +1082,19 @@ static int tg_road_page_for(int surf)
 }
 
 /* Road texture page for span si, from the biome's surface. */
+/* [round F FD feature 3] a SHORTCUT's surface: TD5RE_TG_SHORTCUT_SURFACE 1 = dirt (default: the price of the gain),
+ * 0 = the main road's own (-1 here). Grip and page come from the same class, as for every road span. */
+int tg_shortcut_surface_attr(void)
+{
+    if (td5_env_int("TD5RE_TG_SHORTCUT_SURFACE", 1, 0, 1) == 0) return -1;
+    return 0x10 | (k_road_surf[RS_DIRT].grip_class & 0x0F);
+}
+int tg_shortcut_road_page(void)
+{
+    if (td5_env_int("TD5RE_TG_SHORTCUT_SURFACE", 1, 0, 1) == 0) return -1;
+    return tg_road_page_for(RS_DIRT);
+}
+
 int tg_road_page(int si)
 {
     const TG_Biome *b;

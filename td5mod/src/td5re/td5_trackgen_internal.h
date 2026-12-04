@@ -705,6 +705,9 @@ typedef enum {
     TG_FORK_MAJOR,        /* main narrows to 1-2 lanes, corridor takes the rest */
     TG_FORK_BYPASS,       /* [TOPOLOGY-FIRST] corridor follows a planned lateral
                            * profile (a real street of the network), not a bow */
+    TG_FORK_SHORTCUT,     /* [round F FD feature 3] a side road across the CHORD of a big main-road bend: same
+                           * span count as its window (laterals from the main nodes, like a BYPASS), but its
+                           * spans are physically shorter, so the car that takes it gains ground */
     TG_FORK_KIND_COUNT
 } TG_ForkKind;
 typedef struct {
@@ -3075,6 +3078,8 @@ double tg_town_ramp(int si);
 int tg_town_ramp_open(int si, int left);
 int tg_scenery_biome_index(int si);
 int tg_span_surface_is_tarmac(int si);
+int tg_shortcut_surface_attr(void);   /* [round F FD feature 3] -1 = the main road's */
+int tg_shortcut_road_page(void);      /* [round F FD feature 3] -1 = the main road's */
 /* TUNNEL EXCEPTION -- the one reason a span's surface is not its biome's.
  * Defined further down; forward-declared here because the two accessors below
  * sit above the tunnel block. */

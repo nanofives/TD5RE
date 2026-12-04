@@ -484,6 +484,13 @@ static void tg_net_bypass_plan(const TG_NodeList *nl, int nspans)
         double amp, ph, bowmax = 0.0, fs;
         int k, pct, a, b, e0, e1;
         TG_NetEdge *ed;
+        if (fk->kind == TG_FORK_SHORTCUT) {   /* [round F FD feature 3] its laterals are the chord (tg_shortcut_place) */
+            fs = fk->side > 0 ? 1.0 : -1.0;
+            amp = 0.0;
+            for (k = 0; k <= L && k < TD5_TG_BYPASS_MAXK; k++) mag[k] = fabs(s_bypass_lat[f][k]);
+            for (k = 0; k <= L; k++) if (mag[k] - mouth > bowmax) bowmax = mag[k] - mouth;
+            goto tg_net_paint;
+        }
         if (fk->kind == TG_FORK_ISLAND || fk->kind == TG_FORK_AVENUE) continue;
         if (L < 24 || L + 1 > TD5_TG_BYPASS_MAXK) continue;
         if (fk->F + L + 1 >= nspans) continue;
@@ -577,6 +584,7 @@ static void tg_net_bypass_plan(const TG_NodeList *nl, int nspans)
         fk->kind = TG_FORK_BYPASS;
         fk->side = (fs > 0.0) ? 1 : -1;
         fk->sep  = 1.0;                                       /* never an avenue */
+tg_net_paint:
         /* paint, conform, and register the corridor as a drivable edge */
         {
             const TG_Node *n0 = &nl->v[fk->F + 1];
@@ -609,8 +617,9 @@ static void tg_net_bypass_plan(const TG_NodeList *nl, int nspans)
             }
         }
         made++;
-        TD5_LOG_I(LOG_TAG, "trackgen: [NET] fork %d -> BYPASS %s F=%d L=%d R=%d bow max %.0f "
-                  "(wanted %.0f, world cap %.0f)", f, fs > 0.0 ? "LEFT" : "right",
+        TD5_LOG_I(LOG_TAG, "trackgen: [NET] fork %d -> %s %s F=%d L=%d R=%d bow max %.0f "
+                  "(wanted %.0f, world cap %.0f)", f, fk->kind == TG_FORK_SHORTCUT ? "SHORTCUT" : "BYPASS",
+                  fs > 0.0 ? "LEFT" : "right",
                   fk->F, L, fk->R, bowmax, amp, cap);
     }
     (void)made;

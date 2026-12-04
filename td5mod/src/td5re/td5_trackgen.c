@@ -2757,7 +2757,8 @@ int tg_emit_strip(const TG_NodeList *nl, TG_Buf *out, int *out_spans)
                     int type = (k == 0) ? 9 : ((k == CL - 1) ? 10 : 1);
                     int nxt  = (k == CL - 1) ? R : -1;
                     int prv  = (k == 0) ? F : -1;
-                    tg_append_span(&spans, type, tg_surface_attr(tg_fork_row_node(fi, k)),
+                    const int sc_attr = (s_forks[fi].kind == TG_FORK_SHORTCUT) ? tg_shortcut_surface_attr() : -1;
+                    tg_append_span(&spans, type, sc_attr >= 0 ? sc_attr : tg_surface_attr(tg_fork_row_node(fi, k)),
                                    lanes_here, lvi, rvi, nxt, prv, ox, oy, oz);
                 }
                 /* 5. REJOIN span R: full width, type 11, link_prev -> sentinel. */
@@ -3832,7 +3833,9 @@ static int tg_scenery_entry(int e)
                     if (!tg_emit_road_quad_taper(nl, mb, u_scale,
                                            tg_fork_br_shift(fi, ck, nl->v[mb].width),
                                            tg_fork_br_shift(fi, ck + 1, nl->v[mb + 1].width),
-                                           wn, wf, tg_road_page(mb), &meshes))
+                                           wn, wf,
+                                           (s_forks[fi].kind == TG_FORK_SHORTCUT && tg_shortcut_road_page() >= 0)
+                                               ? tg_shortcut_road_page() : tg_road_page(mb), &meshes))
                         ok = 0;
                     /* [R7 GUARD] the branch carriageway is drivable; it sits deep
                      * inside the -side reach envelope, so mark it exempt. */
