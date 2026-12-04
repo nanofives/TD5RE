@@ -152,6 +152,11 @@ includers, no new compiler warnings per -W class.
   **A fresh worktree is NOT a variable**: the same exe and seed give the same
   bytes in the main tree and in fresh worktrees; only a knob that changes
   generation moves them. Synthetic level090 reference (seed 99991): MODELS
+  sha256 `81A6E563…`, md5 `94310817…`, STRIP `36247E71…`, TEXTURES `46F49DC9…`
+  (round F FD fixes A+B, 2026-12-04: a STAGE gantry over each intermediate
+  checkpoint, `TD5RE_AUTOTRACK_STAGE_BANNERS` default 1, and no lane change on or
+  after a tight bend, `TD5RE_TG_LANE_BEND_GUARD` default 1; TEXTURES has 4 more
+  pages whatever the knobs). With those two at 0 it is MODELS
   sha256 `9EAD1564…`, md5 `77E81821…`, STRIP `84925962…` (round F FD feature 2,
   2026-12-04: the 260-span long branch, `TD5RE_R8_SHAPE_LONGBRANCH` default 1,
   buildings along city corridors, `TD5RE_TG_CORRIDOR_BUILDINGS` default 1, and
@@ -160,7 +165,7 @@ includers, no new compiler warnings per -W class.
   those two at 0 it is the round F FD feature 1 bytes: sha256 `F40774B3…`, md5
   `45338A44…`, STRIP `4E9973B4…` (bypasses may lie on the LEFT, `TD5RE_TG_NET_LEFT`
   default 1, and every bypass bow is rounded, `TD5RE_TG_BYPASS_SMOOTH` default 2);
-  every older value below also needs those two at 0. With `TD5RE_TG_NET_LEFT=0
+  every older value below also needs those two at 0 (and the two of fixes A+B). With `TD5RE_TG_NET_LEFT=0
   TD5RE_TG_BYPASS_SMOOTH=0` it is the round Z bytes: sha256 `63F4D047…`, md5
   `20E55F6F…`, STRIP `0641EDB7…` (round Z ZI, 2026-12-02: seed 99991 rolls
   RUN-OFF NONE and its finish now sits 12 spans before the end wall, so the
@@ -168,7 +173,7 @@ includers, no new compiler warnings per -W class.
   bytes: sha256 `B3427F8D…`, md5 `FA502CCE…` (YF's water plane follows the
   river + over-water audit). With that and `TD5RE_YF_WATER_FOLLOW=0` and
   `TD5RE_YF_WATER_AUDIT=0` it is still the round S bytes: sha256 `E2F1F33C…`,
-  md5 `43FA3161…`. TEXTURES unchanged (`5B4E005A…`).
+  md5 `43FA3161…`. TEXTURES `5B4E005A…` before round F FD fix A.
 - **Live-control socket** (dev builds): `td5re.exe --Control=1` (or `[Control]
   Enabled=1`) opens a localhost UDP command socket (`127.0.0.1:37060`,
   `TD5RE_CONTROL_PORT` override; default OFF) so an external process can drive
