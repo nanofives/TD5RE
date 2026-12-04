@@ -1573,6 +1573,7 @@ typedef struct {   /* [round F FD feature 4] a ROUNDABOUT corridor's own per-row
 } TG_RaFrame;
 int tg_ra_arm_plan(int fi, int a, int *k, int *corr_half);
 int tg_ra_island(const TG_NodeList *nl, int fi, double *ox, double *oz, double *r);   /* island centre + radius */
+void tg_ra_log_outline(const TG_NodeList *nl, int fi);   /* the island's inner edges, row by row, for the audit */
 int tg_ra_island_side(int si, double side);   /* main span si of a roundabout, side facing its island */
 int tg_ra_arm_at(int si, double side);        /* a built arm leaves main span si on that side */
 int tg_ra_corr_arm_at(int fi, int k);         /* a built arm leaves corridor row k */

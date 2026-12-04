@@ -2279,7 +2279,11 @@ int tg_emit_bridge(const TG_NodeList *nl, int si,
         const double tfoot = tie ? (n->y - TD5_TG_BRIDGE_UNDER) : n->y;
         const double thh   = tie ? (n->y + 2.0 * th - tfoot) * 0.5 : th;
         const double tcy   = tie ? (tfoot + thh) : (n->y + th);
-        const double xhalf = (tlatl > tlatr ? tlatl : tlatr) + 240.0;
+        /* [round F FD feature 4 follow-up] on a ring's island side the towers are not symmetric: the crossbar spans
+         * tower to tower, centred between them (elsewhere the old centred bar, byte-identical) */
+        const int ra_isl = tg_ra_island_side(si, 1.0) || tg_ra_island_side(si, -1.0);
+        const double xc = ra_isl ? (tlatl - tlatr) * 0.5 : 0.0;
+        const double xhalf = ra_isl ? (tlatl + tlatr) * 0.5 + 240.0 : (tlatl > tlatr ? tlatl : tlatr) + 240.0;
         const int    pyl   = tg_r9_bridge_tex() ? TD5_TG_PAGE_R9_PYLON : pier_page;
         const int    bmp   = tg_r9_bridge_tex() ? TD5_TG_PAGE_R9_BEAM  : pier_page;
         for (s = 0; s < 2; s++) {
@@ -2296,7 +2300,7 @@ int tg_emit_bridge(const TG_NodeList *nl, int si,
             if (tie) tg_acct(TG_ACCT_R9_BRIDGE, si);
         }
         /* Cross-member near the top of the towers, closing the gateway. */
-        if (!tg_emit_box_mesh(blk, n->x, n->y + th * 1.7, n->z,
+        if (!tg_emit_box_mesh(blk, n->x + n->tz * xc, n->y + th * 1.7, n->z - n->tx * xc,
                               tie ? xhalf : half + 540.0, 160.0, 200.0,
                               n->tx, n->tz, bmp, 3000.0,
                               0xFFFFFFFFu))

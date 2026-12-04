@@ -22,6 +22,26 @@ KINDS = ["OTHER", "SKIRT", "ROAD", "BRANCHROAD", "TUNNEL", "GANTRY", "ENDWALL", 
          "DIVIDED"]
 
 
+def depth_in_poly(px, pz, poly):
+    """distance from (px, pz) to the outline when the point is inside the polygon, else 0"""
+    inside = False
+    n = len(poly)
+    for i in range(n):
+        (ax, az), (bx, bz) = poly[i], poly[(i + 1) % n]
+        if (az > pz) != (bz > pz) and px < (bx - ax) * (pz - az) / ((bz - az) or 1e-9) + ax:
+            inside = not inside
+    if not inside: return 0.0
+    best = 1e30
+    for i in range(n):
+        (ax, az), (bx, bz) = poly[i], poly[(i + 1) % n]
+        dx, dz = bx - ax, bz - az
+        L = dx * dx + dz * dz
+        t = 0.0 if L == 0 else max(0.0, min(1.0, ((px - ax) * dx + (pz - az) * dz) / L))
+        d = math.hypot(px - (ax + t * dx), pz - (az + t * dz))
+        if d < best: best = d
+    return best
+
+
 def in_quad(px, pz, q):
     """point inside convex-ish quad q (4 x (x,z)), by same-sign cross products"""
     sgn = 0
@@ -42,13 +62,24 @@ def main():
     a = ap.parse_args()
     isl = {}
     med = {}
+    outl = {}
     for line in open(a.log, encoding="utf-8", errors="replace"):
         m = re.search(r"island of F=(\d+): centre (-?\d+) (-?\d+) radius (\d+)", line)
         if m: isl[int(m.group(1))] = (float(m.group(2)), float(m.group(3)), float(m.group(4)))
+        m = re.search(r"outline F=(\d+) row (\d+): (-?\d+) (-?\d+) (-?\d+) (-?\d+)", line)
+        if m:
+            v = [float(x) for x in m.groups()[2:]]
+            outl.setdefault(int(m.group(1)), {})[int(m.group(2))] = ((v[0], v[1]), (v[2], v[3]))
         m = re.search(r"\[DIVIDED\] median (\d+) row (\d+): (-?\d+) (-?\d+) (-?\d+) (-?\d+) outer (-?\d+) (-?\d+)", line)
         if m:
             v = [float(x) for x in m.groups()[2:]]
             med.setdefault(int(m.group(1)), {})[int(m.group(2))] = ((v[2], v[3]), (v[4], v[5]))   # inner, outer
+    # [feature 4 follow-up] the island's real outline: main inner edges forward, corridor inner edges back
+    polys = {}
+    for F, rows in outl.items():
+        rr = sorted(rows)
+        if len(rr) >= 3:
+            polys[F] = [rows[r][0] for r in rr] + [rows[r][1] for r in reversed(rr)]
     quads = []   # (stretch, row, quad) from the race edge to the oncoming outer edge, between consecutive logged rows
     for i, rows in med.items():
         rr = sorted(rows)
@@ -90,9 +121,10 @@ def main():
                     continue
             for F, (cx, cz, r) in isl.items():
                 inside = 0.0
+                poly = polys.get(F)
                 for v in range(nv):
                     x, _y, z = struct.unpack_from("<3f", b, m + vo + v * 44)
-                    d = r - math.hypot(x - cx, z - cz)
+                    d = depth_in_poly(x, z, poly) if poly else r - math.hypot(x - cx, z - cz)
                     if d > inside: inside = d
                 if inside > a.tol:
                     pages = sorted(set(struct.unpack_from("<HHIHHI", b, m + co + q * 16)[1] for q in range(ncmd)))

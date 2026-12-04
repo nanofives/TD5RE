@@ -2479,3 +2479,16 @@ int tg_ra_span_near(int si, int pad)
         if (s_forks[f].kind == TG_FORK_ROUNDABOUT && si >= s_forks[f].F - pad && si <= s_forks[f].R + pad) return 1;
     return 0;
 }
+
+/* [round F FD feature 4 follow-up] the island's real outline for the audit: every second row where the two halves have
+ * parted, the main half's inner edge and the corridor's inner edge (verify/ra_island_audit.py builds the polygon) */
+void tg_ra_log_outline(const TG_NodeList *nl, int fi)
+{
+    int k;
+    if (fi < 0 || fi >= s_fork_count || s_forks[fi].kind != TG_FORK_ROUNDABOUT) return;
+    for (k = 0; k <= s_forks[fi].len; k += 2) {
+        double mx, mz, cx, cz, y;
+        if (!tg_ra_edges(nl, fi, k, &mx, &mz, &cx, &cz, &y)) continue;
+        TD5_LOG_I(LOG_TAG, "trackgen: [ROUNDABOUT] outline F=%d row %d: %.0f %.0f %.0f %.0f", s_forks[fi].F, k, mx, mz, cx, cz);
+    }
+}
