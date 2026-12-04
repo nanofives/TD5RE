@@ -156,7 +156,8 @@ includers, no new compiler warnings per -W class.
   (round F FD item C, 2026-12-04: no road span open over water. A water deck
   survives a planned fork window, `TD5RE_TG_WATER_OVER_FORK`; water is decked
   whatever the BRIDGES roll, `TD5RE_TG_WATER_DECK_ALWAYS`; a forced conform keeps
-  its water deck up to `TD5RE_TG_BRIDGE_WATER_MAX` 96 spans. All three at 0 give
+  its water deck as long as the water, `TD5RE_TG_BRIDGE_WATER_MAX` 96 being a soft
+  cap the audit WARNs past. All three at 0 give
   the fixes A+B bytes: MODELS sha256 `81A6E563…`, md5 `94310817…`, STRIP
   `36247E71…`, TEXTURES `46F49DC9…`
   (round F FD fixes A+B, 2026-12-04: a STAGE gantry over each intermediate

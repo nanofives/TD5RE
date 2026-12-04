@@ -79,7 +79,12 @@ def main(path):
     # 4. structure lengths + interlock
     sbad = 0; prev = None
     for st in structs:
-        mx = tmax if st["kind"] == "tunnel" else (wmax if st["water"] else bmax)
+        # [round F FD item C] a water deck is as long as the water: past the soft cap it is a WARN, never a FAIL
+        if st["kind"] == "bridge" and st["water"]:
+            if st["len"] > wmax: print(f"  WARN water deck {st['len']} spans over the soft cap {wmax}: {st}")
+            mx = 1 << 30
+        else:
+            mx = tmax if st["kind"] == "tunnel" else bmax
         mn = TUNNEL_MIN if st["kind"] == "tunnel" else (BRIDGE_MIN if st["water"] else 6)
         if st["len"] > mx or st["len"] < mn: sbad += 1; print(f"  struct {st}")
         if prev and prev["kind"] != st["kind"] and st["s0"] - prev["s1"] - 1 < CLEAR:
@@ -107,6 +112,10 @@ def main(path):
         if wet: w += 1; continue
         d = y - hg
         if d < -TUNNEL_DEPTH - 1.0 or d > BRIDGE_LIFT + 1.0: deep += 1
+    # [round F FD item C] THE invariant: no wet span without a deck, forced conforms and fork windows included
+    wd = sum(1 for s in spans if s[5] == 0 and s[7])
+    print(f"water-deck: {wd} wet span(s) without a deck, fork windows and forced conforms included (FAIL if any)")
+    bad += wd > 0
     print(f"water: {w} open span(s) over water without a deck (FAIL), {forced} forced-conform span(s), "
           f"{deep} cutting/embankment span(s) beyond the structure thresholds (short runs; WARN)")
     bad += w > 0

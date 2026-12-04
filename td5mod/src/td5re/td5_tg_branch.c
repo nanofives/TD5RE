@@ -326,8 +326,8 @@ void tg_fork_place(const TG_NodeList *nl, int ring)
             /* [round F FD item C] a water deck may now sit in a planned window (tg_road_classify): no fork over it.
              * The zone is the fork proper, from the first widened span (F - WIDEN) to the rejoin: a deck in the
              * 2-span margins around it is fine (seed 99991: a 2-span stream at 771..772, the margin of its left fork
-             * at 779, whose widening starts at 773). A deck in the approach moves the fork forward just past it, up
-             * to 16 spans, when the moved fork keeps one lane count, no structure and the curvature cap the walk's
+             * at 779, whose widening starts at 773). A deck in the fork moves the fork forward just past it, up
+             * to 24 spans, when the moved fork keeps one lane count, no structure and the curvature cap the walk's
              * straightening gives a planned window; otherwise the fork is skipped. The next fork keeps its planned
              * position (R_plan), the one the walk straightened. */
             {
@@ -336,7 +336,7 @@ void tg_fork_place(const TG_NodeList *nl, int ring)
                     if (q >= 0 && q < nl->count && tg_struct_kind(q) != TG_ST_NONE) { if (st_at < 0) st_at = q; st_last = q; }
                 if (st_at >= 0) {
                     int F2 = st_last + TD5_TG_BRANCH_WIDEN + 1, R2 = F2 + 1 + L, ok2 = 0;
-                    if (st_last < F && F2 - F <= 16 && R2 + 24 < ring) {
+                    if (F2 - F <= 24 && R2 + 24 < ring) {
                         ok2 = 1;
                         for (q = F2 - TD5_TG_BRANCH_WIDEN - 2; q <= R2 + 2 && ok2; q++)
                             if (q < 0 || q >= nl->count || nl->v[q].lanes != lanes ||
@@ -351,8 +351,12 @@ void tg_fork_place(const TG_NodeList *nl, int ring)
                                   "approach", i, F, F2, st_at, st_last);
                         F = F2; R = R2;
                     } else {
-                        TD5_LOG_W(LOG_TAG, "trackgen: fork %u at F=%d skipped: a structure (span %d) inside its window",
-                                  i, F, st_at);
+                        TD5_LOG_W(LOG_TAG, "trackgen: fork %u at F=%d skipped: a structure (span %d) inside its window "
+                                  "(move to F=%d: shift %d, curve %.4f vs %.4f, lanes %d..%d)", i, F, st_at, F2, F2 - F,
+                                  (R2 + 24 < ring) ? tg_fork_region_max_curve(nl, F2, L, ring) : -1.0,
+                                  tg_fork_region_max_curve(nl, F, L, ring),
+                                  (F2 - TD5_TG_BRANCH_WIDEN - 2 >= 0 && F2 - TD5_TG_BRANCH_WIDEN - 2 < nl->count) ? nl->v[F2 - TD5_TG_BRANCH_WIDEN - 2].lanes : -1,
+                                  (R2 + 2 < nl->count) ? nl->v[R2 + 2].lanes : -1);
                         pos = R_plan + fork_gap;
                         continue;
                     }

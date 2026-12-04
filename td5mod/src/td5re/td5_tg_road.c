@@ -64,10 +64,14 @@ static int tg_bridges_enabled(void)  { return td5_env_flag_on("TD5RE_AUTOTRACK_B
  *   TD5RE_TG_WATER_OVER_FORK   (tg_road_classify) a water deck survives a PLANNED fork window
  *   TD5RE_TG_WATER_DECK_ALWAYS a wet node takes a deck whatever the BRIDGES roll (12% of seeds roll it OFF; the roll
  *                              now governs dry viaducts only)
- *   TD5RE_TG_BRIDGE_WATER_MAX  96: a forced conform (the walk's last resort after 20 rejected attempts) keeps the deck
- *                              on its wet spans and that deck may chain up to this length (the bridge art is per span:
- *                              a girder every span, piers on the style pitch). 0 = the old causeway. Normal sections
- *                              keep TD5RE_TG_BRIDGE_MAX for every deck, so the walk still steers round a long crossing.
+ *   TD5RE_TG_BRIDGE_WATER_MAX  96 (0 = the old causeway): a forced conform (the walk's last resort after 20 rejected
+ *                              attempts) keeps the deck on its wet spans, AS LONG AS THE WATER: a wet span always
+ *                              carries a deck. The value is a SOFT cap only, reported to the audit (a WARN line past
+ *                              it). Normal sections keep TD5RE_TG_BRIDGE_MAX for every deck, so the walk still prefers
+ *                              to steer round a long crossing. No hard limit: the bridge code has no array bounded by
+ *                              a run's length (run bounds, deck height and water level iterate the run), the bridge
+ *                              art is per span (a girder every span, piers on the style pitch); the only bound is the
+ *                              track itself (TD5_TG_MAX_SPANS 3000).
  * tg_network_audit.py reads both caps from NETWORK.JSON (tg_road_bridge_caps), so they cannot drift. */
 static int tg_water_deck_always(void) { return td5_env_flag_on("TD5RE_TG_WATER_DECK_ALWAYS"); }
 static int tg_bridge_water_max_spans(void) { return td5_env_int("TD5RE_TG_BRIDGE_WATER_MAX", 96, 0, 400); }
@@ -378,16 +382,18 @@ static int tg_road_bridge_over_cap(int from)
 {
     int s;
     for (s = 0; s < s_struct_n; ) {
-        int e = s, len, q, forced_wet = 0;
+        int e = s, len, q, forced_wet = 0, wet = 0;
         if (s_struct[s] != TG_ST_BRIDGE) { s++; continue; }
         while (e + 1 < s_struct_n && s_struct[e + 1] == TG_ST_BRIDGE) e++;
         len = e - s + 1;
         if (e >= from) {
-            for (q = s; q <= e + 1 && q < s_rn_n && !forced_wet; q++)
+            for (q = s; q <= e + 1 && q < s_rn_n; q++) {
+                if (s_rn[q].wet) wet = 1;
                 if (s_rn[q].force && s_rn[q].wet) forced_wet = 1;
-            if (len > ((forced_wet || s_forcing_water) && tg_bridge_water_max_spans() > 0
-                       ? tg_bridge_water_max_spans() : tg_bridge_max_spans()))
-                return len;
+            }
+            /* a water deck the walk had to keep is as long as the water (no cap); everything else keeps the cap */
+            if ((forced_wet || (s_forcing_water && wet)) && tg_bridge_water_max_spans() > 0) { s = e + 1; continue; }
+            if (len > tg_bridge_max_spans()) return len;
         }
         s = e + 1;
     }
@@ -626,6 +632,10 @@ static double tg_road_cost(const TG_NodeList *nl, int s0, int s1)
          * there becomes a giant cut or fill: price it as such. */
         if (tg_span_in_fork_run(s) && d > 1500.0) c += (d - 1500.0) / 250.0;
         if (s_rn[i].wet) c += 1.0;
+        /* [round F FD item C] water under a PLANNED fork window gets a deck now (tg_road_classify), and a deck in the
+         * fork proper skips the fork (tg_fork_place): steer the window onto dry ground when a candidate can (seed
+         * 99991 with the ACUTE radius floor: a stream at 787 inside its left fork 779..840). Same knob as the deck. */
+        if (s_rn[i].wet && tg_span_in_fork_run(s) && td5_env_flag_on("TD5RE_TG_WATER_OVER_FORK")) c += 12.0;
         /* A curved deck or bore reads wrong (and shears the deck seam):
          * charge the turn so the straighter candidate wins there. */
         if (k != TG_ST_NONE && i + 1 < nl->count) {
@@ -1020,11 +1030,15 @@ int tg_build_centerline(const TD5_TrackGenSpec *spec, TG_NodeList *nl,
                     } else {
                         ok_f = 0;
                     }
-                    if (!ok_f) {
-                        for (i = sv.count - 1; i < nl->count; i++) s_rn[i].force_wet = 1;
-                        if (tg_bridge_water_max_spans() > 0)
-                            TD5_LOG_W(LOG_TAG, "trackgen: [STRUCT] span %d: water deck would run %d spans (water cap "
-                                      "%d): causeway", sv.count - 1, why_len, tg_bridge_water_max_spans());
+                    if (!ok_f && tg_bridge_water_max_spans() > 0) {
+                        /* the wet spans keep their deck whatever: only a DRY structure can still be over its cap
+                         * here (forced dry spans conform, so it is an older run in the window); accept the section */
+                        TD5_LOG_W(LOG_TAG, "trackgen: [STRUCT] span %d: forced conform keeps its water deck although "
+                                  "a %s would run %d spans", sv.count - 1, why_kind == TG_ST_TUNNEL ? "tunnel" : "bridge",
+                                  why_len);
+                        ok_f = 1;
+                    } else if (!ok_f) {
+                        for (i = sv.count - 1; i < nl->count; i++) s_rn[i].force_wet = 1;   /* knob 0: the old causeway */
                         ok_f = tg_road_revise(nl, &why_kind, &why_len);
                     }
                 }

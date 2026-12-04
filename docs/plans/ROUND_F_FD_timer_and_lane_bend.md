@@ -62,9 +62,12 @@ it. Seed 99991: 14 lane changes (36 before), 27 refused in a tight bend.
   fork forward past it (up to 16 spans, same lane count, curvature no worse); otherwise the fork is skipped.
   The next fork keeps its planned position.
 - `TD5RE_TG_WATER_DECK_ALWAYS`: a wet node takes a deck whatever the BRIDGES roll (the roll governs dry viaducts).
-- `TD5RE_TG_BRIDGE_WATER_MAX` (96, 0 = old causeway): a forced conform keeps its wet spans decked and that deck may
-  chain up to 96 spans (the bridge art is per span: a girder every span, piers on the style pitch). Normal sections
-  keep the 56 cap, so the walk still steers round a long crossing when it can.
+- `TD5RE_TG_BRIDGE_WATER_MAX` (96, 0 = old causeway): HARD RULE, a wet span always carries a deck. A forced conform
+  keeps its wet spans decked, as long as the water. 96 is a SOFT cap only: the audit prints a WARN line past it.
+  Normal sections keep the 56 cap for every deck, so the walk still prefers to steer round a long crossing. There is
+  no hard limit: no array in the bridge code is bounded by a run's length (run bounds, deck height and water level
+  iterate the run), the art is per span (a girder every span, piers on the style pitch), and the only bound is the
+  track (TD5_TG_MAX_SPANS 3000). Seed 1014 needs 104-118 span crossings.
 - NETWORK.JSON carries `bridge_max` / `bridge_water_max` / `tunnel_max` (`tg_road_bridge_caps`), and
-  `re/tools/tg_network_audit.py` checks land decks against `bridge_max` and water decks against `bridge_water_max`
-  (it passes 96 water / 56 land, fails 97 water / 57 land).
+  `re/tools/tg_network_audit.py` FAILs a land deck over `bridge_max`, WARNs a water deck over `bridge_water_max`,
+  and FAILs any wet span without a deck (fork windows and forced conforms included: the invariant of this item).
