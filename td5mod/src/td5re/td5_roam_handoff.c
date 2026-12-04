@@ -50,7 +50,7 @@ void td5_roam_prefs_set(const TD5_RoamRacePrefs *in)
     if (!in) return;
     s_prefs.circuit = in->circuit ? 1 : 0;
     s_prefs.laps = in->laps < 1 ? 1 : (in->laps > TD5_ROUTE_MAX_LAPS ? TD5_ROUTE_MAX_LAPS : in->laps);
-    s_prefs.opponents = in->opponents < 0 ? 0 : (in->opponents > 5 ? 5 : in->opponents);
+    s_prefs.opponents = in->opponents < 0 ? 0 : (in->opponents > td5_roam_ai_max() ? td5_roam_ai_max() : in->opponents);
     s_prefs.traffic = in->traffic < 0 ? 0 : (in->traffic > 2 ? 2 : in->traffic);
     s_prefs.cops = in->cops ? 1 : 0;
     s_prefs.time_trial = in->time_trial ? 1 : 0;
@@ -73,8 +73,8 @@ int td5_roam_handoff_set(const double (*ll)[2], int n, int type, int laps, int m
                          int opponents, int traffic, int cops)
 {
     int i;
-    if (!ll || n < 2 || n > TD5_ROUTE_MAX_WP) {
-        TD5_LOG_W(LOG_TAG, "HANDOFF: refused %d waypoint(s) (2..%d)", n, TD5_ROUTE_MAX_WP);
+    if (!ll || n < 2 || n > td5_route_max_pins()) {
+        TD5_LOG_W(LOG_TAG, "HANDOFF: refused %d waypoint(s) (2..%d)", n, td5_route_max_pins());
         return 0;
     }
     memset(&H, 0, sizeof H);

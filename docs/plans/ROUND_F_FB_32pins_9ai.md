@@ -56,3 +56,27 @@ no long stall), `f-fb-9ai-load` (9 AI + traffic HIGH + cops: frame times, PASS =
 
 ## Out of scope
 More than 10 racers in the city; netplay; the strip races' grid.
+
+## As built (2026-12-03)
+- Caps: `TD5_ROUTE_MAX_WP` / `TD5_RRACE_MAX_CP` 32, `TD5_ROAM_AI_MAX` 9, new `TD5_ROAM_FIELD_MAX` 10 and
+  `TD5_ROAM_MAX_SLOTS` 48 (td5_roam_mode.h) used by roam mode, physics, stream, cops, traffic and the replay
+  recorder. Roam traffic now caps at 48 - the cops pool (8): base 6 keeps 24 cars at 6..29, base 16 gets 16..39.
+- The field: every roam `TD5_LEGACY_RACE_SLOTS` field cap (session load, race start, standings, cop chase arrays,
+  cop target scan, `td5_game_roam_set_racer_field`, the sprint test) is `TD5_ROAM_FIELD_MAX`. Traffic anchors
+  (rt_anchors) cover the 10 racer slots. The free-roam drive's "skip a parked racer" test uses `g_traffic_slot_base`.
+- Cars for slots 6..9 (the menus fill 1..5): the first car of a fallback set no earlier slot drives.
+- Grid: still one spot per 7.5 m row (the 5 m spacing rule never fits two abreast on Diagonal 74). Rows 8 -> 14,
+  and the driver path behind START grows with the field past 8 spots (`7.5 x spots + 22.5` m, 90 m for 9); up to
+  8 spots it stays 60 m, so a 6-car field drives the exact path it did.
+- Menus: OPPONENTS 0..`td5_roam_ai_max()` on the SPRINT / CIRCUIT screen, the prefs clamp and Quick Race's city
+  entry. The map's refusal says AT MOST 32 (or 24 with the knob) POINTS IN THE CITY (es_AR added).
+- HUD: the positions panel uses 16 px rows for a field over 6 (same height or less than 6 rows did).
+- Results: the normal results table takes the roam field through `td5_roam_race_final_field(fe, 16)`: no change.
+- Knobs: `TD5RE_ROAM_AI_MAX` (5..9, 9), `TD5RE_ROUTE_MAX_PINS` (24..32, 32). The session preload follows
+  `TD5RE_ROAM_AI_MAX`, so every session now loads 10 racers and runs the big-field slot layout (traffic base 16);
+  `TD5RE_ROAM_AI_MAX=5` gives back the 6-car field and layout.
+- Rows: roam 28 `f-fb-9ai`, 29 `f-fb-9ai-load`, 30 `f-fb-32pins`, 31 `f-fb-9ai-replay`; `TD5RE_SELFTEST_FB_OPP`
+  (DEV) sets the opponents of 28/29/31 for the control run. The 32-pin route is the 3 km AI route re-planned
+  through START, FINISH and 30 pins placed mid-piece on the route between them (pins near a junction or on the
+  pieces START / FINISH snapped to sent the re-plan round a block: 3.19 -> 3.96 km); it re-plans to the same
+  3185.7 m / 40 edges.

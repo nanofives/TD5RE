@@ -263,7 +263,7 @@ static int rt_place_of(const TD5_Actor *a, double *px, double *pz)
 
 /* [HG] is the PLACE point (px, pz) inside the player camera cone within range_m? Pure XZ cone about the camera forward
  * (height ignored, the cone is wider than the real frustum), so a car behind the camera or off to the side is "unseen". */
-static int s_rt_anchor_slot[8];     /* [roam RA] the racer slot of each anchor (rt_anchors) */
+static int s_rt_anchor_slot[TD5_ROAM_FIELD_MAX];     /* [roam RA] the racer slot of each anchor (rt_anchors) */
 static int s_rt_spawn_anchor;       /* the anchor rt_try_spawn spawns round */
 
 static int rt_in_view_s(int slot, double px, double pz, double range_m)
@@ -788,7 +788,8 @@ void td5_roam_traffic_session_init(void)
     T.base = g_traffic_slot_base;
     T.pool = td5_roam_traffic_pool();
     if (T.pool > TD5_ROAM_TRAFFIC_POOL_MAX) T.pool = TD5_ROAM_TRAFFIC_POOL_MAX;
-    if (T.base + T.pool > 32) T.pool = 32 - T.base;        /* the roam physics side table */
+    if (T.base + T.pool > TD5_ROAM_MAX_SLOTS - TD5_ROAM_COPS_POOL_MAX)   /* [round F FB item 4] 32 -> 40: room for the cops */
+        T.pool = TD5_ROAM_MAX_SLOTS - TD5_ROAM_COPS_POOL_MAX - T.base;
     if (T.pool > 0 && T.loaded <= 0) {
         TD5_LOG_W(LOG_TAG, "ROAM_TRAFFIC: no traffic car loaded: traffic off");
         T.pool = 0;
@@ -868,12 +869,12 @@ static int rt_anchors(int racing, double *ax, double *az, int cap)
 {
     const int nh = td5_roam_humans();      /* [roam RA] every local human is an anchor, race or not */
     int n = 0, s;
-    for (s = 0; s < 6 && n < cap; s++) {
+    for (s = 0; s < TD5_ROAM_FIELD_MAX && n < cap; s++) {   /* [round F FB item 4] the 10-car field */
         const TD5_Actor *a;
         if (s >= nh && (!racing || td5_game_get_slot_state(s) == 3)) continue;
         a = td5_game_get_actor(s);
         if (!a || !rt_place_of(a, &ax[n], &az[n])) continue;
-        if (n < 8) s_rt_anchor_slot[n] = s;
+        if (n < TD5_ROAM_FIELD_MAX) s_rt_anchor_slot[n] = s;
         n++;
     }
     return n;
@@ -2032,7 +2033,7 @@ static void rt_remap(void)
 
 static void rt_tick_body(void)
 {
-    double ax[8], az[8];
+    double ax[TD5_ROAM_FIELD_MAX], az[TD5_ROAM_FIELD_MAX];
     int nanch, racing = 0, per, i, live = 0, target;
     const long tick = (long)g_td5.simulation_tick_counter;
     if (!T.on || !td5_roam_active()) return;
@@ -2084,7 +2085,7 @@ static void rt_tick_body(void)
                   td5_roam_route_graph_nedge(), td5_roam_route_graph_nnode(), td5_roam_route_graph_nsignal());
     }
     per = rt_level_now(&racing);
-    nanch = rt_anchors(racing, ax, az, 8);
+    nanch = rt_anchors(racing, ax, az, TD5_ROAM_FIELD_MAX);
     if (nanch > 0) rt_cover_follow(ax[0], az[0]);      /* [roam QD] the built-up window round the player */
 #ifndef TD5RE_RELEASE
     if (T.visgate && tick % 900 == 0) {   /* [HG] DEV: the camera forward must agree with the player's heading (cone sign check) */
@@ -2153,7 +2154,7 @@ static void rt_tick_body(void)
             }
             if (n < per && n < bn) { bn = n; best = k; }
         }
-        if (best >= 0) s_rt_spawn_anchor = best < 8 ? s_rt_anchor_slot[best] : 0;
+        if (best >= 0) s_rt_spawn_anchor = best < TD5_ROAM_FIELD_MAX ? s_rt_anchor_slot[best] : 0;
         if (best >= 0 && rt_try_spawn(ax[best], az[best], ax, az, nanch)) live++;
     }
 

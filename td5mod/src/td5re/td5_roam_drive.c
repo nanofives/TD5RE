@@ -661,7 +661,7 @@ static uint32_t rv_route(TD5_Actor *a, const TD5_RoamResident *rs, long tick)
         for (j = 1; j < total && !blocked; j++) {
             const TD5_Actor *b;
             double f, l, bx, bz;
-            if (j < 6 && td5_game_get_slot_state(j) == 3) continue;
+            if (j < g_traffic_slot_base && td5_game_get_slot_state(j) == 3) continue;   /* [round F FB item 4] base 16 */
             if (td5_roam_traffic_parked(j) == 1) continue;
             b = td5_game_get_actor(j);
             if (!b) continue;

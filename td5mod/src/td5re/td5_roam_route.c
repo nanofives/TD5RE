@@ -2553,7 +2553,7 @@ int td5_roam_route_set_start_at(int32_t px, int32_t pz)
     if (rt.cur.nwp > 0 && rt.cur.wp[0].kind == TD5_ROUTE_WP_START) {
         rt.cur.wp[0] = w;
     } else {
-        if (rt.cur.nwp >= TD5_ROUTE_MAX_WP) { rt.nundo--; return 0; }
+        if (rt.cur.nwp >= td5_route_max_pins()) { rt.nundo--; return 0; }
         memmove(&rt.cur.wp[1], &rt.cur.wp[0], (size_t)rt.cur.nwp * sizeof rt.cur.wp[0]);
         rt.cur.wp[0] = w; rt.cur.nwp++;
     }
@@ -2569,11 +2569,23 @@ int td5_roam_route_set_finish_at(int32_t px, int32_t pz)
     if (rt.cur.nwp > 0 && rt.cur.wp[rt.cur.nwp - 1].kind == TD5_ROUTE_WP_FINISH) {
         rt.cur.wp[rt.cur.nwp - 1] = w;
     } else {
-        if (rt.cur.nwp >= TD5_ROUTE_MAX_WP) { rt.nundo--; return 0; }
+        if (rt.cur.nwp >= td5_route_max_pins()) { rt.nundo--; return 0; }
         rt.cur.wp[rt.cur.nwp++] = w;
     }
     rr_commit_change("FINISH");
     return 1;
+}
+
+/* [round F FB item 4] the planner's pin cap: TD5_ROUTE_MAX_WP (32, the geo map's own limit), or the old 24 */
+int td5_route_max_pins(void)
+{
+    static int logged;
+    const int v = td5_env_int("TD5RE_ROUTE_MAX_PINS", TD5_ROUTE_MAX_WP, 24, TD5_ROUTE_MAX_WP);
+    if (!logged) {
+        logged = 1;
+        TD5_LOG_I(LOG_TAG, "ROUTE: max_pins: TD5RE_ROUTE_MAX_PINS=%d (32=the geo map's limit, 24=the old city cap)", v);
+    }
+    return v;
 }
 
 int td5_roam_route_add_at(int32_t px, int32_t pz)
@@ -2582,7 +2594,7 @@ int td5_roam_route_add_at(int32_t px, int32_t pz)
     int at;
     if (rt.cur.nwp == 0) return td5_roam_route_set_start_at(px, pz);   /* the first point is the start */
     if (!rr_make_wp(&w, px, pz, TD5_ROUTE_WP_MID)) return 0;
-    if (rt.cur.nwp >= TD5_ROUTE_MAX_WP) return 0;
+    if (rt.cur.nwp >= td5_route_max_pins()) return 0;
     rr_push_undo();
     at = rt.cur.nwp;
     if (rt.cur.wp[at - 1].kind == TD5_ROUTE_WP_FINISH) at--;

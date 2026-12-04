@@ -73,6 +73,13 @@ void td5_roam_session_spawn(int slot, void *actor);    /* places a human's actor
  * humans + opponents <= 6: TD5_ROAM_MAX_HUMANS humans, 0 opponents at the cap. Fixed at session start from
  * g_td5.num_human_players (the frontend's local MP flow, or AutoRace DefaultPlayers); 1 outside a session. */
 #define TD5_ROAM_MAX_HUMANS 6
+/* [round F FB item 4] the city race field: humans + opponents <= TD5_ROAM_FIELD_MAX (the humans cap above stays).
+ * A session that loads more than 6 racers takes the game's own big-field rule (InitRace): the traffic base moves
+ * from 6 to TD5_TRAFFIC_SLOT_BASE (16), so traffic sits at 16..39 and the cops at 40..47, and racer slots
+ * 10..15 stay empty (state 3). Every roam per-slot table (mode, physics, stream, cops, replay) holds
+ * TD5_ROAM_MAX_SLOTS. */
+#define TD5_ROAM_FIELD_MAX  10
+#define TD5_ROAM_MAX_SLOTS  48
 int  td5_roam_humans(void);
 /* [round F FB item 3] 1 when the session was armed from the lobby's COP CHASE game mode (local split screen): its
  * city races are cop chases with the lobby's roles. Fixed at session start (the overrides force the MP mode to RACE). */

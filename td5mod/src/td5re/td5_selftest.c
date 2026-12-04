@@ -1102,6 +1102,24 @@ static const RaceScenario k_races[] = {
       .traffic=0, .opponents=0, .difficulty=0, .checkpoint_timers=0,
       .car_damage=0, .lane_assist=0, .auto_gearbox=1, .ff=1,
       .mp_mode=0, .mp_ai_players=1, .roam=18, .depth=ST_DEPTH_ROAM_SPRINT, .ve_check=15 },
+    /* [round F FB item 4] 32 PINS and 9 OPPONENTS in the city (plan docs/plans/ROUND_F_FB_32pins_9ai.md). Full suite only.
+     * -9ai: the 3 km casco AI sprint with 9 opponents (a 10-car field: traffic base 16): all finish, none stuck.
+     * -9ai-load: the same with traffic HIGH and COPS on: the frame times (report columns) against the control
+     *   TD5RE_SELFTEST_FB_OPP=5 (+ TD5RE_ROAM_AI_MAX=5 for the old 6-slot layout); PASS = the race verdict (no stall).
+     * -32pins: the same route re-planned through 32 pins: 31 checkpoints, each passed in order, the finish.
+     * -9ai-replay: VIEW REPLAY of the smoke sprint with 9 opponents (ve_check 15: every frame posed). */
+    { .name="f-fb-9ai",                    .track=0,  .car=-1, .game_type=0, .player_is_ai=0,
+      .traffic=0, .opponents=0, .difficulty=0, .checkpoint_timers=0, .mp_mode=-1,
+      .car_damage=0, .lane_assist=0, .auto_gearbox=1, .roam=28, .depth=ST_DEPTH_ROAM_SPRINT },
+    { .name="f-fb-9ai-load",               .track=0,  .car=-1, .game_type=0, .player_is_ai=0,
+      .traffic=0, .opponents=0, .difficulty=0, .checkpoint_timers=0, .mp_mode=-1,
+      .car_damage=0, .lane_assist=0, .auto_gearbox=1, .roam=29, .depth=ST_DEPTH_ROAM_SPRINT },
+    { .name="f-fb-32pins",                 .track=0,  .car=-1, .game_type=0, .player_is_ai=0,
+      .traffic=0, .opponents=0, .difficulty=0, .checkpoint_timers=0, .mp_mode=-1,
+      .car_damage=0, .lane_assist=0, .auto_gearbox=1, .roam=30, .depth=ST_DEPTH_ROAM_SPRINT },
+    { .name="f-fb-9ai-replay",             .track=0,  .car=-1, .game_type=0, .player_is_ai=0,
+      .traffic=0, .opponents=0, .difficulty=0, .checkpoint_timers=0, .mp_mode=-1,
+      .car_damage=0, .lane_assist=0, .auto_gearbox=1, .ff=1, .roam=31, .depth=ST_DEPTH_ROAM_SPRINT, .ve_check=15 },
     /* [round X item 12] strip surface overrides. Expected FNVs from x12_check_a.py (exe lists applied to the
      * strips inside original/levelNNN.zip). Full suite only; run alone with TD5RE_SELFTEST_ROWS. */
     { .name="x12-overrides-fwd",           .track=0,  .car=-1, .game_type=0, .player_is_ai=1,   /* Moscow, list 23 */
@@ -3131,7 +3149,7 @@ static int  s_roam_status;
 static char s_roam_note[120];
 
 /* [roam F8] rows the sprint test drives (the rest are td5_roam_drive scripts) */
-static int st_roam_is_sprint(int row) { return (row >= 3 && row <= 8) || row == 12 || row == 15 || (row >= 18 && row <= 23) || row == 27; }   /* [round F FB] 27 = split-screen 3 km AI sprint */   /* [roam SB] 22/23 Berisso / Ensenada */   /* [roam RA] 18..21 split screen */  /* 7/8 = F9a circuits, 12 = F8 sprint+traffic, 15 = F9b partido (13/14 = F10 cops) */
+static int st_roam_is_sprint(int row) { return (row >= 3 && row <= 8) || row == 12 || row == 15 || (row >= 18 && row <= 23) || (row >= 27 && row <= 31); }   /* [round F FB item 4] 28..31 */   /* [round F FB] 27 = split-screen 3 km AI sprint */   /* [roam SB] 22/23 Berisso / Ensenada */   /* [roam RA] 18..21 split screen */  /* 7/8 = F9a circuits, 12 = F8 sprint+traffic, 15 = F9b partido (13/14 = F10 cops) */
 static int st_roam_has_traffic(int row) { return row >= 10 && row <= 12; }  /* F8 rows renumbered 7/8/9 -> 10/11/12 at integ (F9a took 7/8) */
 static int st_roam_is_cops(int row) { return row == 13 || row == 14 || row == 17 || row == 24 || row == 26; }   /* [round Y YK] 26 yk2-cop-turn-sight */   /* [round TB] 24 t6-cops-join-roam */   /* [roam F10] 13 full (traffic on), 14 smoke; [G1b] 17 roadblocks */
 static int st_roam_is_ram(int row) { return row == 16; }   /* [roam F8e] */
@@ -3149,7 +3167,7 @@ static void st_roam_arm(const RaceScenario *sc)
     s_roam_note[0] = 0;
     /* [roam F8] traffic: the knob density in free roam, HIGH in the traffic sprint row, the setup's otherwise */
     td5_roam_traffic_force_density(-1);
-    td5_roam_traffic_force_race_level(sc->roam == 12 ? 2 : -1);
+    td5_roam_traffic_force_race_level(sc->roam == 12 || sc->roam == 29 ? 2 : -1);   /* [round F FB item 4] 29 = 9ai-load */
     /* [roam F10] free-roam patrols only in the cops rows: the other roam rows keep the drive they were written for */
     td5_roam_cops_dev_force(st_roam_is_cops(sc->roam) ? -1 : 0, -1);
     /* [roam F9b] the cops rows rebase the world every tile: their pursuits run across world-origin rebases */
@@ -3187,8 +3205,8 @@ static void st_roam_arm(const RaceScenario *sc)
     if (st_roam_is_sprint(sc->roam)) {
         /* [roam F6-B] sprint rows: spawn at the scripted route's START, the sprint test drives */
         double ll[8][2];
-        const int mode = sc->roam == 4 ? TD5_RSPRINT_SMOKE : (sc->roam == 5 || sc->roam == 27) ? TD5_RSPRINT_FULL_AI
-                       : (sc->roam == 6 || sc->roam == 12 || sc->roam == 18 || sc->roam == 20) ? TD5_RSPRINT_SMOKE_AI : sc->roam == 7 ? TD5_RCIRCUIT_FULL
+        const int mode = sc->roam == 4 ? TD5_RSPRINT_SMOKE : (sc->roam == 5 || (sc->roam >= 27 && sc->roam <= 30)) ? TD5_RSPRINT_FULL_AI
+                       : (sc->roam == 6 || sc->roam == 12 || sc->roam == 18 || sc->roam == 20 || sc->roam == 31) ? TD5_RSPRINT_SMOKE_AI : sc->roam == 7 ? TD5_RCIRCUIT_FULL
                        : (sc->roam == 8 || sc->roam == 19 || sc->roam == 21) ? TD5_RCIRCUIT_SMOKE : sc->roam == 15 ? TD5_RSPRINT_PARTIDO_SHORT
                        : sc->roam == 22 ? TD5_RSPRINT_BERISSO : sc->roam == 23 ? TD5_RSPRINT_ENSENADA : TD5_RSPRINT_FULL;
         td5_roam_sprint_route_waypoints(mode, ll, 8);
@@ -3196,6 +3214,11 @@ static void st_roam_arm(const RaceScenario *sc)
         if ((sc->roam >= 18 && sc->roam <= 21) || sc->roam == 27) td5_roam_sprint_test_set_humans(1 + sc->mp_ai_players);   /* [roam RA] [round F FB] 27 */
         if (sc->ve_check) td5_roam_sprint_test_set_natural_end(1);   /* [round VE] the normal race end at once */
         if (sc->ve_check == 15 && sc->roam == 12) td5_roam_sprint_test_set_cops(1);   /* [round F FB] the replay field row */
+        if (sc->roam >= 28 && sc->roam <= 31) {   /* [round F FB item 4] 9 opponents (DEV TD5RE_SELFTEST_FB_OPP: the control) */
+            td5_roam_sprint_test_set_opponents(sc->roam == 30 ? 0 : td5_env_int("TD5RE_SELFTEST_FB_OPP", 9, 0, TD5_ROAM_AI_MAX));
+            if (sc->roam == 29) td5_roam_sprint_test_set_cops(1);
+            if (sc->roam == 30) td5_roam_sprint_test_set_pins(32);   /* TD5_ROUTE_MAX_WP */
+        }
         if (sc->cc_check) {   /* [round F FB item 3] city cop chase rows */
             if (sc->cc_check <= 2) td5_roam_sprint_test_set_cop_chase(1);
             td5_roam_race_dev_cc_params(sc->cc_check == 2 ? 5 : sc->cc_check == 3 ? 0 : -1, sc->cc_check == 2 ? 40 : sc->cc_check == 3 ? 0 : -1);
@@ -5089,7 +5112,8 @@ static void st_ve_reset(const RaceScenario *sc)
     s_ve.cc_chk = sc ? sc->cc_check : 0;
     snprintf(s_ve.tag, sizeof s_ve.tag, "%s", s_ve.check == 18 ? (s_ve.cc_chk == 1 ? (sc && sc->roam == 8 ? "cc_circ" : "cc_solo") : s_ve.cc_chk == 2 ? "cc_escape"
              : s_ve.cc_chk == 3 ? "cc_ai" : "cc_infect") : s_ve.check == 16 ? (sc && sc->roam == 8 ? "tt_circ" : "tt_first")
-             : s_ve.check == 17 ? "tt_again" : s_ve.check == 15 ? (sc && sc->roam == 12 ? "rep_field" : sc && sc->roam == 18 ? "rep_mp2" : sc && sc->roam == 8 ? "rep_circ" : "rep_solo")
+             : s_ve.check == 17 ? "tt_again" : s_ve.check == 15 ? (sc && sc->roam == 12 ? "rep_field" : sc && sc->roam == 18 ? "rep_mp2" : sc && sc->roam == 8 ? "rep_circ"
+             : sc && sc->roam == 31 ? "rep_9ai" : "rep_solo")
              : sc && sc->roam == 18 ? "mp2" : sc && sc->roam == 6 ? "field"
              : sc && sc->roam == 8 ? "circuit" : s_ve.check == 13 ? "newcar" : s_ve.check == 14 ? "quit" : "solo");
 }
