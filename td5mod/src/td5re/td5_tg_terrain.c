@@ -1082,6 +1082,19 @@ static int tg_road_page_for(int surf)
 }
 
 /* Road texture page for span si, from the biome's surface. */
+/* [round F FD feature 3] a SHORTCUT's surface: TD5RE_TG_SHORTCUT_SURFACE 1 = dirt (default: the price of the gain),
+ * 0 = the main road's own (-1 here). Grip and page come from the same class, as for every road span. */
+int tg_shortcut_surface_attr(void)
+{
+    if (td5_env_int("TD5RE_TG_SHORTCUT_SURFACE", 1, 0, 1) == 0) return -1;
+    return 0x10 | (k_road_surf[RS_DIRT].grip_class & 0x0F);
+}
+int tg_shortcut_road_page(void)
+{
+    if (td5_env_int("TD5RE_TG_SHORTCUT_SURFACE", 1, 0, 1) == 0) return -1;
+    return tg_road_page_for(RS_DIRT);
+}
+
 int tg_road_page(int si)
 {
     const TG_Biome *b;
@@ -2898,6 +2911,9 @@ int tg_emit_fb_flora(const TG_FBHook *h)
         const TG_Node *n1 = &nl->v[si + 1];
         const double lx0 = n0->tz * side, lz0 = -n0->tx * side;
         const double lx1 = n1->tz * side, lz1 = -n1->tx * side;
+        /* [round F FD feature 4] a roundabout's island side: a wall at a fixed setback off the main half would run
+         * through the island and across the far half of the ring */
+        if (tg_ra_island_side(si, side)) continue;
         /* Clear of any branch carriageway, same rule as the trees. [R12 item 9]
          * PER NODE: the far end takes span si+1's own setback, which is the
          * value the NEXT quad computes for its near end, so the two abut
@@ -3882,6 +3898,7 @@ static long s_r13_far_skyline_kept;              /* the buildings carve-out    *
  *
  * [R8 TERRAIN items 5/15] `ridge_ok` = 0 emits the GROUND apron without the
  * standing ridge wall. See tg_emit_fb_terrain for why that split exists. */
+static __thread int s_fb_drop_wall;   /* [round F FD feature 4] set by the caller for a roundabout's island side; per thread: the side terrain is pre-built on workers */
 static int tg_emit_far_band(const TG_FBHook *h, int is_left, int ridge_ok)
 {
     const TG_NodeList *nl = h->nl;
@@ -4264,6 +4281,15 @@ static int tg_emit_far_band(const TG_FBHook *h, int is_left, int ridge_ok)
             /* [TOPOLOGY-FIRST] ring 0 is the seam under the skirt; every
              * other ring is the world's own ground there. */
             Y[e][j] = (j == 0) ? base : tg_world_h(ex, ez);
+            /* [round F FD feature 4] a ring's island side: the band's four coarse rings span the island AND the far
+             * half; a ring point on higher ground beyond the corridor lifts the plane over the corridor's road. Held
+             * just under the seam, the ground stays under both (the island top and the corridor cover it) */
+            if (s_fb_drop_wall && j > 0) {   /* under the seam AND under the road itself (the corridor rides at it) */
+                double lim = base;
+                if (nl->v[h->si].y < lim) lim = nl->v[h->si].y;
+                lim -= TD5_TG_GROUND_DROP;
+                if (Y[e][j] > lim) Y[e][j] = lim;
+            }
             (void)yb; (void)ampj;
         }
 
@@ -4503,6 +4529,7 @@ static int tg_emit_far_band(const TG_FBHook *h, int is_left, int ridge_ok)
         nseg = 2;
     }
 
+    if (s_fb_drop_wall && nseg == 2) { n -= 4 * seg_nq[1]; nseg = 1; }   /* [round F FD feature 4] see the caller */
     h->moff[(*h->nmesh)] = h->blk->len;
     if (!tg_write_quad_mesh(h->blk, px, py, pz, uu, vv, n, seg_page, seg_nq, nseg))
         return 0;
@@ -4775,8 +4802,17 @@ int tg_emit_fb_terrain(const TG_FBHook *h)
             if (!ridge_gate) continue;
             side_ridge = 0;
         }
+        {   /* [round F FD feature 4] a roundabout's island side: the band keeps its ground and its reach (a band with
+             * no ridge runs out to the full far reach, rolling up over the ring's far half), but its ridge WALL is not
+             * written: it would stand in the island and across the corridor (tg_emit_far_band, s_fb_drop_wall) */
+            int q;
+            s_fb_drop_wall = 0;
+            for (q = 0; q < TD5_TG_SPANS_PER_ENTRY; q++)
+                if (tg_ra_island_side(h->si + q, is_left ? 1.0 : -1.0)) s_fb_drop_wall = 1;
+        }
         if (*h->nmesh + 2 >= h->maxmesh) break;
-        if (!TG_SUB2(TG_SUB2_FARBAND, tg_emit_far_band(h, is_left, side_ridge))) return 0;
+        if (!TG_SUB2(TG_SUB2_FARBAND, tg_emit_far_band(h, is_left, side_ridge))) { s_fb_drop_wall = 0; return 0; }
+        s_fb_drop_wall = 0;
         if (side_ridge != ridge_ok || !side_ridge)
             tg_acct(TG_ACCT_R8_TERRAIN, h->si);
     }
@@ -5973,4 +6009,11 @@ void tg_r9_bridge_report(const TG_NodeList *nl)
     s_r9_wet_total = 0; s_r9_wet_worst = 0.0; s_r9_wet_first_span = -1;
     s_r9_wet_ready = 0; s_r9_wet_rejected = 0;
     memset(s_r9_wet_kind, 0, sizeof(s_r9_wet_kind));
+}
+
+/* [round F FD feature 4] an upright tree page picked by `pick` (the roundabout island), -1 when none exists */
+int tg_flora_upright_tree_page(unsigned int pick)
+{
+    const int v = tg_flora_upright_index(pick);
+    return (v < 0) ? -1 : tg_flora_tree_slot(v);
 }

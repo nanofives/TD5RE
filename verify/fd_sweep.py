@@ -149,6 +149,15 @@ def run_seed(root: str, seed: str, out: str, extra: dict, a, idx: int, total: in
     row["net_audit"], row["net_note"] = run_audit("re/tools/tg_network_audit.py", nj, root)
     md = os.path.join(dst, "MODELS.DAT")
     row["models"] = "%s/%s" % sha_md5(md) if os.path.exists(md) else "-"
+    # [round F FD feature 4] no foreign mesh inside a roundabout island (verify/ra_island_audit.py)
+    row["ra_island"] = 0
+    if os.path.exists(md) and os.path.exists(os.path.join(dst, "MESHTAG.BIN")) and "island of F=" in race:
+        lg = os.path.join(dst, "_ra_islands.log")
+        with open(lg, "w", encoding="utf-8") as fh:
+            fh.write("\n".join(l for l in race.splitlines() if "island of F=" in l))
+        out = subprocess.run([sys.executable, os.path.join(root, "verify", "ra_island_audit.py"), dst, lg],
+                             capture_output=True, text=True)
+        row["ra_island"] = len(re.findall(r"^FAIL", out.stdout, re.M))
     if a.mode == "race":
         rep = os.path.join(dst, "selftest_report.csv")
         verdicts = []
@@ -165,13 +174,14 @@ def run_seed(root: str, seed: str, out: str, extra: dict, a, idx: int, total: in
         th = re.findall(r"^# end race \d+ row=(\S+) ticks=(\d+) final=([0-9A-F]+)",
                         open(thp, encoding="utf-8", errors="replace").read(), re.M) if os.path.exists(thp) else []
         row["tick_hash"] = " ".join("%s:%s@%s" % (r, f, t) for r, t, f in th) if th else "-"
-    ok = (row["strip_audit"] == 0 and row["net_audit"] == 0 and rc in (0, "0"))
+    ok = (row["strip_audit"] == 0 and row["net_audit"] == 0 and row["ra_island"] == 0 and rc in (0, "0"))
     if a.mode == "race":
         ok = ok and "FAIL" not in row.get("rows", "") and row.get("rows") != "NO-REPORT"
     row["status"] = "PASS" if ok else "FAIL"
-    print("[%d/%d] seed %s %s (rc=%s %ds forks=%d left=%d guard=%d water=%d net=%s strip=%s %s %s)" % (
+    print("[%d/%d] seed %s %s (rc=%s %ds forks=%d left=%d guard=%d water=%d net=%s strip=%s raisl=%s %s %s)" % (
         idx, total, seed, row["status"], rc, dt, row["forks"], row["left"], row["guard_rej"],
-        row["water_rej"], row["net_audit"], row["strip_audit"], row.get("rows", ""), row.get("tick_hash", "")), flush=True)
+        row["water_rej"], row["net_audit"], row["strip_audit"], row["ra_island"], row.get("rows", ""),
+        row.get("tick_hash", "")), flush=True)
     return row
 
 

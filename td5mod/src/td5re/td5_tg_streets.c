@@ -1627,6 +1627,7 @@ static int tg_city_emit_forkback(const TG_FBHook *h)
 
     if (!td5_env_flag_on("TD5RE_AUTOTRACK_FORK_BACKDROP")) return 1;
     if (!tg_branches_enabled() || !tg_span_in_fork_clear(si)) return 1;
+    if (tg_ra_span_near(si, 4)) return 1;   /* [round F FD feature 4] a roundabout has its island, no backdrop lawn */
     if (tg_span_in_bridge_run(si)) return 1;
     if (si + 1 >= nl->count) return 1;
     n0 = &nl->v[si]; n1 = &nl->v[si + 1];

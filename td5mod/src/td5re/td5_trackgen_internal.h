@@ -705,8 +705,18 @@ typedef enum {
     TG_FORK_MAJOR,        /* main narrows to 1-2 lanes, corridor takes the rest */
     TG_FORK_BYPASS,       /* [TOPOLOGY-FIRST] corridor follows a planned lateral
                            * profile (a real street of the network), not a bow */
+    TG_FORK_SHORTCUT,     /* [round F FD feature 3] a side road across the CHORD of a big main-road bend: same
+                           * span count as its window (laterals from the main nodes, like a BYPASS), but its
+                           * spans are physically shorter, so the car that takes it gains ground */
+    TG_FORK_ROUNDABOUT,   /* [round F FD feature 4] the road splits round a ROUND island: the walk bows the main road
+                           * to one side (tg_roundabout_window), the corridor takes the mirror bow (bypass laterals) */
     TG_FORK_KIND_COUNT
 } TG_ForkKind;
+int tg_roundabout_window(int si, int *first, int *len, int *side, int *plan);   /* [round F FD feature 4] */
+int tg_roundabout_count(void);                                   /* roundabouts this seed (0..2) */
+int tg_roundabout_len(int index);                                /* planned window L for plan index */
+double tg_roundabout_heading(int index, int j, int L);           /* heading offset of window span j */
+void tg_roundabout_fit(int index, int L, int side, double x0, double z0, double hd);   /* radius used */
 typedef struct {
     int F, len, cbase, R;
     double sep;
@@ -1556,6 +1566,23 @@ void   tg_fork_place(const TG_NodeList *nl, int ring);
 extern int s_fork_placed;
 #define TD5_TG_BYPASS_MAXK 512
 extern double s_bypass_lat[TD5_TG_BRANCH_MAX][TD5_TG_BYPASS_MAXK];
+typedef struct {   /* [round F FD feature 4] a ROUNDABOUT corridor's own per-row frame (centre + tangent) */
+    int n;
+    double cx[TD5_TG_BYPASS_MAXK], cz[TD5_TG_BYPASS_MAXK], tx[TD5_TG_BYPASS_MAXK], tz[TD5_TG_BYPASS_MAXK];
+    double arm_len[3];   /* side arms: built length (0 = none), set by the network (tg_net_roundabout_arms) */
+} TG_RaFrame;
+int tg_ra_arm_plan(int fi, int a, int *k, int *corr_half);
+int tg_ra_island(const TG_NodeList *nl, int fi, double *ox, double *oz, double *r);   /* island centre + radius */
+int tg_ra_island_side(int si, double side);   /* main span si of a roundabout, side facing its island */
+int tg_ra_arm_at(int si, double side);        /* a built arm leaves main span si on that side */
+int tg_ra_corr_arm_at(int fi, int k);         /* a built arm leaves corridor row k */
+int tg_ra_span_near(int si, int pad);         /* main span si within pad spans of a roundabout */   /* arm a of roundabout fork fi: row + half; 0 = none */
+int tg_ra_outer_point(const TG_NodeList *nl, int fi, int k, int corr_half, double *x, double *z, double *y,
+                      double *ox, double *oz);                  /* arm root on the outer edge + island centre */
+extern TG_RaFrame s_ra_frame[];
+const TG_Node *tg_fork_corr_node(int fi, int k, const TG_Node *main, TG_Node *tmp, double *shift);
+void tg_fork_corr_centre(int fi, int k, const TG_Node *main, double *x, double *z);
+int tg_flora_upright_tree_page(unsigned int pick);
 int    tg_fork_is_bypass(int fi);
 int    tg_fork_side(int fi);            /* -1 right (default) / +1 left      */
 int    tg_fork_side_at(int si);         /* side of the fork whose clear region holds si, else -1 */
@@ -2005,7 +2032,9 @@ enum {
     TG_GK_GANTRY, TG_GK_ENDWALL, TG_GK_DECK, TG_GK_WATER, TG_GK_COAST,
     TG_GK_DECAL, TG_GK_CITY, TG_GK_BLOCK, TG_GK_CROSS, TG_GK_FLORA,
     TG_GK_PARKTREE, TG_GK_TERRAIN, TG_GK_BUILDING, TG_GK_PROP, TG_GK_RAIL,
-    TG_GK_BRANCHSIDE, TG_GK_COUNT
+    TG_GK_BRANCHSIDE,
+    TG_GK_ISLAND,   /* [round F FD feature 4] a roundabout island (top, kerb, monument, trees): between the halves */
+    TG_GK_COUNT
 };
 extern const char *const k_guard_kind_name[TG_GK_COUNT];
 /* [R10 SPAN66] FURNITURE is SCENERY judged against a WIDER envelope: it obeys
@@ -2446,6 +2475,8 @@ int tg_emit_billboard_mesh(TG_Buf *blk, double wx, double wy, double wz, double 
  * the clamp in tg_side_geom. */
 #define TD5_TG_FACADE_MAX_ROWS 10
 int tg_write_quad_mesh(TG_Buf *blk, const double *px, const double *py, const double *pz, const double *uu, const double *vv, int n, const int *seg_page, const int *seg_nq, int nseg);
+/* [round F FD feature 4] */
+int tg_ra_island_span(const TG_NodeList *nl, int fi, int j, int si, TG_Buf *blk, size_t *moff, int *nmesh, int maxmesh);
 int tg_write_quad_mesh_col(TG_Buf *blk, const double *px, const double *py, const double *pz, const double *uu, const double *vv, const unsigned int *col, int n, const int *seg_page, const int *seg_nq, int nseg);
 /* [GEOMLIB] Place a shipped-geometry PREFAB. Handles triangles as well as
  * quads, preserves baked per-vertex ARGB, and rebases the prefab's LOCAL page
@@ -3075,6 +3106,8 @@ double tg_town_ramp(int si);
 int tg_town_ramp_open(int si, int left);
 int tg_scenery_biome_index(int si);
 int tg_span_surface_is_tarmac(int si);
+int tg_shortcut_surface_attr(void);   /* [round F FD feature 3] -1 = the main road's */
+int tg_shortcut_road_page(void);      /* [round F FD feature 3] -1 = the main road's */
 /* TUNNEL EXCEPTION -- the one reason a span's surface is not its biome's.
  * Defined further down; forward-declared here because the two accessors below
  * sit above the tunnel block. */

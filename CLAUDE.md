@@ -152,7 +152,11 @@ includers, no new compiler warnings per -W class.
   **A fresh worktree is NOT a variable**: the same exe and seed give the same
   bytes in the main tree and in fresh worktrees; only a knob that changes
   generation moves them. Synthetic level090 reference (seed 99991): MODELS
-  sha256 `7C3C2B73…`, md5 `502F443E…`, STRIP `41EB277E…`, TEXTURES `46F49DC9…`
+  sha256 `DB543601…`, md5 `7A1B993A…`, STRIP `BE8DA5BF…`, TEXTURES `46F49DC9…`
+  (round F FD feature 4, 2026-12-04: ROUNDABOUTS, default rolled 0..2 per seed,
+  `TD5RE_TG_ROUNDABOUTS`; 99991 gets one 25 m town ring at span 977. With it at 0
+  MODELS sha256 `7C3C2B73…`, md5 `502F443E…`, STRIP `41EB277E…`, TEXTURES `46F49DC9…`;
+  every older value below also needs `TD5RE_TG_ROUNDABOUTS=0`)
   (round F FD stall fix, 2026-12-04: an ACUTE block turn has a radius of at least
   6000 units, `TD5RE_TG_ACUTE_MIN_RADIUS`; with it at 0 MODELS `3876B04B…`, STRIP
   `C7092727…`. Since this, 99991 has no left fork: the fd1 rows race seed 1036.

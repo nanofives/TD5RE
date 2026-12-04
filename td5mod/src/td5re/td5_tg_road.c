@@ -754,6 +754,19 @@ static int tg_walk_push_section(const TD5_TrackGenSpec *spec, TG_NodeList *nl,
                 heading = TD5_TG_AXIS_HEADING - heading_limit; dir = 1;
             }
         }
+        {   /* [round F FD feature 4] ROUNDABOUT: inside a planned roundabout window the main road follows the bow
+             * (tg_roundabout_bow) off the entry heading, whatever the section rolled; the corridor takes the mirror
+             * bow, so the island between them is round. Stateless: the entry heading is read off the two nodes
+             * before the window. */
+            int rf = 0, rl = 0, rsd = 0, rpi = -1;
+            if (tg_roundabout_window(nl->count, &rf, &rl, &rsd, &rpi) && rf >= 1 && rf < nl->count) {
+                const TG_Node *ra = &nl->v[rf - 1], *rb = &nl->v[rf];
+                const double hd = atan2(rb->x - ra->x, rb->z - ra->z);
+                const int j = nl->count - rf;   /* span j runs node rf + j - 1 -> rf + j */
+                if (j == 1) tg_roundabout_fit(rpi, rl, rsd, rb->x, rb->z, hd);
+                heading = hd + (double)rsd * tg_roundabout_heading(rpi, j, rl);
+            }
+        }
         x += sin(heading) * span_len;
         z += cos(heading) * span_len;
         lanes_here = lane_vary ? p->sec_lanes : spec->lanes;

@@ -10,7 +10,7 @@
 const char *const k_guard_kind_name[TG_GK_COUNT] = {
     "other", "skirt", "road", "branch-road", "tunnel", "gantry", "end-wall",
     "deck", "water", "coast", "decal", "city", "block", "cross", "flora",
-    "park-tree", "terrain", "building", "prop", "rail", "branch-side"
+    "park-tree", "terrain", "building", "prop", "rail", "branch-side", "island"
 };
 
 /* [R8] Is this exempt kind's licence SPAN-LOCAL? A bridge deck, a bore, a
@@ -39,7 +39,8 @@ static const unsigned char k_guard_kind_local[TG_GK_COUNT] = {
     1,  /* decal       */
     0, 0, 0, 0, 0,                 /* city block cross flora park-tree */
     0,                             /* terrain -- wide by design, see above */
-    0, 0, 0, 0                     /* building prop rail branch-side */
+    0, 0, 0, 0,                    /* building prop rail branch-side */
+    0                              /* island -- as wide as the ring (round F FD feature 4) */
 };
 
 static const unsigned char k_guard_kind_class[TG_GK_COUNT] = {
@@ -71,7 +72,8 @@ static const unsigned char k_guard_kind_class[TG_GK_COUNT] = {
      * side-street tarmac. This class is what makes the guard measure that. */
     TG_GKC_FURNITURE, /* prop       */
     TG_GKC_SCENERY,  /* rail        */
-    TG_GKC_SCENERY   /* branch-side */
+    TG_GKC_SCENERY,  /* branch-side */
+    TG_GKC_EXEMPT    /* island: authored between the two halves, inside the drivable envelope by construction */
 };
 
 /* [S2h] One row per thread slot (was __thread -- see tg_tslot). */

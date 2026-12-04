@@ -386,6 +386,7 @@ int tg_underpass_span(int si)
     const int c  = t0 + TD5_TG_UNDERPASS_RUN / 2;
     int d;
     if (tg_tunnel_kind(si) != TG_TUN_UNDERPASS) return -1;
+    if (tg_ra_span_near(c, TD5_TG_UNDERPASS_RUN)) return -1;   /* [round F FD feature 4] no overpass across a roundabout */
     if (!tg_r12_up_shore()) return c;
     for (d = 0; d <= TD5_TG_UP_SLIDE_MAX; d++) {
         if (c - d >= t0 && tg_up_span_crossable(c - d)) return c - d;
@@ -1981,6 +1982,8 @@ double tg_bridge_column_lateral(const TG_NodeList *nl, int si,
 {
     if (!tg_r9_bridge_tie())
         return nl->v[si].width * 0.5;      /* R8: caller applied its own factor */
+    if (tg_ra_island_side(si, side))       /* [round F FD feature 4] see tg_emit_bridge_rails */
+        return TD5_TG_BRIDGE_RAIL_OUT;
     return tg_carriageway_reach(nl, si, side) + TD5_TG_BRIDGE_RAIL_OUT;
 }
 
@@ -2116,8 +2119,12 @@ int tg_emit_bridge(const TG_NodeList *nl, int si,
          * the underside is a structural depth and not a paper-thin surface.
          * 780 along the road = the same half-length the tunnel sections use, so
          * consecutive spans butt together into a continuous beam. */
-        if (!tg_emit_box_mesh(blk, n->x, n->y - 260.0, n->z,
-                              half + 60.0, 170.0, 780.0,
+        /* [round F FD feature 4] on a ring's island side the main half ends at the centre line: the girder spans
+         * the main half only (centred off the node); elsewhere el = er = half, the old centred box */
+        const double el = tg_ra_island_side(si, 1.0) ? 0.0 : half, er = tg_ra_island_side(si, -1.0) ? 0.0 : half;
+        const double gc = (el - er) * 0.5;
+        if (!tg_emit_box_mesh(blk, n->x + n->tz * gc, n->y - 260.0, n->z - n->tx * gc,
+                              (el + er) * 0.5 + 60.0, 170.0, 780.0,
                               n->tx, n->tz, pier_page, 3000.0, 0xFFD8D8D8u))
             return 0;
         (*added)++;
@@ -2198,7 +2205,11 @@ int tg_emit_bridge(const TG_NodeList *nl, int si,
             const double latr = tg_r9_bridge_tie()
                               ? tg_bridge_column_lateral(nl, si, -1.0)
                               : half * legpos;
-            const double bracehalf = (latl > latr ? latl : latr) + legw;
+            /* [round F FD feature 4] on a ring's island side that leg stands at the main half's own edge: the brace
+             * spans leg to leg, centred between them. Everywhere else the old centred brace (byte-identical) */
+            const int ra_isl = tg_ra_island_side(si, 1.0) || tg_ra_island_side(si, -1.0);
+            const double bc = ra_isl ? (latl - latr) * 0.5 : 0.0;
+            const double bracehalf = ra_isl ? (latl + latr) * 0.5 + legw : (latl > latr ? latl : latr) + legw;
             for (s = 0; s < 2; s++) {
                 double side = s ? 1.0 : -1.0;
                 double lx = n->tz * side, lz = -n->tx * side;
@@ -2213,7 +2224,7 @@ int tg_emit_bridge(const TG_NodeList *nl, int si,
                 if (tg_r9_bridge_tie()) tg_acct(TG_ACCT_R9_BRIDGE, si);
             }
             /* Brace across the legs, a third of the way down the pier. */
-            if (!tg_emit_box_mesh(blk, n->x, top - h * 0.55, n->z,
+            if (!tg_emit_box_mesh(blk, n->x + n->tz * bc, top - h * 0.55, n->z - n->tx * bc,
                                   bracehalf, 130.0, 200.0,
                                   n->tx, n->tz, pier_page, pier_tile,
                                   0xFFFFFFFFu))
@@ -2221,7 +2232,7 @@ int tg_emit_bridge(const TG_NodeList *nl, int si,
             (*added)++;
             tg_acct(TG_ACCT_BRIDGE, si);
             if (style == 1) {                 /* second, upper brace for steel */
-                if (!tg_emit_box_mesh(blk, n->x, top - h * 0.22, n->z,
+                if (!tg_emit_box_mesh(blk, n->x + n->tz * bc, top - h * 0.22, n->z - n->tx * bc,
                                       bracehalf, 110.0, 180.0,
                                       n->tx, n->tz, pier_page, pier_tile,
                                       0xFFFFFFFFu))
@@ -2499,6 +2510,7 @@ static void tg_r12_median_gore_w(const TG_NodeList *nl, int si, int fi,
                                  int br_lanes, double *gw0, double *gw1)
 {
     (void)br_lanes;   /* [FORK KINDS] the fork's own split is read via fi */
+    if (s_forks[fi].kind == TG_FORK_ROUNDABOUT) { *gw0 = *gw1 = 0.0; return; }   /* [round F FD feature 4] the island */
     const int    j   = si - s_forks[fi].F - 1;
     const double sh0 = tg_fork_br_shift(fi, j,     nl->v[si].width);
     const double sh1 = tg_fork_br_shift(fi, j + 1, nl->v[si + 1].width);
@@ -2935,6 +2947,10 @@ int tg_emit_bridge_rails(const TG_NodeList *nl, int si,
                          : n0->width * 0.5;
         road1 = reach_on ? tg_carriageway_reach(nl, si + 1, side)
                          : n1->width * 0.5;
+        if (tg_ra_island_side(si, side)) {   /* [round F FD feature 4] the corridor is across the island, not beside: */
+            road0 = 0.0;                     /* the main half's island edge is the road's centre line */
+            road1 = 0.0;
+        }
         half0 = road0 + TD5_TG_BRIDGE_RAIL_OUT;
         half1 = road1 + TD5_TG_BRIDGE_RAIL_OUT;
         x0 = n0->x + n0->tz * side * half0;
