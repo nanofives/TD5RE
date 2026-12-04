@@ -1247,6 +1247,9 @@ void td5_vfx_update_particles(int view_index) {
  * sim's random sequence. */
 static uint32_t s_wx_lcg = 0x2545F491u;
 static float s_wx_min_streak;   /* [round F FB item 5] px, 0 = off (strip) */
+static float s_wx_half_w = 0.5f; /* [round F FB] half a streak's width, px (city: grows with the pane) */
+static int   s_wx_cap = TD5_VFX_MAX_WEATHER_PARTICLES;   /* [round F FB] drops a buffer holds (city rain: 512) */
+static float s_wx_pane_h[TD5_MAX_VIEWPORTS];             /* [round F FB] each pane's height, px (render side) */
 static int wx_rand(int vi)
 {
     if (vi < 2) return rand();
@@ -1266,17 +1269,21 @@ void td5_vfx_init_weather(TD5_WeatherType type) {
      * new heap: HeapFree on a foreign block, heap corruption (0xC0000374) at the next rain race once 9 panes' buffers
      * were freed instead of 2 (the 2 were the same bug, just luckier). */
     for (int v = 0; v < TD5_MAX_VIEWPORTS; v++) s_weather_buf[v] = NULL;
+    /* [round F FB] city rain holds up to TD5_VFX_ROAM_RAIN_MAX drops a pane (density scales with the pane's height);
+     * the strip keeps the original 128 (0x6400-byte buffers) */
+    s_wx_cap = (type == TD5_WEATHER_RAIN && td5_roam_active()) ? TD5_VFX_ROAM_RAIN_MAX : TD5_VFX_MAX_WEATHER_PARTICLES;
 
     if (type == TD5_WEATHER_RAIN) {
+        const size_t bytes = s_wx_cap == TD5_VFX_MAX_WEATHER_PARTICLES ? (size_t)TD5_VFX_WEATHER_BUFFER_SIZE
+                                                                     : (size_t)s_wx_cap * sizeof(VfxWeatherParticle);
         /* Allocate a 0x6400-byte particle buffer per viewport ([round F FB item 5] every pane, was 2) */
         for (int v = 0; v < TD5_MAX_VIEWPORTS; v++) {
-            s_weather_buf[v] = (VfxWeatherParticle *)td5_plat_heap_alloc(
-                TD5_VFX_WEATHER_BUFFER_SIZE);
+            s_weather_buf[v] = (VfxWeatherParticle *)td5_plat_heap_alloc(bytes);
             if (!s_weather_buf[v]) {
                 TD5_LOG_E("vfx", "Failed to allocate weather buffer for view %d", v);
                 return;
             }
-            memset(s_weather_buf[v], 0, TD5_VFX_WEATHER_BUFFER_SIZE);
+            memset(s_weather_buf[v], 0, bytes);
         }
 
         /* Load RAINDROP sprite from the static atlas and extract UVs */
@@ -1297,10 +1304,11 @@ void td5_vfx_init_weather(TD5_WeatherType type) {
         /* Rain init ranges: X [-4000,4000], Y [-3000,3000], Z [-1947,1947] */
         for (int v = 0; v < TD5_MAX_VIEWPORTS; v++) {
             VfxWeatherParticle *buf = s_weather_buf[v];
-            for (int i = 0; i < TD5_VFX_MAX_WEATHER_PARTICLES; i++) {
-                buf[i].pos_x = (float)(wx_rand(v) % 8000) - 4000.0f;   /* panes 1-2: rand() as before */
-                buf[i].pos_y = (float)(wx_rand(v) % 6000) - 3000.0f;
-                buf[i].pos_z = (float)(wx_rand(v) % 3895) - 1947.0f;
+            for (int i = 0; i < s_wx_cap; i++) {
+                const int r = i < TD5_VFX_MAX_WEATHER_PARTICLES ? v : 99;   /* drops past the original 128: private */
+                buf[i].pos_x = (float)(wx_rand(r) % 8000) - 4000.0f;   /* panes 1-2: rand() as before */
+                buf[i].pos_y = (float)(wx_rand(r) % 6000) - 3000.0f;
+                buf[i].pos_z = (float)(wx_rand(r) % 3895) - 1947.0f;
                 buf[i].visible = 1.0f;
 
                 /* Build sprite quad template for this particle using RAINDROP UVs */
@@ -1389,12 +1397,15 @@ void td5_vfx_update_ambient_density(TD5_Actor *actor, int view_index) {
         /* [round F FB item 5] the city has no spans: a free-roam session in RAIN rains everywhere at
          * TD5RE_ROAM_RAIN_DENSITY drops per pane (of 128), CLEAR at none */
         static int s_roam_density = -1;
+        int tgt;
         if (s_roam_density < 0) {
-            s_roam_density = td5_env_int("TD5RE_ROAM_RAIN_DENSITY", 96, 0, TD5_VFX_MAX_WEATHER_PARTICLES);
-            TD5_LOG_I(LOG_TAG, "weather: roam_rain_density: TD5RE_ROAM_RAIN_DENSITY=%d (drops per pane in a RAIN session)",
-                      s_roam_density);
+            s_roam_density = td5_env_int("TD5RE_ROAM_RAIN_DENSITY", 200, 0, TD5_VFX_ROAM_RAIN_MAX);
+            TD5_LOG_I(LOG_TAG, "weather: roam_rain_density: TD5RE_ROAM_RAIN_DENSITY=%d (drops per 480 lines of pane in a "
+                      "RAIN session, scaled to the pane's height, at most %d)", s_roam_density, TD5_VFX_ROAM_RAIN_MAX);
         }
-        s_weather_target_density[vi] = g_td5.weather == TD5_WEATHER_RAIN ? s_roam_density : 0;
+        tgt = (int)((float)s_roam_density * (s_wx_pane_h[vi] > 0.0f ? s_wx_pane_h[vi] : 480.0f) / 480.0f);
+        if (tgt > s_wx_cap) tgt = s_wx_cap;
+        s_weather_target_density[vi] = g_td5.weather == TD5_WEATHER_RAIN ? tgt : 0;
     } else if (g_track_environment_config) {
         int32_t pair_count;
         memcpy(&pair_count, g_track_environment_config + 0x2C, sizeof(int32_t));
@@ -1424,13 +1435,14 @@ void td5_vfx_update_ambient_density(TD5_Actor *actor, int view_index) {
         }
     }
 
-    /* Ramp active count toward target: +1 per call if below, -1 if above */
-    if (s_weather_target_density[vi] != 0 &&
-        s_weather_active_count[vi] < s_weather_target_density[vi]) {
+    /* Ramp active count toward target: +1 per call if below, -1 if above ([round F FB] the city: +8, it has 512) */
+    for (int step = td5_roam_active() ? 8 : 1; step > 0; step--) {
+        if (!(s_weather_target_density[vi] != 0 &&
+              s_weather_active_count[vi] < s_weather_target_density[vi])) break;
         /* Newly activated particle gets visibility flag zeroed for re-seed */
         if (s_weather_buf[vi]) {
             int idx = s_weather_active_count[vi];
-            if (idx < TD5_VFX_MAX_WEATHER_PARTICLES) {
+            if (idx < s_wx_cap) {
                 s_weather_buf[vi][idx].visible = 0.0f;
             }
         }
@@ -1623,6 +1635,8 @@ void td5_vfx_render_ambient_streaks(TD5_Actor *actor, float sim_budget,
         }
         s_wx_min_streak = td5_roam_active()
                         ? (float)s_px * (float)td5_render_get_center_y() / 240.0f : 0.0f;   /* scaled to the pane */
+        s_wx_pane_h[vi] = 2.0f * (float)td5_render_get_center_y();
+        s_wx_half_w = td5_roam_active() && s_wx_pane_h[vi] > 480.0f ? HALF_PIXEL * s_wx_pane_h[vi] / 480.0f : HALF_PIXEL;
     }
 
     /* Per-particle update and render loop */
@@ -1717,25 +1731,25 @@ void td5_vfx_render_ambient_streaks(TD5_Actor *actor, float sim_budget,
         quad->vertex_count = 4;
 
         /* v0 = top-left */
-        quad->v0_x = top_x - HALF_PIXEL;  quad->v0_y = top_y;
+        quad->v0_x = top_x - s_wx_half_w;  quad->v0_y = top_y;
         quad->v0_z = avg_depth;            quad->v0_rhw = rhw;
         quad->v0_color = 0xFFFFFFFF;       quad->v0_u = weather_nu0;
         quad->v0_v = weather_nv0;
 
         /* v1 = top-right */
-        quad->v1_x = top_x + HALF_PIXEL;  quad->v1_y = top_y;
+        quad->v1_x = top_x + s_wx_half_w;  quad->v1_y = top_y;
         quad->v1_z = avg_depth;            quad->v1_rhw = rhw;
         quad->v1_color = 0xFFFFFFFF;       quad->v1_u = weather_nu1;
         quad->v1_v = weather_nv0;
 
         /* v2 = bottom-right */
-        quad->v2_x = bot_x + HALF_PIXEL;  quad->v2_y = bot_y;
+        quad->v2_x = bot_x + s_wx_half_w;  quad->v2_y = bot_y;
         quad->v2_z = avg_depth;            quad->v2_rhw = rhw;
         quad->v2_color = 0xFFFFFFFF;       quad->v2_u = weather_nu1;
         quad->v2_v = weather_nv1;
 
         /* v3 = bottom-left */
-        quad->v3_x = bot_x - HALF_PIXEL;  quad->v3_y = bot_y;
+        quad->v3_x = bot_x - s_wx_half_w;  quad->v3_y = bot_y;
         quad->v3_z = avg_depth;            quad->v3_rhw = rhw;
         quad->v3_color = 0xFFFFFFFF;       quad->v3_u = weather_nu0;
         quad->v3_v = weather_nv1;

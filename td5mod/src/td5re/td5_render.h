@@ -73,6 +73,7 @@ void td5_render_end_scene(void);
 /* --- Render state --- */
 void td5_render_set_preset(TD5_RenderPreset preset);
 void td5_render_set_fog(int enable);
+void td5_render_set_fog_range(float start, float end);   /* [round F FB] fractions of the far plane */
 void td5_render_configure_fog(uint32_t color, int enable);
 
 /* --- Transform stack (single-depth) --- */

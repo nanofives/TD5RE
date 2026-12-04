@@ -36,6 +36,7 @@
 #define TD5_VFX_MAX_WEATHER_PARTICLES   128     /* 0x80 particles per view */
 #define TD5_VFX_WEATHER_PARTICLE_STRIDE 200     /* 0xC8 bytes per particle slot */
 #define TD5_VFX_WEATHER_BUFFER_SIZE     25600   /* 0x6400 bytes per view buffer */
+#define TD5_VFX_ROAM_RAIN_MAX           512     /* [round F FB] city rain: drops per pane at most (1080 lines) */
 
 #define TD5_VFX_PARTICLE_SLOTS_PER_VIEW 100     /* general race particle pool */
 #define TD5_VFX_PARTICLE_SLOT_STRIDE    64      /* 0x40 bytes per slot */
