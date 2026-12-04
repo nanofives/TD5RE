@@ -5,6 +5,7 @@
  * live in td5_trackgen_internal.h. Element map: docs/plans/AUTOTRACK_ELEMENT_CATALOG.md.
  */
 #include "td5_trackgen_internal.h"
+#include "td5_tg_real_tex_fdstage.h"   /* [round F FD] STAGE checkpoint banners */
 
 /* ==== [R12 TEX items 8b + 12b] THE "TILE TEXTURE" ==========================
  *
@@ -2981,6 +2982,26 @@ static void tg_emit_r8var_banner_pages(TG_Buf *pages)
     }
 }
 
+/* [round F FD] The 4 STAGE banner slots (STA, GE 1, GE 2, GE 3), filled with the track's own banner set so a
+ * STAGE gantry matches its START and FINISH ones (tg_banner_set). The night set is the Keswick art dimmed the
+ * same way as the night START/FINISH pages. */
+static void tg_emit_fd_stage_pages(TG_Buf *pages)
+{
+    const int set = tg_banner_set();
+    int v;
+    for (v = 0; v < TD5_TG_FD_STAGE_PAGES; v++) {
+        if (set == 1)
+            tg_emit_real_page(&pages[TD5_TG_PAGE_FD_STAGE + v], k_fdstage_alp_pal[v], k_fdstage_alp_paln[v],
+                              k_fdstage_alp_idx[v], k_fdstage_alp_type[v]);
+        else if (set == 2)
+            tg_emit_real_page_dim(&pages[TD5_TG_PAGE_FD_STAGE + v], k_fdstage_kes_pal[v], k_fdstage_kes_paln[v],
+                                  k_fdstage_kes_idx[v], k_fdstage_kes_type[v], 45, 100);
+        else
+            tg_emit_real_page(&pages[TD5_TG_PAGE_FD_STAGE + v], k_fdstage_kes_pal[v], k_fdstage_kes_paln[v],
+                              k_fdstage_kes_idx[v], k_fdstage_kes_type[v]);
+    }
+}
+
 /* [R8 G1] Real guardrail pages, alpha-keyed on index 0. A slot the header does
  * not fill falls back to the procedural armco so tg_rail_page can never land on
  * a blank page. */
@@ -3366,6 +3387,7 @@ static int tg_emit_textures_n(TG_Buf *out, int plate_pages)
      * the shipped set and for the same reason: there is no procedural stand-in
      * for a word, and an unreferenced page costs nothing but its 4KB. */
     tg_emit_r8var_banner_pages(pages);
+    tg_emit_fd_stage_pages(pages);   /* [round F FD] */
     /* [R8 G1] Real photographic guardrails, alpha-keyed on index 0. Also
      * unconditional: TD5RE_AUTOTRACK_REAL_TEX only gates the pages that HAVE a
      * procedural stand-in, and tg_rail_page falls back to TD5_TG_PAGE_RAIL --
@@ -3846,6 +3868,7 @@ int td5_trackgen_build_level(const TD5_TrackGenSpec *spec, int level_num,
     int nspans = 0, ok = 0;
 
     if (!spec) return 0;
+    s_tg_circuit = spec->circuit ? 1 : 0;   /* [round F FD] the STAGE gantries are point-to-point only */
 
     /* [R8 G1] Latch the build seed for the emitters that need a whole-TRACK
      * choice rather than a per-span one -- the start/finish banner set is one
