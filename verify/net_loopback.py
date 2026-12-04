@@ -120,6 +120,26 @@ ROWS = {
     # host-only pause: the client's pause request is stripped at the host merge
     "ffa-pause-hostonly-2p": dict(peers=2, ref="ffa-ls-clean-2p", all_env={"TD5RE_NET_TEST_PAUSE": "1:400:500"},
                                   host_env={"TD5RE_NET_PAUSE_HOST_ONLY": "1"}, cc=1, expect_none=["NET PAUSE: on"]),
+    # ---- follow-up: pause-menu race actions ride the lockstep (TD5RE_NET_TEST_ACTION=
+    # "slot:round:code", 1 RESTART (host only), 2 BACK TO LOBBY, 3 END RACE). Every peer must log
+    # the same NET ACTION line and keep identical tick hashes (the restarted race included).
+    "ffa-act-restart-2p":   dict(peers=2, no_ref=1, all_env={"TD5RE_NET_TEST_ACTION": "0:400:1"},
+                                 cc=1, expect=["NET ACTION: RESTART"]),
+    "ffa-act-restart-burst20-4p": dict(peers=4, loss=20, burst=4, no_ref=1,
+                                 all_env={"TD5RE_NET_TEST_ACTION": "0:400:1"},
+                                 cc=1, expect=["NET ACTION: RESTART"]),
+    "ffa-act-lobby-2p":     dict(peers=2, no_ref=1, all_env={"TD5RE_NET_TEST_ACTION": "1:400:2"},
+                                 cc=1, ends=1, max_wall=60, expect=["NET ACTION: BACK TO LOBBY"]),
+    "ffa-act-lobby-burst20-4p": dict(peers=4, loss=20, burst=4, no_ref=1,
+                                 all_env={"TD5RE_NET_TEST_ACTION": "2:400:2"},
+                                 cc=1, ends=1, max_wall=60, expect=["NET ACTION: BACK TO LOBBY"]),
+    "ffa-act-endrace-2p":   dict(peers=2, no_ref=1, all_env={"TD5RE_NET_TEST_ACTION": "1:400:3",
+                                                             "TD5RE_TRACE_CAP_QUIT_ON_FINISH": "0"},
+                                 cc=1, ends=1, max_wall=75, expect=["NET ACTION: END RACE"]),
+    "ffa-act-endrace-burst20-4p": dict(peers=4, loss=20, burst=4, no_ref=1,
+                                 all_env={"TD5RE_NET_TEST_ACTION": "3:400:3",
+                                          "TD5RE_TRACE_CAP_QUIT_ON_FINISH": "0"},
+                                 cc=1, ends=1, max_wall=75, expect=["NET ACTION: END RACE"]),
     "ffa-cc-infect-burst20-4p": dict(peers=4, loss=20, burst=4, ref="ffa-cc-infect-4p",
                                  host_env={"TD5RE_NET_FORCE_MODE": "3", "TD5RE_NET_FORCE_COP_WIN": "0", "TD5RE_NET_FORCE_COP_MASK": "1",
                                            "TD5RE_NET_FORCE_INFECT": "1"},
@@ -405,7 +425,7 @@ def names_log(peerdir):
     return out
 
 
-CC_KEYS = ("NET PAUSE:", "Resume countdown", "RANDOM COP assigned", "net cop roles", "COP CHASE RESULT", "wanted_arrest:",
+CC_KEYS = ("NET ACTION:", "NET PAUSE:", "Resume countdown", "RANDOM COP assigned", "net cop roles", "COP CHASE RESULT", "wanted_arrest:",
            "INFECT: slot=", "Cop chase", "TEST ARREST: tick")
 
 
@@ -659,7 +679,7 @@ def compare(res, cfg, args, ref_rows=None):
                 if any(e in x for x in base):
                     ok = False
                     msgs.append("CC: unexpected '%s'" % e)
-        elif not base or not any("COP" in x or "Cop" in x or "PAUSE" in x for x in base):
+        elif not base or not any("COP" in x or "Cop" in x or "PAUSE" in x or "ACTION" in x for x in base):
             ok = False
             msgs.append("CC: host logged no cop-chase decision")
         for j in range(1, peers):

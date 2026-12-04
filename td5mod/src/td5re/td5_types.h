@@ -1062,7 +1062,13 @@ typedef struct TD5_NetFrame {
      * (their bits are 0 from here on, on every peer). client->host: 0. */
     uint32_t dropped_mask;
     uint32_t flags;                 /* [proto v3] TD5_NETFRAME_F_* */
-    uint8_t  _reserved[84];
+    /* [round F FA, proto v7] pause-menu race action (TD5_NET_ACTION_*): client->host =
+     * this player's pending request; host->all = the action EVERY peer applies at this
+     * round (restart / back to lobby / end race), with action_arg = the new race seed
+     * for a restart. Rides the lockstep, so it is re-sent until delivered. */
+    uint32_t action;
+    uint32_t action_arg;
+    uint8_t  _reserved[76];
 } TD5_NetFrame;
 #define TD5_NETFRAME_F_RESEND  0x1u /* this datagram is a retransmission (stats only) */
 

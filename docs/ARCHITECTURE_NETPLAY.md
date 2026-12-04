@@ -110,6 +110,11 @@ retransmission, not redundancy. Code: SECTION "LOCKSTEP RELIABILITY" in `td5_net
 - **WSAECONNRESET.** The game socket has SIO_UDP_CONNRESET off and 10054 is ignored: Windows used to
   report an ICMP port-unreachable (a peer that quit) as a receive error, which ended the race for
   everyone. Liveness decides who is gone.
+- **Pause-menu race actions (v7).** RESTART (host only, with a new seed), BACK TO LOBBY / QUIT TO
+  MENU and END RACE ride `TD5_NetFrame.action`: the requester's input carries it (holding the pause)
+  until the host stamps it into a merged round; every peer applies it on that round
+  (`net_apply_round_action`). The old one-shot DXPDATA 0x19/0x17/0x1A remain for
+  `TD5RE_NET_RELIABLE=0` only.
 - **Stats.** `[NETSTAT]` in engine.log at lockstep end: rounds, re-sends, duplicates, stale replies,
   worst / mean round wait (round 0 apart: it is the level-load wait), RTO.
 - **Harness.** `verify/net_loopback.py` (host + N clients on 127.0.0.1, per-peer exe folders, an

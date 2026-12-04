@@ -489,7 +489,7 @@ static void tg_net_bypass_plan(const TG_NodeList *nl, int nspans)
         if (fk->F + L + 1 >= nspans) continue;
         pct = td5_env_int("TD5RE_TG_NET_BYPASS_PCT", 70, 0, 100);
         if ((int)(h % 100u) >= pct) continue;
-        /* Which side. LEFT corridors are OPT-IN (TD5RE_TG_NET_LEFT=1): the
+        /* Which side. [round F FD] (historical note below; left corridors are ON by default now) LEFT corridors were OPT-IN: the
          * generator, the emitters and the engine's fork decision are mirrored
          * for them (see fork_left_compute in td5_track.c), and the strip audit
          * passes, but a lane-assisted drive through seed 20260901's fork 609
@@ -498,10 +498,11 @@ static void tg_net_bypass_plan(const TG_NodeList *nl, int nspans)
          * geo rescue re-snapping it) -- the walker's sub-lane bookkeeping for
          * a low-lanes branch is not yet right. Parked for the branch rework
          * (docs/plans/AUTOTRACK_BRANCH_REWORK.md). */
-        /* [round F FD item 1] TD5RE_TG_NET_LEFT=2 (test value): EVERY bypass on the left, so a seed sweep sees
-         * left corridors on every seed that has a bypass. 1 = the hash coin (bit 30), unset/0 = all right. */
+        /* [round F FD item 1] Which side, by TD5RE_TG_NET_LEFT: 1 = the hash coin (bit 30), DEFAULT since round F FD
+         * (left corridors are correct for the player, AI, traffic and the minimap: docs/plans/ROUND_F_FD_left_corridors.md);
+         * 0 = every bypass on the right (the reference bytes before round F); 2 = every bypass on the left (test value). */
         {
-            const int lm = td5_env_int("TD5RE_TG_NET_LEFT", 0, 0, 2);
+            const int lm = td5_env_int("TD5RE_TG_NET_LEFT", 1, 0, 2);
             fs = (lm == 2 || (lm == 1 && ((h >> 30) & 1u))) ? 1.0 : -1.0;
         }
         amp = 6000.0 + (double)((h >> 8) % 14000u);           /* 6000..20000 */
@@ -531,6 +532,44 @@ static void tg_net_bypass_plan(const TG_NodeList *nl, int nspans)
         mag[0] = mouth; mag[L] = mouth;
         for (k = 1; k <= L; k++)  if (mag[k] > mag[k - 1] + rate) mag[k] = mag[k - 1] + rate;
         for (k = L - 1; k >= 0; k--) if (mag[k] > mag[k + 1] + rate) mag[k] = mag[k + 1] + rate;
+        /* [round F FD item 1] ROUND THE BOW. The rate limit alone turns a short, world-capped bow into a V: up at
+         * TD5_TG_BRANCH_RATE, straight back down, a kink of twice the rate in ONE span at the apex, which adds to or
+         * subtracts from the main road's own bend depending on the side. Measured on 32-span SLIP bypasses (seeds
+         * 1035 / 1054 / 1058): apex radius 1294 on the left build against ~3580 on the right, and the AI stalls there
+         * (k 10-17); a notch where the world clearance dips makes the same kink upside down (120-span bypasses).
+         * Erode (min over 5 nodes) then average (5 nodes), twice, kept at or under the planned value (so the world
+         * clearance holds), mouths pinned: peaks and notches both get round. TD5RE_TG_BYPASS_SMOOTH: 2 = both sides
+         * (DEFAULT since round F FD: 31 seeds, right-corridor stalls SMART+line 15/620 -> 4/622, no line 13/631 -> 2/628,
+         * CLASSIC 11/441 -> 11/396, audits unchanged), 1 = LEFT bypasses only, 0 = off. */
+        {
+            const int sm = td5_env_int("TD5RE_TG_BYPASS_SMOOTH", 2, 0, 2);
+            if (sm == 2 || (sm == 1 && fs > 0.0)) {
+                static double ero[TD5_TG_BYPASS_MAXK], tmp[TD5_TG_BYPASS_MAXK];
+                int pass;
+                for (pass = 0; pass < 2; pass++) {
+                    for (k = 0; k <= L; k++) {           /* erode: a notch widens, a peak drops */
+                        int j;
+                        double m = mag[k];
+                        for (j = k - 2; j <= k + 2; j++) {
+                            const int jj = j < 0 ? 0 : (j > L ? L : j);
+                            if (mag[jj] < m) m = mag[jj];
+                        }
+                        ero[k] = m;
+                    }
+                    for (k = 0; k <= L; k++) {           /* then average: both get round */
+                        int j, c = 0;
+                        double acc = 0.0;
+                        for (j = k - 2; j <= k + 2; j++) {
+                            const int jj = j < 0 ? 0 : (j > L ? L : j);
+                            acc += ero[jj]; c++;
+                        }
+                        tmp[k] = acc / (double)c;
+                    }
+                    for (k = 1; k < L; k++) if (tmp[k] < mag[k]) mag[k] = tmp[k];
+                }
+                mag[0] = mouth; mag[L] = mouth;
+            }
+        }
         for (k = 0; k <= L; k++) if (mag[k] - mouth > bowmax) bowmax = mag[k] - mouth;
         if (bowmax < 2500.0) continue;                        /* nothing gained */
 
