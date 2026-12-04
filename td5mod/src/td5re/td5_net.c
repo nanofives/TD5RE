@@ -5009,7 +5009,11 @@ void td5_net_race_done(void)
         return;
     td5_net_log_stats("race_done");
     s_active = 0;
-    s_sync_sequence = 0;
+    /* [round F FA] reliable mode keeps the round counter: a peer that missed the
+     * last merged round (e.g. the one carrying BACK TO LOBBY) keeps re-sending its
+     * input and the worker answers it from the history, which needs r < this.
+     * The next race start resets it (START_CONFIRM / last ACK). */
+    if (!net_ls_reliable()) s_sync_sequence = 0;
     s_waiting_for_frame_ack = 0;
     for (i = 0; i < TD5_NET_MAX_PLAYERS; i++)
         s_player_sync_received[i] = 0;
