@@ -332,6 +332,7 @@ static BackendTexture  *s_black_tex;   /* 1x1 zero: gbuffer/scene-copy placehold
  * enabled. Produced here; the LOW deferred passes keep the placeholder (LOW
  * pixel-identical) -- consumption is gated behind HIGH in Phase 2b. */
 static BackendTexture  *s_gbuffer_tex;
+static unsigned s_ssr_frames, s_ssr_gbuf_frames;   /* [round F FB] Backend_SSRStats */
 static int              s_gbuffer_enabled;   /* game requested it (per frame)     */
 static int              s_gbuf_bound;        /* RT1 currently bound (reset/frame)  */
 static ID3D12Resource  *s_sunvis_srv_res;    /* [RT2-P3] mask whose SRV is in ring slot 0 */
@@ -3801,7 +3802,11 @@ void Backend_ApplyLightPass(const LightCB *cb)
 }
 /* Screen-space reflections: copy the current scene color to s_scene_copy, then
  * an alpha-blended fullscreen pass that marches reflections in screen space
- * (depth t0, gbuffer t1=zero, scene copy t2). BLEND_SRCALPHA_INVSRC. */
+ * (depth t0, gbuffer t1, scene copy t2). BLEND_SRCALPHA_INVSRC.
+ * [round F FB] t1 WAS a black texture since the D3D12 port (5cb70761, written before the G-buffer existed: "gbuffer
+ * t1=zero"); when the G-buffer arrived only the shadow pass was wired to it. ps_ssr discards every pixel whose
+ * normal is zero, so raster reflections (car paint, glass, WET ROADS) drew nothing at all. Bound like the shadow
+ * pass now; the black texture stays the fallback when no G-buffer was written this frame. */
 void Backend_ApplySSRPass(const SSRCB *cb)
 {
     ID3D12GraphicsCommandList *cl = g_d3d12.list;
@@ -3832,8 +3837,34 @@ void Backend_ApplySSRPass(const SSRCB *cb)
     srvs[0] = s_depth_srv_slot;
     srvs[1] = s_black_tex ? s_black_tex->srv_slot : s_depth_srv_slot;
     srvs[2] = s_scene_copy->srv_slot;
-    d3d12_fullscreen_pass(SH_BC(ps_ssr), SH_LEN(ps_ssr), BLEND_SRCALPHA_INVSRC,
-                          cb, sizeof(SSRCB), srvs, 3);
+    {
+        int gb = 0;
+        static int s_ab = -1;   /* DEV A/B: TD5RE_SSR_GBUFFER=0 = the old black t1 (before the fix) */
+        if (s_ab < 0) { const char *e = getenv("TD5RE_SSR_GBUFFER"); s_ab = (e && e[0] == '0') ? 0 : 1; }
+        if (s_ab && s_gbuffer_tex && s_gbuffer_enabled) {
+            if (s_gbuffer_tex->rstate != D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE) {
+                d3d12_resource_barrier(s_gbuffer_tex->res, s_gbuffer_tex->rstate, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+                s_gbuffer_tex->rstate = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+            }
+            srvs[1] = s_gbuffer_tex->srv_slot;
+            gb = 1;
+        }
+        s_ssr_gbuf_frames += gb;   /* [round F FB] DEV stat: SSR passes that read the real G-buffer */
+        s_ssr_frames++;
+        d3d12_fullscreen_pass(SH_BC(ps_ssr), SH_LEN(ps_ssr), BLEND_SRCALPHA_INVSRC,
+                              cb, sizeof(SSRCB), srvs, 3);
+        if (gb && s_gbuffer_tex->rstate != D3D12_RESOURCE_STATE_RENDER_TARGET) {
+            d3d12_resource_barrier(s_gbuffer_tex->res, s_gbuffer_tex->rstate, D3D12_RESOURCE_STATE_RENDER_TARGET);
+            s_gbuffer_tex->rstate = D3D12_RESOURCE_STATE_RENDER_TARGET;
+        }
+    }
+}
+
+/* [round F FB] DEV stats for the f-fb-wet-* rows: raster SSR passes run / with the G-buffer bound. */
+void Backend_SSRStats(unsigned *passes, unsigned *with_gbuffer)
+{
+    if (passes) *passes = s_ssr_frames;
+    if (with_gbuffer) *with_gbuffer = s_ssr_gbuf_frames;
 }
 
 /* ---- [PAUSE RENDER CACHE 2026-09-29] scene freeze-frame ------------------
