@@ -5936,7 +5936,7 @@ static void st_tick_races(uint32_t now)
                              ok ? "no leak, sirens kept" : "BAD");
                     TD5_LOG_I(LOG_TAG, "f-fb-voice-steal: %s", fn);
                     if (!ok && status < ST_FAIL) status = ST_FAIL;
-                    snprintf(note, sizeof note, "%s", fn);
+                    snprintf(note, sizeof note, "%.119s", fn);
                 }
                 if (sc->wx_check) {   /* [round F FB item 5] the rain rows: the race's own verdict, then the weather's */
                     const int two = sc->mp_ai_players > 0;
@@ -5948,7 +5948,7 @@ static void st_tick_races(uint32_t now)
                              s_fbv.wx_wet, s_fbv.wx_ticks, s_fbv.wx_grip, s_fbv.wx_act[0], s_fbv.wx_act[1], base);
                     TD5_LOG_I(LOG_TAG, "f-fb-rain: %s (weather bad %d, grip bad %d)", wn, s_fbv.wx_weather_bad, s_fbv.wx_grip_bad);
                     if (!ok && status < ST_FAIL) status = ST_FAIL;
-                    snprintf(note, sizeof note, "%s", wn);
+                    snprintf(note, sizeof note, "%.119s", wn);
                 }
                 if (sc->u_check && status < ST_FAIL) {
                     char un[220];

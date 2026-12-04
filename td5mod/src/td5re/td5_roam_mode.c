@@ -73,12 +73,12 @@ typedef struct {
     int                             host_track;           /* -1 = not resolved */
     double                          spawn_snap_m;         /* metres the spawn point moved onto the road, -1 = none found */
     int                             humans;               /* [roam RA] local humans (slots 0..humans-1), 1 = single player */
-    int                             weather;              /* [round F FB item 5] TD5_WeatherType of the session */
     int32_t                         sp0_px, sp0_pz;       /* [roam RA] slot 0's snapped spawn (PLACE): the others queue behind it */
     int                             sp0_yaw;
+    int                             weather;              /* [round F FB item 5] TD5_WeatherType of the session */
 } RoamSession;
 
-static RoamSession s_roam = { 0, 0, { {0}, 0, 0, 0, 0 }, 0, 0, NULL, { 0 }, -1, 0.0, 1, 0, 0, 0 };
+static RoamSession s_roam = { 0, 0, { {0}, 0, 0, 0, 0 }, 0, 0, NULL, { 0 }, -1, 0.0, 1, 0, 0, 0, TD5_WEATHER_CLEAR };
 
 /* ------------------------------------------------------------ small helpers -- */
 
