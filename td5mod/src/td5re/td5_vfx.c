@@ -1261,13 +1261,11 @@ void td5_vfx_init_weather(TD5_WeatherType type) {
     memset(s_weather_active_count, 0, sizeof s_weather_active_count);
     s_wx_lcg = 0x2545F491u;
 
-    /* Free any previous buffers */
-    for (int v = 0; v < TD5_MAX_VIEWPORTS; v++) {
-        if (s_weather_buf[v]) {
-            td5_plat_heap_free(s_weather_buf[v]);
-            s_weather_buf[v] = NULL;
-        }
-    }
+    /* Forget the previous race's buffers. [round F FB] NOT td5_plat_heap_free: this runs at InitRace step 14a, after
+     * step 2 (td5_plat_heap_reset) DESTROYED the game heap they lived in, so freeing them handed dead pointers to the
+     * new heap: HeapFree on a foreign block, heap corruption (0xC0000374) at the next rain race once 9 panes' buffers
+     * were freed instead of 2 (the 2 were the same bug, just luckier). */
+    for (int v = 0; v < TD5_MAX_VIEWPORTS; v++) s_weather_buf[v] = NULL;
 
     if (type == TD5_WEATHER_RAIN) {
         /* Allocate a 0x6400-byte particle buffer per viewport ([round F FB item 5] every pane, was 2) */
