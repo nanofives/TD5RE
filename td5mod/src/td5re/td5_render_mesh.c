@@ -736,7 +736,7 @@ void td5_render_apply_ssr_pass(int vp_x, int vp_y)
         if (s_wet_hi < 0.0f) s_wet_hi = 0.0f;
         if (s_wet_hi > 1.0f) s_wet_hi = 1.0f;
     }
-    float wet = (td5_light2_wet_roads() && g_td5.weather != TD5_WEATHER_CLEAR)
+    float wet = (td5_light2_wet_roads() && td5_weather_roads_wet())   /* [round F FB item 5] the one flag */
               ? (td5_rt_active() ? s_wet_hi : 0.35f) : 0.0f;
 
     static float s_dist = -1.0f, s_thick = -1.0f, s_intensity = -1.0f;

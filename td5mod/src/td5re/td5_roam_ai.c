@@ -15,6 +15,7 @@
 #include <math.h>
 
 #include "td5_platform.h"
+#include "td5_vfx.h"            /* [round F FB item 5] td5_weather_roads_wet / td5_weather_grip_pct */
 #include "td5_config.h"
 #include "td5_fp.h"
 #include "td5re.h"
@@ -155,6 +156,10 @@ static void ra_read_knobs(void)
     A.knobs = 1;
     A.a_lat    = td5_env_int("TD5RE_ROAM_AI_ALAT", 55, 10, 200) / 10.0;      /* m/s^2 x10 */
     A.a_brake  = td5_env_int("TD5RE_ROAM_AI_BRAKE", 55, 10, 200) / 10.0;     /* m/s^2 x10 */
+    if (td5_weather_grip_pct() < 100) {   /* [round F FB item 5] wet roads: corner slower, brake earlier */
+        A.a_lat   *= td5_weather_grip_pct() / 100.0;
+        A.a_brake *= td5_weather_grip_pct() / 100.0;
+    }
     A.v_top    = td5_env_int("TD5RE_ROAM_AI_VTOP", 110, 30, 300) / 3.6;      /* km/h      */
     A.v_min    = td5_env_int("TD5RE_ROAM_AI_VMIN", 16, 5, 60) / 3.6;         /* km/h      */
     A.look0    = td5_env_int("TD5RE_ROAM_AI_LOOK0", 40, 10, 300) / 10.0;     /* dm        */

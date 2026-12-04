@@ -294,6 +294,7 @@ void Backend_ApplyGIPass(const ShadowCB *cb);   /* [P4] sky-visibility GI (HIGH-
  * to scene_copy_tex first. Run AFTER Backend_ApplyLightPass, BEFORE the
  * translucent VFX/HUD. No-op if ps_ssr/depth_srv/gbuffer_srv are NULL. */
 void Backend_ApplySSRPass(const SSRCB *cb);
+void Backend_SSRStats(unsigned *passes, unsigned *with_gbuffer);   /* [round F FB] */
 
 /* [RT lighting] 1 when the device supports DirectX Raytracing (Device5 QI'd,
  * OPTIONS5 tier >= 1.0, TD5RE_RT_DISABLE not set). 0 after device-lost until the

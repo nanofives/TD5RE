@@ -58,7 +58,7 @@ void td5_roam_prefs_set(const TD5_RoamRacePrefs *in)
 }
 
 /* [roam QA] free roam's TRAFFIC / COPS (the FREE ROAM setup). Defaults = what free roam always did. */
-static TD5_RoamFreePrefs s_free = { 2, 1 };
+static TD5_RoamFreePrefs s_free = { 2, 1, 0 };
 
 void td5_roam_free_prefs_get(TD5_RoamFreePrefs *out) { if (out) *out = s_free; }
 
@@ -67,6 +67,7 @@ void td5_roam_free_prefs_set(const TD5_RoamFreePrefs *in)
     if (!in) return;
     s_free.traffic = in->traffic < 0 ? 0 : (in->traffic > 2 ? 2 : in->traffic);
     s_free.cops = in->cops ? 1 : 0;
+    s_free.weather = in->weather ? 1 : 0;   /* [round F FB item 5] */
 }
 
 int td5_roam_handoff_set(const double (*ll)[2], int n, int type, int laps, int mode,

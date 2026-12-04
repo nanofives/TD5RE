@@ -79,3 +79,27 @@ dump.
 
 ## Out of scope
 Changing weather during a session; puddles, splashes, wipers, wet tyre spray; netplay; td5_rt.c / DXR changes.
+
+## As built (2026-12-04)
+- Defaults until Mariano answers: rain grip in the city only, one best per route AND weather, rain only.
+- The flag: `td5_weather_roads_wet()` (td5_vfx.c) = weather not CLEAR, the rule the wet-road sheen always used, so
+  strip rain / snow tracks draw as before. `td5_weather_grip_pct()` = `TD5RE_RAIN_GRIP` (85) in a free-roam session
+  in RAIN, else 100. td5_render_mesh.c's wet term, physics grip, roam AI / traffic / cops profiles, the best-time
+  keys and the roam fog read these two; td5_rt.c and the DXR wrapper are untouched.
+- The session: `td5_roam_session_weather()` (td5_roam_mode.c) from the FREE ROAM WEATHER row
+  (`TD5_RoamFreePrefs.weather`) or `TD5RE_ROAM_WEATHER`; the roam overrides and InitRace step 14a take it instead of
+  the host level's LEVELINF (CLEAR, so a DRY session is byte-identical to before).
+- The option: WEATHER (DRY / RAIN) on the FREE ROAM setup panel (slot 3, TERRAIN HEIGHT moved to slot 4). The city
+  race panel (SPRINT / CIRCUIT) has no free slot (7 of 7 used): its title reads "RACE IN THE CITY: RAIN" instead.
+  The geo map's city race starts a session with the same FREE ROAM preference.
+- Rain drops: the LEVELINF density zones are keyed by track span and the city has none: a RAIN session targets
+  `TD5RE_ROAM_RAIN_DENSITY` (96 of 128) drops per pane through the same +1-per-tick ramp; the vfx keeps buffers for
+  2 panes only (the original's limit), so panes 3+ of a split screen get no drops.
+- Grip: integer `g * pct / 100` after the snow boost in `phys_surface_grip`. AI, traffic and cops multiply their
+  `a_lat` / `a_brake` by the same share when their knobs are read (race start / session start).
+- Best times: `routes/<name>.rain.best`, and the time trial id mixes a weather byte when wet (dry ids unchanged).
+- Rows: f-fb-rain-free (roam 1), f-fb-rain-race (roam 6), f-fb-rain-off (roam 6, grip forced 100: its tick hash
+  equals roam-sprint-ai-smoke's), f-fb-rain-split (roam 18): `wx_check` adds wet every tick, session weather RAIN,
+  drops live in pane 0 (and pane 1 with 2 humans), the grip share as asked. f-fb-voice-steal (strip, 1 + 9 AI,
+  police on, 100 s): mid-race engine-voice steals counted, live audio buffers never above the race start's, the
+  sirens switched on at the start stay on through every steal.

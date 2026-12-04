@@ -75,9 +75,10 @@ typedef struct {
     int                             humans;               /* [roam RA] local humans (slots 0..humans-1), 1 = single player */
     int32_t                         sp0_px, sp0_pz;       /* [roam RA] slot 0's snapped spawn (PLACE): the others queue behind it */
     int                             sp0_yaw;
+    int                             weather;              /* [round F FB item 5] TD5_WeatherType of the session */
 } RoamSession;
 
-static RoamSession s_roam = { 0, 0, { {0}, 0, 0, 0, 0 }, 0, 0, NULL, { 0 }, -1, 0.0, 1, 0, 0, 0 };
+static RoamSession s_roam = { 0, 0, { {0}, 0, 0, 0, 0 }, 0, 0, NULL, { 0 }, -1, 0.0, 1, 0, 0, 0, TD5_WEATHER_CLEAR };
 
 /* ------------------------------------------------------------ small helpers -- */
 
@@ -399,6 +400,19 @@ int td5_roam_host_water_page(void)
 int td5_roam_host_sky_path(char *out, size_t n)
 {
     if (!td5_roam_active() || !td5_roam_host_is_geo()) return 0;
+    if (s_roam.weather == TD5_WEATHER_RAIN && out && n > 8) {
+        /* [round F FB] RAIN: a shipped overcast panorama (level018: low dark cloud over hills). Its luma is under the
+         * headlight day threshold, so the cars' lights come on in rain by the existing dark-sky rule, and the sky
+         * probe reads OVERCAST (no sun disc, soft shadows). TD5RE_ROAM_RAIN_SKY_LEVEL=0 = the day sky. */
+        const int lvl = td5_env_int("TD5RE_ROAM_RAIN_SKY_LEVEL", 18, 0, 99);
+        char p[256];
+        snprintf(p, sizeof p, "re/assets/levels/level%03d/FORWSKY.png", lvl);
+        if (lvl > 0 && td5_plat_file_exists(p)) {
+            snprintf(out, n, "%s", p);
+            TD5_LOG_I(LOG_TAG, "roam: RAIN sky = level%03d (TD5RE_ROAM_RAIN_SKY_LEVEL)", lvl);
+            return 1;
+        }
+    }
     return td5_trackgen_roam_sky_path(td5_roam_host_track(), out, n);
 }
 
@@ -587,6 +601,7 @@ void td5_roam_apply_overrides(void)
         }
     }
     g_td5.num_spectate_screens     = 0;
+    g_td5.weather                  = (TD5_WeatherType)s_roam.weather;   /* [round F FB item 5] InitRace 14a keeps it */
     g_td5.traffic_enabled          = 0;
     g_td5.special_encounter_enabled = 0;
     g_td5.wanted_mode_enabled      = 0;
@@ -604,6 +619,7 @@ void td5_roam_apply_overrides(void)
 int td5_roam_humans(void) { return (s_roam.active || s_roam.armed) ? s_roam.humans : 1; }
 
 static int s_lobby_cc;   /* [round F FB item 3] */
+int td5_roam_session_weather(void) { return (s_roam.active || s_roam.armed) ? s_roam.weather : TD5_WEATHER_CLEAR; }
 int td5_roam_lobby_cop_chase(void) { return (s_roam.active || s_roam.armed) && s_lobby_cc; }
 
 int td5_roam_human_ai_driven(int slot)
@@ -629,6 +645,14 @@ void td5_roam_session_start(void)
     s_lobby_cc = g_td5.mp_mode_config.mode == TD5_MP_MODE_COP_CHASE && !g_td5.network_active &&
                  td5_env_int("TD5RE_ROAM_COPCHASE", 1, 0, 1);
     if (s_lobby_cc) TD5_LOG_I(LOG_TAG, "roam: the lobby's COP CHASE: the city races are cop chases (%d human(s))", s_roam.humans);
+    {   /* [round F FB item 5] the session's weather: the FREE ROAM setup's WEATHER row, or the knob */
+        TD5_RoamFreePrefs fp;
+        const int k = td5_env_int("TD5RE_ROAM_WEATHER", -1, -1, 1);
+        td5_roam_free_prefs_get(&fp);
+        s_roam.weather = (k >= 0 ? k : fp.weather) ? TD5_WEATHER_RAIN : TD5_WEATHER_CLEAR;
+        TD5_LOG_I(LOG_TAG, "roam: session weather %s (WEATHER row %d, TD5RE_ROAM_WEATHER %d)",
+                  s_roam.weather == TD5_WEATHER_RAIN ? "RAIN" : "CLEAR", fp.weather, k);
+    }
     td5_roam_race_reset();              /* [F6-B] a pause-menu RESTART re-inits the session: no race carries over */
     td5_roam_physics_session_begin();   /* task B: registers the resident set before the spawn (street yaw) */
     td5_roam_apply_overrides();

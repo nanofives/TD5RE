@@ -21,6 +21,7 @@
 #include <math.h>
 
 #include "td5_platform.h"
+#include "td5_vfx.h"            /* [round F FB item 5] td5_weather_roads_wet / td5_weather_grip_pct */
 #include "td5_config.h"
 #include "td5_fp.h"
 #include "td5_geo.h"
@@ -215,7 +216,8 @@ static int rr_best_path(char *out, size_t cap, const char *name)
         return td5_geo_source_path(out, cap, td5_roam_route_place(), rel) != NULL;
     }
     if (!name || !name[0]) return 0;
-    snprintf(rel, sizeof rel, "routes/%s.best", name);
+    /* [round F FB item 5] one best per route AND weather: a wet lap at 85% grip is not compared with a dry one */
+    snprintf(rel, sizeof rel, td5_weather_roads_wet() ? "routes/%s.rain.best" : "routes/%s.best", name);
     return td5_geo_source_path(out, cap, td5_roam_route_place(), rel) != NULL;
 }
 
@@ -242,6 +244,7 @@ static uint32_t rr_tt_make_id(uint32_t edge_hash, int circuit, int laps)
     for (i = 0; i < 4; i++) { h ^= (edge_hash >> (8 * i)) & 0xFF; h *= 16777619u; }
     h ^= (uint32_t)(circuit ? 2 : 1); h *= 16777619u;
     h ^= (uint32_t)(circuit ? laps : 1); h *= 16777619u;
+    if (td5_weather_roads_wet()) { h ^= 0x52u; h *= 16777619u; }   /* [round F FB item 5] a wet best is its own */
     return h;
 }
 

@@ -50,6 +50,8 @@ void td5_roam_prefs_set(const TD5_RoamRacePrefs *in);   /* clamps every field */
 typedef struct {
     int traffic;     /* 0 off / 1 low / 2 high */
     int cops;        /* 0 off / 1 on */
+    int weather;     /* [round F FB item 5] 0 clear / 1 rain: the whole session (free drive and its races), read at
+                      * session start (td5_roam_session_weather) */
 } TD5_RoamFreePrefs;
 void td5_roam_free_prefs_get(TD5_RoamFreePrefs *out);
 void td5_roam_free_prefs_set(const TD5_RoamFreePrefs *in);   /* clamps every field */

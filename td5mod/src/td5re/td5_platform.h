@@ -698,6 +698,7 @@ int td5_plat_audio_active_channels(void);
 
 /** Log the voice allocation/release/steal/fail counters under `tag`. */
 void td5_plat_audio_log_stats(const char *tag);
+int  td5_plat_audio_live_buffers(void);   /* [round F FB] sample buffers loaded now (the pool holds 256) */
 
 /** Start streaming a WAV file through a double-buffered DirectSound buffer. */
 int td5_plat_audio_stream_play(const char *wav_path, int loop);
@@ -961,6 +962,7 @@ void td5_plat_render_apply_gi(const float cam_pos[3], const float basis9[9],
  *   refl8     : base reflectivity per material id 0..7 (0..1)
  *   wet_boost : extra reflectivity for up-facing roads (rain), 0 = dry
  *   intensity : master reflection intensity 0..1 */
+void td5_plat_render_ssr_stats(unsigned *passes, unsigned *with_gbuffer, unsigned *wet_passes, float *wet_last);   /* [round F FB] */
 void td5_plat_render_apply_ssr(const float cam_pos[3], const float basis9[9],
                                float focal, float center_x, float center_y,
                                float vp_x, float vp_y,

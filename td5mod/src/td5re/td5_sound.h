@@ -102,7 +102,8 @@ int  td5_sound_siren_voice_count(void);   /* [roam G3] live multi-voice siren vo
 int  td5_sound_toggle_siren(void);      /* cop-chase siren on/off toggle (port enh.) */
 int  td5_sound_siren_is_enabled(void);  /* query siren toggle state (any cop on) */
 int  td5_sound_toggle_cop_siren(int slot); /* per-cop siren toggle (local MP cop chase) */
-int  td5_sound_cop_siren_is_on(int slot);  /* query ONE cop's siren state (arrest gate) */
+int  td5_sound_cop_siren_is_on(int slot);
+long td5_sound_bank_reloads(void);   /* [round F FB] engine-voice banks loaded mid-race (voice steals), process total */  /* query ONE cop's siren state (arrest gate) */
 /* [round F FB item 3] a city cop chase starts after race init: every cop slot's siren on now (AI cops too) */
 void td5_sound_cop_chase_sirens_on(void);
 void td5_sound_cop_siren_set(int slot, int on);
