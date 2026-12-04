@@ -269,7 +269,6 @@ void tg_fork_plan(int index, int *kind, int *len, double *sep)
  * an exit arc of Rt; Rt = Rc * TD5RE_TG_ROUNDABOUT_TAPER / 100 (default 50, at least 6000: tg_ra_rt), so the split
  * and merge tapers scale with the ring. The corridor takes the mirror path (tg_fork_place), so the island is round. */
 #define TD5_TG_RA_RAW_PER_M (1500.0 / 3.65)
-#define TD5_TG_RA_SEAM 3   /* rows over which a corridor leaves the plain split for the mirror */
 static double s_ra_used_m[TD5_TG_BRANCH_MAX];   /* used island radius per plan index, set by tg_roundabout_fit */
 
 int tg_roundabout_count(void)
@@ -762,11 +761,12 @@ void tg_fork_place(const TG_NodeList *nl, int ring)
                     const double d = (mx - n0->x) * ux + (mz - n0->z) * uz;
                     double qx = mx - 2.0 * d * ux, qz = mz - 2.0 * d * uz;
                     const double td = n->tx * ux + n->tz * uz;
-                    /* the first and last rows meet the full-width fork / rejoin span, whose row is the main NODE
-                     * across the whole road: there the corridor is the plain split (node - main shift), blended into
-                     * the mirror over TD5_TG_RA_SEAM rows, so no crack opens between the fork span and either half */
+                    /* DEV TD5RE_TG_RA_SEAM (default 0 = the pure mirror): ease the first / last rows from the plain split
+                     * into the mirror over N rows. Off: on a 25 m ring the eased rows pinned cars at both corridor ends
+                     * (seed 99991, timer row); the tip is closed by the flush fill in tg_ra_island_span instead. */
                     const int ke = (k < L - k) ? k : L - k;
-                    const double a = (ke >= TD5_TG_RA_SEAM) ? 0.0 : 1.0 - (double)ke / (double)TD5_TG_RA_SEAM;
+                    const int seam = td5_env_int("TD5RE_TG_RA_SEAM", 0, 0, 8);   /* 0: the pure mirror (default) */
+                    const double a = (ke >= seam) ? 0.0 : 1.0 - (double)ke / (double)seam;
                     const double ex = n->x - n->tz * ms, ez = n->z + n->tx * ms;
                     double ttx = n->tx - 2.0 * td * ux, ttz = n->tz - 2.0 * td * uz;
                     ttx = ttx * (1.0 - a) + n->tx * a; ttz = ttz * (1.0 - a) + n->tz * a;
@@ -776,6 +776,20 @@ void tg_fork_place(const TG_NodeList *nl, int ring)
                     s_ra_frame[s_fork_count].tz[k] = ttz;
                     qx = s_ra_frame[s_fork_count].cx[k]; qz = s_ra_frame[s_fork_count].cz[k];
                     s_bypass_lat[s_fork_count][k] = (double)sd * hypot(qx - n->x, qz - n->z);
+                }
+                /* the rows' tangents follow the centre line actually laid (a central difference): a blended tangent
+                 * against blended centres twisted the first and last rows across the path on a small ring, and the
+                 * twisted quads pinned cars at both ends of the corridor (seed 99991, 25 m). The end rows keep the
+                 * main node's tangent so they meet the fork / rejoin span's row exactly. */
+                for (k = 1; k < L && td5_env_int("TD5RE_TG_RA_SEAM", 0, 0, 8) > 0; k++) {
+                    const double dx = s_ra_frame[s_fork_count].cx[k + 1] - s_ra_frame[s_fork_count].cx[k - 1];
+                    const double dz = s_ra_frame[s_fork_count].cz[k + 1] - s_ra_frame[s_fork_count].cz[k - 1];
+                    const double dl = hypot(dx, dz);
+                    if (dl > 1.0) { s_ra_frame[s_fork_count].tx[k] = dx / dl; s_ra_frame[s_fork_count].tz[k] = dz / dl; }
+                }
+                if (td5_env_int("TD5RE_TG_RA_SEAM", 0, 0, 8) > 0) {
+                    s_ra_frame[s_fork_count].tx[0] = nl->v[F + 1].tx; s_ra_frame[s_fork_count].tz[0] = nl->v[F + 1].tz;
+                    s_ra_frame[s_fork_count].tx[L] = nl->v[F + 1 + L].tx; s_ra_frame[s_fork_count].tz[L] = nl->v[F + 1 + L].tz;
                 }
                 s_ra_frame[s_fork_count].n = L + 1;
                 s_ra_frame[s_fork_count].arm_len[0] = s_ra_frame[s_fork_count].arm_len[1] =
@@ -2448,7 +2462,7 @@ int tg_ra_corr_arm_at(int fi, int k)
     int a, ka, ch;
     if (fi < 0 || fi >= s_fork_count || s_forks[fi].kind != TG_FORK_ROUNDABOUT) return 0;
     for (a = 0; a < 3 && tg_ra_arm_plan(fi, a, &ka, &ch); a++)
-        if (ch && s_ra_frame[fi].arm_len[a] > 0.0 && k >= ka - 2 && k <= ka + 2) return 1;
+        if (ch && s_ra_frame[fi].arm_len[a] > 0.0 && k >= ka - 1 && k <= ka) return 1;   /* the arm's width + flare */
     return 0;
 }
 

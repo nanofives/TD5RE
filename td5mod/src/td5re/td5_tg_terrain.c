@@ -3898,7 +3898,7 @@ static long s_r13_far_skyline_kept;              /* the buildings carve-out    *
  *
  * [R8 TERRAIN items 5/15] `ridge_ok` = 0 emits the GROUND apron without the
  * standing ridge wall. See tg_emit_fb_terrain for why that split exists. */
-static int s_fb_drop_wall;   /* [round F FD feature 4] set by the caller for a roundabout's island side */
+static __thread int s_fb_drop_wall;   /* [round F FD feature 4] set by the caller for a roundabout's island side; per thread: the side terrain is pre-built on workers */
 static int tg_emit_far_band(const TG_FBHook *h, int is_left, int ridge_ok)
 {
     const TG_NodeList *nl = h->nl;
@@ -4281,6 +4281,15 @@ static int tg_emit_far_band(const TG_FBHook *h, int is_left, int ridge_ok)
             /* [TOPOLOGY-FIRST] ring 0 is the seam under the skirt; every
              * other ring is the world's own ground there. */
             Y[e][j] = (j == 0) ? base : tg_world_h(ex, ez);
+            /* [round F FD feature 4] a ring's island side: the band's four coarse rings span the island AND the far
+             * half; a ring point on higher ground beyond the corridor lifts the plane over the corridor's road. Held
+             * just under the seam, the ground stays under both (the island top and the corridor cover it) */
+            if (s_fb_drop_wall && j > 0) {   /* under the seam AND under the road itself (the corridor rides at it) */
+                double lim = base;
+                if (nl->v[h->si].y < lim) lim = nl->v[h->si].y;
+                lim -= TD5_TG_GROUND_DROP;
+                if (Y[e][j] > lim) Y[e][j] = lim;
+            }
             (void)yb; (void)ampj;
         }
 
