@@ -489,7 +489,7 @@ static void tg_net_bypass_plan(const TG_NodeList *nl, int nspans)
         if (fk->F + L + 1 >= nspans) continue;
         pct = td5_env_int("TD5RE_TG_NET_BYPASS_PCT", 70, 0, 100);
         if ((int)(h % 100u) >= pct) continue;
-        /* Which side. LEFT corridors are OPT-IN (TD5RE_TG_NET_LEFT=1): the
+        /* Which side. [round F FD] (historical note below; left corridors are ON by default now) LEFT corridors were OPT-IN: the
          * generator, the emitters and the engine's fork decision are mirrored
          * for them (see fork_left_compute in td5_track.c), and the strip audit
          * passes, but a lane-assisted drive through seed 20260901's fork 609
@@ -498,10 +498,11 @@ static void tg_net_bypass_plan(const TG_NodeList *nl, int nspans)
          * geo rescue re-snapping it) -- the walker's sub-lane bookkeeping for
          * a low-lanes branch is not yet right. Parked for the branch rework
          * (docs/plans/AUTOTRACK_BRANCH_REWORK.md). */
-        /* [round F FD item 1] TD5RE_TG_NET_LEFT=2 (test value): EVERY bypass on the left, so a seed sweep sees
-         * left corridors on every seed that has a bypass. 1 = the hash coin (bit 30), unset/0 = all right. */
+        /* [round F FD item 1] Which side, by TD5RE_TG_NET_LEFT: 1 = the hash coin (bit 30), DEFAULT since round F FD
+         * (left corridors are correct for the player, AI, traffic and the minimap: docs/plans/ROUND_F_FD_left_corridors.md);
+         * 0 = every bypass on the right (the reference bytes before round F); 2 = every bypass on the left (test value). */
         {
-            const int lm = td5_env_int("TD5RE_TG_NET_LEFT", 0, 0, 2);
+            const int lm = td5_env_int("TD5RE_TG_NET_LEFT", 1, 0, 2);
             fs = (lm == 2 || (lm == 1 && ((h >> 30) & 1u))) ? 1.0 : -1.0;
         }
         amp = 6000.0 + (double)((h >> 8) % 14000u);           /* 6000..20000 */
@@ -537,10 +538,11 @@ static void tg_net_bypass_plan(const TG_NodeList *nl, int nspans)
          * 1035 / 1054 / 1058): apex radius 1294 on the left build against ~3580 on the right, and the AI stalls there
          * (k 10-17); a notch where the world clearance dips makes the same kink upside down (120-span bypasses).
          * Erode (min over 5 nodes) then average (5 nodes), twice, kept at or under the planned value (so the world
-         * clearance holds), mouths pinned: peaks and notches both get round. TD5RE_TG_BYPASS_SMOOTH: 1 = LEFT bypasses
-         * (default: no reference byte moves, left corridors are opt-in), 2 = both sides, 0 = off. */
+         * clearance holds), mouths pinned: peaks and notches both get round. TD5RE_TG_BYPASS_SMOOTH: 2 = both sides
+         * (DEFAULT since round F FD: 31 seeds, right-corridor stalls SMART+line 15/620 -> 4/622, no line 13/631 -> 2/628,
+         * CLASSIC 11/441 -> 11/396, audits unchanged), 1 = LEFT bypasses only, 0 = off. */
         {
-            const int sm = td5_env_int("TD5RE_TG_BYPASS_SMOOTH", 1, 0, 2);
+            const int sm = td5_env_int("TD5RE_TG_BYPASS_SMOOTH", 2, 0, 2);
             if (sm == 2 || (sm == 1 && fs > 0.0)) {
                 static double ero[TD5_TG_BYPASS_MAXK], tmp[TD5_TG_BYPASS_MAXK];
                 int pass;
