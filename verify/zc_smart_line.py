@@ -166,6 +166,9 @@ def one_run(job):
     args = [lexe, "--AutoRace=1", "--SkipIntro=1", f"--DefaultTrack={trk}",
             f"--DefaultReverse={1 if rev else 0}", "--DefaultOpponents=5", f"--Traffic={traffic}",
             "--Cops=0", f"--Difficulty={diff}", "--PlayerIsAI=1", "--AutoThrottle=0",
+            # a fresh lane writes a default td5re.ini: pin the two race options the line runs assume
+            # (round F FD: the defaults became checkpoint timers ON, which ends a slow race at 132 s)
+            "--CheckpointTimers=0", "--Collisions=0",
             "--CarDamage=0", "--Windowed=1", "--VSync=0", "--SFXVolume=0", "--MusicVolume=0", "--RadioVolume=0",
             "--Width=640", "--Height=360", "--LogEnabled=1", "--LogRace=1",
             "--RaceTrace=1", "--RaceTraceSlot=0", f"--RaceTraceMaxSimTicks={ticks}",
