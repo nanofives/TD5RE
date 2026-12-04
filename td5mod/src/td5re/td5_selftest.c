@@ -67,6 +67,7 @@
 #include "td5_roam_mode.h"   /* [roam F2-D] `roam` rows: arm a free-roam session */
 #include "td5_roam_drive.h"  /* [roam F2-D] scripted drive + verdict */
 #include "td5_replay.h"     /* [round F FB] the roam replay rows */
+#include "td5_roam_ai.h"    /* [round F FB] the cc rows: COP MODE */
 #include "td5_roam_race.h"   /* [roam F6-B] `roam-sprint` rows: scripted sprint + verdict */
 #include "td5_roam_barrier.h"   /* [round VD] v9-barrier-no-shortcut: the barrier shortcut census */
 #include "td5_roam_rebase.h" /* [roam F9b] the invariant checker carries its samples across a rebase */
@@ -299,6 +300,11 @@ typedef struct {
      * anti-tunnel overlap). PASS when it never gave slot 0 a draft and was never moved sideways (X/Z) by a depenetration.
      * TD5RE_PHYS_SKIP_PARKED=0 is the control (it must FAIL). */
     int fb_check;
+    /* [round F FB item 3] city cop chase rows (ve_check 18): 1 = single player, the player cop, suspect 1 arrested
+     * through the ram path at race tick 200, the rest escape; 2 = single player, 5 s head start and a 40 m escape:
+     * every suspect LOST the cops; 3 = split screen on the 3 km casco sprint, the test player (slot 1) is an AI cop in COP MODE, no head start, no distance escape:
+     * it arrests by ramming; 4 = split screen with INFECT: suspect 2 arrested at tick 200 turns into an AI cop. */
+    int cc_check;
     /* [round X item 12] strip surface overrides (ApplyTrackStripAttributeOverrides 0x0042FB40):
      *   1 = a list applies: the load's report names list `strip_list` and the FNV-1a of byte +0x01 over
      *       the strip's own span count is `strip_fnv_on` (scratchpad x12_check_a.py, from the exe + the
@@ -1063,6 +1069,25 @@ static const RaceScenario k_races[] = {
     { .name="f-fb-tt-circuit",             .track=0,  .car=-1, .game_type=0, .player_is_ai=0,
       .traffic=0, .opponents=0, .difficulty=0, .checkpoint_timers=0, .mp_mode=-1,
       .car_damage=0, .lane_assist=0, .auto_gearbox=1, .ff=1, .roam=8, .depth=ST_DEPTH_ROAM_SPRINT, .ve_check=16 },
+    /* [round F FB item 3] COP CHASE in the city (cc_check above); full suite only */
+    { .name="f-fb-cc-solo",                .track=0,  .car=-1, .game_type=0, .player_is_ai=0,
+      .traffic=0, .opponents=0, .difficulty=0, .checkpoint_timers=0, .mp_mode=-1,
+      .car_damage=0, .lane_assist=0, .auto_gearbox=1, .ff=1, .roam=6, .depth=ST_DEPTH_ROAM_SPRINT, .ve_check=18, .cc_check=1 },
+    /* the same single-player chase on the 2-lap circuit route (3 AI suspects): a suspect escapes after its laps */
+    { .name="f-fb-cc-circuit",             .track=0,  .car=-1, .game_type=0, .player_is_ai=0,
+      .traffic=0, .opponents=0, .difficulty=0, .checkpoint_timers=0, .mp_mode=-1,
+      .car_damage=0, .lane_assist=0, .auto_gearbox=1, .ff=1, .roam=8, .depth=ST_DEPTH_ROAM_SPRINT, .ve_check=18, .cc_check=1 },
+    { .name="f-fb-cc-escape",              .track=0,  .car=-1, .game_type=0, .player_is_ai=0,
+      .traffic=0, .opponents=0, .difficulty=0, .checkpoint_timers=0, .mp_mode=-1,
+      .car_damage=0, .lane_assist=0, .auto_gearbox=1, .ff=1, .roam=6, .depth=ST_DEPTH_ROAM_SPRINT, .ve_check=18, .cc_check=2 },
+    { .name="f-fb-cc-ai",                  .track=0,  .car=-1, .game_type=0, .player_is_ai=0,
+      .traffic=0, .opponents=0, .difficulty=0, .checkpoint_timers=0,
+      .car_damage=0, .lane_assist=0, .auto_gearbox=1, .ff=1,
+      .mp_mode=TD5_MP_MODE_COP_CHASE, .mp_ai_players=1, .roam=27, .depth=ST_DEPTH_ROAM_SPRINT, .ve_check=18, .cc_check=3 },
+    { .name="f-fb-cc-infect",              .track=0,  .car=-1, .game_type=0, .player_is_ai=0,
+      .traffic=0, .opponents=0, .difficulty=0, .checkpoint_timers=0,
+      .car_damage=0, .lane_assist=0, .auto_gearbox=1, .ff=1,
+      .mp_mode=TD5_MP_MODE_COP_CHASE, .mp_ai_players=1, .roam=18, .depth=ST_DEPTH_ROAM_SPRINT, .ve_check=18, .cc_check=4 },
     /* [round F FB] a hidden parked traffic car in the racer's path neither pushes it nor gives it a slipstream
      * (Moscow, AI-driven player, traffic on, dynamic spawner). Full suite only. */
     { .name="f-fb-parked-hidden",          .track=0,  .car=-1, .game_type=0, .player_is_ai=1,
@@ -3077,7 +3102,7 @@ static int  s_roam_status;
 static char s_roam_note[120];
 
 /* [roam F8] rows the sprint test drives (the rest are td5_roam_drive scripts) */
-static int st_roam_is_sprint(int row) { return (row >= 3 && row <= 8) || row == 12 || row == 15 || (row >= 18 && row <= 23); }   /* [roam SB] 22/23 Berisso / Ensenada */   /* [roam RA] 18..21 split screen */  /* 7/8 = F9a circuits, 12 = F8 sprint+traffic, 15 = F9b partido (13/14 = F10 cops) */
+static int st_roam_is_sprint(int row) { return (row >= 3 && row <= 8) || row == 12 || row == 15 || (row >= 18 && row <= 23) || row == 27; }   /* [round F FB] 27 = split-screen 3 km AI sprint */   /* [roam SB] 22/23 Berisso / Ensenada */   /* [roam RA] 18..21 split screen */  /* 7/8 = F9a circuits, 12 = F8 sprint+traffic, 15 = F9b partido (13/14 = F10 cops) */
 static int st_roam_has_traffic(int row) { return row >= 10 && row <= 12; }  /* F8 rows renumbered 7/8/9 -> 10/11/12 at integ (F9a took 7/8) */
 static int st_roam_is_cops(int row) { return row == 13 || row == 14 || row == 17 || row == 24 || row == 26; }   /* [round Y YK] 26 yk2-cop-turn-sight */   /* [round TB] 24 t6-cops-join-roam */   /* [roam F10] 13 full (traffic on), 14 smoke; [G1b] 17 roadblocks */
 static int st_roam_is_ram(int row) { return row == 16; }   /* [roam F8e] */
@@ -3133,15 +3158,21 @@ static void st_roam_arm(const RaceScenario *sc)
     if (st_roam_is_sprint(sc->roam)) {
         /* [roam F6-B] sprint rows: spawn at the scripted route's START, the sprint test drives */
         double ll[8][2];
-        const int mode = sc->roam == 4 ? TD5_RSPRINT_SMOKE : sc->roam == 5 ? TD5_RSPRINT_FULL_AI
+        const int mode = sc->roam == 4 ? TD5_RSPRINT_SMOKE : (sc->roam == 5 || sc->roam == 27) ? TD5_RSPRINT_FULL_AI
                        : (sc->roam == 6 || sc->roam == 12 || sc->roam == 18 || sc->roam == 20) ? TD5_RSPRINT_SMOKE_AI : sc->roam == 7 ? TD5_RCIRCUIT_FULL
                        : (sc->roam == 8 || sc->roam == 19 || sc->roam == 21) ? TD5_RCIRCUIT_SMOKE : sc->roam == 15 ? TD5_RSPRINT_PARTIDO_SHORT
                        : sc->roam == 22 ? TD5_RSPRINT_BERISSO : sc->roam == 23 ? TD5_RSPRINT_ENSENADA : TD5_RSPRINT_FULL;
         td5_roam_sprint_route_waypoints(mode, ll, 8);
         td5_roam_sprint_test_arm(mode);
-        if (sc->roam >= 18 && sc->roam <= 21) td5_roam_sprint_test_set_humans(1 + sc->mp_ai_players);   /* [roam RA] */
+        if ((sc->roam >= 18 && sc->roam <= 21) || sc->roam == 27) td5_roam_sprint_test_set_humans(1 + sc->mp_ai_players);   /* [roam RA] [round F FB] 27 */
         if (sc->ve_check) td5_roam_sprint_test_set_natural_end(1);   /* [round VE] the normal race end at once */
         if (sc->ve_check == 15 && sc->roam == 12) td5_roam_sprint_test_set_cops(1);   /* [round F FB] the replay field row */
+        if (sc->cc_check) {   /* [round F FB item 3] city cop chase rows */
+            if (sc->cc_check <= 2) td5_roam_sprint_test_set_cop_chase(1);
+            td5_roam_race_dev_cc_params(sc->cc_check == 2 ? 5 : sc->cc_check == 3 ? 0 : -1, sc->cc_check == 2 ? 40 : sc->cc_check == 3 ? 0 : -1);
+        } else {
+            td5_roam_race_dev_cc_params(-1, -1);
+        }
         if (sc->ve_check == 16 || sc->ve_check == 17) {   /* [round F FB item 2] time trial rows */
             td5_roam_sprint_test_set_time_trial(1);
             if (sc->ve_check == 16) td5_roam_race_dev_tt_reset(1);
@@ -3841,6 +3872,10 @@ static void st_apply_scenario(const RaceScenario *sc)
                                       g_td5.ini.td6_paint_color2  = sc->td6_color;
                                       g_td5.ini.td6_paint_pattern = 0; }
     if (sc->mp_mode           >= 0) g_td5.ini.mp_mode            = sc->mp_mode;
+    /* [round F FB item 3] the split-screen cc rows: slot 1 (the test player) is the cop; INFECT for row 4 (the AutoRace
+     * DEV overrides in td5_frontend.c read these at launch; cleared for every other row) */
+    _putenv(sc->cc_check >= 3 ? "TD5RE_AUTORACE_COP_MASK=2" : "TD5RE_AUTORACE_COP_MASK=");
+    _putenv(sc->cc_check == 4 ? "TD5RE_AUTORACE_COP_INFECT=1" : "TD5RE_AUTORACE_COP_INFECT=");
     if (sc->mp_ai_players     >  0) g_td5.ini.mp_ai_players      = sc->mp_ai_players;
     /* [CHAOS CO-OP 2026-09-30] Arm the fake-seat table for a chaos row. The
      * knobs are read with getenv at race init, so they must go through _putenv
@@ -4997,6 +5032,14 @@ static struct {
     TD5_ReplayGhostStats gst;
     int      tt_line;          /* the results screen carried the verdict line */
     uint32_t rec_hash;         /* the race's place-frame hash (the sim never sees the ghost) */
+    /* [round F FB item 3] 18: city cop chase */
+    int      cc_chk;
+    int      cc_st[6];         /* TD5_CC_* per slot, last seen in the race */
+    int      cc_oc[6];         /* the results' COP / BUSTED / ESCAPED per slot */
+    int      cc_kills[6];      /* arrests per cop */
+    int      cc_wanted;        /* the results screen ran with wanted mode on (CHASE RESULTS) */
+    int      cc_infect_cop;    /* slot 2 became a cop AND drove in COP MODE */
+    int      cc_rams;          /* rams by cops (any suspect), last seen */
     TD5_ReplayRoamStats rs;
 } s_ve;
 
@@ -5014,7 +5057,9 @@ static void st_ve_reset(const RaceScenario *sc)
     memset(&s_ve, 0, sizeof s_ve);
     s_ve.check = sc ? sc->ve_check : 12;
     s_ve.need_rebase = sc && sc->ve_check == 15 && sc->roam == 8;
-    snprintf(s_ve.tag, sizeof s_ve.tag, "%s", s_ve.check == 16 ? (sc && sc->roam == 8 ? "tt_circ" : "tt_first")
+    s_ve.cc_chk = sc ? sc->cc_check : 0;
+    snprintf(s_ve.tag, sizeof s_ve.tag, "%s", s_ve.check == 18 ? (s_ve.cc_chk == 1 ? (sc && sc->roam == 8 ? "cc_circ" : "cc_solo") : s_ve.cc_chk == 2 ? "cc_escape"
+             : s_ve.cc_chk == 3 ? "cc_ai" : "cc_infect") : s_ve.check == 16 ? (sc && sc->roam == 8 ? "tt_circ" : "tt_first")
              : s_ve.check == 17 ? "tt_again" : s_ve.check == 15 ? (sc && sc->roam == 12 ? "rep_field" : sc && sc->roam == 18 ? "rep_mp2" : sc && sc->roam == 8 ? "rep_circ" : "rep_solo")
              : sc && sc->roam == 18 ? "mp2" : sc && sc->roam == 6 ? "field"
              : sc && sc->roam == 8 ? "circuit" : s_ve.check == 13 ? "newcar" : s_ve.check == 14 ? "quit" : "solo");
@@ -5035,6 +5080,16 @@ static void st_ve_race_frame(const RaceScenario *sc, uint32_t now)
         s_ve.car0 = g_td5.car_index;
         TD5_LOG_I(LOG_TAG, "v12: race finished, %ld ticks, route %08X %.1f m, place %d", s_ve.ticks,
                   (unsigned)s_ve.hash, s_ve.len, s_ve.rank);
+    }
+    if (s_ve.check == 18 && td5_roam_race_cop_chase()) {   /* [round F FB item 3] the chase as it runs */
+        int k, r = 0;
+        for (k = 0; k < 6; k++) {
+            const int st = td5_roam_race_cc_state(k);
+            if (st >= 0) s_ve.cc_st[k] = st;
+            r += td5_game_get_wanted_rams(k);
+        }
+        s_ve.cc_rams = r;
+        if (td5_game_cop_chase_is_cop(2) && td5_roam_ai_is_cop(2)) s_ve.cc_infect_cop = 1;
     }
     if (s_ve.check == 16 || s_ve.check == 17) {   /* [round F FB] the ghost's stats go with the session: keep the last */
         TD5_ReplayRoamStats rs;
@@ -5087,6 +5142,16 @@ static int st_ve_tick(uint32_t now)
         if (td5_frontend_get_screen() == TD5_SCREEN_RACE_RESULTS) {
             if (!strcmp(s_ve.tag, "mp2") || !strcmp(s_ve.tag, "rep_mp2")) frontend_ve_mark_lobby_flow();   /* the lobby's state (AutoRace skips it) */
             s_ve.prim = td5_game_get_result_primary(0);
+            if (s_ve.check == 18) {   /* [round F FB item 3] the CHASE RESULTS */
+                int k;
+                s_ve.cc_wanted = td5_game_is_wanted_mode();
+                for (k = 0; k < 6; k++) { s_ve.cc_oc[k] = td5_game_cop_chase_outcome(k); s_ve.cc_kills[k] = td5_game_get_wanted_kills(k); }
+                TD5_LOG_I(LOG_TAG, "v12: cop chase results (wanted %d): outcomes %d %d %d %d %d %d, chase states %d %d %d %d %d %d, "
+                          "arrests %d %d %d %d %d %d, rams %d, infected cop %d", s_ve.cc_wanted, s_ve.cc_oc[0], s_ve.cc_oc[1],
+                          s_ve.cc_oc[2], s_ve.cc_oc[3], s_ve.cc_oc[4], s_ve.cc_oc[5], s_ve.cc_st[0], s_ve.cc_st[1], s_ve.cc_st[2],
+                          s_ve.cc_st[3], s_ve.cc_st[4], s_ve.cc_st[5], s_ve.cc_kills[0], s_ve.cc_kills[1], s_ve.cc_kills[2],
+                          s_ve.cc_kills[3], s_ve.cc_kills[4], s_ve.cc_kills[5], s_ve.cc_rams, s_ve.cc_infect_cop);
+            }
             if (s_ve.check == 16 || s_ve.check == 17) {   /* [round F FB] */
                 char ttl[96];
                 td5_roam_race_tt_info(&s_ve.tti);
@@ -5171,7 +5236,26 @@ static int st_ve_tick(uint32_t now)
                              (!s_ve.need_rebase || (rs->rec_rebases > 0 && rs->play_rebases > 0)));
             st_ve_shot("8_again_go");
             s_ve.status = (okt && okp && okm && okc && okr) ? ST_PASS : ST_FAIL;
-            if (s_ve.check == 16 || s_ve.check == 17) {   /* [round F FB item 2] */
+            if (s_ve.check == 18) {   /* [round F FB item 3] */
+                char nb[400];
+                int k, busted = 0, escaped = 0, lost = 0, cops = 0, okv = s_ve.cc_wanted;
+                for (k = 0; k < 6; k++) {
+                    busted += s_ve.cc_oc[k] == TD5_CHASE_BUSTED;
+                    escaped += s_ve.cc_oc[k] == TD5_CHASE_ESCAPED;
+                    cops += s_ve.cc_oc[k] == TD5_CHASE_COP;
+                    lost += s_ve.cc_st[k] == TD5_CC_LOST;
+                }
+                if (s_ve.cc_chk == 1) okv = okv && s_ve.cc_oc[0] == TD5_CHASE_COP && s_ve.cc_oc[1] == TD5_CHASE_BUSTED &&
+                                         busted == 1 && escaped >= 1 && s_ve.cc_kills[0] == 1;
+                else if (s_ve.cc_chk == 2) okv = okv && busted == 0 && escaped >= 1 && lost == escaped;
+                else if (s_ve.cc_chk == 3) okv = okv && s_ve.cc_oc[1] == TD5_CHASE_COP && busted >= 1 && s_ve.cc_kills[1] >= 1;
+                else okv = okv && s_ve.cc_infect_cop && s_ve.cc_oc[2] == TD5_CHASE_COP;
+                s_ve.status = (okt && okv) ? ST_PASS : ST_FAIL;
+                snprintf(nb, sizeof nb, "%s: wanted %d, cops %d busted %d escaped %d (lost %d), arrests %d/%d, rams %d, infect %d%s",
+                         s_ve.tag, s_ve.cc_wanted, cops, busted, escaped, lost, s_ve.cc_kills[0], s_ve.cc_kills[1], s_ve.cc_rams,
+                         s_ve.cc_infect_cop, okt ? "" : " BAD TIME");
+                snprintf(s_ve.note, sizeof s_ve.note, "%.119s", nb);
+            } else if (s_ve.check == 16 || s_ve.check == 17) {   /* [round F FB item 2] */
                 static long s_first_ticks; static uint32_t s_first_id, s_first_hash;
                 const TD5_RoamTTInfo *ti = &s_ve.tti;
                 const TD5_ReplayGhostStats *gs = &s_ve.gst;
@@ -5511,6 +5595,26 @@ void td5_selftest_sim_tick(void)
     tick = g_td5.simulation_tick_counter;
     st_sim_sample(sc, tick);
     st_fb_park_tick(sc, tick - s_race_start_tick);   /* [round F FB] */
+    if (sc->cc_check == 1 || sc->cc_check == 4) {   /* [round F FB item 3] a scripted arrest through the ram path */
+        static int s_done_start = -1;
+        static const RaceScenario *s_done_sc;   /* the row + race the arrest was made in (rows can share a start tick) */
+        const int victim = sc->cc_check == 1 ? 1 : 2, cop = td5_game_cop_chase_cop_slot();
+        if (td5_roam_race_cop_chase() && td5_roam_race_state() == TD5_RRACE_RACING && cop >= 0 &&
+            td5_roam_race_cc_free(victim) && (s_done_start != s_race_start_tick || s_done_sc != sc)) {
+            static long s_go;
+            const long rt = (long)tick - (long)s_race_start_tick;
+            if (rt >= 200) {
+                int k;
+                for (k = 0; k < 12 && td5_roam_race_cc_free(victim) && g_wanted_damage_state[victim] > 0; k++)
+                    td5_ai_wanted_cop_hit(cop, victim, 30000);
+                TD5_LOG_I(LOG_TAG, "cc: scripted arrest of slot %d by cop %d at race tick %ld (%d hits), damage left %d",
+                          victim, cop, rt, k, (int)g_wanted_damage_state[victim]);
+                s_done_start = s_race_start_tick;
+                s_done_sc = sc;
+                (void)s_go;
+            }
+        }
+    }
     /* [integ round Z] DEV control of the zc rows' stall measure: TD5RE_SELFTEST_ZC_PLANT_STOP=<slot>
      * holds that car still (speed and velocity zeroed at the end of every sim tick) for 150 ticks
      * from race tick 600, a planted real stop: the row must FAIL with a stall. */

@@ -1445,6 +1445,24 @@ int td5_sound_toggle_cop_siren(int slot)
 
 /** Query ONE cop's per-cop siren state (1 = on). Drives the per-cop arrest gate
  * in td5_ai_wanted_cop_hit. */
+void td5_sound_cop_siren_set(int slot, int on)
+{
+    if ((unsigned)slot >= (unsigned)TD5_MAX_RACER_SLOTS) return;
+    s_cop_siren_on[slot] = on ? 1 : 0;
+    if (on) s_siren_user_enabled = 1;
+}
+
+void td5_sound_cop_chase_sirens_on(void)
+{
+    int slot, any = 0;
+    for (slot = 0; slot < TD5_MAX_RACER_SLOTS; slot++) {
+        s_cop_siren_on[slot] = (uint8_t)(td5_game_cop_chase_is_cop(slot) ? 1 : 0);
+        any |= s_cop_siren_on[slot];
+    }
+    s_siren_user_enabled = any;
+    TD5_LOG_I(LOG_TAG, "city cop chase: siren on for every cop slot (any=%d)", any);
+}
+
 int td5_sound_cop_siren_is_on(int slot)
 {
     if ((unsigned)slot >= (unsigned)TD5_MAX_RACER_SLOTS)
