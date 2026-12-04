@@ -269,11 +269,12 @@ void tg_fork_plan(int index, int *kind, int *len, double *sep)
  * an exit arc of Rt; Rt = Rc * TD5RE_TG_ROUNDABOUT_TAPER / 100 (default 50, at least 6000: tg_ra_rt), so the split
  * and merge tapers scale with the ring. The corridor takes the mirror path (tg_fork_place), so the island is round. */
 #define TD5_TG_RA_RAW_PER_M (1500.0 / 3.65)
+#define TD5_TG_RA_SEAM 3   /* rows over which a corridor leaves the plain split for the mirror */
 static double s_ra_used_m[TD5_TG_BRANCH_MAX];   /* used island radius per plan index, set by tg_roundabout_fit */
 
 int tg_roundabout_count(void)
 {
-    const int k = td5_env_int("TD5RE_TG_ROUNDABOUTS", 0, -1, 2);
+    const int k = td5_env_int("TD5RE_TG_ROUNDABOUTS", -1, -1, 2);   /* default: rolled 0..2 per seed */
     if (k >= 0) return k;
     return (int)(((s_fork_plan_seed * 2246822519u + 0x52414Bu) >> 15) % 3u);   /* rolled 0..2 */
 }
@@ -759,11 +760,21 @@ void tg_fork_place(const TG_NodeList *nl, int ring)
                     const double ms = -(double)sd * n->width * (1.0 - fm) * 0.5;       /* tg_fork_main_shift */
                     const double mx = n->x + n->tz * ms, mz = n->z - n->tx * ms;       /* main half centre */
                     const double d = (mx - n0->x) * ux + (mz - n0->z) * uz;
-                    const double qx = mx - 2.0 * d * ux, qz = mz - 2.0 * d * uz;
+                    double qx = mx - 2.0 * d * ux, qz = mz - 2.0 * d * uz;
                     const double td = n->tx * ux + n->tz * uz;
-                    s_ra_frame[s_fork_count].cx[k] = qx; s_ra_frame[s_fork_count].cz[k] = qz;
-                    s_ra_frame[s_fork_count].tx[k] = n->tx - 2.0 * td * ux;
-                    s_ra_frame[s_fork_count].tz[k] = n->tz - 2.0 * td * uz;
+                    /* the first and last rows meet the full-width fork / rejoin span, whose row is the main NODE
+                     * across the whole road: there the corridor is the plain split (node - main shift), blended into
+                     * the mirror over TD5_TG_RA_SEAM rows, so no crack opens between the fork span and either half */
+                    const int ke = (k < L - k) ? k : L - k;
+                    const double a = (ke >= TD5_TG_RA_SEAM) ? 0.0 : 1.0 - (double)ke / (double)TD5_TG_RA_SEAM;
+                    const double ex = n->x - n->tz * ms, ez = n->z + n->tx * ms;
+                    double ttx = n->tx - 2.0 * td * ux, ttz = n->tz - 2.0 * td * uz;
+                    ttx = ttx * (1.0 - a) + n->tx * a; ttz = ttz * (1.0 - a) + n->tz * a;
+                    s_ra_frame[s_fork_count].cx[k] = qx * (1.0 - a) + ex * a;
+                    s_ra_frame[s_fork_count].cz[k] = qz * (1.0 - a) + ez * a;
+                    s_ra_frame[s_fork_count].tx[k] = ttx;
+                    s_ra_frame[s_fork_count].tz[k] = ttz;
+                    qx = s_ra_frame[s_fork_count].cx[k]; qz = s_ra_frame[s_fork_count].cz[k];
                     s_bypass_lat[s_fork_count][k] = (double)sd * hypot(qx - n->x, qz - n->z);
                 }
                 s_ra_frame[s_fork_count].n = L + 1;
@@ -1545,7 +1556,7 @@ static int br_sidewalk(const TG_NodeList *nl, int mb, int k, int L,
     double sh0 = 0.0, sh1 = 0.0;
     const TG_Node *a = tg_fork_corr_node(fi, k,     &nl->v[mb],     &fa_, &sh0);
     const TG_Node *c = tg_fork_corr_node(fi, k + 1, &nl->v[mb + 1], &fc_, &sh1);
-    const double sw = tg_city_sidewalk_w(b);
+    const double sw = (tg_ra_corr_arm_at(fi, k) ? 0.0 : tg_city_sidewalk_w(b));   /* an arm's mouth: open */
     const double kh = tg_city_kerb_h(b);
     const double h0  = a->width * tg_fork_br_wscale(fi, k)     * 0.5;
     const double h1  = c->width * tg_fork_br_wscale(fi, k + 1) * 0.5;
@@ -1639,6 +1650,7 @@ int tg_emit_branch_verge(const TG_NodeList *nl, int mb, int k, int L,
     const double e1  = sh1 + fs * h1;            /* outer edge, far  */
     const double lift = TD5_TG_VERGE_LIFT;
     const double u_w = bw / (double)TD5_TG_SPAN_LENGTH;
+    if (tg_ra_corr_arm_at(fi, k)) return 1;   /* [round F FD feature 4] an arm's mouth: open */
     double px[4], py[4], pz[4], uu[4], vv[4];
     int seg_page = TD5_TG_PAGE_SIDEWALK, seg_nq;
     int n = 0;
@@ -2095,6 +2107,31 @@ static int tg_ra_edges(const TG_NodeList *nl, int fi, int k, double *mx, double 
     return g > 300.0;
 }
 static long s_ra_trees, s_ra_monuments;
+/* inner edges at fraction t of the span from row k to row k+1, interpolated the way the road mesh is (tg_road_edge:
+ * centre and tangent lerped, tangent renormalised), so a fill laid on them meets the mesh edge, not a chord of it */
+static void tg_ra_edges_at(const TG_NodeList *nl, int fi, int k, double t, double *mx, double *mz, double *cx, double *cz)
+{
+    const TG_Fork *f = &s_forks[fi];
+    const TG_Node *n0 = &nl->v[f->F + 1 + k], *n1 = &nl->v[f->F + 2 + k];
+    const double sd = (f->side > 0) ? 1.0 : -1.0;
+    TG_Node t0, t1;
+    double s0 = 0.0, s1 = 0.0, x, z, tx, tz, m, w, off;
+    const TG_Node *c0 = tg_fork_corr_node(fi, k, n0, &t0, &s0), *c1 = tg_fork_corr_node(fi, k + 1, n1, &t1, &s1);
+    /* main half */
+    x = n0->x + (n1->x - n0->x) * t; z = n0->z + (n1->z - n0->z) * t;
+    tx = n0->tx + (n1->tx - n0->tx) * t; tz = n0->tz + (n1->tz - n0->tz) * t;
+    m = hypot(tx, tz); if (m < 1e-9) { tx = 0.0; tz = 1.0; m = 1.0; } tx /= m; tz /= m;
+    w = n0->width + (n1->width - n0->width) * t;
+    off = -sd * w * (1.0 - f->fm) * 0.5 + sd * w * f->fm * 0.5;
+    *mx = x + tz * off; *mz = z - tx * off;
+    /* corridor */
+    x = c0->x + (c1->x - c0->x) * t; z = c0->z + (c1->z - c0->z) * t;
+    tx = c0->tx + (c1->tx - c0->tx) * t; tz = c0->tz + (c1->tz - c0->tz) * t;
+    m = hypot(tx, tz); if (m < 1e-9) { tx = 0.0; tz = 1.0; m = 1.0; } tx /= m; tz /= m;
+    off = (s0 + (s1 - s0) * t) - sd * (n0->width * tg_fork_br_wscale(fi, k) * (1.0 - t)
+                                     + n1->width * tg_fork_br_wscale(fi, k + 1) * t) * 0.5;
+    *cx = x + tz * off; *cz = z - tx * off;
+}
 int tg_ra_island_span(const TG_NodeList *nl, int fi, int j, int si, TG_Buf *blk, size_t *moff, int *nmesh, int maxmesh)
 {
     const TG_Fork *f;
@@ -2107,25 +2144,51 @@ int tg_ra_island_span(const TG_NodeList *nl, int fi, int j, int si, TG_Buf *blk,
     if (j < 0 || j + 1 > L || *nmesh + 8 >= maxmesh) return 1;
     ok0 = tg_ra_edges(nl, fi, j, &m0x, &m0z, &c0x, &c0z, &y0);
     ok1 = tg_ra_edges(nl, fi, j + 1, &m1x, &m1z, &c1x, &c1z, &y1);
-    if (!ok0 && !ok1) {
-        /* the mouth: the two carriageways have not parted yet; a sliver between them is paved flush as road */
+    {
+        /* FLUSH ROAD FILL under every rung where the two inner edges have parted at all (g > 0 at either end): the
+         * mouth rows, the rung where the island's tip starts, and under the island itself. A rung end where the
+         * halves still overlap closes to the midpoint. The raised island (below) stands on top of it, so no open
+         * sliver is left between the halves anywhere (the tip "crack": the fill used to stop where the island began) */
         const TG_Node *n0 = &nl->v[f->F + 1 + j];
         const double sd = (f->side > 0) ? 1.0 : -1.0;
         const double g0 = ((c0x - m0x) * n0->tz - (c0z - m0z) * n0->tx) * sd;
         const double g1 = ((c1x - m1x) * n0->tz - (c1z - m1z) * n0->tx) * sd;
-        if (g0 > 0.0 || g1 > 0.0) {
+        if ((g0 > 0.0 || g1 > 0.0) && *nmesh + 2 < maxmesh) {
             const int hi_c = f->side > 0;
-            double px[4], py[4], pz[4], uu[4], vv[4];
-            int sp = tg_road_page(si), sn = 1, q;
-            const double ax[4] = { hi_c ? c0x : m0x, hi_c ? m0x : c0x, hi_c ? m1x : c1x, hi_c ? c1x : m1x };
-            const double az[4] = { hi_c ? c0z : m0z, hi_c ? m0z : c0z, hi_c ? m1z : c1z, hi_c ? c1z : m1z };
-            for (q = 0; q < 4; q++) {
-                px[q] = ax[q]; py[q] = ((q < 2) ? y0 : y1) - 3.0; pz[q] = az[q];
-                uu[q] = (q == 0 || q == 3) ? 1.0 : 0.0; vv[q] = (q < 2) ? 0.0 : 1.0;
+            double px[4 * TD5_TG_ROAD_SUBDIV], py[4 * TD5_TG_ROAD_SUBDIV], pz[4 * TD5_TG_ROAD_SUBDIV];
+            double uu[4 * TD5_TG_ROAD_SUBDIV], vv[4 * TD5_TG_ROAD_SUBDIV];
+            int sp = tg_road_page(si), sn = TD5_TG_ROAD_SUBDIV, q, sub, n = 0;
+            for (sub = 0; sub < TD5_TG_ROAD_SUBDIV; sub++) {
+                const double ta = (double)sub / TD5_TG_ROAD_SUBDIV, tb = (double)(sub + 1) / TD5_TG_ROAD_SUBDIV;
+                double am_x, am_z, ac_x, ac_z, bm_x, bm_z, bc_x, bc_z, ga, gb;
+                tg_ra_edges_at(nl, fi, j, ta, &am_x, &am_z, &ac_x, &ac_z);
+                tg_ra_edges_at(nl, fi, j, tb, &bm_x, &bm_z, &bc_x, &bc_z);
+                ga = ((ac_x - am_x) * n0->tz - (ac_z - am_z) * n0->tx) * sd;
+                gb = ((bc_x - bm_x) * n0->tz - (bc_z - bm_z) * n0->tx) * sd;
+                if (ga <= 0.0) { am_x = ac_x = (am_x + ac_x) * 0.5; am_z = ac_z = (am_z + ac_z) * 0.5; }
+                if (gb <= 0.0) { bm_x = bc_x = (bm_x + bc_x) * 0.5; bm_z = bc_z = (bm_z + bc_z) * 0.5; }
+                {   /* 60 units of underlap beneath both road edges (the fill is 3 below the road): no hairline */
+                    const double ux = n0->tz * sd * 60.0, uz = -n0->tx * sd * 60.0;
+                    am_x -= ux; am_z -= uz; bm_x -= ux; bm_z -= uz;
+                    ac_x += ux; ac_z += uz; bc_x += ux; bc_z += uz;
+                }
+                {
+                    const double ax[4] = { hi_c ? ac_x : am_x, hi_c ? am_x : ac_x, hi_c ? bm_x : bc_x, hi_c ? bc_x : bm_x };
+                    const double az[4] = { hi_c ? ac_z : am_z, hi_c ? am_z : ac_z, hi_c ? bm_z : bc_z, hi_c ? bc_z : bm_z };
+                    const double yy[2] = { y0 + (y1 - y0) * ta, y0 + (y1 - y0) * tb };
+                    for (q = 0; q < 4; q++) {
+                        px[n] = ax[q]; py[n] = yy[q < 2 ? 0 : 1] - 3.0; pz[n] = az[q];
+                        uu[n] = ax[q] / 3000.0; vv[n] = az[q] / 3000.0; n++;
+                    }
+                }
             }
             moff[(*nmesh)++] = blk->len;
-            if (!tg_write_quad_mesh(blk, px, py, pz, uu, vv, 4, &sp, &sn, 1)) return 0;
+            if (!tg_write_quad_mesh(blk, px, py, pz, uu, vv, n, &sp, &sn, 1)) return 0;
+            tg_guard_mark(moff[*nmesh - 1], blk->len, TG_GK_BRANCHROAD, si);   /* MESHTAG: fill between the halves */
         }
+    }
+    if (!ok0 && !ok1) {
+        ;   /* the mouth: only the flush fill above */
     } else if (!ok0 || !ok1) {
         /* the island's TIP: the end that has not parted yet closes to one point */
         if (!ok0) { m0x = c0x = (m0x + c0x) * 0.5; m0z = c0z = (m0z + c0z) * 0.5; }
@@ -2143,7 +2206,9 @@ int tg_ra_island_span(const TG_NodeList *nl, int fi, int j, int si, TG_Buf *blk,
         for (q = 0; q < 4; q++) {
             px[n] = ax[q]; py[n] = ay[q] + kh; pz[n] = az[q]; uu[n] = ax[q] / 3000.0; vv[n] = az[q] / 3000.0; n++;
         }
-        seg_page[0] = bio->ground_page; seg_nq[0] = 1;
+        /* a planted island everywhere (town too: a paved island read as one plaza with the ring), snow-aware like the
+         * planted avenue median; the walls are the concrete kerb face, not the road's paving */
+        seg_page[0] = tg_r8_median_page(si, TD5_TG_PAGE_GREEN); seg_nq[0] = 1;
         /* kerb faces, both windings: main edge then corridor edge */
         {
             const double ex[2][2] = { { m0x, m1x }, { c0x, c1x } }, ez[2][2] = { { m0z, m1z }, { c0z, c1z } };
@@ -2161,9 +2226,10 @@ int tg_ra_island_span(const TG_NodeList *nl, int fi, int j, int si, TG_Buf *blk,
             }
         }
         /* the 12-point buffer holds the top + the main kerb (both windings); the corridor kerb follows */
-        seg_page[1] = TD5_TG_PAGE_SIDEWALK; seg_nq[1] = 2;
+        seg_page[1] = TD5_TG_PAGE_BRANCH_KERB; seg_nq[1] = 2;
         moff[(*nmesh)++] = blk->len;
         if (!tg_write_quad_mesh(blk, px, py, pz, uu, vv, 12, seg_page, seg_nq, 2)) return 0;
+        tg_guard_mark(moff[*nmesh - 1], blk->len, TG_GK_ISLAND, si);   /* MESHTAG: island top + kerb */
         {
             const double l = hypot(c1x - c0x, c1z - c0z) / 1500.0;
             n = 0;
@@ -2175,9 +2241,10 @@ int tg_ra_island_span(const TG_NodeList *nl, int fi, int j, int si, TG_Buf *blk,
                 px[n] = xb; py[n] = y1 + kh;    pz[n] = zb; uu[n] = l;   vv[n] = 0.25; n++;
                 px[n] = xa; py[n] = y0 + kh;    pz[n] = za; uu[n] = 0.0; vv[n] = 0.25; n++;
             }
-            seg_page[0] = TD5_TG_PAGE_SIDEWALK; seg_nq[0] = 2;
+            seg_page[0] = TD5_TG_PAGE_BRANCH_KERB; seg_nq[0] = 2;
             moff[(*nmesh)++] = blk->len;
             if (!tg_write_quad_mesh(blk, px, py, pz, uu, vv, 8, seg_page, seg_nq, 1)) return 0;
+            tg_guard_mark(moff[*nmesh - 1], blk->len, TG_GK_ISLAND, si);   /* MESHTAG: island kerb */
         }
     }
     /* GIVE-WAY paint at the mouth of every arm leaving this row: two dashed white lines across the arm, 250 and 650
@@ -2208,6 +2275,26 @@ int tg_ra_island_span(const TG_NodeList *nl, int fi, int j, int si, TG_Buf *blk,
             sn = n / 4;
             moff[(*nmesh)++] = blk->len;
             if (!tg_write_quad_mesh(blk, px, py, pz, uu, vv, n, &sp, &sn, 1)) return 0;
+            tg_guard_mark(moff[*nmesh - 1], blk->len, TG_GK_DECAL, si);   /* MESHTAG: give-way lines */
+            /* the MOUTH of a ribbon arm (country, or off the corridor half; a town arm off the main half is a city
+             * street with its own kerb corners): two flared corners from the ring's edge into the lane, so the lane
+             * opens into the ring instead of butting square against it */
+            if ((ch || tg_city_sidewalk_w(bio) <= 0.0) && *nmesh + 2 < maxmesh) {
+                const double hw = TD5_TG_LANE_WIDTH, fl = 1800.0, ext = 1500.0;
+                double fx[8], fy[8], fz[8], fu[8], fv[8];
+                int sp2 = tg_road_page(si), sn2 = 2, sgn, m = 0;
+                for (sgn = -1; sgn <= 1; sgn += 2) {   /* a triangle each side, as a quad with a repeated corner */
+                    const double c0x = rx + ax * sgn * hw, c0z = rz + az * sgn * hw;
+                    fx[m] = c0x; fz[m] = c0z; m++;
+                    fx[m] = c0x + ax * sgn * ext; fz[m] = c0z + az * sgn * ext; m++;
+                    fx[m] = c0x + dx * fl; fz[m] = c0z + dz * fl; m++;
+                    fx[m] = c0x + dx * fl; fz[m] = c0z + dz * fl; m++;
+                }
+                for (m = 0; m < 8; m++) { fy[m] = ry + 6.0; fu[m] = fx[m] / 3000.0; fv[m] = fz[m] / 3000.0; }
+                moff[(*nmesh)++] = blk->len;
+                if (!tg_write_quad_mesh(blk, fx, fy, fz, fu, fv, 8, &sp2, &sn2, 1)) return 0;
+                tg_guard_mark(moff[*nmesh - 1], blk->len, TG_GK_BRANCHROAD, si);   /* MESHTAG: arm mouth */
+            }
         }
     }
     /* dressing, placed off the middle row: centre, island radius, the entry line */
@@ -2237,9 +2324,11 @@ int tg_ra_island_span(const TG_NodeList *nl, int fi, int j, int si, TG_Buf *blk,
                 moff[(*nmesh)++] = blk->len;
                 if (!tg_emit_box_mesh(blk, ox, ym + kh + 250.0, oz, pr, 250.0, pr, lx, lz,
                                       TD5_TG_PAGE_SIDEWALK, 1500.0, 0xFFFFFFFFu)) return 0;
+                tg_guard_mark(moff[*nmesh - 1], blk->len, TG_GK_ISLAND, si);   /* MESHTAG: monument plinth */
                 moff[(*nmesh)++] = blk->len;
                 if (!tg_emit_box_mesh(blk, ox, ym + kh + 500.0 + 3000.0, oz, 380.0, 3000.0, 380.0, lx, lz,
                                       TD5_TG_PAGE_SIDEWALK, 1500.0, 0xFFE8E0D0u)) return 0;
+                tg_guard_mark(moff[*nmesh - 1], blk->len, TG_GK_ISLAND, si);   /* MESHTAG: monument */
                 s_ra_monuments++;
             }
         } else {   /* trees: the shipped upright pages, or the generator's own tree page without real textures */
@@ -2262,6 +2351,7 @@ int tg_ra_island_span(const TG_NodeList *nl, int fi, int j, int si, TG_Buf *blk,
                     if (page < 0 || pj < pj0 || pj >= pj1 || *nmesh + 2 >= maxmesh) continue;
                     moff[(*nmesh)++] = blk->len;
                     if (!tg_emit_billboard_mesh(blk, tx, ym + kh, tz, 1300.0 * jit, 5200.0 * jit, page, 1)) return 0;
+                    tg_guard_mark(moff[*nmesh - 1], blk->len, TG_GK_ISLAND, si);   /* MESHTAG: island tree */
                     s_ra_trees++;
                 }
             }
@@ -2334,5 +2424,39 @@ int tg_ra_island_side(int si, double side)
         if (s_forks[f].kind == TG_FORK_ROUNDABOUT && si >= s_forks[f].F && si <= s_forks[f].R &&
             side * (double)(s_forks[f].side > 0 ? 1 : -1) > 0.0)
             return 1;
+    return 0;
+}
+
+/* [round F FD feature 4] a built arm leaves main span si on side `side` (+1 left): rails and kerb open there */
+int tg_ra_arm_at(int si, double side)
+{
+    int f, a, k, ch;
+    for (f = 0; f < s_fork_count; f++) {
+        if (s_forks[f].kind != TG_FORK_ROUNDABOUT || si < s_forks[f].F || si > s_forks[f].R) continue;
+        for (a = 0; a < 3 && tg_ra_arm_plan(f, a, &k, &ch); a++) {
+            const int msi = s_forks[f].F + 1 + k;
+            const double outer = (s_forks[f].side > 0) ? -1.0 : 1.0;   /* the main half's outer side */
+            if (ch || s_ra_frame[f].arm_len[a] <= 0.0 || side * outer <= 0.0) continue;
+            if (si >= msi - 2 && si <= msi + 2) return 1;
+        }
+    }
+    return 0;
+}
+/* ... and corridor row k of fork fi (its outer side): the corridor's pavement / verge opens there */
+int tg_ra_corr_arm_at(int fi, int k)
+{
+    int a, ka, ch;
+    if (fi < 0 || fi >= s_fork_count || s_forks[fi].kind != TG_FORK_ROUNDABOUT) return 0;
+    for (a = 0; a < 3 && tg_ra_arm_plan(fi, a, &ka, &ch); a++)
+        if (ch && s_ra_frame[fi].arm_len[a] > 0.0 && k >= ka - 2 && k <= ka + 2) return 1;
+    return 0;
+}
+
+/* [round F FD feature 4] main span si within `pad` spans of a roundabout */
+int tg_ra_span_near(int si, int pad)
+{
+    int f;
+    for (f = 0; f < s_fork_count; f++)
+        if (s_forks[f].kind == TG_FORK_ROUNDABOUT && si >= s_forks[f].F - pad && si <= s_forks[f].R + pad) return 1;
     return 0;
 }

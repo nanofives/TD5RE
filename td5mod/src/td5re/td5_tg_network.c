@@ -644,7 +644,10 @@ static void tg_net_roundabout_arms(const TG_NodeList *nl)
         double icx, icz, ir;
         if (s_forks[f].kind != TG_FORK_ROUNDABOUT) continue;
         /* the island is taken: no other street or lane is laid across it */
-        if (tg_ra_island(nl, f, &icx, &icz, &ir)) tg_world_occ_disc(icx, icz, ir, TG_WO_DRIVABLE);
+        if (tg_ra_island(nl, f, &icx, &icz, &ir)) {
+            tg_world_occ_disc(icx, icz, ir, TG_WO_DRIVABLE);
+            TD5_LOG_I(LOG_TAG, "trackgen: [ROUNDABOUT] island of F=%d: centre %.0f %.0f radius %.0f", s_forks[f].F, icx, icz, ir);
+        }
         for (a = 0; a < 3; a++) {
             int k, ch, why = 0, an, bn, m, msi;
             double x, z, y, ox, oz, dx, dz, dl, reach;
@@ -656,14 +659,39 @@ static void tg_net_roundabout_arms(const TG_NodeList *nl)
             if (dl < 1.0) continue;
             dx /= dl; dz /= dl;
             reach = tg_net_march(x, z, dx, dz, 60.0 * per_m, w * 0.5, 1800.0, &why);
-            if (reach < 15.0 * per_m) { cut++; continue; }
+            if (reach < 30.0 * per_m) { cut++; continue; }   /* shorter does not read as a road */
             msi = s_forks[f].F + 1 + k;
             an = tg_net_node(x, z, y, 0, msi);
             bn = tg_net_node(x + dx * reach, z + dz * reach, tg_world_h(x + dx * reach, z + dz * reach),
                              why == 2 ? 1 : 2, -1);
-            ed = tg_net_edge_new(an, bn, k_biomes[tg_biome_for_span(msi)].urbanity >= 2 ? TG_NE_STREET : TG_NE_COUNTRY, w);
-            if (!ed) break;
+            {
+                /* an arm off the MAIN half in town is an ordinary city street: it goes in the mouth table, so the
+                 * city emitter lays it with its kerb corners and pavement arms and the facades / kerb / rails open
+                 * (tg_xstreet_here). Everything else (country, the corridor half) is a ribbon lane, flared at the
+                 * mouth (tg_ra_island_span) and tapered out at its far end. */
+                const int town = !ch && tg_city_sidewalk_w(&k_biomes[tg_scenery_biome_index(msi)]) > 0.0;
+                const int left = (s_forks[f].side > 0) ? 0 : 1;   /* the main half's outer side */
+                ed = tg_net_edge_new(an, bn, town ? TG_NE_STREET : TG_NE_COUNTRY, w);
+                if (!ed) break;
+                if (town) {
+                    ed->mouth_si = msi; ed->mouth_left = left; ed->mouth_lo = msi - 1; ed->mouth_hi = msi + 1;
+                    ed->skew = 0.0; ed->reach = reach;
+                    tg_net_paint_edge(ed, TG_WO_STREET);
+                    tg_net_set_mouth(msi - 1, msi + 1, left, (int)(ed - s_edges), 0.0, reach);
+                    s_ra_frame[f].arm_len[a] = reach;
+                    made++;
+                    TD5_LOG_I(LOG_TAG, "trackgen: [ROUNDABOUT] arm %d of F=%d on the main half at row %d: %.0f m city "
+                              "street (%s)", a, s_forks[f].F, k, reach / per_m,
+                              why == 0 ? "full" : why == 1 ? "road ahead" : why == 2 ? "meets a street" : "water/steep");
+                    continue;
+                }
+                if (!ch) {   /* a country lane off the main half: the mouth is still recorded (terrain verge) */
+                    ed->mouth_lo = msi - 1; ed->mouth_hi = msi + 1;
+                    tg_net_set_mouth(msi - 1, msi + 1, left, (int)(ed - s_edges), 0.0, reach);
+                }
+            }
             ed->ribbon = 1;
+            ed->taper = 1;   /* the lane narrows out into the field at its far end */
             ed->npoly = 6;
             for (m = 0; m < ed->npoly; m++) {
                 const double t = (double)m / (double)(ed->npoly - 1), s2 = t * t * (3.0 - 2.0 * t);
@@ -674,7 +702,7 @@ static void tg_net_roundabout_arms(const TG_NodeList *nl)
                     tg_world_conform_seg(ed->px[m - 1], ed->pz[m - 1], ed->py[m - 1], ed->px[m], ed->pz[m], ed->py[m],
                                          w * 0.5 + TD5_TG_ROAD_BED_VERGE, 3500.0);
             }
-            ed->mouth_si = msi; ed->mouth_left = 0;   /* a ribbon: no opening in the race kerb (as the plaza ribbons) */
+            ed->mouth_si = msi; ed->mouth_left = (!ch && s_forks[f].side <= 0) ? 1 : 0;
             ed->reach = reach;
             tg_net_paint_edge(ed, TG_WO_STREET);
             s_ra_frame[f].arm_len[a] = reach;

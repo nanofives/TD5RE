@@ -386,6 +386,7 @@ int tg_underpass_span(int si)
     const int c  = t0 + TD5_TG_UNDERPASS_RUN / 2;
     int d;
     if (tg_tunnel_kind(si) != TG_TUN_UNDERPASS) return -1;
+    if (tg_ra_span_near(c, TD5_TG_UNDERPASS_RUN)) return -1;   /* [round F FD feature 4] no overpass across a roundabout */
     if (!tg_r12_up_shore()) return c;
     for (d = 0; d <= TD5_TG_UP_SLIDE_MAX; d++) {
         if (c - d >= t0 && tg_up_span_crossable(c - d)) return c - d;
@@ -1981,6 +1982,8 @@ double tg_bridge_column_lateral(const TG_NodeList *nl, int si,
 {
     if (!tg_r9_bridge_tie())
         return nl->v[si].width * 0.5;      /* R8: caller applied its own factor */
+    if (tg_ra_island_side(si, side))       /* [round F FD feature 4] see tg_emit_bridge_rails */
+        return TD5_TG_BRIDGE_RAIL_OUT;
     return tg_carriageway_reach(nl, si, side) + TD5_TG_BRIDGE_RAIL_OUT;
 }
 
@@ -2936,6 +2939,10 @@ int tg_emit_bridge_rails(const TG_NodeList *nl, int si,
                          : n0->width * 0.5;
         road1 = reach_on ? tg_carriageway_reach(nl, si + 1, side)
                          : n1->width * 0.5;
+        if (tg_ra_island_side(si, side)) {   /* [round F FD feature 4] the corridor is across the island, not beside: */
+            road0 = 0.0;                     /* the main half's island edge is the road's centre line */
+            road1 = 0.0;
+        }
         half0 = road0 + TD5_TG_BRIDGE_RAIL_OUT;
         half1 = road1 + TD5_TG_BRIDGE_RAIL_OUT;
         x0 = n0->x + n0->tz * side * half0;

@@ -1573,7 +1573,10 @@ typedef struct {   /* [round F FD feature 4] a ROUNDABOUT corridor's own per-row
 } TG_RaFrame;
 int tg_ra_arm_plan(int fi, int a, int *k, int *corr_half);
 int tg_ra_island(const TG_NodeList *nl, int fi, double *ox, double *oz, double *r);   /* island centre + radius */
-int tg_ra_island_side(int si, double side);   /* main span si of a roundabout, side facing its island */   /* arm a of roundabout fork fi: row + half; 0 = none */
+int tg_ra_island_side(int si, double side);   /* main span si of a roundabout, side facing its island */
+int tg_ra_arm_at(int si, double side);        /* a built arm leaves main span si on that side */
+int tg_ra_corr_arm_at(int fi, int k);         /* a built arm leaves corridor row k */
+int tg_ra_span_near(int si, int pad);         /* main span si within pad spans of a roundabout */   /* arm a of roundabout fork fi: row + half; 0 = none */
 int tg_ra_outer_point(const TG_NodeList *nl, int fi, int k, int corr_half, double *x, double *z, double *y,
                       double *ox, double *oz);                  /* arm root on the outer edge + island centre */
 extern TG_RaFrame s_ra_frame[];
@@ -2029,7 +2032,9 @@ enum {
     TG_GK_GANTRY, TG_GK_ENDWALL, TG_GK_DECK, TG_GK_WATER, TG_GK_COAST,
     TG_GK_DECAL, TG_GK_CITY, TG_GK_BLOCK, TG_GK_CROSS, TG_GK_FLORA,
     TG_GK_PARKTREE, TG_GK_TERRAIN, TG_GK_BUILDING, TG_GK_PROP, TG_GK_RAIL,
-    TG_GK_BRANCHSIDE, TG_GK_COUNT
+    TG_GK_BRANCHSIDE,
+    TG_GK_ISLAND,   /* [round F FD feature 4] a roundabout island (top, kerb, monument, trees): between the halves */
+    TG_GK_COUNT
 };
 extern const char *const k_guard_kind_name[TG_GK_COUNT];
 /* [R10 SPAN66] FURNITURE is SCENERY judged against a WIDER envelope: it obeys

@@ -3898,6 +3898,7 @@ static long s_r13_far_skyline_kept;              /* the buildings carve-out    *
  *
  * [R8 TERRAIN items 5/15] `ridge_ok` = 0 emits the GROUND apron without the
  * standing ridge wall. See tg_emit_fb_terrain for why that split exists. */
+static int s_fb_drop_wall;   /* [round F FD feature 4] set by the caller for a roundabout's island side */
 static int tg_emit_far_band(const TG_FBHook *h, int is_left, int ridge_ok)
 {
     const TG_NodeList *nl = h->nl;
@@ -4519,6 +4520,7 @@ static int tg_emit_far_band(const TG_FBHook *h, int is_left, int ridge_ok)
         nseg = 2;
     }
 
+    if (s_fb_drop_wall && nseg == 2) { n -= 4 * seg_nq[1]; nseg = 1; }   /* [round F FD feature 4] see the caller */
     h->moff[(*h->nmesh)] = h->blk->len;
     if (!tg_write_quad_mesh(h->blk, px, py, pz, uu, vv, n, seg_page, seg_nq, nseg))
         return 0;
@@ -4791,8 +4793,17 @@ int tg_emit_fb_terrain(const TG_FBHook *h)
             if (!ridge_gate) continue;
             side_ridge = 0;
         }
+        {   /* [round F FD feature 4] a roundabout's island side: the band keeps its ground and its reach (a band with
+             * no ridge runs out to the full far reach, rolling up over the ring's far half), but its ridge WALL is not
+             * written: it would stand in the island and across the corridor (tg_emit_far_band, s_fb_drop_wall) */
+            int q;
+            s_fb_drop_wall = 0;
+            for (q = 0; q < TD5_TG_SPANS_PER_ENTRY; q++)
+                if (tg_ra_island_side(h->si + q, is_left ? 1.0 : -1.0)) s_fb_drop_wall = 1;
+        }
         if (*h->nmesh + 2 >= h->maxmesh) break;
-        if (!TG_SUB2(TG_SUB2_FARBAND, tg_emit_far_band(h, is_left, side_ridge))) return 0;
+        if (!TG_SUB2(TG_SUB2_FARBAND, tg_emit_far_band(h, is_left, side_ridge))) { s_fb_drop_wall = 0; return 0; }
+        s_fb_drop_wall = 0;
         if (side_ridge != ridge_ok || !side_ridge)
             tg_acct(TG_ACCT_R8_TERRAIN, h->si);
     }

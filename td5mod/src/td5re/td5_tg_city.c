@@ -4523,6 +4523,7 @@ int tg_building_verge_tree(const TG_NodeList *nl, int si, TG_Buf *blk)
  * suppress props there for the same reason as facades/trees. */
 int tg_side_blocked(int si, double side)
 {
+    if (tg_ra_island_side(si, side)) return 1;   /* [round F FD feature 4] a roundabout's island side */
     return tg_branches_enabled() && side * (double)tg_fork_side_at(si) > 0.0
         && tg_span_in_fork_clear(si);
 }
@@ -4559,6 +4560,7 @@ int tg_side_corridor_here(const TG_NodeList *nl, int si, double side)
 {
     /* [1014 B item 8] a street that starts beyond the avenue is clear of the
      * corridor by construction (the network refused every other one). */
+    if (tg_ra_island_side(si, side)) return 1;   /* [round F FD feature 4] a roundabout's island side */
     if (tg_net_mouth_shift(si, side > 0.0) > 0.0) return 0;
     if (!td5_env_flag_on("TD5RE_R9_CITY_ARM_MEASURED"))
         return tg_side_blocked(si, side);

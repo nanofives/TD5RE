@@ -81,6 +81,7 @@ int tg_rail_vflip_on(void)
 int tg_r11_street_crosses_here(const TG_NodeList *nl, int si, double sg)
 {
     int k;
+    if (tg_ra_arm_at(si, sg)) return 1;   /* [round F FD feature 4] a roundabout arm's mouth */
     if (!tg_r11_xguard()) return 0;
     for (k = -TD5_TG_R11_XPAD; k <= TD5_TG_R11_XPAD; k++)
         if (si + k > 1 && tg_city_crossing_here(si + k)) return 1;
