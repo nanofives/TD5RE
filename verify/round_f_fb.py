@@ -44,7 +44,7 @@ def send_to_back(title):
     return False
 
 
-def one_run(tag, rows, suite, hashmode, extra, timeout, exe):
+def one_run(tag, rows, suite, hashmode, extra, timeout, exe, cli=()):
     rd = os.path.join(OUT, tag)
     if os.path.isdir(rd):
         shutil.rmtree(rd)
@@ -68,6 +68,7 @@ def one_run(tag, rows, suite, hashmode, extra, timeout, exe):
     args = [os.path.join(WT, exe), "--SelfTest=1", "--Windowed=1", "--SFXVolume=0", "--MusicVolume=0", "--RadioVolume=0"]
     if suite == "full":
         args.append("--SelfTestSuite=1")
+    args.extend(cli)   # [round F FB] e.g. --VSync=0 for timing runs
     t0 = time.time()
     p = subprocess.Popen(args, cwd=WT, env=env)
     sent = killed = False
@@ -167,6 +168,7 @@ def main():
     ap.add_argument("--n", type=int, default=1)
     ap.add_argument("--hash", type=int, default=1)
     ap.add_argument("--extra", action="append", default=[])
+    ap.add_argument("--cli", action="append", default=[])
     ap.add_argument("--timeout", type=int, default=1800)
     ap.add_argument("--exe", default="td5re.exe")
     a = ap.parse_args()
@@ -176,7 +178,7 @@ def main():
     tags = []
     for i in range(a.n):
         t = f"{a.tag}_{i}" if a.n > 1 else a.tag
-        one_run(t, a.rows if a.suite == "rows" else "", a.suite, a.hash, a.extra, a.timeout, a.exe)
+        one_run(t, a.rows if a.suite == "rows" else "", a.suite, a.hash, a.extra, a.timeout, a.exe, a.cli)
         tags.append(t)
     if len(tags) > 1:
         table(tags)
