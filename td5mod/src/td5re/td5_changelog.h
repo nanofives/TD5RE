@@ -35,6 +35,8 @@ static const TD5_ChangelogLine k_changelog_lines[] = {
     { CL_ITEM,    "AUTO TRACK: the checkpoint timer works. Each" },
     { CL_ITEM,    "  checkpoint adds time for the road to the" },
     { CL_ITEM,    "  next one, under a STAGE banner." },
+    { CL_ITEM,    "AUTO TRACK: no lane change on a sharp corner," },
+    { CL_ITEM,    "  where cars hit the narrowing and got stuck." },
     { CL_ITEM,    "AUTO TRACK: one bypass now leaves the road for" },
     { CL_ITEM,    "  260 spans, and bypasses through town have" },
     { CL_ITEM,    "  buildings along them." },
