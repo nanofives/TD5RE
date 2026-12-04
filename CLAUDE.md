@@ -152,7 +152,17 @@ includers, no new compiler warnings per -W class.
   **A fresh worktree is NOT a variable**: the same exe and seed give the same
   bytes in the main tree and in fresh worktrees; only a knob that changes
   generation moves them. Synthetic level090 reference (seed 99991): MODELS
-  sha256 `81A6E563…`, md5 `94310817…`, STRIP `36247E71…`, TEXTURES `46F49DC9…`
+  sha256 `7C3C2B73…`, md5 `502F443E…`, STRIP `41EB277E…`, TEXTURES `46F49DC9…`
+  (round F FD stall fix, 2026-12-04: an ACUTE block turn has a radius of at least
+  6000 units, `TD5RE_TG_ACUTE_MIN_RADIUS`; with it at 0 MODELS `3876B04B…`, STRIP
+  `C7092727…`. Since this, 99991 has no left fork: the fd1 rows race seed 1036.
+  Round F FD item C, same day: no road span open over water. A water deck
+  survives a planned fork window, `TD5RE_TG_WATER_OVER_FORK`; water is decked
+  whatever the BRIDGES roll, `TD5RE_TG_WATER_DECK_ALWAYS`; a forced conform keeps
+  its water deck as long as the water, `TD5RE_TG_BRIDGE_WATER_MAX` 96 being a soft
+  cap the audit WARNs past. These three and the radius floor at 0 give
+  the fixes A+B bytes: MODELS sha256 `81A6E563…`, md5 `94310817…`, STRIP
+  `36247E71…`, TEXTURES `46F49DC9…`
   (round F FD fixes A+B, 2026-12-04: a STAGE gantry over each intermediate
   checkpoint, `TD5RE_AUTOTRACK_STAGE_BANNERS` default 1, and no lane change on or
   after a tight bend, `TD5RE_TG_LANE_BEND_GUARD` default 1; TEXTURES has 4 more
@@ -165,7 +175,7 @@ includers, no new compiler warnings per -W class.
   those two at 0 it is the round F FD feature 1 bytes: sha256 `F40774B3…`, md5
   `45338A44…`, STRIP `4E9973B4…` (bypasses may lie on the LEFT, `TD5RE_TG_NET_LEFT`
   default 1, and every bypass bow is rounded, `TD5RE_TG_BYPASS_SMOOTH` default 2);
-  every older value below also needs those two at 0 (and the two of fixes A+B). With `TD5RE_TG_NET_LEFT=0
+  every older value below also needs those two at 0 (and the two of fixes A+B and the three of item C). With `TD5RE_TG_NET_LEFT=0
   TD5RE_TG_BYPASS_SMOOTH=0` it is the round Z bytes: sha256 `63F4D047…`, md5
   `20E55F6F…`, STRIP `0641EDB7…` (round Z ZI, 2026-12-02: seed 99991 rolls
   RUN-OFF NONE and its finish now sits 12 spans before the end wall, so the

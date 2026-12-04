@@ -296,6 +296,7 @@ void tg_fork_place(const TG_NodeList *nl, int ring)
             int F = pos;
             int R;
             R = F + 1 + L;
+            const int R_plan = R;   /* [round F FD item C] the planned rejoin: the next fork's position comes from it */
             const int lanes = nl->v[F].lanes;
             int main_half, br_lanes;
             int q, uniform = 1;
@@ -321,6 +322,45 @@ void tg_fork_place(const TG_NodeList *nl, int ring)
                           "count changes inside its window", i, F);
                 pos = R + fork_gap;   /* [R20] same gap rule as the success path */
                 continue;
+            }
+            /* [round F FD item C] a water deck may now sit in a planned window (tg_road_classify): no fork over it.
+             * The zone is the fork proper, from the first widened span (F - WIDEN) to the rejoin: a deck in the
+             * 2-span margins around it is fine (seed 99991: a 2-span stream at 771..772, the margin of its left fork
+             * at 779, whose widening starts at 773). A deck in the fork moves the fork forward just past it, up
+             * to 24 spans, when the moved fork keeps one lane count, no structure and the curvature cap the walk's
+             * straightening gives a planned window; otherwise the fork is skipped. The next fork keeps its planned
+             * position (R_plan), the one the walk straightened. */
+            {
+                int st_at = -1, st_last = -1;
+                for (q = F - TD5_TG_BRANCH_WIDEN; q <= R; q++)
+                    if (q >= 0 && q < nl->count && tg_struct_kind(q) != TG_ST_NONE) { if (st_at < 0) st_at = q; st_last = q; }
+                if (st_at >= 0) {
+                    int F2 = st_last + TD5_TG_BRANCH_WIDEN + 1, R2 = F2 + 1 + L, ok2 = 0;
+                    if (F2 - F <= 24 && R2 + 24 < ring) {
+                        ok2 = 1;
+                        for (q = F2 - TD5_TG_BRANCH_WIDEN - 2; q <= R2 + 2 && ok2; q++)
+                            if (q < 0 || q >= nl->count || nl->v[q].lanes != lanes ||
+                                (q >= F2 - TD5_TG_BRANCH_WIDEN && q <= R2 && tg_struct_kind(q) != TG_ST_NONE))
+                                ok2 = 0;
+                        if (ok2 && tg_fork_region_max_curve(nl, F2, L, ring) > tg_fork_region_max_curve(nl, F, L, ring) + 0.002 &&
+                            tg_fork_region_max_curve(nl, F2, L, ring) > TD5_TG_FORK_MAX_TURN + 0.002)
+                            ok2 = 0;
+                    }
+                    if (ok2) {
+                        TD5_LOG_W(LOG_TAG, "trackgen: fork %u F=%d moved to F=%d: a structure (spans %d..%d) in its "
+                                  "approach", i, F, F2, st_at, st_last);
+                        F = F2; R = R2;
+                    } else {
+                        TD5_LOG_W(LOG_TAG, "trackgen: fork %u at F=%d skipped: a structure (span %d) inside its window "
+                                  "(move to F=%d: shift %d, curve %.4f vs %.4f, lanes %d..%d)", i, F, st_at, F2, F2 - F,
+                                  (R2 + 24 < ring) ? tg_fork_region_max_curve(nl, F2, L, ring) : -1.0,
+                                  tg_fork_region_max_curve(nl, F, L, ring),
+                                  (F2 - TD5_TG_BRANCH_WIDEN - 2 >= 0 && F2 - TD5_TG_BRANCH_WIDEN - 2 < nl->count) ? nl->v[F2 - TD5_TG_BRANCH_WIDEN - 2].lanes : -1,
+                                  (R2 + 2 < nl->count) ? nl->v[R2 + 2].lanes : -1);
+                        pos = R_plan + fork_gap;
+                        continue;
+                    }
+                }
             }
             /* [R6 item 10] Verify the walk-time straightening (tg_span_in_fork_run
              * clamp) actually gentled this fork's span range: a fork left on a
@@ -350,7 +390,7 @@ void tg_fork_place(const TG_NodeList *nl, int ring)
             s_forks[s_fork_count].clen = L;
             off += 1 + s_forks[s_fork_count].clen;
             s_fork_count++;
-            pos = R + fork_gap;                   /* [R20] gap before the next fork */
+            pos = R_plan + fork_gap;              /* [R20] gap before the next fork (planned, see item C) */
         }
 
     }
