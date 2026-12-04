@@ -32,6 +32,8 @@ static const TD5_ChangelogLine k_changelog_lines[] = {
     { CL_SECTION, "LAST 7 DAYS" },
     { CL_BLANK,   "" },
     { CL_DATE,    "December 4 (round F)" },
+    { CL_ITEM,    "Pelton: AI cars in the pit lane no longer" },
+    { CL_ITEM,    "  hit the wall where its right lane ends." },
     { CL_ITEM,    "AUTO TRACK: the checkpoint timer works. Each" },
     { CL_ITEM,    "  checkpoint adds time for the road to the" },
     { CL_ITEM,    "  next one, under a STAGE banner." },

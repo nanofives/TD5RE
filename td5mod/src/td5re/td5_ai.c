@@ -6715,6 +6715,36 @@ static void td5_ai_smart_lane_bias(int slot) {
      * same line, or the bias (cu - u_base) * cwidth walks the aim off it. */
     if (on_branch && frame_raw && s_td6_branch_route_on == 1 && g_active_td6_level > 0)
         u_base = 0.5;
+    /* [round F FD item D] TD6 BRANCH LANE DROP. On a TD6 branch the lane byte is the MAIN road's (see
+     * ai_td6_branch_rb: TD6's RIGHT.TRK covers the ring only), which on Pelton's pit lane is u ~0.7: the RIGHT
+     * lane of the 3-lane branch, and that lane ENDS at raw 507 (type 5, the right rail closing ~1000 units a
+     * span). Every SMART car that took the pit lane drove into that wall at ~520 (530 -> 43 in one tick); with
+     * two cars in the lane the second rear-ended the first and stayed (za-td6-branch-pelton, slot 2 raw 506).
+     * When a lane-drop span (type 5 right / 6 left / 7 both) lies within 6 spans ahead on the branch, the base
+     * line moves into the centre of the outermost lane that continues. TD5RE_TD6_BRANCH_LANE_DROP=0 = off. */
+    /* [round F FD item D] TD6 BRANCH LANE DROP. On a TD6 branch the lane byte is the MAIN road's (see
+     * ai_td6_branch_rb: TD6's RIGHT.TRK covers the ring only), which on Pelton's pit lane is u ~0.62..0.7: the
+     * RIGHT lane of the 3-lane branch, and that lane ENDS at raw 507 (type 5, the right rail closing ~1000 units
+     * a span). Every SMART car that took the pit lane drove into that wall at ~520 (530 -> 43 in one tick); with
+     * two cars in the lane the second rear-ended the first and stayed (za-td6-branch-pelton, slot 2 raw 506).
+     * When a lane-drop span (type 5 right / 6 left / 7 both) lies within 6 spans ahead on the branch, the TARGET
+     * is held inside the centre of the outermost lane that continues (applied with the wall clamp below; the
+     * base line is the bias reference and stays the table's). TD5RE_TD6_BRANCH_LANE_DROP=0 = off. */
+    double drop_lo = 0.0, drop_hi = 1.0;
+    if (on_branch && frame_raw && g_active_td6_level > 0 && L >= 2 && g_strip_span_base) {
+        static int s_drop_on = -1;
+        if (s_drop_on < 0) s_drop_on = td5_env_flag_on("TD5RE_TD6_BRANCH_LANE_DROP");
+        if (s_drop_on) {
+            const uint8_t *st = (const uint8_t *)g_strip_span_base;
+            int q;
+            for (q = span_raw; q <= span_raw + 6 && q < span_count; q++) {
+                const int ty = st[(size_t)q * 0x18];
+                if (ty == 5 || ty == 7) drop_hi = ((double)L - 1.5) / (double)L;
+                if (ty == 6 || ty == 7) drop_lo = 1.5 / (double)L;
+                if (ty >= 5 && ty <= 7) break;
+            }
+        }
+    }
     int proj_span = (span_raw >= 0 && span_raw < span_count) ? span_raw : span;
     double u_self = smart_actor_u(actor, proj_span);
 
@@ -6998,6 +7028,8 @@ static void td5_ai_smart_lane_bias(int slot) {
     double clamp_margin = rays_on ? SMART_RAY_MARGIN : WALL_MARGIN;
     if (target_u < clamp_margin)       target_u = clamp_margin;
     if (target_u > 1.0 - clamp_margin) target_u = 1.0 - clamp_margin;
+    if (target_u > drop_hi) target_u = drop_hi;   /* [round F FD item D] a lane that ends ahead */
+    if (target_u < drop_lo) target_u = drop_lo;
 
     double best_u = target_u;
 

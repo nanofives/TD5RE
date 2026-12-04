@@ -1604,6 +1604,36 @@ static void st_za_tick(int rel)
         raw = (int)a->track_span_raw;
         acc = (int)a->track_span_accumulated;
         onb = raw > ring;
+#ifndef TD5RE_RELEASE
+        {   /* [round F FD item D] DEV TD5RE_ZA_TRACE="slot,lo,hi": per-tick trace of one car on raw spans lo..hi, with
+             * every other racer within 2 spans of it (span, sub, speed, lateral distance) */
+            static int tr_slot = -2, tr_lo = 0, tr_hi = -1;
+            if (tr_slot == -2) {
+                const char *e = getenv("TD5RE_ZA_TRACE");
+                tr_slot = -1;
+                if (e && sscanf(e, "%d,%d,%d", &tr_slot, &tr_lo, &tr_hi) != 3) tr_slot = -1;
+            }
+            if (s == tr_slot && raw >= tr_lo && raw <= tr_hi) {
+                char nb[256]; size_t o = 0; int q, dl = 0, dr = 0;
+                td5_track_rail_dists(raw, a->world_pos.x, a->world_pos.z, &dl, &dr);
+                nb[0] = 0;
+                for (q = 0; q < n && o < sizeof nb; q++) {
+                    TD5_Actor *b = td5_game_get_actor(q);
+                    int br;
+                    if (q == s || !b) continue;
+                    br = (int)b->track_span_raw;
+                    if (br < raw - 2 || br > raw + 2) continue;
+                    o += (size_t)snprintf(nb + o, sizeof nb - o, " s%d@%d/%d v=%d d=%d", q, br, (int)b->track_sub_lane_index,
+                                          (int)(b->longitudinal_speed >> 8),
+                                          (int)(sqrt(((double)b->world_pos.x - a->world_pos.x) * ((double)b->world_pos.x - a->world_pos.x) +
+                                                     ((double)b->world_pos.z - a->world_pos.z) * ((double)b->world_pos.z - a->world_pos.z)) / 256.0));
+                }
+                TD5_LOG_I(LOG_TAG, "zatrace: rel=%d slot=%d span=%d sub=%d dl=%d dr=%d v=%d steer=%d yaw=%d |%s",
+                          rel, s, raw, (int)a->track_sub_lane_index, dl, dr, (int)(a->longitudinal_speed >> 8),
+                          (int)a->steering_command, (int)(((a->euler_accum.yaw) >> 8) & 0xFFF), nb);
+            }
+        }
+#endif
         if (onb && !s_za_was_branch[s]) s_za_entries++;
         if (!onb && s_za_was_branch[s]) s_za_traversals++;
         s_za_was_branch[s] = onb;
