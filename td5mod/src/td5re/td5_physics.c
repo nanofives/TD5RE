@@ -166,7 +166,12 @@ static inline int32_t phys_surface_grip(int surface)
     int32_t g;
     if (td5_track_td6_surface_grid_loaded()) g = td5_track_td6_surface_grip_q8(surface & 0x1F);
     else g = (int32_t)s_surface_friction[surface & 0x1F];
-    return phys_snow_grip_boost(g);   /* [SNOW GRIP] no-op off SNOW weather */
+    g = phys_snow_grip_boost(g);   /* [SNOW GRIP] no-op off SNOW weather */
+    {   /* [round F FB item 5] wet city roads keep TD5RE_RAIN_GRIP percent (integer: tick-exact); 100 elsewhere */
+        const int pct = td5_weather_grip_pct();
+        if (pct < 100) g = (int32_t)(((int64_t)g * pct) / 100);
+    }
+    return g;
 }
 static inline int32_t phys_surface_drag(int surface)
 {

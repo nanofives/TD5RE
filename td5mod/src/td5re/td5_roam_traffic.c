@@ -19,6 +19,7 @@
 #include <math.h>
 
 #include "td5_platform.h"
+#include "td5_vfx.h"            /* [round F FB item 5] td5_weather_roads_wet / td5_weather_grip_pct */
 #include "td5_config.h"
 #include "td5_fp.h"
 #include "td5re.h"
@@ -203,6 +204,10 @@ static void rt_read_knobs(void)
     T.wb          = td5_env_int("TD5RE_ROAM_TRAFFIC_WB", 26, 10, 60) / 10.0;          /* m x10   */
     T.a_lat       = td5_env_int("TD5RE_ROAM_TRAFFIC_ALAT", 28, 5, 100) / 10.0;        /* m/s2 x10 */
     T.a_brake     = td5_env_int("TD5RE_ROAM_TRAFFIC_BRAKE", 30, 5, 100) / 10.0;       /* m/s2 x10 */
+    if (td5_weather_grip_pct() < 100) {   /* [round F FB item 5] wet roads */
+        T.a_lat   *= td5_weather_grip_pct() / 100.0;
+        T.a_brake *= td5_weather_grip_pct() / 100.0;
+    }
     T.speed_pct   = td5_env_int("TD5RE_ROAM_TRAFFIC_SPEED", 100, 20, 300) / 100.0;
     T.log_every   = td5_env_int("TD5RE_ROAM_TRAFFIC_LOG", 0, 0, 3600);
     /* [roam LG] a street with a posted limit: cruise at TD5RE_ROAM_TRAFFIC_LIMIT_PCT of it (80: a tagged 40 street gives

@@ -780,6 +780,9 @@ void td5_sound_release_race_channels(void)
  *   The siren-channel marker is intentionally folded into s_siren_refreshed /
  *   s_siren_active_flag flag resets at the end of the function instead of an
  *   array-indexed marker write. */
+static long s_bank_reloads;   /* [round F FB] engine-voice banks loaded mid-race (voice steals), process total */
+long td5_sound_bank_reloads(void) { return s_bank_reloads; }
+
 int td5_sound_load_vehicle_bank(const char *car_dir, int vehicle_index,
                                 int is_reverb_vehicle)
 {
@@ -854,6 +857,8 @@ int td5_sound_load_vehicle_bank(const char *car_dir, int vehicle_index,
                 s_slot_to_buffer[slot + TD5_SOUND_DUP_OFFSET] = -1;
         }
     }
+
+    if (!first_load) s_bank_reloads++;   /* [round F FB] a mid-race voice steal (f-fb-voice-steal counts them) */
 
     /* Initialize per-vehicle state to "stopped" */
     s_engine_state[voice * 2]     = ENGINE_STATE_STOPPED; /* P1 */

@@ -939,13 +939,13 @@ static void geo_opt_step(int row, int d)
 
 /* [roam QA] What each row slot of the panel edits, per mode:
  *   SPRINT / CIRCUIT slot 0 TIME OF DAY, 1..5 the race settings, 6 TERRAIN HEIGHT
- *   FREE ROAM setup  slot 0 TIME OF DAY, 1 TRAFFIC, 2 COPS, 3 TERRAIN HEIGHT
+ *   FREE ROAM setup  slot 0 TIME OF DAY, 1 TRAFFIC, 2 COPS, 3 WEATHER, 4 TERRAIN HEIGHT
  * TIME OF DAY and TERRAIN HEIGHT are k_geo_opts rows (env knobs the roam session reads at start:
  * td5_trackgen_roam_is_night, TD5RE_GEO_EXAGGERATION); the race settings live in td5_roam_prefs,
  * TRAFFIC / COPS of free roam in td5_roam_free_prefs (td5_roam_handoff.h). */
 enum { GEO_SLOT_NONE = 0, GEO_SLOT_OPT, GEO_SLOT_RR, GEO_SLOT_FREE };
-#define GEO_FREE_ROWS 2
-static const char *const k_free_label[GEO_FREE_ROWS] = { "TRAFFIC", "COPS" };
+#define GEO_FREE_ROWS 3
+static const char *const k_free_label[GEO_FREE_ROWS] = { "TRAFFIC", "COPS", "WEATHER" };   /* [round F FB item 5] WEATHER */
 
 static int geo_slot_kind(int slot, int *idx)
 {
@@ -955,7 +955,8 @@ static int geo_slot_kind(int slot, int *idx)
         case 0: *idx = GO_ROW_TIME;    return GEO_SLOT_OPT;
         case 1: *idx = 0;              return GEO_SLOT_FREE;
         case 2: *idx = 1;              return GEO_SLOT_FREE;
-        case 3: *idx = GO_ROW_TERRAIN; return GEO_SLOT_OPT;
+        case 3: *idx = 2;              return GEO_SLOT_FREE;   /* [round F FB item 5] WEATHER */
+        case 4: *idx = GO_ROW_TERRAIN; return GEO_SLOT_OPT;
         default:                       return GEO_SLOT_NONE;
         }
     }
@@ -970,7 +971,8 @@ static void geo_free_value(int row, char *buf, size_t cap)
     TD5_RoamFreePrefs f;
     td5_roam_free_prefs_get(&f);
     if (row == 0) snprintf(buf, cap, "%s", f.traffic >= 2 ? TR("HIGH") : (f.traffic == 1 ? TR("LOW") : TR("OFF")));
-    else          snprintf(buf, cap, "%s", f.cops ? TR("ON") : TR("OFF"));
+    else if (row == 1) snprintf(buf, cap, "%s", f.cops ? TR("ON") : TR("OFF"));
+    else          snprintf(buf, cap, "%s", f.weather ? TR("RAIN") : TR("DRY"));   /* [round F FB item 5] */
 }
 
 static void geo_free_step(int row, int d)
@@ -979,10 +981,12 @@ static void geo_free_step(int row, int d)
     td5_roam_free_prefs_get(&f);
     if (d == 0) d = 1;
     if (row == 0) f.traffic = (f.traffic + d + 3) % 3;   /* OFF / LOW / HIGH */
-    else          f.cops = !f.cops;
+    else if (row == 1) f.cops = !f.cops;
+    else          f.weather = !f.weather;   /* [round F FB item 5] DRY / RAIN: the whole session */
     td5_roam_free_prefs_set(&f);
     TD5_LOG_I(LOG_TAG, "FREE ROAM SETUP: %s -> %s", k_free_label[row],
-              row == 0 ? (f.traffic >= 2 ? "HIGH" : (f.traffic == 1 ? "LOW" : "OFF")) : (f.cops ? "ON" : "OFF"));
+              row == 0 ? (f.traffic >= 2 ? "HIGH" : (f.traffic == 1 ? "LOW" : "OFF"))
+              : row == 1 ? (f.cops ? "ON" : "OFF") : (f.weather ? "RAIN" : "DRY"));
 }
 
 static void geo_rr_step(int row, int d);
@@ -1394,7 +1398,11 @@ static void geo_draw_city_note(float sx, float sy)
     td5_plat_render_set_preset(TD5_PRESET_OPAQUE_LINEAR);
     geo_frame_rect(px, (float)GEO_SECT_Y, pw, 286.0f, GEO_COL_FRAME, sx, sy);
     {   /* condensed to the panel: es-AR at 4:3 ran past its right edge */
-        const char *hdr = s_roam_mode ? TR("DRIVE THE CITY") : TR("RACE IN THE CITY");
+        TD5_RoamFreePrefs wf;
+        const char *hdr;
+        td5_roam_free_prefs_get(&wf);   /* [round F FB item 5] the session's weather is set on the FREE ROAM screen */
+        hdr = s_roam_mode ? (wf.weather ? TR("DRIVE THE CITY: RAIN") : TR("DRIVE THE CITY"))
+                          : (wf.weather ? TR("RACE IN THE CITY: RAIN") : TR("RACE IN THE CITY"));
         const float fit = fe_fit_text_scale(hdr, (pw - 12.0f) * sx, sx, sy);
         fe_draw_text_centered((px + pw * 0.5f) * sx, ((float)GEO_SECT_Y + 6.0f) * sy, hdr, 0xFFE3D708u, sx * fit, sy);
     }

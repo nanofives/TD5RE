@@ -23,6 +23,7 @@
 /* TD5_ACTOR_STRIDE: now sizeof(TD5_Actor), so the struct must be in scope. */
 #include "../../../re/include/td5_actor_struct.h"
 #include "td5_config.h"   /* shared TD5RE_* env-knob helpers */
+#include "td5_roam_mode.h" /* [round F FB item 5] td5_roam_active: rain grip in the city only */
 
 #include <stdbool.h>
 #include <stdlib.h>
@@ -1374,7 +1375,17 @@ void td5_vfx_update_ambient_density(TD5_Actor *actor, int view_index) {
      * (Was config+0x36 here — off by 2; that read density-as-seg and produced
      *  garbage zoning. e.g. Moscow/level001 pairs at +0x34 = {100,32},{400,0},
      *  {900,0},{1000,128},{1500,128},{1600,0}.) */
-    if (g_track_environment_config) {
+    if (td5_roam_active()) {
+        /* [round F FB item 5] the city has no spans: a free-roam session in RAIN rains everywhere at
+         * TD5RE_ROAM_RAIN_DENSITY drops per pane (of 128), CLEAR at none */
+        static int s_roam_density = -1;
+        if (s_roam_density < 0) {
+            s_roam_density = td5_env_int("TD5RE_ROAM_RAIN_DENSITY", 96, 0, TD5_VFX_MAX_WEATHER_PARTICLES);
+            TD5_LOG_I(LOG_TAG, "weather: roam_rain_density: TD5RE_ROAM_RAIN_DENSITY=%d (drops per pane in a RAIN session)",
+                      s_roam_density);
+        }
+        s_weather_target_density[vi] = g_td5.weather == TD5_WEATHER_RAIN ? s_roam_density : 0;
+    } else if (g_track_environment_config) {
         int32_t pair_count;
         memcpy(&pair_count, g_track_environment_config + 0x2C, sizeof(int32_t));
         if (pair_count > TD5_VFX_MAX_DENSITY_PAIRS)
@@ -3697,6 +3708,26 @@ int td5_vfx_get_weather_active_count(int view_index)
 int td5_vfx_get_weather_type(void)
 {
     return s_weather_type;
+}
+
+int td5_weather_roads_wet(void)
+{
+    return g_td5.weather != TD5_WEATHER_CLEAR;
+}
+
+static int s_wx_force_grip = -1;
+void td5_weather_dev_force_grip(int pct) { s_wx_force_grip = pct < 50 || pct > 100 ? -1 : pct; }
+
+int td5_weather_grip_pct(void)
+{
+    static int s_pct = -1;
+    if (s_pct < 0) {
+        s_pct = td5_env_int("TD5RE_RAIN_GRIP", 85, 50, 100);
+        TD5_LOG_I(LOG_TAG, "weather: rain_grip: TD5RE_RAIN_GRIP=%d%% (the grip a wet city road keeps; 100 = wet looks "
+                  "only; free roam in RAIN only)", s_pct);
+    }
+    if (g_td5.weather != TD5_WEATHER_RAIN || !td5_roam_active()) return 100;
+    return s_wx_force_grip >= 0 ? s_wx_force_grip : s_pct;
 }
 
 /* ========================================================================

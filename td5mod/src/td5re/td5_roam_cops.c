@@ -19,6 +19,7 @@
 #include <math.h>
 
 #include "td5_platform.h"
+#include "td5_vfx.h"            /* [round F FB item 5] td5_weather_roads_wet / td5_weather_grip_pct */
 #include "td5_config.h"
 #include "td5_fp.h"
 #include "td5re.h"
@@ -261,6 +262,10 @@ static void rc_read_knobs(void)
     C.turn_sight  = td5_env_int("TD5RE_ROAM_COP_TURN_SIGHT", 1, 0, 1);
     C.a_lat       = td5_env_int("TD5RE_ROAM_COPS_ALAT", 45, 10, 150) / 10.0;
     C.a_brake     = td5_env_int("TD5RE_ROAM_COPS_BRAKE", 55, 10, 150) / 10.0;
+    if (td5_weather_grip_pct() < 100) {   /* [round F FB item 5] wet roads */
+        C.a_lat   *= td5_weather_grip_pct() / 100.0;
+        C.a_brake *= td5_weather_grip_pct() / 100.0;
+    }
     if (C.r_spawn_max < C.r_spawn_min + 20.0) C.r_spawn_max = C.r_spawn_min + 20.0;
     if (C.r_despawn < C.r_spawn_max + 40.0) C.r_despawn = C.r_spawn_max + 40.0;
 }

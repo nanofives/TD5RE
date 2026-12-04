@@ -85,6 +85,7 @@
 #include <math.h>
 
 #include "td5_platform.h"
+#include "td5_vfx.h"            /* [round F FB item 5] td5_weather_roads_wet / td5_weather_grip_pct */
 #include "td5_config.h"
 #include "td5_geo.h"
 #include "td5_geo_frame.h"      /* [roam M] the geographic -> game reflection */
@@ -2329,7 +2330,9 @@ static void rr_first_draw_fog(void)
     if (s_rr.fog_done) return;
     s_rr.fog_done = 1;
     if (rr_roam_active()) {
-        const int rgb = td5_env_int("TD5RE_ROAM_RENDER_FOG_RGB", 0x5A5E66, 0, 0xFFFFFF);
+        const int rgb = td5_weather_roads_wet()   /* [round F FB item 5] rain: a darker, wetter haze */
+                      ? td5_env_int("TD5RE_ROAM_RAIN_FOG_RGB", 0x3E434B, 0, 0xFFFFFF)
+                      : td5_env_int("TD5RE_ROAM_RENDER_FOG_RGB", 0x5A5E66, 0, 0xFFFFFF);
         const int on  = td5_env_int("TD5RE_ROAM_RENDER_FOG", 1, 0, 1);
         if (on) td5_render_configure_fog((uint32_t)rgb, 1);
     }

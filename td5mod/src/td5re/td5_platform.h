@@ -698,6 +698,7 @@ int td5_plat_audio_active_channels(void);
 
 /** Log the voice allocation/release/steal/fail counters under `tag`. */
 void td5_plat_audio_log_stats(const char *tag);
+int  td5_plat_audio_live_buffers(void);   /* [round F FB] sample buffers loaded now (the pool holds 256) */
 
 /** Start streaming a WAV file through a double-buffered DirectSound buffer. */
 int td5_plat_audio_stream_play(const char *wav_path, int loop);
