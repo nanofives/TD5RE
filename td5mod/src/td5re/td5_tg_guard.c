@@ -10,7 +10,7 @@
 const char *const k_guard_kind_name[TG_GK_COUNT] = {
     "other", "skirt", "road", "branch-road", "tunnel", "gantry", "end-wall",
     "deck", "water", "coast", "decal", "city", "block", "cross", "flora",
-    "park-tree", "terrain", "building", "prop", "rail", "branch-side", "island"
+    "park-tree", "terrain", "building", "prop", "rail", "branch-side", "island", "divided"
 };
 
 /* [R8] Is this exempt kind's licence SPAN-LOCAL? A bridge deck, a bore, a
@@ -40,7 +40,8 @@ static const unsigned char k_guard_kind_local[TG_GK_COUNT] = {
     0, 0, 0, 0, 0,                 /* city block cross flora park-tree */
     0,                             /* terrain -- wide by design, see above */
     0, 0, 0, 0,                    /* building prop rail branch-side */
-    0                              /* island -- as wide as the ring (round F FD feature 4) */
+    0,                             /* island -- as wide as the ring (round F FD feature 4) */
+    0                              /* divided -- a stretch's other carriageway and median (round F FD feature 5) */
 };
 
 static const unsigned char k_guard_kind_class[TG_GK_COUNT] = {
@@ -73,7 +74,8 @@ static const unsigned char k_guard_kind_class[TG_GK_COUNT] = {
     TG_GKC_FURNITURE, /* prop       */
     TG_GKC_SCENERY,  /* rail        */
     TG_GKC_SCENERY,  /* branch-side */
-    TG_GKC_EXEMPT    /* island: authored between the two halves, inside the drivable envelope by construction */
+    TG_GKC_EXEMPT,   /* island: authored between the two halves, inside the drivable envelope by construction */
+    TG_GKC_EXEMPT    /* divided: the oncoming carriageway and its median, authored beside the road */
 };
 
 /* [S2h] One row per thread slot (was __thread -- see tg_tslot). */
@@ -1974,9 +1976,11 @@ int tg_guard_validate_entry(const TG_NodeList *nl, int ring, int s0,
                 tg_acct(TG_ACCT_R8_GUARD, si);
                 if (rejected <= 8)
                     TD5_LOG_W(LOG_TAG, "on-road guard: rejected %s mesh at span "
-                              "%d (coverage %.0f, %u verts, marked @%d)",
+                              "%d (coverage %.0f, %u verts, marked @%d, page %u)",
                               k_guard_kind_name[kind], si, depth,
-                              tg_rd_u32(b + off + 0x08), mark_si);
+                              tg_rd_u32(b + off + 0x08), mark_si,
+                              (unsigned)(b[off + tg_rd_u32(b + off + 0x2C) + 2] |
+                                         (b[off + tg_rd_u32(b + off + 0x2C) + 3] << 8)));
             }
         }
 

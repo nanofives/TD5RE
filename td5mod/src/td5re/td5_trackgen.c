@@ -2864,6 +2864,19 @@ int tg_emit_strip(const TG_NodeList *nl, TG_Buf *out, int *out_spans)
                       out->len, (unsigned)(vtx_off + vtx_count * 6));
             ok = 0;
         }
+        /* [round F FD feature 5] DIVIDED stretches for the runtime (td5_track.c ld_parse): u32 'LDIR', u32 n, then per
+         * stretch u32 lo, hi (main spans whose race road carries no oncoming lane: the oncoming carriageway is apart).
+         * Only written when a stretch was built, so every other build keeps its bytes. First in the trailer chain. */
+        if (ok) {
+            int dlo[8], dhi[8];
+            const int nd = tg_div_runs(dlo, dhi, 8);
+            if (nd > 0) {
+                int j;
+                tg_put_u32(out, 0x5249444Cu);
+                tg_put_u32(out, (unsigned int)nd);
+                for (j = 0; j < nd; j++) { tg_put_u32(out, (unsigned int)dlo[j]); tg_put_u32(out, (unsigned int)dhi[j]); }
+            }
+        }
         /* [round F FD feature 4] ROUNDABOUTS for the runtime (td5_track.c ra_parse): u32 'RABT', u32 nrings, u32 narms,
          * then per ring u32 F, R, corridor first, corridor last, then per arm u32 span (the ring span the arm leaves: a
          * main span, or a corridor span), u32 left (the arm is on that span's left), u32 progress (the main span beside
@@ -3972,6 +3985,8 @@ static int tg_scenery_entry(int e)
             }
             /* [R7 GUARD] the ground skirt underlaps the road by design. */
             tg_guard_mark(moff[nmesh - 1], meshes.len, TG_GK_SKIRT, si);
+            /* [round F FD feature 5] a divided stretch: the oncoming carriageway, median, wall, dressing */
+            if (si < s_ring_len && !tg_div_emit_span(nl, si, &meshes, moff, &nmesh, TG_MAX_MESHES_PER_ENTRY)) { ok = 0; break; }
             {
             const size_t road_ex0 = meshes.len;   /* [R7 GUARD] road+gore+divider */
             moff[nmesh++] = meshes.len;

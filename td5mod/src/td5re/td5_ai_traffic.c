@@ -2558,6 +2558,15 @@ static int trf_battle_evasive_on(void)
     return td5_game_battle_mode_active() && g_td5.mp_mode_config.battle_evasive;
 }
 
+/* [round F FD feature 5] the direction of `lane` on `span`: on a divided stretch (the 'LDIR' strip trailer) the race
+ * road carries no oncoming lane, every lane runs forward; elsewhere trf_dyn_lane_direction. Battle mode still sends
+ * every lane oncoming. No stretch on the track: identical to trf_dyn_lane_direction. */
+static int trf_dyn_lane_direction(int lane_count, int lane);
+static int trf_dyn_lane_direction_at(int span, int lane_count, int lane)
+{
+    if (!trf_force_oncoming() && span >= 0 && td5_track_span_all_forward(span)) return 0;
+    return trf_dyn_lane_direction(lane_count, lane);
+}
 static int trf_dyn_lane_direction(int lane_count, int lane)
 {
     /* [TRAFFIC BATTLE] Every lane heads oncoming — takes precedence over the
@@ -2625,7 +2634,7 @@ static int trf_dyn_lane_change_blocked(int slot, int lane_count, int cand_lane)
     if (slot < 0 || slot >= TD5_MAX_TOTAL_ACTORS) return 0;
     rs = route_state(slot);
     if (!rs) return 0;
-    return trf_dyn_lane_direction(lane_count, cand_lane) !=
+    return trf_dyn_lane_direction_at((int)(int16_t)ACTOR_I16(actor_ptr(slot), ACTOR_SPAN_NORMALIZED), lane_count, cand_lane) !=
            (rs[RS_ROUTE_DIRECTION_POLARITY] & 1);
 }
 
@@ -4318,7 +4327,7 @@ static int trf_dyn_pick_lane_dir(int slot, int span, int lane_count,
         for (pass = (desired_pol >= 0) ? 0 : 1; pass <= 1; pass++) {
             for (int k = 0; k < lane_count; k++) {
                 int lane = (start + k) % lane_count;
-                int nat  = trf_dyn_lane_direction(lane_count, lane);
+                int nat  = trf_dyn_lane_direction_at(span, lane_count, lane);
                 int pol  = (pass == 0) ? (desired_pol & 1) : nat;
                 if (lane < band_lo || lane > band_hi)
                     continue;   /* [task#18] outside the drivable band = sidewalk */
@@ -7088,7 +7097,7 @@ int td5_ai_traffic_police_dev_plant_cop(int spans_ahead)
     my_lane = (int)ACTOR_U8(pl, ACTOR_SUB_LANE_INDEX);
     for (int pass = 0; pass < 2 && lane < 0; pass++)
         for (int l = 0; l < lanes; l++) {
-            if (trf_dyn_lane_direction(lanes, l) != 0) continue;
+            if (trf_dyn_lane_direction_at(span, lanes, l) != 0) continue;
             if (td5_track_surface_is_slow(td5_track_get_span_lane_surface(span, l))) continue;
             if (pass == 0 && l == my_lane) continue;
             lane = l;
@@ -7226,7 +7235,7 @@ int td5_ai_traffic_dev_plant_wreck_at(int anchor, int spans_ahead)
     if (lanes <= 0) return -1;
     lane = (int)ACTOR_U8(pl, ACTOR_SUB_LANE_INDEX);
     if (lane >= lanes) lane = lanes - 1;
-    pol = trf_dyn_lane_direction(lanes, lane);
+    pol = trf_dyn_lane_direction_at(span, lanes, lane);
     trf_dyn_place(pick, span, lane, pol);
     s_trf_dyn_state[pick] = TRF_DYN_ACTIVE;
     s_trf_dyn_alpha[pick] = 255;

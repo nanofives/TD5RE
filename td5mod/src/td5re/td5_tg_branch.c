@@ -802,6 +802,7 @@ void tg_fork_place(const TG_NodeList *nl, int ring)
             pos = R_plan + fork_gap;              /* [R20] gap before the next fork (planned, see item C) */
         }
         tg_shortcut_place(nl, ring);              /* [round F FD feature 3] */
+        tg_div_plan(nl, ring);                    /* [round F FD feature 5] after the forks: stretches keep out of them */
     }
     s_fork_placed = 1;
 }
@@ -1322,6 +1323,10 @@ double tg_carriageway_reach(const TG_NodeList *nl, int si, double side)
     double reach = tg_road_half_width(nl, si);
     int i;
 
+    {   /* [round F FD feature 5] a divided stretch's oncoming carriageway is a carriageway too */
+        const double dr = (nl && si >= 0 && si + 1 < nl->count) ? tg_div_reach(nl, si, side) : 0.0;
+        if (dr > reach) reach = dr;
+    }
     if (!tg_branches_enabled()) return reach;
     if (!nl || si < 0 || si + 1 >= nl->count) return reach;
 

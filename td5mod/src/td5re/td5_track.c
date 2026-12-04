@@ -209,6 +209,33 @@ static size_t ra_parse(const uint8_t *blob, size_t size, size_t pos)
     return p;
 }
 int td5_track_ra_ring_count(void) { return s_ra_ring_n; }
+/* [round F FD feature 5] DIVIDED stretches (auto track): u32 'LDIR' (0x5249444C), u32 n, then per stretch u32 lo, hi.
+ * On those main spans the race road carries no oncoming lane (the oncoming carriageway is apart): every lane runs
+ * forward for the traffic. Absent = none. */
+static int s_ld_lo[16], s_ld_hi[16], s_ld_n = 0;
+static size_t ld_parse(const uint8_t *blob, size_t size, size_t pos)
+{
+    uint32_t magic, n, i, w[2];
+    s_ld_n = 0;
+    if (!blob || pos + 8 > size) return pos;
+    memcpy(&magic, blob + pos, 4);
+    if (magic != 0x5249444Cu) return pos;
+    memcpy(&n, blob + pos + 4, 4);
+    if (n == 0 || n > 16u || pos + 8 + (size_t)n * 8u > size) return pos;
+    for (i = 0; i < n; i++) {
+        memcpy(w, blob + pos + 8 + (size_t)i * 8u, 8u);
+        if ((int)w[0] < 0 || w[1] < w[0] || (int)w[1] >= s_span_count) continue;
+        s_ld_lo[s_ld_n] = (int)w[0]; s_ld_hi[s_ld_n] = (int)w[1]; s_ld_n++;
+    }
+    TD5_LOG_I(LOG_TAG, "divided stretches: %d read from the strip trailer", s_ld_n);
+    return pos + 8 + (size_t)n * 8u;
+}
+int td5_track_span_all_forward(int span)
+{
+    int i;
+    for (i = 0; i < s_ld_n; i++) if (span >= s_ld_lo[i] && span <= s_ld_hi[i]) return 1;
+    return 0;
+}
 int td5_track_ra_ring(int i, int *F, int *R, int *c0, int *c1)
 {
     if (i < 0 || i >= s_ra_ring_n) return 0;
@@ -4799,6 +4826,7 @@ int td5_track_load_strip(const void *data, size_t size)
     corr_map_free();
     sl_free();
     s_ra_arm_n = 0; s_ra_ring_n = 0;   /* [round F FD feature 4] */
+    s_ld_n = 0;                         /* [round F FD feature 5] */
     mg_free();
     td5_camera_bind_track_geometry(NULL, NULL);
     free_display_lists();
@@ -4920,7 +4948,8 @@ int td5_track_load_strip(const void *data, size_t size)
     if (s_jump_entries && s_jump_entry_count > 0 && g_active_td6_level == 0) {
         /* [R1018 L] the side-link trailer (block loops) sits in front of the corridor map */
         size_t tpos = (size_t)vertex_offset + (size_t)s_secondary_count * 6u;
-        tpos = ra_parse(s_strip_blob, size, tpos);      /* [round F FD feature 4] roundabout arms, first */
+        tpos = ld_parse(s_strip_blob, size, tpos);      /* [round F FD feature 5] divided stretches, first */
+        tpos = ra_parse(s_strip_blob, size, tpos);      /* [round F FD feature 4] roundabout arms */
         tpos = mg_parse(s_strip_blob, size, tpos);      /* [R1023 D] median gaps come first */
         tpos = sl_parse(s_strip_blob, size, tpos);
         corr_map_parse(s_strip_blob, size, tpos);

@@ -2998,7 +2998,10 @@ int tg_emit_bridge_rails(const TG_NodeList *nl, int si,
         const int    bmp = tg_r9_bridge_tex() ? TD5_TG_PAGE_R9_BEAM  : pier_page;
         const double latl = tie ? tg_bridge_column_lateral(nl, si,  1.0) : half0;
         const double latr = tie ? tg_bridge_column_lateral(nl, si, -1.0) : half0;
-        const double beamhalf = tie ? (latl > latr ? latl : latr) : half0;
+        /* [round F FD feature 4] on a ring's island side the legs are not symmetric: the beam spans leg to leg */
+        const int ra_isl = tg_ra_island_side(si, 1.0) || tg_ra_island_side(si, -1.0);
+        const double beamhalf = ra_isl ? (latl + latr) * 0.5 : tie ? (latl > latr ? latl : latr) : half0;
+        const double beamc = ra_isl ? (latl - latr) * 0.5 : 0.0;
         const double ry = n0->y + TD5_TG_BRIDGE_RAIL_BASE
                         + TD5_TG_BRIDGE_RAIL_H + 1800.0;   /* clears traffic */
         /* Leg foot: the pier top under the tie, the parapet top without it. */
@@ -3012,7 +3015,7 @@ int tg_emit_bridge_rails(const TG_NodeList *nl, int si,
         int leg;
         /* Beam: a box spanning both deck edges, 260 tall x 320 deep along road. */
         moff[*pn] = m->len;
-        if (!tg_emit_box_mesh(m, n0->x, ry, n0->z, beamhalf, 130.0, 160.0,
+        if (!tg_emit_box_mesh(m, n0->x + lx * beamc, ry, n0->z + lz * beamc, beamhalf, 130.0, 160.0,
                               fwx, fwz, bmp, 3000.0, 0xFFFFFFFFu))
             return 0;
         (*pn)++;

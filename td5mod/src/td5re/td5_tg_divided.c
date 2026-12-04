@@ -1,0 +1,374 @@
+/*
+ * td5_tg_divided.c -- auto-track DIVIDED stretches: an oncoming carriageway apart from the race road (PORT-ONLY, round F FD feature 5)
+ *
+ * A divided stretch is a run of main spans where the oncoming carriageway leaves the race road and runs beside it on the
+ * LEFT (traffic keeps right), with its own lane count (never equal to the race road's), a median between them, and,
+ * rolled, a height step (split level, retaining wall) or a short PARTING of the two alignments. At both ends the
+ * oncoming carriageway tapers into the race road's left edge.
+ *
+ * The oncoming carriageway is described ROW BY ROW (tg_div_row: centre, height, width, tangent, all from the main node
+ * plus the stretch's rolled profile), so the same frame can later be emitted either as a non-race road (today: road mesh,
+ * median, wall) or as a drivable corridor (the fork corridor model, s_ra_frame-style frames). Nothing here touches the
+ * race strip: a stretch changes MODELS.DAT and the traffic direction table only.
+ *
+ * TD5RE_TG_DIVIDED: 0 = off (default until accepted), -1 = rolled 0..3 stretches per seed, N = N stretches.
+ * Rolled per stretch: length TD5RE_TG_DIVIDED_LEN_MIN..MAX spans (30..120), oncoming lanes 1..3 (never the race
+ * road's count), median TD5RE_TG_DIVIDED_MEDIAN_MIN..MAX m (3..12), split level up to TD5RE_TG_DIVIDED_STEP m (4) where
+ * the ground beside the road is that much higher or lower, parting up to TD5RE_TG_DIVIDED_PART m (60) one stretch in
+ * four. Dressing by biome: concrete barrier (split level, narrow median, country), grass + trees (wide flat median),
+ * kerb + lamp posts (town).
+ */
+#include "td5_trackgen_internal.h"
+#include "td5_tg_world.h"
+#include "td5_config.h"
+#include "td5_platform.h"
+#include <math.h>
+#include <string.h>
+
+#define LOG_TAG "track"
+#define TG_DIV_MAX     8
+#define TG_DIV_TAPER   10                /* spans over which the oncoming carriageway leaves / rejoins the race road */
+#define TG_DIV_PER_M   (1500.0 / 3.65)   /* raw units per metre: a 3.65 m lane is TD5_TG_LANE_WIDTH */
+
+typedef struct {
+    int    lo, hi;        /* main spans lo..hi (rows lo..hi+1) */
+    int    n_on, n_race;  /* lanes: oncoming carriageway, race road */
+    double median;        /* raw, flat median width at full separation */
+    double step;          /* raw, oncoming carriageway height above the race road at full separation (signed) */
+    double part;          /* raw, extra lateral parting at the middle of the stretch */
+    int    style;         /* 0 barrier, 1 grass + trees, 2 kerb + lamps */
+} TG_Div;
+
+static TG_Div s_div[TG_DIV_MAX];
+static int    s_div_n;
+
+int tg_div_count(void) { return s_div_n; }
+
+static int tg_div_of(int si)
+{
+    int i;
+    for (i = 0; i < s_div_n; i++) if (si >= s_div[i].lo && si <= s_div[i].hi) return i;
+    return -1;
+}
+
+int tg_div_span(int si) { return tg_div_of(si) >= 0; }
+
+/* full-separation weight of row k of stretch d: 0 at both ends, 1 past the tapers (smoothstep) */
+static double tg_div_t(const TG_Div *d, int row)
+{
+    const int e = (row - d->lo < d->hi + 1 - row) ? row - d->lo : d->hi + 1 - row;
+    double t = (double)e / (double)TG_DIV_TAPER;
+    if (t <= 0.0) return 0.0;
+    if (t >= 1.0) return 1.0;
+    return t * t * (3.0 - 2.0 * t);
+}
+
+/* The oncoming carriageway at main row `row` (lo..hi+1): centre, height, width, and the lateral of its inner edge and
+ * outer edge off the main node (+ = left). Returns 0 outside every stretch. */
+int tg_div_row(const TG_NodeList *nl, int row, double *cx, double *cy, double *cz, double *w,
+               double *lat_in, double *lat_out)
+{
+    int i;
+    for (i = 0; i < s_div_n; i++) {
+        const TG_Div *d = &s_div[i];
+        const TG_Node *n;
+        double t, hw, wo, li, pm;
+        if (row < d->lo || row > d->hi + 1 || row >= nl->count) continue;
+        n = &nl->v[row];
+        t = tg_div_t(d, row);
+        hw = n->width * 0.5;
+        wo = (double)d->n_on * (double)TD5_TG_LANE_WIDTH * t;
+        pm = (d->hi > d->lo) ? sin(TD5_TG_PI * (double)(row - d->lo) / (double)(d->hi + 1 - d->lo)) : 0.0;
+        li = hw + d->median * t + d->part * pm * pm * t;
+        if (cx) *cx = n->x + n->tz * (li + wo * 0.5);
+        if (cz) *cz = n->z - n->tx * (li + wo * 0.5);
+        if (cy) *cy = n->y + d->step * t;
+        if (w)  *w  = wo;
+        if (lat_in)  *lat_in  = li;
+        if (lat_out) *lat_out = li + wo;
+        return 1;
+    }
+    return 0;
+}
+
+/* main span si lies within `pad` spans of a stretch */
+int tg_div_near(int si, int pad)
+{
+    int i;
+    for (i = 0; i < s_div_n; i++) if (si >= s_div[i].lo - pad && si <= s_div[i].hi + pad) return 1;
+    return 0;
+}
+
+/* scenery clearance: the outer edge of the oncoming carriageway on the left of main span si (both rows), or 0 */
+double tg_div_reach(const TG_NodeList *nl, int si, double side)
+{
+    double o0 = 0.0, o1 = 0.0;
+    if (side <= 0.0 || tg_div_of(si) < 0) return 0.0;
+    tg_div_row(nl, si, NULL, NULL, NULL, NULL, NULL, &o0);
+    if (si + 1 < nl->count) tg_div_row(nl, si + 1, NULL, NULL, NULL, NULL, NULL, &o1);
+    return (o0 > o1) ? o0 : o1;
+}
+
+/* the window may hold a stretch: no fork / roundabout window (with its widening), no bridge or tunnel, one lane count,
+ * away from the grid and the finish run-off */
+static int tg_div_window_ok(const TG_NodeList *nl, int lo, int hi, int ring)
+{
+    int s, f;
+    const int pad = TG_DIV_TAPER;
+    if (lo - pad < TD5_TG_GRID_SPAN + 30 || hi + pad >= tg_finish_span(ring) - 20 || hi + 2 >= nl->count) return 0;
+    for (f = 0; f < s_fork_count; f++)
+        if (hi + pad >= s_forks[f].F - TD5_TG_BRANCH_WIDEN - 4 && lo - pad <= s_forks[f].R + 4) return 0;
+    for (s = lo - 2; s <= hi + 2; s++) {
+        if (tg_struct_kind(s) != TG_ST_NONE) return 0;
+        if (nl->v[s].lanes != nl->v[lo].lanes) return 0;
+    }
+    for (f = 0; f < s_div_n; f++)
+        if (hi + 2 * pad >= s_div[f].lo && lo - 2 * pad <= s_div[f].hi) return 0;
+    return 1;
+}
+
+/* no water under the oncoming carriageway or the median */
+static int tg_div_dry(const TG_NodeList *nl, const TG_Div *d)
+{
+    int r;
+    for (r = d->lo; r <= d->hi + 1; r += 2) {
+        double cx, cz, li, lo_;
+        const TG_Node *n = &nl->v[r];
+        if (!tg_div_row(nl, r, &cx, NULL, &cz, NULL, &li, &lo_)) continue;
+        if (tg_world_is_water(cx, cz)) return 0;
+        if (tg_world_is_water(n->x + n->tz * li, n->z - n->tx * li)) return 0;
+    }
+    return 1;
+}
+
+void tg_div_plan(const TG_NodeList *nl, int ring)
+{
+    const int knob = td5_env_int("TD5RE_TG_DIVIDED", 0, -1, TG_DIV_MAX);
+    const int lmin = td5_env_int("TD5RE_TG_DIVIDED_LEN_MIN", 30, 12, 300);
+    int lmax = td5_env_int("TD5RE_TG_DIVIDED_LEN_MAX", 120, 12, 300);
+    const int mmin = td5_env_int("TD5RE_TG_DIVIDED_MEDIAN_MIN", 3, 1, 40);
+    int mmax = td5_env_int("TD5RE_TG_DIVIDED_MEDIAN_MAX", 12, 1, 40);
+    const int stepmax = td5_env_int("TD5RE_TG_DIVIDED_STEP", 4, 0, 10);
+    const int partmax = td5_env_int("TD5RE_TG_DIVIDED_PART", 60, 0, 150);
+    const unsigned salt = 0x44495644u + s_fork_plan_seed * 2654435761u;   /* 'DIVD' */
+    int want, part, a = TD5_TG_GRID_SPAN + 40, b = tg_finish_span(ring) - 40, i;
+    s_div_n = 0;
+    if (knob == 0 || !nl || b - a < 200) return;
+    if (lmax < lmin) lmax = lmin;
+    if (mmax < mmin) mmax = mmin;
+    want = (knob > 0) ? knob : (int)(tg_roll_hash_at(salt, 0) % 4u);
+    if (want <= 0) { TD5_LOG_I(LOG_TAG, "trackgen: [DIVIDED] none this seed"); return; }
+    for (part = 0; part < want && s_div_n < TG_DIV_MAX; part++) {
+        const int p0 = a + (b - a) * part / want, p1 = a + (b - a) * (part + 1) / want;
+        const int L = lmin + (int)(tg_roll_hash_at(salt, 10 + part) % (unsigned)(lmax - lmin + 1));
+        int lo, found = 0;
+        for (lo = p0 + (int)(tg_roll_hash_at(salt, 20 + part) % 40u); lo + L < p1 && !found; lo += 4) {
+            TG_Div d;
+            const int hi = lo + L - 1;
+            double side_dy = 0.0;
+            int r, nr = 0;
+            unsigned h;
+            if (!tg_div_window_ok(nl, lo, hi, ring)) continue;
+            memset(&d, 0, sizeof d);
+            d.lo = lo; d.hi = hi;
+            d.n_race = nl->v[lo].lanes;
+            h = tg_roll_hash_at(salt, 30 + part);
+            d.n_on = 1 + (int)(h % 3u);
+            if (d.n_on == d.n_race) d.n_on = (d.n_on % 3) + 1;
+            d.median = (double)(mmin + (int)((h >> 4) % (unsigned)(mmax - mmin + 1))) * TG_DIV_PER_M;
+            /* split level: the ground where the oncoming carriageway would lie, against the road */
+            for (r = lo + TG_DIV_TAPER; r <= hi + 1 - TG_DIV_TAPER; r += 3) {
+                const TG_Node *n = &nl->v[r];
+                const double lat = n->width * 0.5 + d.median + (double)d.n_on * TD5_TG_LANE_WIDTH * 0.5;
+                side_dy += tg_world_h(n->x + n->tz * lat, n->z - n->tx * lat) - n->y; nr++;
+            }
+            if (nr > 0) side_dy /= nr;
+            if (stepmax > 0 && fabs(side_dy) > 1.5 * TG_DIV_PER_M) {
+                const double cap = (double)stepmax * TG_DIV_PER_M;
+                d.step = (side_dy > cap) ? cap : (side_dy < -cap ? -cap : side_dy);
+            }
+            if (partmax > 0 && ((h >> 12) & 3u) == 0)
+                d.part = (double)(20 + (int)((h >> 14) % (unsigned)(partmax > 20 ? partmax - 19 : 1))) * TG_DIV_PER_M;
+            {
+                const int urb = k_biomes[tg_scenery_biome_index((lo + hi) / 2)].urbanity;
+                d.style = (urb >= 2) ? 2 : (d.step != 0.0 || d.median < 5.0 * TG_DIV_PER_M) ? 0 : 1;
+            }
+            s_div[s_div_n] = d;
+            s_div_n++;                                     /* tg_div_row reads it */
+            if (!tg_div_dry(nl, &d)) { s_div_n--; continue; }
+            found = 1;
+            TD5_LOG_I(LOG_TAG, "trackgen: [DIVIDED] stretch %d spans %d..%d: race %d lanes, oncoming %d, median %.1f m, "
+                      "step %+.1f m, parting %.0f m, %s", s_div_n - 1, d.lo, d.hi, d.n_race, d.n_on,
+                      d.median / TG_DIV_PER_M, d.step / TG_DIV_PER_M, d.part / TG_DIV_PER_M,
+                      d.style == 0 ? "barrier" : d.style == 1 ? "grass + trees" : "kerb + lamps");
+        }
+        if (!found) TD5_LOG_I(LOG_TAG, "trackgen: [DIVIDED] no room for stretch %d in %d..%d", part, p0, p1);
+    }
+    tg_div_log_medians(nl);
+    /* the oncoming carriageway is ground the world must know about: streets stop at it, the ground is laid to it */
+    for (i = 0; i < s_div_n; i++) {
+        int r;
+        for (r = s_div[i].lo; r <= s_div[i].hi; r++) {
+            double ax, ay, az, aw, bx, by, bz, bw;
+            if (!tg_div_row(nl, r, &ax, &ay, &az, &aw, NULL, NULL) ||
+                !tg_div_row(nl, r + 1, &bx, &by, &bz, &bw, NULL, NULL)) continue;
+            if (aw < 1.0 && bw < 1.0) continue;
+            tg_world_occ_seg(ax, az, bx, bz, (aw > bw ? aw : bw) * 0.5 + 600.0, TG_WO_DRIVABLE);
+            tg_world_conform_seg(ax, az, ay, bx, bz, by, (aw > bw ? aw : bw) * 0.5 + TD5_TG_ROAD_BED_VERGE, 3500.0);
+        }
+    }
+}
+
+/* ------------------------------------------------------------------------------------------------ geometry -- */
+
+static int tg_div_quad(TG_Buf *blk, size_t *moff, int *nmesh, int maxmesh, int page, int si, int kind,
+                       const double *x, const double *y, const double *z, double ulen, double vlen)
+{
+    double uu[4], vv[4];
+    int sn = 1;
+    if (*nmesh + 1 >= maxmesh) return 1;
+    uu[0] = 0.0; vv[0] = 0.0; uu[1] = ulen; vv[1] = 0.0; uu[2] = ulen; vv[2] = vlen; uu[3] = 0.0; vv[3] = vlen;
+    moff[(*nmesh)++] = blk->len;
+    if (!tg_write_quad_mesh(blk, x, y, z, uu, vv, 4, &page, &sn, 1)) return 0;
+    tg_guard_mark(moff[*nmesh - 1], blk->len, kind, si);
+    return 1;
+}
+
+/* One main span's share of a divided stretch: the oncoming carriageway's road surface, the median, a retaining wall
+ * where the two carriageways are at different heights, and the median's dressing. */
+int tg_div_emit_span(const TG_NodeList *nl, int si, TG_Buf *blk, size_t *moff, int *nmesh, int maxmesh)
+{
+    const int di = tg_div_of(si);
+    const TG_Div *d;
+    TG_Node q[2];
+    TG_NodeList qnl;
+    double cx[2], cy[2], cz[2], w[2], li[2], lo_[2];
+    int r;
+    if (di < 0 || si + 1 >= nl->count) return 1;
+    d = &s_div[di];
+    for (r = 0; r < 2; r++)
+        if (!tg_div_row(nl, si + r, &cx[r], &cy[r], &cz[r], &w[r], &li[r], &lo_[r])) return 1;
+    if (w[0] < 1.0 && w[1] < 1.0) return 1;
+    /* road surface: the shared road-quad emitter on a two-node list placed on the oncoming carriageway */
+    for (r = 0; r < 2; r++) {
+        q[r] = nl->v[si + r];
+        q[r].x = cx[r]; q[r].y = cy[r]; q[r].z = cz[r];
+        q[r].width = (w[r] < 1.0) ? 1.0 : w[r];
+        q[r].lanes = d->n_on;
+    }
+    qnl.v = q; qnl.count = 2; qnl.cap = 2;
+    if (*nmesh + 2 >= maxmesh) return 1;
+    moff[(*nmesh)++] = blk->len;
+    if (!tg_emit_road_quad_taper(&qnl, 0, (double)d->n_on, 0.0, 0.0, 1.0, 1.0, tg_road_page(si), blk)) return 0;
+    tg_guard_mark(moff[*nmesh - 1], blk->len, TG_GK_DIVIDED, si);
+    /* median: from the race road's left edge to the oncoming carriageway's inner edge */
+    {
+        const TG_Node *a = &nl->v[si], *b = &nl->v[si + 1];
+        const double ha = a->width * 0.5, hb = b->width * 0.5;
+        const double lift = (d->style == 1) ? 120.0 : (d->style == 2) ? 150.0 : 0.0;
+        double x[4], y[4], z[4];
+        const double ya = a->y, yb = b->y;
+        const double gap0 = li[0] - ha, gap1 = li[1] - hb;
+        if (gap0 > 50.0 || gap1 > 50.0) {
+            /* top: near-inner (road edge), near-outer, far-outer, far-inner -- low lateral first, as the gore */
+            x[0] = a->x + a->tz * li[0]; z[0] = a->z - a->tx * li[0]; y[0] = (d->step > 0.0 ? ya : cy[0]) + lift;
+            x[1] = a->x + a->tz * ha;    z[1] = a->z - a->tx * ha;    y[1] = ya + lift;
+            x[2] = b->x + b->tz * hb;    z[2] = b->z - b->tx * hb;    y[2] = yb + lift;
+            x[3] = b->x + b->tz * li[1]; z[3] = b->z - b->tx * li[1]; y[3] = (d->step > 0.0 ? yb : cy[1]) + lift;
+            if (!tg_div_quad(blk, moff, nmesh, maxmesh,
+                             d->style == 1 ? tg_r8_median_page(si, TD5_TG_PAGE_GREEN) :
+                             d->style == 2 ? TD5_TG_PAGE_SIDEWALK : TD5_TG_PAGE_SIDEWALK,
+                             si, TG_GK_DIVIDED, x, y, z, (gap0 + gap1) * 0.5 / 1500.0, 1.0)) return 0;
+            /* kerb faces of a raised median, both edges */
+            if (lift > 0.0) {
+                double kx[4], ky[4], kz[4];
+                int e;
+                for (e = 0; e < 2; e++) {
+                    const double la = e ? li[0] : ha, lb = e ? li[1] : hb;
+                    const double base_a = e ? cy[0] : ya, base_b = e ? cy[1] : yb;
+                    kx[0] = a->x + a->tz * la; kz[0] = a->z - a->tx * la; ky[0] = base_a - 40.0;
+                    kx[1] = b->x + b->tz * lb; kz[1] = b->z - b->tx * lb; ky[1] = base_b - 40.0;
+                    kx[2] = kx[1]; kz[2] = kz[1]; ky[2] = (e && d->step > 0.0 ? yb : base_b) + lift;
+                    kx[3] = kx[0]; kz[3] = kz[0]; ky[3] = (e && d->step > 0.0 ? ya : base_a) + lift;
+                    if (!tg_div_quad(blk, moff, nmesh, maxmesh, TD5_TG_PAGE_BRANCH_KERB, si, TG_GK_DIVIDED,
+                                     kx, ky, kz, 1.0, 0.25)) return 0;
+                }
+            }
+        }
+        /* retaining wall where the two carriageways stand at different heights: at the higher one's median edge */
+        if (fabs(cy[0] - ya) > 60.0 || fabs(cy[1] - yb) > 60.0) {
+            const int up = (d->step > 0.0);   /* oncoming higher: the wall faces the race road at the oncoming edge */
+            const double la = up ? li[0] : ha, lb = up ? li[1] : hb;
+            double wx[4], wy[4], wz[4], rx[4], ry[4], rz[4];
+            int q;
+            wx[0] = a->x + a->tz * la; wz[0] = a->z - a->tx * la; wy[0] = (ya < cy[0] ? ya : cy[0]) - 200.0;
+            wx[1] = b->x + b->tz * lb; wz[1] = b->z - b->tx * lb; wy[1] = (yb < cy[1] ? yb : cy[1]) - 200.0;
+            wx[2] = wx[1];             wz[2] = wz[1];             wy[2] = (yb > cy[1] ? yb : cy[1]) + 250.0;
+            wx[3] = wx[0];             wz[3] = wz[0];             wy[3] = (ya > cy[0] ? ya : cy[0]) + 250.0;
+            if (!tg_div_quad(blk, moff, nmesh, maxmesh, TD5_TG_PAGE_R4_PIER, si, TG_GK_DIVIDED,
+                             wx, wy, wz, 1.0, (wy[3] - wy[0]) / 1500.0)) return 0;
+            for (q = 0; q < 4; q++) {   /* the other face: the same quad wound the other way */
+                const int o = (q == 0) ? 1 : (q == 1) ? 0 : (q == 2) ? 3 : 2;
+                rx[q] = wx[o]; ry[q] = wy[o]; rz[q] = wz[o];
+            }
+            if (!tg_div_quad(blk, moff, nmesh, maxmesh, TD5_TG_PAGE_R4_PIER, si, TG_GK_DIVIDED,
+                             rx, ry, rz, 1.0, (wy[3] - wy[0]) / 1500.0)) return 0;
+        } else if (d->style == 0 && (gap0 > 300.0 || gap1 > 300.0)) {
+            /* concrete barrier down the middle of a flat narrow median */
+            const double m0 = (ha + li[0]) * 0.5, m1 = (hb + li[1]) * 0.5;
+            const double mx = (a->x + a->tz * m0 + b->x + b->tz * m1) * 0.5;
+            const double mz = (a->z - a->tx * m0 + b->z - b->tx * m1) * 0.5;
+            const double hl = hypot((b->x + b->tz * m1) - (a->x + a->tz * m0), (b->z - b->tx * m1) - (a->z - a->tx * m0));
+            if (*nmesh + 1 < maxmesh) {
+                moff[(*nmesh)++] = blk->len;
+                if (!tg_emit_box_mesh(blk, mx, (ya + yb) * 0.5 + 330.0, mz, 140.0, 330.0, hl * 0.5 + 20.0,
+                                      a->tx, a->tz, TD5_TG_PAGE_R4_PIER, 1500.0, 0xFFE0E0E0u)) return 0;
+                tg_guard_mark(moff[*nmesh - 1], blk->len, TG_GK_DIVIDED, si);
+            }
+        }
+        /* dressing: trees on a wide grass median (every second span), a lamp post on a town median (every fourth) */
+        if (d->style == 1 && gap0 > 2500.0 && (si & 1) == 0 && *nmesh + 1 < maxmesh) {
+            const double m0 = (ha + li[0]) * 0.5;
+            const unsigned hh = (unsigned)si * 2654435761u;
+            const int page = tg_real_textures_enabled() ? tg_flora_upright_tree_page(hh >> 13) : TD5_TG_PAGE_TREE;
+            if (page >= 0) {
+                const double jit = 1.1 + (double)((hh >> 9) % 41) * 0.01;
+                moff[(*nmesh)++] = blk->len;
+                if (!tg_emit_billboard_mesh(blk, a->x + a->tz * m0, ya + lift, a->z - a->tx * m0,
+                                            1200.0 * jit, 4800.0 * jit, page, 1)) return 0;
+                tg_guard_mark(moff[*nmesh - 1], blk->len, TG_GK_DIVIDED, si);
+            }
+        }
+        if (d->style == 2 && (si & 3) == 0 && gap0 > 400.0 && *nmesh + 1 < maxmesh) {
+            const double m0 = (ha + li[0]) * 0.5;
+            moff[(*nmesh)++] = blk->len;
+            if (!tg_emit_box_mesh(blk, a->x + a->tz * m0, ya + lift + 1800.0, a->z - a->tx * m0, 60.0, 1800.0, 60.0,
+                                  a->tx, a->tz, TD5_TG_PAGE_RAIL, 1500.0, 0xFF808080u)) return 0;
+            tg_guard_mark(moff[*nmesh - 1], blk->len, TG_GK_DIVIDED, si);
+        }
+    }
+    return 1;
+}
+
+/* For the audit: one line per row with the median's two edges (race edge, oncoming inner edge) as world points. */
+void tg_div_log_medians(const TG_NodeList *nl)
+{
+    int i, r;
+    for (i = 0; i < s_div_n; i++)
+        for (r = s_div[i].lo + TG_DIV_TAPER; r <= s_div[i].hi + 1 - TG_DIV_TAPER; r += 2) {   /* full separation */
+            const TG_Node *n = &nl->v[r];
+            double li, lo_;
+            if (!tg_div_row(nl, r, NULL, NULL, NULL, NULL, &li, &lo_)) continue;
+            TD5_LOG_I(LOG_TAG, "trackgen: [DIVIDED] median %d row %d: %.0f %.0f %.0f %.0f outer %.0f %.0f", i, r,
+                      n->x + n->tz * (n->width * 0.5), n->z - n->tx * (n->width * 0.5),
+                      n->x + n->tz * li, n->z - n->tx * li, n->x + n->tz * lo_, n->z - n->tx * lo_);
+        }
+}
+
+/* the runtime's direction table: every lane of the race road runs forward on a divided stretch */
+int tg_div_runs(int *lo, int *hi, int max)
+{
+    int i;
+    for (i = 0; i < s_div_n && i < max; i++) { lo[i] = s_div[i].lo; hi[i] = s_div[i].hi; }
+    return (s_div_n < max) ? s_div_n : max;
+}
