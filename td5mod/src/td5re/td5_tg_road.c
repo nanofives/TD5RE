@@ -720,7 +720,19 @@ static int tg_walk_push_section(const TD5_TrackGenSpec *spec, TG_NodeList *nl,
         if (p->radius > 0.0) {
             double floor_r = (width * 0.5)
                            * (tg_shape_safety_x100(nl->count, spec->curve_safety_x100) / 100.0);
-            double r = p->radius < floor_r ? floor_r : p->radius;
+            double r;
+            /* [round F FD stall list] ABSOLUTE MINIMUM RADIUS (TD5RE_TG_ACUTE_MIN_RADIUS, default 6000 units, about 14 m;
+             * 0 = the old floor). The floor above scales with half the road width, so an ACUTE block turn on a 2-lane
+             * road (3000 wide) came out at 1500..2500 units: 30..49 degrees a span, a hairpin on a 7 m road. Every
+             * stall cluster of the 40-seed timer sweep sat on one (1001 986-996: slot 1 entered at 292 on full lock,
+             * turned 103 degrees in 4 spans and 92 more in the next 4, hit the rail at 992 and stayed pinned at speed
+             * 0..5 for 100 ticks; the queue behind it timed the player out). Wide roads keep their larger floor. */
+            {
+                static int s_min_r = -1;
+                if (s_min_r < 0) s_min_r = td5_env_int("TD5RE_TG_ACUTE_MIN_RADIUS", 6000, 0, 60000);
+                if (floor_r < (double)s_min_r) floor_r = (double)s_min_r;
+            }
+            r = p->radius < floor_r ? floor_r : p->radius;
             double dh = (double)dir * (span_len / r);
             /* No sharp turns on a deck or in a bore (provisional kind of the
              * span behind the head), nor in a fork window. */

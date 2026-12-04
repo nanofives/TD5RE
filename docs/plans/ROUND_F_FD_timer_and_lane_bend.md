@@ -71,3 +71,23 @@ it. Seed 99991: 14 lane changes (36 before), 27 refused in a tight bend.
 - NETWORK.JSON carries `bridge_max` / `bridge_water_max` / `tunnel_max` (`tg_road_bridge_caps`), and
   `re/tools/tg_network_audit.py` FAILs a land deck over `bridge_max`, WARNs a water deck over `bridge_water_max`,
   and FAILs any wet span without a deck (fork windows and forced conforms included: the invariant of this item).
+
+## Stall fix: the timeouts on the auto track (fix A follow-up)
+
+**Found (40-seed sweep, fd3-auto-timer-budget at Hard, DEV stall log `TD5RE_SELFTEST_STALL_LOG`).** 6 seeds timed
+the player out (1006, 1012, 1013, 1016, 1044, 1049). Leg time does not follow road geometry (correlation of the
+slowest car's leg time with length 0.18, climb 0.25, turning 0.39); the 11 legs over twice the median pace are all
+the field parked at one spot. Every big stall cluster (1001 986-996, 1004 1259-1268, 1006 286-295 and 457-475, 1012
+894-903 and 946-969, 1013 1601-1615 and 1673-1700, 1016 184-212, 1043 1655-1663, 1044 223-290, 1049 several) is a
+2-lane road (3000 wide) turning 28-49 degrees a span: an ACUTE block turn, whose radius floor was half the road
+width x the curve safety (1500-2500 units on a narrow road). Trace (1001, slot 1): entered at 292 on full lock,
+103 degrees in 4 spans, 92 more in the next 4, hit the rail at 992, pinned at speed 0..5 for 100 ticks; the rest
+queued behind. A geometry fault: a player meets the same hairpin.
+
+**Fix.** `TD5RE_TG_ACUTE_MIN_RADIUS` (default 6000 units, about 14 m, at most 14 degrees a span; 0 = old) in
+`tg_walk_push_section` (td5_tg_road.c). Generator only, no shared AI code. The budget is unchanged.
+
+**Result (40 seeds).** Timed-out seeds 6 -> 0; legs over twice the median pace 11 -> 0 (slowest leg 1.5x median);
+1006 and 1012 finish with +53..+60 s for every car. Wet spans without a deck 0 on all 40; audit failures 0 (master: 9).
+Seed 99991 lost its left fork (a stream deck lands inside it and the fork cannot move past it), so the fd1 rows race
+seed 1036 (left bypasses at 618 and 797, finish 1750).

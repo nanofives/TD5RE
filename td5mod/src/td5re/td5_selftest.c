@@ -1280,13 +1280,14 @@ static const RaceScenario k_races[] = {
     { .name="za-td6-branch-london-rev",    .track=36, .car=-1, .reverse=1, .game_type=0, .player_is_ai=1,
       .traffic=0, .opponents=5, .difficulty=0, .checkpoint_timers=0, .mp_mode=-1, .span_offset=700,
       .car_damage=0, .lane_assist=0, .auto_gearbox=1, .depth=ST_DEPTH_RUN_20S, .u_check=411 },
-    /* [round F FD item 1] LEFT corridors on the auto track (seed 99991 unless TD5RE_AUTOTRACK_SEED is set; builds with
+    /* [round F FD item 1] LEFT corridors on the auto track (seed 1036 unless TD5RE_AUTOTRACK_SEED is set, since the
+     * round F FD stall fixes took 99991's left fork, see the seed pin in the row setup; builds with
      * TD5RE_TG_NET_LEFT=1 unless the caller set it): full AI field + traffic to the real finish, see st_fd1_tick. */
     { .name="fd1-left-race",               .track=60, .car=-1, .game_type=0, .player_is_ai=1,
       .traffic=1, .opponents=-1, .difficulty=0, .checkpoint_timers=0, .car_damage=0,
       .lane_assist=0, .auto_gearbox=1, .mp_mode=-1, .natural_finish=1, .depth=ST_DEPTH_RUN_FINISH, .u_check=501 },
-    /* [round F FD item 1] the PLAYER (human slot, LANE ASSIST, auto throttle) on seed 99991 (defaults since round F FD feature 2:
-     * left fork F=779 R=840, corridor 2095..2154; it was F=639 before the long branch; the spawn, ~770, is past the
+    /* [round F FD item 1] the PLAYER (human slot, LANE ASSIST, auto throttle) on seed 1036 (since the round F FD stall fixes:
+     * left fork F=797 R=858; on 99991 it was F=779 R=840 before them, F=639 before the long branch; the spawn, ~770, is past the
      * approach's lane additions, where lane assist keeps its lane index and drifts right) spawns ~24 spans before the fork in grid lane 1 (TD5RE_GRID_MAIN_LANE=0 for
      * this row, so the grid does not move it into the main band): lane assist holds the low band = the left corridor.
      * PASS = it entered and left the left corridor, 0 rejoin ticks off its lane, no stall, 60+ spans. Seed-bound.
@@ -1298,7 +1299,7 @@ static const RaceScenario k_races[] = {
       .traffic=0, .opponents=-1, .difficulty=0, .checkpoint_timers=0, .car_damage=0,
       .lane_assist=0, .auto_gearbox=1, .mp_mode=-1, .natural_finish=1, .depth=ST_DEPTH_RUN_FINISH, .u_check=503 },
     { .name="fd1-left-assist",             .track=60, .car=-1, .game_type=0, .player_is_ai=0,
-      .traffic=0, .opponents=0, .difficulty=0, .checkpoint_timers=0, .car_damage=0, .span_offset=755,
+      .traffic=0, .opponents=0, .difficulty=0, .checkpoint_timers=0, .car_damage=0, .span_offset=773,
       .lane_assist=1, .auto_gearbox=1, .mp_mode=-1, .depth=ST_DEPTH_RUN_20S, .u_check=502 },
     { .name="za-td6-branch-pelton",        .track=26, .car=-1, .reverse=0, .game_type=0, .player_is_ai=1,
       .traffic=0, .opponents=5, .difficulty=0, .checkpoint_timers=0, .mp_mode=-1,
@@ -4142,10 +4143,17 @@ static void st_apply_scenario(const RaceScenario *sc)
         if (s_tg_pinned_by_us) { _putenv("TD5RE_AUTOTRACK_SEED="); s_tg_pinned_by_us = 0; }
         if (sc->track == 60 && g_td5.ini.selftest_deterministic) {
             const char *e = getenv("TD5RE_AUTOTRACK_SEED");
+            /* [round F FD stall list] the LEFT-corridor rows need a seed with a left bypass: since the ACUTE radius
+             * floor and the water deck rules, 99991's left fork at 779 has a stream deck inside it and is skipped;
+             * seed 1036 has two left bypasses (F=618 L=32, F=797 L=60 R=858: the shape 99991 had) before its finish
+             * at 1750 (1035's left fork lies past its finish, 762) */
+            const char *pin = (sc->u_check == 501 || sc->u_check == 502) ? "1036" : "99991";
             if (!e || !e[0]) {
-                _putenv("TD5RE_AUTOTRACK_SEED=99991");
+                char kv[48];
+                snprintf(kv, sizeof kv, "TD5RE_AUTOTRACK_SEED=%s", pin);
+                _putenv(kv);
                 s_tg_pinned_by_us = 1;
-                TD5_LOG_I(LOG_TAG, "%s: auto track seed pinned to 99991 (TD5RE_SELFTEST_DETERMINISTIC)", sc->name);
+                TD5_LOG_I(LOG_TAG, "%s: auto track seed pinned to %s (TD5RE_SELFTEST_DETERMINISTIC)", sc->name, pin);
             }
         }
     }
@@ -5564,9 +5572,71 @@ static int st_tick_sample_on(void)
     return s_tick_sample;
 }
 
+#ifndef TD5RE_RELEASE
+/* [round F FD stall list] DEV TD5RE_SELFTEST_STALL_LOG=1: for every racer of any race row, an episode of under 2
+ * spans gained in 90 sim ticks is logged when it ends (or at the row's end): slot, span range, ticks, and what the
+ * car did: share of ticks reversing, nearly stopped, within 400 units of a rail, and the nearest car ahead within 2
+ * spans (queued). One line per episode: "stall: slot S spans A..B T ticks rev% stop% rail% ahead=slot@gap". */
+static struct { int on, best, best_rel, in, lo, hi, t0, rev, stop, rail, q_slot, q_ticks; } s_stl[TD5_MAX_RACER_SLOTS];
+static int s_stl_on = -1, s_stl_start = -1;
+static void st_stall_log_end(int sl, int rel)
+{
+    const int t = rel - s_stl[sl].t0;
+    if (!s_stl[sl].in || t <= 0) return;
+    TD5_LOG_I(LOG_TAG, "stall: slot %d spans %d..%d %d ticks rev %d%% stop %d%% rail %d%% ahead=%d (%d%%) row=%s", sl,
+              s_stl[sl].lo, s_stl[sl].hi, t, s_stl[sl].rev * 100 / t, s_stl[sl].stop * 100 / t, s_stl[sl].rail * 100 / t,
+              s_stl[sl].q_slot, s_stl[sl].q_ticks * 100 / t, st_race_at(s_step) ? st_race_at(s_step)->name : "?");
+    s_stl[sl].in = 0;
+}
+static void st_stall_log_tick(int tick)
+{
+    int sl, n = td5_game_get_racer_count(), rel;
+    if (s_stl_on < 0) s_stl_on = td5_env_flag_on("TD5RE_SELFTEST_STALL_LOG") && getenv("TD5RE_SELFTEST_STALL_LOG") != NULL;
+    if (!s_stl_on) return;
+    if (n > TD5_MAX_RACER_SLOTS) n = TD5_MAX_RACER_SLOTS;
+    if (s_stl_start != s_race_start_tick) { s_stl_start = s_race_start_tick; memset(s_stl, 0, sizeof s_stl); }
+    rel = tick - s_race_start_tick;
+    if (rel < 60) return;
+    for (sl = 0; sl < n; sl++) {
+        TD5_Actor *a = td5_game_get_actor(sl);
+        const int acc = a ? (int)a->track_span_accumulated : 0, raw = a ? (int)a->track_span_raw : 0;
+        if (!a) continue;
+        if (td5_game_get_slot_state(sl) == 2) { st_stall_log_end(sl, rel); continue; }
+        if (!s_stl[sl].on) { s_stl[sl].on = 1; s_stl[sl].best = acc; s_stl[sl].best_rel = rel; continue; }
+        if (s_stl[sl].in) {   /* inside an episode: the per-tick picture */
+            int dl = 0, dr = 0, q, qa = -1, qgap = 99;
+            const int v = (int)(a->longitudinal_speed >> 8);
+            if (raw < s_stl[sl].lo) s_stl[sl].lo = raw;
+            if (raw > s_stl[sl].hi) s_stl[sl].hi = raw;
+            if (v < -5) s_stl[sl].rev++;
+            if (v >= -5 && v <= 5) s_stl[sl].stop++;
+            if (td5_track_rail_dists(raw, a->world_pos.x, a->world_pos.z, &dl, &dr) && (dl < 400 || dr < 400)) s_stl[sl].rail++;
+            for (q = 0; q < n; q++) {
+                TD5_Actor *b2 = td5_game_get_actor(q);
+                int g;
+                if (q == sl || !b2) continue;
+                g = (int)b2->track_span_accumulated - acc;
+                if (g >= 0 && g <= 2 && g < qgap) { qgap = g; qa = q; }
+            }
+            if (qa >= 0) { s_stl[sl].q_ticks++; s_stl[sl].q_slot = qa; }
+        }
+        if (acc - s_stl[sl].best >= 2) {
+            st_stall_log_end(sl, rel);
+            s_stl[sl].best = acc; s_stl[sl].best_rel = rel;
+        } else if (!s_stl[sl].in && rel - s_stl[sl].best_rel >= 90) {
+            s_stl[sl].in = 1; s_stl[sl].t0 = s_stl[sl].best_rel; s_stl[sl].lo = s_stl[sl].hi = raw;
+            s_stl[sl].rev = s_stl[sl].stop = s_stl[sl].rail = s_stl[sl].q_ticks = 0; s_stl[sl].q_slot = -1;
+        }
+    }
+}
+#endif
+
 static void st_sim_sample(const RaceScenario *sc, int tick)
 {
     st_inv_sample();                    /* [NEW SUITE] per-tick damage check */
+#ifndef TD5RE_RELEASE
+    st_stall_log_tick(tick);            /* [round F FD] DEV stall list */
+#endif
     if (sc->z_check == 601 || sc->z_check == 602) st_zf_tick();   /* [round Z ZF] */
     /* [round F FC] fc1: one forced world-origin rebase at a fixed race tick (deterministic), on top of the
      * every-tile threshold, so the tiles already fed to the ray tracer must follow the shift */

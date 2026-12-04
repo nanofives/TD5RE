@@ -11,8 +11,8 @@ Each seed runs verify/geo_tags_identity.ps1 (the same launch the synthetic
 identity gate uses: windowed, RT off, minimum graphics, no socket), which
 writes re/assets/levels/level090. The files are copied out right after. The
 REFERENCE seed 99991 is always built LAST so level090 ends as the reference
-level (MODELS sha256 B57E1129... since round F FD item C, 2026-12-04; 81A6E563... with
-TD5RE_TG_WATER_OVER_FORK=0 TD5RE_TG_WATER_DECK_ALWAYS=0 TD5RE_TG_BRIDGE_WATER_MAX=0, round F FD fixes A+B; 9EAD1564... with
+level (MODELS sha256 7C3C2B73... since the round F FD stall fix, 2026-12-04; 81A6E563... with
+TD5RE_TG_ACUTE_MIN_RADIUS=0 TD5RE_TG_WATER_OVER_FORK=0 TD5RE_TG_WATER_DECK_ALWAYS=0 TD5RE_TG_BRIDGE_WATER_MAX=0, round F FD fixes A+B; 9EAD1564... with
 TD5RE_TG_LANE_BEND_GUARD=0 TD5RE_AUTOTRACK_STAGE_BANNERS=0, round F FD feature 2, STRIP 84925962... or E7EDE510... with TD5RE_TG_FORK_LANE_BASE=0; F40774B3... with
 TD5RE_R8_SHAPE_LONGBRANCH=0 TD5RE_TG_CORRIDOR_BUILDINGS=0; with those two also 63F4D047..., the
 round Z value, with TD5RE_TG_NET_LEFT=0 TD5RE_TG_BYPASS_SMOOTH=0; with those two also B3427F8D... with
