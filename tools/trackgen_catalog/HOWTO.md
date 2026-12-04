@@ -183,8 +183,9 @@ is decided by `tg_landmarks_place` and emitted by `tg_prefab_emit_span`
 2. **Identity, knob off.** With the new knob unset (or off), the synthetic
    gate must stay byte-identical: move `re/assets/geo/SELECTED.TXT` aside, run
    `pwsh verify/geo_tags_identity.ps1 -Arm synthetic -Tag mine -NoControl` and
-   compare MODELS.DAT with the reference (sha256 `63F4D047...` since round Z,
-   `B3427F8D...` with `TD5RE_AUTOTRACK_RUNOFF_MIN=0`;
+   compare MODELS.DAT with the reference (sha256 `F40774B3...` since round F FD;
+   `63F4D047...`, the round Z value, with `TD5RE_TG_NET_LEFT=0 TD5RE_TG_BYPASS_SMOOTH=0`;
+   with those two also: `B3427F8D...` with `TD5RE_AUTOTRACK_RUNOFF_MIN=0`;
    `E2F1F33C...` with `TD5RE_YF_WATER_FOLLOW=0 TD5RE_YF_WATER_AUDIT=0`). A new page
    appended at the end changes TEXTURES.DAT only, which is expected.
 3. **Look at it.** `pwsh verify/geo_tour.ps1 -Tag mine -Track 60 -Spans

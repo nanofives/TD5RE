@@ -1678,6 +1678,27 @@ static void st_fd1_tick(int rel)
                 }
             }
         }
+#ifndef TD5RE_RELEASE
+        {   /* [round F FD] DEV TD5RE_FD1_TRACE="slot,lo,hi": per-tick trace of one car on raw spans lo..hi */
+            static int tr_slot = -2, tr_lo = 0, tr_hi = -1;
+            if (tr_slot == -2) {
+                const char *e = getenv("TD5RE_FD1_TRACE");
+                tr_slot = -1;
+                if (e && sscanf(e, "%d,%d,%d", &tr_slot, &tr_lo, &tr_hi) != 3) tr_slot = -1;
+            }
+            if (s == tr_slot && raw >= tr_lo && raw <= tr_hi) {
+                int dl = 0, dr = 0, w;
+                char wb[160]; size_t o = 0;
+                td5_track_rail_dists(raw, a->world_pos.x, a->world_pos.z, &dl, &dr);
+                for (w = 0; w < 4 && o < sizeof wb; w++)
+                    o += (size_t)snprintf(wb + o, sizeof wb - o, " w%d=%d/%d", w, (int)a->wheel_probes[w].span_index,
+                                          (int)a->wheel_probes[w].sub_lane_index);
+                TD5_LOG_I(LOG_TAG, "fd1trace: rel=%d slot=%d span=%d sub=%d dl=%d dr=%d v=%d steer=%d yaw=%d%s",
+                          rel, s, raw, (int)a->track_sub_lane_index, dl, dr, (int)(a->longitudinal_speed >> 8),
+                          (int)a->steering_command, (int)(((a->euler_accum.yaw) >> 8) & 0xFFF), wb);
+            }
+        }
+#endif
         if (!racer || s_fd1_done[s] || rel < 60) continue;
         {   /* the round Z progress rule: under 2 spans gained in FD1_STALL_TICKS ticks; one count per episode */
             const int acc = (int)a->track_span_accumulated;

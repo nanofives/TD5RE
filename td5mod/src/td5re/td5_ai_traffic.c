@@ -6545,6 +6545,19 @@ void td5_ai_update_traffic_route_plan(int slot) {
                         s_fork_choice_span[slot] = (int16_t)fs;
                         s_fork_choice_br[slot] =
                             ((int)(trf_dyn_rand() % 100u) < trf_branch_pct()) ? 1 : 0;
+                        /* [round F FD item 1] A LEFT corridor owns the LOW lanes: traffic that rolled BRANCH while
+                         * driving in the main band would cross the road toward the left within the last 12 spans,
+                         * through the racers that take the corridor (seeds 1030-1060, SMART: with traffic left
+                         * corridors stalled 27/244 passes against 15/620 on the right; with traffic never taking a
+                         * branch 6/231 against 3/547). It takes the corridor only from the corridor's own lanes, as
+                         * traffic already in the high lanes does at a right fork. Same roll consumed either way.
+                         * TD5RE_TRAFFIC_LEFT_BRANCH_IN_BAND=0 = the old rule. */
+                        if (s_fork_choice_br[slot] && td5_track_fork_is_left(fs) &&
+                            td5_env_flag_on("TD5RE_TRAFFIC_LEFT_BRANCH_IN_BAND")) {
+                            const int cur_abs = td5_track_span_lane_base((int)span_raw) +
+                                                (int)ACTOR_U8(actor, ACTOR_SUB_LANE_INDEX);
+                            if (cur_abs < blo || cur_abs > bhi) s_fork_choice_br[slot] = 0;
+                        }
                         TD5_LOG_I(LOG_TAG, "traffic_fork_choice: slot=%d fork=%d raw=%d pol=%d -> %s (main %d-%d, branch %d-%d)",
                                   slot, fs, (int)span_raw, (int)polarity,
                                   s_fork_choice_br[slot] ? "BRANCH" : "MAIN", mlo, mhi, blo, bhi);

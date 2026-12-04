@@ -81,3 +81,21 @@ on the left (only BYPASS), reverse direction on the auto track, the long divergi
   traffic, oncoming traffic (none), corridor curvature (left corridors are the gentler ones: min radius
   4432 / 5472 vs 1589 / 1483), the geometric collision (`TD5RE_GEO_COLLISION=0`: 3 / 2), mirrored route
   laterals on left corridor rows (tried and reverted: 20 / 7, worse).
+
+## The left-corridor stalls, found and fixed (2026-12-03, part 2)
+Instrumented (dev `TD5RE_FD1_WALLDIAG`, `TD5RE_FD1_TRACE`), mirror builds of the same seeds
+(`TD5RE_TG_NET_LEFT=2` vs `0`). Forward auto-track walls are the legacy rail code (`geo_active` is reverse-only).
+1. **Exit aim (main cause, SMART + CLASSIC).** On a corridor's last spans the shared aim lands on R with R's
+   full-width route byte: for a left corridor 2-3 lanes right, across the open gore (aim swings 33 deg in one span,
+   581 gore-side rail hits vs 0 mirrored). `ai_corr_exit_rb`: keep the corridor lane line at the exit row
+   (`TD5RE_AI_CORR_EXIT_AIM`, both sides, every AI model; its own init: the SMART-only corridor init left it off
+   for CLASSIC).
+2. **Traffic into a left corridor** from the main band crossed the racers' line (`TD5RE_TRAFFIC_LEFT_BRANCH_IN_BAND`).
+3. **Approach**: the keep-right field crosses 0.48 of the road to a left anchor vs 0.24 to a right one; a left fork is
+   seen twice as far ahead (`TD5RE_AI_LEFT_FORK_EARLY`).
+4. **Bypass bow kinks**: the rate limit alone made V apexes / notches (radius 1294 at a 32-span apex); erode +
+   average, never above the plan (`TD5RE_TG_BYPASS_SMOOTH`, left only by default, 2 = both).
+Result (31 seeds 1030-1060, every bypass left, traffic on; stalls / corridor passes):
+SMART+line left 1/241 vs right 15/620; SMART no line 0/234 vs 13/631; CLASSIC 4/133 vs 11/441 (before:
+39/224, 27/229, 24/170 left). Shipped tracks unchanged (race-r2-stress-max tick hash equal with the knobs on/off).
+Default flip: `TD5RE_TG_NET_LEFT` default 1 gives seed 99991 MODELS sha256 3B76F808 / md5 6492EC80, STRIP 2EE08DE6.

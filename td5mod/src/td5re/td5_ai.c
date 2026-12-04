@@ -850,6 +850,9 @@ static int32_t ai_sin_fixed12(int32_t angle) {
  * in-range span, only the crashing out-of-range read is replaced with 0. */
 /* [R1016 K] corridor-aware AI on for this race (see ai_corr_race_init). */
 static int s_corr_on = 0;
+static int s_corr_exit_aim = -1;                          /* [round F FD] TD5RE_AI_CORR_EXIT_AIM */
+static int s_left_fork_early = 1;                         /* [round F FD] TD5RE_AI_LEFT_FORK_EARLY */
+static int16_t s_corr_exit_logged[TD5_MAX_TOTAL_ACTORS];  /* [round F FD] last corridor end logged per slot */
 /* [round Z ZA] SMART lane brain on a branch span (span_raw past the ring): size the
  * road frame by the BRANCH span the car is on, not the parallel MAIN span (norm).
  * u_self/u_tgt are fractions of the branch road, so a main-span width scaled the bias
@@ -3091,6 +3094,13 @@ void td5_ai_init_race_actor_runtime(void) {
                   s_td6_branch_route_on == 2 ? "branch heading" :
                   s_td6_branch_route_on == 1 ? "branch heading + centre + mouth" : "route table bytes",
                   s_td6_branch_sight_on ? "on" : "off");
+    /* [round F FD] the corridor-exit aim (ai_corr_exit_rb) is part of the SHARED aim, so it is armed for CLASSIC
+     * too, unlike the SMART-only corridor AI (ai_corr_race_init runs inside the SMART init) */
+    s_corr_exit_aim = (td5_trackgen_is_generated_slot(g_td5.track_index) && td5_track_corridor_count() > 0)
+                    ? td5_env_int("TD5RE_AI_CORR_EXIT_AIM", 1, 0, 2) : 0;
+    for (int i = 0; i < TD5_MAX_TOTAL_ACTORS; i++) s_corr_exit_logged[i] = -1;
+    TD5_LOG_I(LOG_TAG, "corr_exit_aim: %d (TD5RE_AI_CORR_EXIT_AIM: 1 both sides, 2 left corridors, 0 off; generated tracks)",
+              s_corr_exit_aim);
     if (td5_ai_mode() != TD5_AI_MODE_CLASSIC) td5_ai_smart_race_init();
     ai_smart_line_race_init();   /* [round Z ZC] after the smart init; clears in CLASSIC */
     td5_ai_line_stats_reset();
@@ -5433,6 +5443,8 @@ static void ai_corr_race_init(void)
              && td5_track_corridor_count() > 0;
     TD5_LOG_I(LOG_TAG, "corridor_ai: %s (corridors=%d)",
               s_corr_on ? "ON" : "off", td5_track_corridor_count());
+    s_left_fork_early = td5_env_int("TD5RE_AI_LEFT_FORK_EARLY", 1, 0, 1);   /* [round F FD] */
+    TD5_LOG_I(LOG_TAG, "left_fork_early: %d (TD5RE_AI_LEFT_FORK_EARLY)", s_left_fork_early);
 }
 
 /* Per-race: derive a continuous skill from the difficulty tier plus a small,
@@ -5839,6 +5851,46 @@ static int ai_corr_aim_rb(int slot, int raw, int target_span, int rb)
         if (v > 384.0) v = 384.0;
         return (int)v;
     }
+}
+
+/* [round F FD item 1] AIM PAST A CORRIDOR'S END. While the car is still on a fork corridor, the aim point a few spans
+ * ahead lands on the rejoin span R and the spans after it, and takes THEIR route byte across the full merged road. On a
+ * LEFT corridor (it feeds R's low lanes) byte 160 = 0.625 of R lies 2-3 lanes to the right, across a gore that has not
+ * closed yet: measured seed 99991 fork 469 (every car forced in, no traffic), the aim swings 33 degrees right in one
+ * span (bearing 89 -> 59), the car turns into the corridor's gore-side rail (581 inner-rail hits against 0 on the
+ * same fork built on the right) and stalls in the corridor's last three spans; CLASSIC too, since this is the shared
+ * aim. ai_corr_aim_rb above does not catch it: the corridor is not yet edge to edge with R there. Here, for a target
+ * span R .. R+6 seen from a corridor span, the aim keeps the car's corridor lane: the point at the same fraction of
+ * the corridor's EXIT row (its last span's far row), projected onto the target span's rails. Geometric, so a right
+ * corridor (which feeds R's high lanes, the aim already close) gets the same rule. TD5RE_AI_CORR_EXIT_AIM: 1 both
+ * sides (default), 2 left corridors only, 0 off. Generated tracks with corridors, every AI model (racer slots). */
+static int ai_corr_exit_rb(int slot, int raw, int target_span, int rb)
+{
+    int last = -1, rj = -1, elx, elz, erx, erz, ltx, ltz, rtx, rtz, d;
+    double ex, ez, ew, px, pz, tx, tz, tw, v;
+    if (s_corr_exit_aim <= 0 || slot < 0 || slot >= g_traffic_slot_base || raw < 0 || target_span < 0) return rb;
+    if (!td5_track_corridor_side(raw) || td5_track_corridor_side(target_span)) return rb;
+    if (s_corr_exit_aim == 2 && td5_track_corridor_side(raw) != 1) return rb;
+    if (!td5_track_corridor_exit(raw, &last, &rj, &elx, &elz, &erx, &erz) || rj < 0) return rb;
+    d = target_span - rj;
+    if (d < 0 || d > 6) return rb;
+    if (!td5_track_get_span_route_frame(target_span, &ltx, &ltz, &rtx, &rtz)) return rb;
+    ex = (double)(erx - elx); ez = (double)(erz - elz);
+    ew = sqrt(ex * ex + ez * ez);
+    tx = (double)(rtx - ltx); tz = (double)(rtz - ltz);
+    tw = sqrt(tx * tx + tz * tz);
+    if (ew < 1.0 || tw < 1.0) return rb;
+    px = (double)elx + ex * ((double)rb / 256.0);               /* the car's lane line at the corridor exit */
+    pz = (double)elz + ez * ((double)rb / 256.0);
+    v = (((px - (double)ltx) * tx + (pz - (double)ltz) * tz) / tw) / tw * 256.0;
+    if (v < -128.0) v = -128.0;
+    if (v > 384.0) v = 384.0;
+    if (slot >= 0 && slot < TD5_MAX_TOTAL_ACTORS && s_corr_exit_logged[slot] != (int16_t)last) {
+        s_corr_exit_logged[slot] = (int16_t)last;
+        TD5_LOG_I(LOG_TAG, "corr_exit_aim: slot=%d corridor end %d (%s) -> R=%d: target %d byte %d -> %d",
+                  slot, last, td5_track_corridor_side(raw) == 1 ? "LEFT" : "right", rj, target_span, rb, (int)v);
+    }
+    return (int)v;
 }
 
 /* [ROUND 1029 W item G] THE SAME CONTINUITY ONE SPAN FURTHER: AN AIM PAST THE FORK SPAN.
@@ -6277,6 +6329,13 @@ static void td5_ai_smart_branch(int slot) {
      * 5->7 so even low-skill / fast cars have runway to reach the outer sub-lanes
      * before the at-crossing route test (td5_track.c cases 8/11). */
     int look = 7 + (int)(skill * 8.0f); /* 7..15 spans — react early enough to lane-change before the fork */
+    /* [round F FD item 1] A LEFT fork is seen twice as far ahead. The field rides right of centre (route byte 160,
+     * u 0.62): taking a right corridor means moving out to the 0.86 anchor (+0.24 of the road), taking a LEFT one
+     * means crossing to 0.14 (-0.48), twice the distance in the same 7..15-span ramp. Measured (seed 1035, left fork
+     * 467): the crossing became a swerve, 64 degrees of heading in 9 spans at 350 u/tick, and the car spun in the
+     * corridor's first spans. Right forks keep `look`. TD5RE_AI_LEFT_FORK_EARLY=0 = the old single horizon. */
+    const int look_base = look;
+    int look_scan = (s_left_fork_early > 0 && !g_td5.reverse_direction) ? look * 2 : look;
 
     /* [R1016 K] A corridor-aware racer keeps its pull ON the fork span too
      * (d = 0): scanning from d = 1 dropped the pull on the very span whose
@@ -6292,9 +6351,10 @@ static void td5_ai_smart_branch(int slot) {
     int ps_scan[SMART_PATH_MAX];
     if (cm) {
         if (look > SMART_PATH_MAX - 1) look = SMART_PATH_MAX - 1;
-        smart_build_path(slot, span, span_count, look + 1, ps_scan);
+        if (look_scan > SMART_PATH_MAX - 1) look_scan = SMART_PATH_MAX - 1;
+        smart_build_path(slot, span, span_count, look_scan + 1, ps_scan);
     }
-    for (int d = cm ? 0 : 1; d <= look; d++) {
+    for (int d = cm ? 0 : 1; d <= look_scan; d++) {
         int s = span + d;
         if (cm) s = ps_scan[d];
         if (cm && d == 0) {   /* [ROUND 1018 L] inside a block loop's departure mouth: the fork is still D */
@@ -6318,6 +6378,8 @@ static void td5_ai_smart_branch(int slot) {
         } else if (stype != 8 && stype != 11) {
             continue;
         }
+        /* [round F FD] past the normal horizon only a LEFT fork counts (see look_scan) */
+        if (d > look_base && !(stype == 8 && td5_track_fork_is_left(s))) continue;
         /* [ROUND 1029 X] a loop whose departure mouth is SHARED with a loop on the other side: decide the pair as
          * one three-way choice (once), then this scan stands on the loop the car takes. A cop on a chase keeps
          * its own per-fork rule below. */
@@ -6526,7 +6588,8 @@ static void td5_ai_smart_branch(int slot) {
          * tracks. Now: ~0.6 strength the moment the fork is detected, ramping to
          * full at the fork, so the lane brain begins the slide several spans out.
          * The u-space rate limit downstream still keeps the physical move gentle. */
-        double proximity = (double)(look - d + 1) / (double)look; /* ~1/look far -> 1 at fork */
+        const int look_eff = (look_scan > look_base && stype == 8 && td5_track_fork_is_left(s)) ? look_scan : look_base;
+        double proximity = (double)(look_eff - d + 1) / (double)look_eff; /* ~1/look far -> 1 at fork */
         double strength = 0.6 + 0.4 * proximity;                  /* 0.6 far -> 1.0 at fork */
         if (strength > 1.0) strength = 1.0;
         g_smart_branch_pull[slot] = pref * strength;
@@ -8559,6 +8622,7 @@ void td5_ai_update_track_behavior(int slot) {
                 }
                 route_byte = ai_td6_branch_rb(actor, target_span, lin_span, route_byte);   /* [round Z ZA] */
                 route_byte = ai_corr_aim_rb(slot, (int)ACTOR_I16(actor, ACTOR_SPAN_RAW), target_span, route_byte);
+                route_byte = ai_corr_exit_rb(slot, (int)ACTOR_I16(actor, ACTOR_SPAN_RAW), target_span, route_byte);   /* [round F FD] */
                 (void)ai_fork_aim_frame(slot, (int)ACTOR_I16(actor, ACTOR_SPAN_RAW), target_span,
                                         &route_byte, &lateral_bias);          /* [R1029 W] */
                 za_knobs();

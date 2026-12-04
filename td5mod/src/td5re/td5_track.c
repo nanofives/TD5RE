@@ -2491,6 +2491,24 @@ void td5_track_resolve_wall_contacts(TD5_Actor *actor)
                 TD5_LOG_I(LOG_TAG, "wall_contact: slot=%d probe=%d LEFT span=%d type=%d sub=%d pen=%d angle=%d",
                           actor->slot_index, pi, span_idx, type, sub_lane, pen_l, wall_angle);
         }
+#ifndef TD5RE_RELEASE
+        {   /* [round F FD] DEV TD5RE_FD1_WALLDIAG=1: every rail hit while the chassis is on a fork corridor span,
+             * tagged INNER (the gore side: right rail of a LEFT corridor, left rail of a right one) or OUTER, with the
+             * wheel's own walker span / lane, so a wall the car meets after its wheel already left the corridor shows */
+            static int s_wd = -1;
+            if (s_wd < 0) s_wd = td5_env_flag_off("TD5RE_FD1_WALLDIAG");
+            if (s_wd && (hit_l || hit_r) && pi < 4) {
+                const int cs = td5_track_corridor_side(span_idx);
+                if (cs) {
+                    const int inner = (cs == 1) ? hit_r : hit_l;
+                    TD5_LOG_I(LOG_TAG, "fd1wall: slot=%d probe=%d chassis=%d type=%d side=%s rail=%s %s pen=%d wheel_span=%d wheel_sub=%d",
+                              actor->slot_index, pi, span_idx, type, cs == 1 ? "LEFT" : "right",
+                              hit_r ? "R" : "L", inner ? "INNER" : "outer", hit_r ? pen_r : pen_l,
+                              (int)actor->wheel_probes[pi].span_index, sub_lane);
+                }
+            }
+        }
+#endif
         if (hit_r && pen_r <= -WALL_PEN_REJECT_LIMIT) {
             if (WALL_REJECT_SAMPLED())
                 TD5_LOG_W(LOG_TAG, "wall_contact: slot=%d RIGHT span=%d type=%d pen=%d "
@@ -10719,6 +10737,66 @@ void td5_track_fork_lane_audit(unsigned out[4])
     }
     TD5_LOG_I(LOG_TAG, "[FORKLANE] fork lane continuity: LEFT forks %u steps / %u lane jumps, right forks %u / %u",
               out[0], out[1], out[2], out[3]);
+}
+
+/* [round F FD item 1] DEV: signed distance (world units, + = inside the road) of a 24.8 point to the LEFT and
+ * RIGHT rail lines of `span`, the same lines the forward wall resolver tests (left: near row point 0 -> far row
+ * point 0, right: point `lanes` of each row). Returns 0 when the span has no geometry. */
+int td5_track_rail_dists(int span, int32_t x, int32_t z, int *dl, int *dr)
+{
+    const TD5_StripSpan *sp;
+    const TD5_StripVertex *ln, *lf, *rn, *rf;
+    int lc;
+    double px, pz, ax, az, bx, bz, cx, cz, ex, ez, sl, sr;
+    if (!s_span_array || span < 0 || span >= s_span_count) return 0;
+    sp = &s_span_array[span];
+    lc = span_lane_count(sp); if (lc < 1) lc = 1;
+    ln = vertex_at((int)sp->left_vertex_index);  lf = vertex_at((int)sp->right_vertex_index);
+    rn = vertex_at((int)sp->left_vertex_index + lc); rf = vertex_at((int)sp->right_vertex_index + lc);
+    if (!ln || !lf || !rn || !rf) return 0;
+    px = (double)FP_TRUNC(x) - sp->origin_x; pz = (double)FP_TRUNC(z) - sp->origin_z;
+    ax = ln->x; az = ln->z; bx = lf->x; bz = lf->z;          /* left rail */
+    cx = rn->x; cz = rn->z; ex = rf->x; ez = rf->z;          /* right rail */
+    {
+        double lx = bx - ax, lz = bz - az, ll = sqrt(lx * lx + lz * lz);
+        double rx = ex - cx, rz = ez - cz, rl = sqrt(rx * rx + rz * rz);
+        if (ll < 1.0 || rl < 1.0) return 0;
+        sl = ((px - ax) * lz - (pz - az) * lx) / ll;         /* side of the left rail line */
+        sr = ((px - cx) * rz - (pz - cz) * rx) / rl;         /* side of the right rail line */
+        /* orient: the right rail's near point is inside the left rail; the left rail's near point inside the right */
+        if (((cx - ax) * lz - (cz - az) * lx) < 0.0) sl = -sl;
+        if (((ax - cx) * rz - (az - cz) * rx) < 0.0) sr = -sr;
+    }
+    if (dl) *dl = (int)sl;
+    if (dr) *dr = (int)sr;
+    return 1;
+}
+
+/* [round F FD item 1] The EXIT of the fork corridor that holds `span`: its last span (type 10, walked forward
+ * from `span`), the span it links on to (the rejoin R) and the two ends of that last span's FAR row (world
+ * units: row point 0 = the corridor's left edge, point `lanes` = its right edge). Returns 0 when `span` is not
+ * on a fork corridor or the walk does not reach a type 10 within 1200 spans. */
+int td5_track_corridor_exit(int span, int *last, int *rejoin, int *lx, int *lz, int *rx, int *rz)
+{
+    int q, lc;
+    const TD5_StripSpan *sp;
+    const TD5_StripVertex *a, *b;
+    if (!s_span_array || span < 0 || span >= s_span_count || !td5_track_corridor_side(span)) return 0;
+    for (q = span; q < s_span_count && q < span + 1200; q++)
+        if (s_span_array[q].span_type == 10) break;
+    if (q >= s_span_count || q >= span + 1200) return 0;
+    sp = &s_span_array[q];
+    lc = span_lane_count(sp); if (lc < 1) lc = 1;
+    a = vertex_at((int)sp->right_vertex_index);
+    b = vertex_at((int)sp->right_vertex_index + lc);
+    if (!a || !b) return 0;
+    if (last) *last = q;
+    if (rejoin) *rejoin = (int)sp->link_next;
+    if (lx) *lx = sp->origin_x + a->x;
+    if (lz) *lz = sp->origin_z + a->z;
+    if (rx) *rx = sp->origin_x + b->x;
+    if (rz) *rz = sp->origin_z + b->z;
+    return 1;
 }
 
 /* [round F FD item 1] How many forks of the ring (type 8) have their corridor on the LEFT. */
