@@ -760,6 +760,7 @@ void tg_acct_report(int nspans)
  * is the same track at the same time of day, which the whole generator relies on.
  * ========================================================================== */
 int s_is_night = 0;
+int s_tg_circuit = 0;   /* [round F FD] see td5_trackgen_internal.h */
 
 /* The decision itself, so tg_decide_night (which latches it for the build) and
  * the [R21 ROLLS] registry (which only REPORTS it, and must agree) cannot

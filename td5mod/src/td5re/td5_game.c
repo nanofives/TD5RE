@@ -563,6 +563,25 @@ static int td6_cp_stretch_secs(double len, int first) {
     if (secs > 212.0) secs = 212.0;
     return (int)(secs + 0.5);
 }
+/* [round F FD] The sized budget of a point-to-point race with `n` intermediate checkpoints at `spans` (ascending,
+ * in the basis the crossing test uses) and the finish at `fin`: out[0] = the initial time (grid -> checkpoint 0),
+ * out[k] = the time checkpoint k-1 grants (checkpoint k-1 -> checkpoint k, the last one -> the finish). One helper
+ * for the TD6 tracks (round Z ZF) and the auto track, so they cannot drift apart. The grid's rear row sits 18
+ * spans behind the start span (s_staggered_span_offsets). `who` names the track kind in the log. */
+static int cp_sized_budget(const int *spans, int n, int fin, const char *who, int *out)
+{
+    const int grid = g_td5.track_start_span_index - 18;
+    int k, from = grid;
+    for (k = 0; k <= n; k++) {
+        int to = (k < n) ? spans[k] : fin;
+        double len = (to > from) ? td6_cp_road_length(from, to) : 0.0;
+        out[k] = td6_cp_stretch_secs(len, k == 0);
+        TD5_LOG_I(LOG_TAG, "%s checkpoint stretch %d: span %d -> %d, road %.0f units, %d s",
+                  who, k, from, to, len, out[k]);
+        if (to > from) from = to;
+    }
+    return out[0];
+}
 /* [round Z ZF item 1] per-slot record of the TD6 checkpoint timer (selftest + log): timed out,
  * the smallest time left when reaching a banner (before its bonus), the banners reached. */
 static uint8_t s_td6_cp_timed_out[TD5_MAX_RACER_SLOTS];
@@ -589,8 +608,10 @@ int td5_game_td6_cp_slot_report(int slot, int *timed_out, int *min_left_secs, in
 /* [round Z ZF] DEV: TD5RE_RACE_WAIT_ALL_AI=1 (selftest zf1 budget rows) keeps a race running after the humans
  * finished until every AI car finished, timed out or broke down. Read at race init; never in RELEASE. */
 static int s_wait_all_ai = 0;
+/* [round F FD] the auto track runs the same drive-through checkpoints (init_race_checkpoints) */
+static int s_auto_cp_active = 0;
 int td5_game_td6_cp_timer_active(void) {
-    return g_active_td6_level > 0 && s_td6_cp_count > 0 && g_special_encounter != 0;
+    return (g_active_td6_level > 0 || s_auto_cp_active) && s_td6_cp_count > 0 && g_special_encounter != 0;
 }
 
 /* LEVELINF.DAT additional fields */
@@ -5700,6 +5721,7 @@ static void init_race_checkpoints(void)
         s_levelinf_span_count = 0;
         s_td6_cp_count = 0;
         s_td6_finish_span = 0;
+        s_auto_cp_active = 0;
         g_special_encounter = 0;
         for (int i = 0; i < TD5_MAX_RACER_SLOTS; i++) {
             TD5_Actor *ai = td5_game_get_actor(i);
@@ -6027,6 +6049,57 @@ static void init_race_checkpoints(void)
         }
     }
 
+    /* [round F FD] AUTO TRACK (and any registry point-to-point track) checkpoint timer. Such a track finishes on
+     * its registry span (s_td6_finish_span > 0), and that finish branch of advance_pending_finish_state returns
+     * before the LEVELINF checkpoint crossing, so the record built above never counted a checkpoint: with
+     * CHECKPOINT TIMERS on, no time was ever added and every race ended at the initial 120 s (x1.1 at tier 1).
+     * Give it what the TD6 tracks have: the intermediate LEVELINF checkpoints (all but the last, which is the
+     * finish line) become drive-through spans (s_td6_cp_spans, registered on the same basis as the finish) and
+     * the budget is sized from the road between them with the TD6 helper (cp_sized_budget: 120 ms per 1000
+     * units, +30 s on the first stretch, each 10..212 s). The finish stays the record's last entry (bonus 0) so
+     * the minimap keeps its marker. In reverse the forward spans are mirrored onto STRIPB like the TD6 ones.
+     * The timer itself still obeys the option (g_special_encounter, Step 21): with CHECKPOINT TIMERS off the
+     * spans only record splits. No timer on a circuit (stock rule). TD5RE_AUTOTRACK_CP_SIZED=0 = the old record
+     * (no crossings counted). */
+    s_auto_cp_active = 0;
+    if (g_active_td6_level <= 0 && s_td6_finish_span > 0 && !g_track_is_circuit &&
+        s_active_checkpoint.checkpoint_count >= 2 && td5_env_flag_on("TD5RE_AUTOTRACK_CP_SIZED")) {
+        const int ring  = td5_track_get_ring_length();
+        const int start = g_td5.track_start_span_index;
+        int nrec = (int)s_active_checkpoint.checkpoint_count, sp[5], sized_secs[6], m = 0, i, j;
+        if (nrec > 5) nrec = 5;
+        for (i = 0; i < nrec - 1; i++) {            /* the last record entry is the finish line */
+            int v = (int)s_active_checkpoint.checkpoints[i].span_threshold;
+            if (g_td5.reverse_direction && ring > 1) v = ring - 1 - v;
+            if (v > start && v < s_td6_finish_span && m < 4) sp[m++] = v;
+        }
+        for (i = 1; i < m; i++) {                   /* ascending: the order a driver meets them */
+            int v = sp[i];
+            for (j = i - 1; j >= 0 && sp[j] > v; j--) sp[j + 1] = sp[j];
+            sp[j + 1] = v;
+        }
+        if (m > 0) {
+            int init = cp_sized_budget(sp, m, s_td6_finish_span, "AUTO", sized_secs);
+            memset(&s_active_checkpoint, 0, sizeof(s_active_checkpoint));
+            s_active_checkpoint.checkpoint_count = (uint16_t)(m + 1);
+            s_active_checkpoint.initial_time     = (uint16_t)(((init & 0xFF) << 8) | 0x3B);
+            for (i = 0; i < m; i++) {
+                s_active_checkpoint.checkpoints[i].span_threshold = (uint16_t)sp[i];
+                s_active_checkpoint.checkpoints[i].time_bonus     = (uint16_t)((sized_secs[i + 1] & 0xFF) << 8);
+                s_td6_cp_spans[i] = sp[i];
+            }
+            s_active_checkpoint.checkpoints[m].span_threshold = (uint16_t)s_td6_finish_span;
+            s_active_checkpoint.checkpoints[m].time_bonus     = 0;
+            s_td6_cp_count = m;
+            s_auto_cp_active = 1;
+            TD5_LOG_I(LOG_TAG, "AUTO checkpoint timer sized: track=%d rev=%d checkpoints %d,%d,%d,%d finish %d: "
+                      "initial %d s, bonus %d,%d,%d,%d s (timer %s)", g_td5.track_index, g_td5.reverse_direction,
+                      sp[0], m > 1 ? sp[1] : -1, m > 2 ? sp[2] : -1, m > 3 ? sp[3] : -1, s_td6_finish_span, init,
+                      sized_secs[1], m > 1 ? sized_secs[2] : 0, m > 2 ? sized_secs[3] : 0,
+                      m > 3 ? sized_secs[4] : 0, g_special_encounter ? "ON" : "off by the option or the mode");
+        }
+    }
+
     /* [#R3-7 2026-06-19] TD6 P2P checkpoint timer. TD6.exe shipped NONE for these
      * city tracks (RE-confirmed), so synthesize the TD5-format record from the
      * already-extracted TD6 checkpoint spans (s_td6_cp_spans) and force the gates
@@ -6055,20 +6128,9 @@ static void init_race_checkpoints(void)
         int sized = td6_cp_sized();
         if (sized) {
             /* [round Z ZF item 1] stretch k = (grid -> banner 0), (banner i -> banner i+1), and the
-             * last (banner n-1 -> finish). Banner i grants the stretch AFTER it. The grid's rear
-             * row sits 18 spans behind the start span (s_staggered_span_offsets). */
-            const int grid = g_td5.track_start_span_index - 18;
+             * last (banner n-1 -> finish). Banner i grants the stretch AFTER it. */
             const int fin  = (s_td6_finish_span > 0) ? s_td6_finish_span : td5_track_get_ring_length() - 1;
-            int k, from = grid;
-            for (k = 0; k <= n; k++) {
-                int to = (k < n) ? s_td6_cp_spans[k] : fin;
-                double len = (to > from) ? td6_cp_road_length(from, to) : 0.0;
-                sized_secs[k] = td6_cp_stretch_secs(len, k == 0);
-                TD5_LOG_I(LOG_TAG, "TD6 checkpoint stretch %d: span %d -> %d, road %.0f units, %d s",
-                          k, from, to, len, sized_secs[k]);
-                if (to > from) from = to;
-            }
-            cp_secs = sized_secs[0];
+            cp_secs = cp_sized_budget(s_td6_cp_spans, n, fin, "TD6", sized_secs);
         }
         memset(&s_active_checkpoint, 0, sizeof(s_active_checkpoint));
         s_active_checkpoint.checkpoint_count = (uint16_t)n;

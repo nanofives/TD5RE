@@ -626,21 +626,30 @@ static void tg_gantry_quad(double *px, double *py, double *pz,
  * the same argument applies to the brightest object on the track.
  *
  * TD5RE_R8_VARIETY_BANNERS=0 restores the single hardcoded set for an A/B. */
-static int tg_banner_page(int finish, int half)
+int tg_banner_set(void)
+{
+    unsigned int h;
+    if (!td5_env_flag_on("TD5RE_R8_VARIETY_BANNERS")) return 0;
+    if (td5_trackgen_is_night()) return 2;
+    h = tg_gen_seed() * 2654435761u;
+    return ((h >> 19) & 1u) ? 1 : 0;
+}
+
+/* `word`: 0 START, 1 FINISH, 2..4 STAGE 1..3 [round F FD]. The STAGE slots already hold the track's set. */
+static int tg_banner_page(int word, int half)
 {
     static const int k_orig[4] = { TD5_TG_PAGE_START_L, TD5_TG_PAGE_START_R,
                                    TD5_TG_PAGE_FINISH_L, TD5_TG_PAGE_FINISH_R };
-    const int slot = (finish ? 2 : 0) + (half ? 1 : 0);
-    unsigned int h;
-    if (!td5_env_flag_on("TD5RE_R8_VARIETY_BANNERS")) return k_orig[slot];
-    if (td5_trackgen_is_night()) return TD5_TG_PAGE_R8V_BANNER_NIGHT + slot;
-    h = tg_gen_seed() * 2654435761u;
-    return ((h >> 19) & 1u) ? TD5_TG_PAGE_R8V_BANNER + slot : k_orig[slot];
+    const int slot = (word == 1 ? 2 : 0) + (half ? 1 : 0);
+    const int set = tg_banner_set();
+    if (word >= 2) return TD5_TG_PAGE_FD_STAGE + (half ? word - 1 : 0);
+    if (set == 2) return TD5_TG_PAGE_R8V_BANNER_NIGHT + slot;
+    return (set == 1) ? TD5_TG_PAGE_R8V_BANNER + slot : k_orig[slot];
 }
 
-/* Gantry across span si. `finish` selects the FINISH artwork over the START
- * artwork. Returns 0 on OOM. */
-static int tg_emit_gantry(const TG_NodeList *nl, int si, TG_Buf *blk, int finish)
+/* Gantry across span si. `word` picks the artwork: 0 START, 1 FINISH, 2..4 STAGE 1..3 [round F FD].
+ * Returns 0 on OOM. */
+static int tg_emit_gantry(const TG_NodeList *nl, int si, TG_Buf *blk, int word)
 {
     double lx, ly, lz, rx, ry, rz;     /* road edge at the span's near row */
     double dx, dz, len;                /* unit lateral, left-positive      */
@@ -849,8 +858,8 @@ static int tg_emit_gantry(const TG_NodeList *nl, int si, TG_Buf *blk, int finish
          * the legs took their own page ahead of the cap ([R5 item 1]). */
         {
             const int ps = legfix ? 2 : 1;
-            seg_page[ps]     = tg_banner_page(finish, 0);
-            seg_page[ps + 1] = tg_banner_page(finish, 1);
+            seg_page[ps]     = tg_banner_page(word, 0);
+            seg_page[ps + 1] = tg_banner_page(word, 1);
             if (tg_page_is_r8_variety(seg_page[ps]))
                 tg_acct(TG_ACCT_R8_VARIETY, si);
             tg_var_note(TG_VAR_BANNER, seg_page[ps]);
@@ -891,7 +900,8 @@ static int tg_emit_gantry(const TG_NodeList *nl, int si, TG_Buf *blk, int finish
 #define TD5_TG_FLINE_CELLS_Q  6       /* cells across per quad (page cells 1..6) */
 #define TD5_TG_FLINE_QMAX     10
 /* Group E -- track furniture: start/finish banners, branch mouths, run-off.
- * Exactly two gantries per track: one on the grid span and one on the finish
+ * A gantry on the grid span, one on the finish span, and (round F FD) a STAGE one
+ * on each intermediate checkpoint of a point-to-point track. The finish one sits on the finish
  * span (tg_finish_span, the same span the last LEVELINF checkpoint sits on --
  * so the banner is over the line that actually ends the race, not near it).
  * Default ON; TD5RE_AUTOTRACK_BANNERS=0 removes both. */
@@ -899,14 +909,26 @@ int tg_emit_fb_track(const TG_FBHook *h)
 {
     const int ring = (s_ring_len > 0) ? s_ring_len : h->nspans;
     const int finish = tg_finish_span(ring);
+    int word = -1;
 
-    if (h->si != TD5_TG_GRID_SPAN && h->si != finish) return 1;
+    if (h->si == TD5_TG_GRID_SPAN) word = 0;
+    if (h->si == finish) word = 1;
+    /* [round F FD] a STAGE n gantry over every intermediate checkpoint of a point-to-point track, the way the
+     * shipped point-to-point tracks mark them (the checkpoint TIMER counts them since round F FD, see
+     * init_race_checkpoints). The crossing fires on reaching the span, which is the gantry's near row.
+     * TD5RE_AUTOTRACK_STAGE_BANNERS=0 = start and finish only. */
+    if (word < 0 && !s_tg_circuit && td5_env_flag_on("TD5RE_AUTOTRACK_STAGE_BANNERS")) {
+        int cp[7], n = tg_checkpoint_spans(ring, cp), k;
+        for (k = 0; k + 1 < n && k < 3; k++)
+            if (h->si == cp[k]) word = 2 + k;
+    }
+    if (word < 0) return 1;
     if (!td5_env_flag_on("TD5RE_AUTOTRACK_BANNERS")) return 1;
     if (*h->nmesh + 1 >= h->maxmesh) return 1;
     h->moff[(*h->nmesh)++] = h->blk->len;
     /* The finish span wins a tie: on a circuit the grid span and the finish can
      * be the same span, and that gantry marks the end of the race. */
-    if (!tg_emit_gantry(h->nl, h->si, h->blk, h->si == finish)) return 0;
+    if (!tg_emit_gantry(h->nl, h->si, h->blk, word)) return 0;
     return 1;
 }
 

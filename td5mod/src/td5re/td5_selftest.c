@@ -1259,6 +1259,16 @@ static const RaceScenario k_races[] = {
     { .name="zf1-td6-timer-budget-rome",   .track=34, .car=-1, .game_type=0, .player_is_ai=1,
       .traffic=0, .opponents=-1, .difficulty=2, .checkpoint_timers=1, .mp_mode=-1,
       .car_damage=0, .lane_assist=0, .auto_gearbox=1, .natural_finish=1, .depth=ST_DEPTH_RUN_FINISH, .z_check=602 },
+    /* [round F FD] the AUTO TRACK checkpoint timer (init_race_checkpoints, TD5RE_AUTOTRACK_CP_SIZED): the same two
+     * checks as the TD6 rows. Seed 99991 unless TD5RE_AUTOTRACK_SEED is set; TD5RE_SELFTEST_ZF1_DIFF moves the
+     * budget row's difficulty. TD5RE_AUTOTRACK_CP_SIZED=0 = the control (budget row: every car times out at 132 s,
+     * FAIL). */
+    { .name="fd3-auto-timer-off",          .track=60, .car=-1, .game_type=0, .player_is_ai=1,
+      .traffic=0, .opponents=-1, .difficulty=0, .checkpoint_timers=0, .mp_mode=-1,
+      .car_damage=0, .lane_assist=0, .auto_gearbox=1, .depth=ST_DEPTH_RUN_20S, .z_check=601 },
+    { .name="fd3-auto-timer-budget",       .track=60, .car=-1, .game_type=0, .player_is_ai=1,
+      .traffic=0, .opponents=-1, .difficulty=2, .checkpoint_timers=1, .mp_mode=-1,
+      .car_damage=0, .lane_assist=0, .auto_gearbox=1, .natural_finish=1, .depth=ST_DEPTH_RUN_FINISH, .z_check=602 },
     /* [round Z ZA] AI racers on TD6 branches. Slot 0 AI-driven + 5 AI, no traffic, run to the natural finish.
      * Per racer slot a STALL is 90+ sim ticks with no new track_span_accumulated while track_span_raw is past the
      * ring (on a branch). PASS = 0 branch stalls and at least one car entered a branch and came back to the main
@@ -1636,6 +1646,36 @@ static void st_za_tick(int rel)
         raw = (int)a->track_span_raw;
         acc = (int)a->track_span_accumulated;
         onb = raw > ring;
+#ifndef TD5RE_RELEASE
+        {   /* [round F FD item D] DEV TD5RE_ZA_TRACE="slot,lo,hi": per-tick trace of one car on raw spans lo..hi, with
+             * every other racer within 2 spans of it (span, sub, speed, lateral distance) */
+            static int tr_slot = -2, tr_lo = 0, tr_hi = -1;
+            if (tr_slot == -2) {
+                const char *e = getenv("TD5RE_ZA_TRACE");
+                tr_slot = -1;
+                if (e && sscanf(e, "%d,%d,%d", &tr_slot, &tr_lo, &tr_hi) != 3) tr_slot = -1;
+            }
+            if (s == tr_slot && raw >= tr_lo && raw <= tr_hi) {
+                char nb[256]; size_t o = 0; int q, dl = 0, dr = 0;
+                td5_track_rail_dists(raw, a->world_pos.x, a->world_pos.z, &dl, &dr);
+                nb[0] = 0;
+                for (q = 0; q < n && o < sizeof nb; q++) {
+                    TD5_Actor *b = td5_game_get_actor(q);
+                    int br;
+                    if (q == s || !b) continue;
+                    br = (int)b->track_span_raw;
+                    if (br < raw - 2 || br > raw + 2) continue;
+                    o += (size_t)snprintf(nb + o, sizeof nb - o, " s%d@%d/%d v=%d d=%d", q, br, (int)b->track_sub_lane_index,
+                                          (int)(b->longitudinal_speed >> 8),
+                                          (int)(sqrt(((double)b->world_pos.x - a->world_pos.x) * ((double)b->world_pos.x - a->world_pos.x) +
+                                                     ((double)b->world_pos.z - a->world_pos.z) * ((double)b->world_pos.z - a->world_pos.z)) / 256.0));
+                }
+                TD5_LOG_I(LOG_TAG, "zatrace: rel=%d slot=%d span=%d sub=%d dl=%d dr=%d v=%d steer=%d yaw=%d |%s",
+                          rel, s, raw, (int)a->track_sub_lane_index, dl, dr, (int)(a->longitudinal_speed >> 8),
+                          (int)a->steering_command, (int)(((a->euler_accum.yaw) >> 8) & 0xFFF), nb);
+            }
+        }
+#endif
         if (onb && !s_za_was_branch[s]) s_za_entries++;
         if (!onb && s_za_was_branch[s]) s_za_traversals++;
         s_za_was_branch[s] = onb;
@@ -3962,6 +4002,9 @@ static void st_apply_scenario(const RaceScenario *sc)
     /* [NEW SUITE] per-scenario option overrides (>=0 = apply, else keep base). */
     if (sc->game_type         >= 0) g_td5.ini.default_game_type = sc->game_type;
     if (sc->difficulty        >= 0) g_td5.ini.difficulty        = sc->difficulty;
+    /* [round F FD] DEV: the fd1 rows' difficulty for an A/B (TD5RE_SELFTEST_FD1_DIFF=0..2) */
+    if ((sc->u_check == 501 || sc->u_check == 502) && getenv("TD5RE_SELFTEST_FD1_DIFF"))
+        g_td5.ini.difficulty = td5_env_int("TD5RE_SELFTEST_FD1_DIFF", sc->difficulty, 0, 2);
     if (sc->checkpoint_timers >= 0) g_td5.ini.checkpoint_timers = sc->checkpoint_timers;
     if (sc->car_damage        >= 0) g_td5.ini.car_damage        = sc->car_damage;
     if (sc->lane_assist       >= 0) g_td5.ini.lane_assist       = sc->lane_assist;
@@ -4032,7 +4075,7 @@ static void st_apply_scenario(const RaceScenario *sc)
         if (t >= 0 || r >= 0) TD5_LOG_I(LOG_TAG, "zc3 row: track %d reverse %d (DEV override)", t, r);
     }
     if (sc->z_check == 602) {
-        int t = td5_env_int("TD5RE_SELFTEST_ZF1_TRACK", sc->track, 0, 36);
+        int t = td5_env_int("TD5RE_SELFTEST_ZF1_TRACK", sc->track, 0, 60);   /* [round F FD] 60 = auto track */
         int d = td5_env_int("TD5RE_SELFTEST_ZF1_DIFF", sc->difficulty, 0, 2);
         g_td5.ini.default_track = t;
         g_td5.ini.difficulty    = d;

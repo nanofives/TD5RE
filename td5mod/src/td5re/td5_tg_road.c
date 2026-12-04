@@ -724,7 +724,10 @@ int tg_build_centerline(const TD5_TrackGenSpec *spec, TG_NodeList *nl,
     const double lane_w    = (double)spec->lane_width;
     int    cur_lanes = spec->lanes;
     int    cur_base  = TD5_TG_HEIGHT_NIBBLE;
-    long   lane_changes = 0, lane_skipped = 0;
+    long   lane_changes = 0, lane_skipped = 0, lane_bend = 0;
+    /* [round F FD] the radius of the last committed section (0 = straight), for the lane-change bend guard */
+    double prev_radius = 0.0;
+    const int lane_bend_guard = td5_env_flag_on("TD5RE_TG_LANE_BEND_GUARD");
     double cum_jx = 0.0, cum_jz = 0.0;
     const double acute_limit = tg_acute_heading_limit();
     const double limit_max   = (acute_limit > TD5_TG_HEADING_LIMIT) ? acute_limit : TD5_TG_HEADING_LIMIT;
@@ -855,6 +858,22 @@ int tg_build_centerline(const TD5_TrackGenSpec *spec, TG_NodeList *nl,
                 if (want - cur_lanes == 2 || want - cur_lanes == -2) side = 2;
                 if (seam < TD5_TG_GRID_SPAN + 40) ok_here = 0;
                 if (seam > want_nodes - 60) ok_here = 0;
+                /* [round F FD] LANE CHANGE BEND GUARD (TD5RE_TG_LANE_BEND_GUARD, default on; 0 = the old walk).
+                 * A lane change is ONE transition span (type 2..7) whose edge steps a lane width sideways. On a
+                 * straight that is a lane over a span length; on the INSIDE of a tight bend the edge is much
+                 * shorter than the span, and the step becomes a funnel wall a car meets nose first. Seed 99991
+                 * span 1244: a DROP2 (6 -> 4 lanes) on the first span of a block turn (about 12 degrees a span),
+                 * its inside edge 840 units long for a 1400-unit step (59 degrees); the AI-driven slot 0 hit it
+                 * at speed 289 and stayed wedged there in 6 of 12 config-60 line runs. Keep the change only
+                 * when both sections at the seam bend gently enough that the inside edge keeps 60% of the span:
+                 * radius >= 1.25 x the wider road width (every block turn, ACUTE, fails; most CURVEs pass). */
+                if (ok_here && lane_bend_guard) {
+                    const double rmin = 1.25 * (double)(want > cur_lanes ? want : cur_lanes) * lane_w;
+                    if ((p.radius > 0.0 && p.radius < rmin) || (prev_radius > 0.0 && prev_radius < rmin)) {
+                        ok_here = 0;
+                        lane_bend++;
+                    }
+                }
                 for (q = seam - 2; ok_here && q <= seam + 2; q++)
                     if (tg_span_in_fork_run(q) || tg_struct_kind(q) != TG_ST_NONE) ok_here = 0;
                 if (ok_here) {
@@ -991,6 +1010,7 @@ int tg_build_centerline(const TD5_TrackGenSpec *spec, TG_NodeList *nl,
             cur_lanes = p.sec_lanes; cur_base = p.sec_base;
             if (p.sec_lanes != save_lanes) lane_changes++;
         }
+        prev_radius = (p.radius > 0.0) ? p.radius : 0.0;   /* [round F FD] the bend guard's previous section */
         tg_road_finalize_to(nl->count - 1);
         attempts = 0;
         if (p.sec == TD5_TG_STRAIGHT && p.radius > 0.0) section_tally[TD5_TG_CURVE]++;
@@ -1004,9 +1024,9 @@ int tg_build_centerline(const TD5_TrackGenSpec *spec, TG_NodeList *nl,
             if (nl->v[i].lanes > hi) hi = nl->v[i].lanes;
         }
         TD5_LOG_I(LOG_TAG, "trackgen: [LANES] %ld lane changes (%ld sections "
-                  "skipped: grid/fork/bridge/tunnel/finish), lanes %d..%d "
+                  "skipped: grid/fork/bridge/tunnel/finish, %ld of them in a tight bend), lanes %d..%d "
                   "(base %d, min %d, max %d, pct %d)", lane_changes,
-                  lane_skipped, lo, hi, spec->lanes, lanes_min, lanes_max, lane_pct);
+                  lane_skipped, lane_bend, lo, hi, spec->lanes, lanes_min, lanes_max, lane_pct);
     }
     TD5_LOG_I(LOG_TAG, "trackgen: [STEER] %ld section(s) took the other "
               "direction on terrain cost, %d cap rejects, %d overlap rejects, "

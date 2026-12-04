@@ -634,7 +634,13 @@ typedef char tg_rs_pages_fit[(8 <= TD5_TG_RS_PER_CLASS) ? 1 : -1];
  * a `static const int`, which C does not accept in a constant expression. */
 typedef char tg_lm_pages_fit[(TD5_TG_PREFAB_PAGES == TD5_TG_LM_PAGES) ? 1 : -1];
 
-#define TD5_TG_PAGE_COUNT     (TD5_TG_PAGE_LM_BASE + TD5_TG_LM_PAGES)
+/* [round F FD] STAGE checkpoint banners: 4 slots, filled with the TRACK's banner set (tg_banner_set: Keswick,
+ * level003, or Keswick dimmed for night) from td5_tg_real_tex_fdstage.h, in this order: the shared left half
+ * ("STA") and the right halves "GE 1", "GE 2", "GE 3". Four, not twelve: the free-roam plate atlas lives above
+ * TD5_TG_PAGE_COUNT + TD5_TG_MASTARM_PAGES_MAX and used 41 of its 47 pages (2026-12). */
+#define TD5_TG_PAGE_FD_STAGE  (TD5_TG_PAGE_LM_BASE + TD5_TG_LM_PAGES)
+#define TD5_TG_FD_STAGE_PAGES 4
+#define TD5_TG_PAGE_COUNT     (TD5_TG_PAGE_FD_STAGE + TD5_TG_FD_STAGE_PAGES)
 /* [1021 D] Street-name plate pages, appended AFTER the fixed block and only
  * written when the geo mast-arm emitter has plates (td5_tg_mastarm.c). The
  * fixed count above is untouched, so synthetic and plate-less builds keep a
@@ -1316,6 +1322,8 @@ void tg_acct_range(TG_AcctKind kind, int si0, int si1);
 #define TD5_TG_ACCT_MAX_RUNS 10
 void tg_acct_report(int nspans);
 extern int s_is_night;
+extern int s_tg_circuit;   /* [round F FD] the level being built is a circuit (set by td5_trackgen_build_level) */
+int tg_banner_set(void);   /* [round F FD] 0 Keswick, 1 level003, 2 Keswick dimmed for night (td5_tg_furniture.c) */
 int td5_trackgen_is_night(void);
 /* -------------------------------- [R21 ROLLS] ------------------------------
  * Generator side of the seed-derived parameter registry; the studio-facing
