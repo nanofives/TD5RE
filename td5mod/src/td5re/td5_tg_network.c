@@ -647,6 +647,7 @@ static void tg_net_roundabout_arms(const TG_NodeList *nl)
         if (tg_ra_island(nl, f, &icx, &icz, &ir)) {
             tg_world_occ_disc(icx, icz, ir, TG_WO_DRIVABLE);
             TD5_LOG_I(LOG_TAG, "trackgen: [ROUNDABOUT] island of F=%d: centre %.0f %.0f radius %.0f", s_forks[f].F, icx, icz, ir);
+            tg_ra_log_outline(nl, f);   /* [round F FD feature 4 follow-up] the island audit's polygon */
         }
         for (a = 0; a < 3; a++) {
             int k, ch, why = 0, an, bn, m, msi;
