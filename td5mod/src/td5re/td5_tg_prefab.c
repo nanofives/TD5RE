@@ -688,7 +688,9 @@ int tg_prefab_place(const TG_NodeList *nl, int nspans, int si, int pf,
 #define SP_SALT      0x5E7F1EC6u
 #define SP_RUN_MIN   16                   /* spans: a run shorter than this gets no piece */
 #define SP_CLEAR     1500.0               /* clearance from the verge, as the 1200-2200 the table uses */
-#define SP_UPM       400.0                /* world units per metre (prefab heights: 11187 = 26 m) */
+#define SP_CLEAR_LIFT (8.0 * SP_UPM)      /* a lifted building: 8 m MEASURED from the strip edge (the rail line) to
+                                           * its nearest vertex, not a wall at the rail (feature 6 frames, seed 1001) */
+#define SP_UPM       411.0                /* world units per metre: TD5_TG_LANE_WIDTH 1500 over a 3.65 m lane */
 
 /* Which areas a lifted piece belongs in, and how high it floats (the balloons). A level023 piece not listed
  * keeps the old table's URBAN mask. Biome bits are k_biomes order (CITY FIELDS FOREST INDUSTRIAL ALPINE COAST
@@ -840,6 +842,42 @@ static int sp_only(int pf, int *active)
  * ground under the footprint may vary by SP_SLOPE_MAX at most, and the piece stands on the LOWEST sample, so
  * no corner floats. TD5RE_TG_SETPIECE_SLOPE (units, default SP_SLOPE_MAX) sets it. */
 #define SP_SLOPE_MAX 800.0
+/* distance from (px,pz) to the segment a-b */
+static double sp_seg_dist(double px, double pz, double ax, double az, double bx, double bz)
+{
+    const double L = (bx - ax) * (bx - ax) + (bz - az) * (bz - az);
+    double t = L > 0.0 ? ((px - ax) * (bx - ax) + (pz - az) * (bz - az)) / L : 0.0;
+    if (t < 0.0) t = 0.0;
+    if (t > 1.0) t = 1.0;
+    return hypot(px - (ax + t * (bx - ax)), pz - (az + t * (bz - az)));
+}
+
+/* The smallest distance from any vertex of the placed piece to the STRIP's own edge lines (tg_road_edge, where the
+ * guard rail stands) of the spans around it. Measured against the edge, not the node half width: the strip is
+ * wider than that (seed 1001: 7.4 m from the half width was 1.6 m from the rail). */
+static double sp_measured_gap(const TG_NodeList *nl, int nspans, int at, int pf, const TG_PrefabPlace *p)
+{
+    const TG_PrefabDef *d = &k_tg_prefabs[pf];
+    const int m = (int)(d->fx * 0.5 / 1000.0) + 8;
+    double best = 1e30;
+    int i, s2;
+    for (s2 = at - m; s2 <= at + m; s2++) {
+        double l0x, l0y, l0z, r0x, r0y, r0z, l1x, l1y, l1z, r1x, r1y, r1z;
+        if (s2 < 0 || s2 + 1 >= nspans || s2 + 1 >= nl->count) continue;
+        tg_road_edge(nl, s2, 0.0, 0.0, 1.0, &l0x, &l0y, &l0z, &r0x, &r0y, &r0z);
+        tg_road_edge(nl, s2, 1.0, 0.0, 1.0, &l1x, &l1y, &l1z, &r1x, &r1y, &r1z);
+        for (i = 0; i < d->nv; i++) {
+            const double lx = d->v[i * 5 + 0], lz = d->v[i * 5 + 2];
+            const double wx = p->ox + lx * p->ca - lz * p->sa;
+            const double wz = p->oz + lx * p->sa + lz * p->ca;
+            const double dl = sp_seg_dist(wx, wz, l0x, l0z, l1x, l1z);
+            const double dr = sp_seg_dist(wx, wz, r0x, r0z, r1x, r1z);
+            if (dl < best) best = dl;
+            if (dr < best) best = dr;
+        }
+    }
+    return best;
+}
 #define SP_END_CLEAR 24       /* spans kept free at the start and the end of the lap (grid, gantry, run-off) */
 
 /* Does this new placement (the LAST entry) come within 15 m of a piece already placed? (seed 1001: the dome and
@@ -930,21 +968,42 @@ void tg_setpieces_place(const TG_NodeList *nl, int nspans)
             const int side = (h2 & 0x10000u) ? 1 : -1;
             /* the setback clears every carriageway on that side over the spans the piece runs along (a fork, the
              * oncoming carriageway of a divided stretch, a roundabout half): the same authority the scenery uses */
-            double clr = SP_CLEAR;
+            unsigned areas0; double lift0;
+            const int lifted = strncmp(k_tg_prefabs[pf].name, "L23.", 4) != 0;
+            double clr;
+            sp_meta(pf, &areas0, &lift0);
+            clr = (lifted && lift0 <= 0.0) ? SP_CLEAR_LIFT : SP_CLEAR;
             {
                 const int m = (int)(k_tg_prefabs[pf].fx * 0.5 / 1000.0) + 2;
                 int s2;
                 for (s2 = at - m; s2 <= at + m; s2++)
                     if (s2 >= 0 && s2 < nspans) {
                         /* both sides: tg_carriageway_reach's lateral sign is not tg_prefab_place's side */
-                        const double g1 = tg_carriageway_clear_gap(nl, s2, 1.0, SP_CLEAR, 600.0);
-                        const double g2 = tg_carriageway_clear_gap(nl, s2, -1.0, SP_CLEAR, 600.0);
+                        const double g1 = tg_carriageway_clear_gap(nl, s2, 1.0, clr, 600.0);
+                        const double g2 = tg_carriageway_clear_gap(nl, s2, -1.0, clr, 600.0);
                         if (g1 > clr) clr = g1;
                         if (g2 > clr) clr = g2;
                     }
             }
             if (at < SP_END_CLEAR || at > nspans - 1 - SP_END_CLEAR) continue;   /* the start / finish area */
-            if (tg_prefab_place(nl, nspans, at, pf, side, clr)) {
+            {   /* MEASURED setback: the piece's nearest vertex to the road edge. A long piece on a bend, or one whose
+                 * footprint is not aligned the way half-depth assumes, comes nearer than `clr`; push it out by the
+                 * shortfall (twice at most) so the gap logged is the gap there is (seed 1001: dome, Munich house) */
+                int pass;
+                double got = 0.0;
+                int ok = 0;
+                for (pass = 0; pass < 3; pass++) {
+                    if (!tg_prefab_place(nl, nspans, at, pf, side, clr)) break;
+                    got = sp_measured_gap(nl, nspans, at, pf, &s_pf[s_pf_n - 1]);
+                    if (got >= (lifted && lift0 <= 0.0 ? SP_CLEAR_LIFT : SP_CLEAR) - 50.0 || pass == 2) { ok = 1; break; }
+                    s_pf_n--;
+                    clr += (lifted && lift0 <= 0.0 ? SP_CLEAR_LIFT : SP_CLEAR) - got + 100.0;
+                }
+                if (ok && got < (lifted && lift0 <= 0.0 ? SP_CLEAR_LIFT : SP_CLEAR) - 50.0) { s_pf_n--; ok = 0; }
+                if (!ok) continue;
+                clr = got;
+            }
+            {
                 unsigned areas; double lift;
                 sp_meta(pf, &areas, &lift);
                 if (sp_footprint_blocked(pf, &s_pf[s_pf_n - 1], lift > 0.0)        /* a street, corridor, water */
@@ -968,9 +1027,9 @@ void tg_setpieces_place(const TG_NodeList *nl, int nspans)
                 }
                 placed = 1;
                 admitted++;
-                TD5_LOG_I(LOG_TAG, "[SETPIECE] %s at span %d side %c (%s run %d-%d)%s", k_tg_prefabs[pf].name, at,
-                          side > 0 ? 'L' : 'R', k_biomes[tg_biome_cell_index(ra[r])].name, ra[r], rb[r],
-                          lift > 0.0 ? " floating" : "");
+                TD5_LOG_I(LOG_TAG, "[SETPIECE] %s at span %d side %c (%s run %d-%d) gap %.1f m%s", k_tg_prefabs[pf].name,
+                          at, side > 0 ? 'L' : 'R', k_biomes[tg_biome_cell_index(ra[r])].name, ra[r], rb[r],
+                          clr / SP_UPM, lift > 0.0 ? " floating" : "");
             }
         }
         if (!placed) no_site++;

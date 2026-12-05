@@ -1070,6 +1070,7 @@ POOL_DROP = {
     "L1.lm00": ({"roof", "ground"}, {29, 30}),   # 29, 30: a strip of drystone wall
     "L1.lm05": ({"roof", "ground"}, set()),
     "L16.lm02": ({"ground"}, {77, 300, 301}),
+    "L6.lm08": (set(), {48}),     # a near-black panel standing beside the house (seed 2001 frame)
 }
 
 
