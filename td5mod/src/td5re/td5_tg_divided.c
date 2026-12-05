@@ -6,14 +6,16 @@
  * rolled, a height step (split level, retaining wall) or a short PARTING of the two alignments. At both ends the
  * oncoming carriageway tapers into the race road's left edge.
  *
- * The oncoming carriageway is described ROW BY ROW (tg_div_row: centre, height, width, tangent, all from the main node
- * plus the stretch's rolled profile), so the same frame can later be emitted either as a non-race road (today: road mesh,
- * median, wall) or as a drivable corridor (the fork corridor model, s_ra_frame-style frames). Nothing here touches the
- * race strip: a stretch changes MODELS.DAT and the traffic direction table only.
+ * Mariano (2026-12-04): BOTH carriageways are drivable. A stretch is a LEFT FORK of kind TG_FORK_DIVIDED: at the mouth
+ * the road's left n_on lanes leave as the corridor (the oncoming carriageway) and the right n_race lanes go on as the race
+ * carriageway (lanes(F) = n_race + n_on, the fork arithmetic). The walker, progress, checkpoints and the AI fork roll
+ * treat it like any fork corridor; the corridor's rows are frames (s_ra_frame: centre, tangent, height) built from
+ * tg_div_row, so the split level and the parting ride the same strip / mesh / network code as a roundabout corridor.
+ * Traffic: the race carriageway's lanes all run forward, the corridor's all oncoming (the 'LDIR' strip trailer).
  *
  * TD5RE_TG_DIVIDED: 0 = off (default until accepted), -1 = rolled 0..3 stretches per seed, N = N stretches.
- * Rolled per stretch: length TD5RE_TG_DIVIDED_LEN_MIN..MAX spans (30..120), oncoming lanes 1..3 (never the race
- * road's count), median TD5RE_TG_DIVIDED_MEDIAN_MIN..MAX m (3..12), split level up to TD5RE_TG_DIVIDED_STEP m (4) where
+ * Rolled per stretch: length TD5RE_TG_DIVIDED_LEN_MIN..MAX spans (30..120), oncoming lanes 1..3 and race lanes 2..4
+ * (never equal, summing to the road's lanes), median TD5RE_TG_DIVIDED_MEDIAN_MIN..MAX m (3..12), split level up to TD5RE_TG_DIVIDED_STEP m (4) where
  * the ground beside the road is that much higher or lower, parting up to TD5RE_TG_DIVIDED_PART m (60) one stretch in
  * four. Dressing by biome: concrete barrier (split level, narrow median, country), grass + trees (wide flat median),
  * kerb + lamp posts (town).
@@ -27,7 +29,7 @@
 
 #define LOG_TAG "track"
 #define TG_DIV_MAX     8
-#define TG_DIV_TAPER   10                /* spans over which the oncoming carriageway leaves / rejoins the race road */
+#define TG_DIV_TAPER   10                /* least spans over which the oncoming carriageway leaves / rejoins the race road */
 #define TG_DIV_PER_M   (1500.0 / 3.65)   /* raw units per metre: a 3.65 m lane is TD5_TG_LANE_WIDTH */
 
 typedef struct {
@@ -37,6 +39,7 @@ typedef struct {
     double step;          /* raw, oncoming carriageway height above the race road at full separation (signed) */
     double part;          /* raw, extra lateral parting at the middle of the stretch */
     int    style;         /* 0 barrier, 1 grass + trees, 2 kerb + lamps */
+    int    taper;         /* spans over which it leaves / rejoins the race road (tg_div_taper) */
 } TG_Div;
 
 static TG_Div s_div[TG_DIV_MAX];
@@ -57,7 +60,7 @@ int tg_div_span(int si) { return tg_div_of(si) >= 0; }
 static double tg_div_t(const TG_Div *d, int row)
 {
     const int e = (row - d->lo < d->hi + 1 - row) ? row - d->lo : d->hi + 1 - row;
-    double t = (double)e / (double)TG_DIV_TAPER;
+    double t = (double)e / (double)(d->taper > 0 ? d->taper : TG_DIV_TAPER);
     if (t <= 0.0) return 0.0;
     if (t >= 1.0) return 1.0;
     return t * t * (3.0 - 2.0 * t);
@@ -77,9 +80,11 @@ int tg_div_row(const TG_NodeList *nl, int row, double *cx, double *cy, double *c
         n = &nl->v[row];
         t = tg_div_t(d, row);
         hw = n->width * 0.5;
-        wo = (double)d->n_on * (double)TD5_TG_LANE_WIDTH * t;
+        /* the corridor carries the road's left n_on lanes (fork split); its inner edge starts at the race carriageway's
+         * left edge (hw - wo) and eases out by the median, plus the parting at the middle */
+        wo = n->width * (double)d->n_on / (double)(d->n_on + d->n_race);
         pm = (d->hi > d->lo) ? sin(TD5_TG_PI * (double)(row - d->lo) / (double)(d->hi + 1 - d->lo)) : 0.0;
-        li = hw + d->median * t + d->part * pm * pm * t;
+        li = hw - wo + d->median * t + d->part * pm * pm * t;
         if (cx) *cx = n->x + n->tz * (li + wo * 0.5);
         if (cz) *cz = n->z - n->tx * (li + wo * 0.5);
         if (cy) *cy = n->y + d->step * t;
@@ -118,10 +123,11 @@ static int tg_div_window_ok(const TG_NodeList *nl, int lo, int hi, int ring)
     if (lo - pad < TD5_TG_GRID_SPAN + 30 || hi + pad >= tg_finish_span(ring) - 20 || hi + 2 >= nl->count) return 0;
     for (f = 0; f < s_fork_count; f++)
         if (hi + pad >= s_forks[f].F - TD5_TG_BRANCH_WIDEN - 4 && lo - pad <= s_forks[f].R + 4) return 0;
-    for (s = lo - 2; s <= hi + 2; s++) {
+    for (s = lo - TD5_TG_BRANCH_WIDEN - 3; s <= hi + 3; s++) {   /* one lane count over the fork's widened approach */
         if (tg_struct_kind(s) != TG_ST_NONE) return 0;
         if (nl->v[s].lanes != nl->v[lo].lanes) return 0;
     }
+    if (nl->v[lo].lanes < 3 || nl->v[lo].lanes > 7) return 0;   /* race 2..4 + oncoming 1..3, never equal */
     for (f = 0; f < s_div_n; f++)
         if (hi + 2 * pad >= s_div[f].lo && lo - 2 * pad <= s_div[f].hi) return 0;
     return 1;
@@ -137,6 +143,21 @@ static int tg_div_dry(const TG_NodeList *nl, const TG_Div *d)
         if (!tg_div_row(nl, r, &cx, NULL, &cz, NULL, &li, &lo_)) continue;
         if (tg_world_is_water(cx, cz)) return 0;
         if (tg_world_is_water(n->x + n->tz * li, n->z - n->tx * li)) return 0;
+    }
+    return 1;
+}
+
+/* the corridor must not fold: a row's lateral times its turn per span stays well under a span */
+static int tg_div_no_fold(const TG_NodeList *nl, const TG_Div *d)
+{
+    int r;
+    for (r = d->lo; r <= d->hi; r++) {
+        double lo_ = 0.0, dd;
+        if (!tg_div_row(nl, r, NULL, NULL, NULL, NULL, NULL, &lo_)) continue;
+        dd = nl->v[r].tx * nl->v[r + 1].tx + nl->v[r].tz * nl->v[r + 1].tz;
+        if (dd > 1.0) dd = 1.0;
+        if (dd < -1.0) dd = -1.0;
+        if (lo_ * acos(dd) > 0.5 * (double)TD5_TG_SPAN_LENGTH) return 0;
     }
     return 1;
 }
@@ -162,22 +183,63 @@ void tg_div_plan(const TG_NodeList *nl, int ring)
         const int p0 = a + (b - a) * part / want, p1 = a + (b - a) * (part + 1) / want;
         const int L = lmin + (int)(tg_roll_hash_at(salt, 10 + part) % (unsigned)(lmax - lmin + 1));
         int lo, found = 0;
-        for (lo = p0 + (int)(tg_roll_hash_at(salt, 20 + part) % 40u); lo + L < p1 && !found; lo += 4) {
+        for (lo = p0 + (int)(tg_roll_hash_at(salt, 20 + part) % 40u); lo + lmin < p1 && !found; lo += 4) {
             TG_Div d;
-            const int hi = lo + L - 1;
+            /* the longest run from lo with one lane count (the fork arithmetic needs it over the widened approach too),
+             * no bridge / tunnel and no lifted span (a pier brace would cross under the oncoming carriageway), capped by
+             * the rolled length: the stretch is as long as the road allows, at least TD5RE_TG_DIVIDED_LEN_MIN */
+            int hi = lo - 1, q;
+            if (lo - TD5_TG_BRANCH_WIDEN - 3 < 1) continue;
+            for (q = lo - TD5_TG_BRANCH_WIDEN - 3; q < lo; q++)
+                if (nl->v[q].lanes != nl->v[lo].lanes || tg_struct_kind(q) != TG_ST_NONE) break;
+            if (q < lo) continue;
+            for (q = lo; q < lo + L && q + 4 < nl->count && q + 4 < p1; q++) {
+                if (nl->v[q + 3].lanes != nl->v[lo].lanes || tg_struct_kind(q + 3) != TG_ST_NONE) break;
+                if (nl->v[q].y - tg_local_ground_y(nl, q) > TD5_TG_BRIDGE_MIN_LIFT * 0.8) break;
+                hi = q;
+            }
+            if (hi - lo + 1 < lmin) continue;
             double side_dy = 0.0;
             int r, nr = 0;
             unsigned h;
             if (!tg_div_window_ok(nl, lo, hi, ring)) continue;
             memset(&d, 0, sizeof d);
             d.lo = lo; d.hi = hi;
-            d.n_race = nl->v[lo].lanes;
             h = tg_roll_hash_at(salt, 30 + part);
-            d.n_on = 1 + (int)(h % 3u);
-            if (d.n_on == d.n_race) d.n_on = (d.n_on % 3) + 1;
+            {   /* the road's lanes split as race + oncoming: oncoming 1..3 (rolled first choice), race 2..4, never equal */
+                const int L0 = nl->v[lo].lanes;
+                int q, ok = 0;
+                for (q = 0; q < 3 && !ok; q++) {
+                    const int on = 1 + (int)((h + (unsigned)q) % 3u), ra = L0 - on;
+                    if (ra >= 2 && ra <= 4 && ra != on) { d.n_on = on; d.n_race = ra; ok = 1; }
+                }
+                if (!ok) continue;
+            }
             d.median = (double)(mmin + (int)((h >> 4) % (unsigned)(mmax - mmin + 1))) * TG_DIV_PER_M;
+            /* the taper grows with the median: the oncoming carriageway leaves the race road at about 10 degrees at most
+             * (smoothstep peak slope 1.5 * median / taper length). With a flat 10 spans an 8.9 m median left at 25
+             * degrees on seed 99991 (F=1531, on a bend) and oncoming traffic backing out of it overshot into the rail at
+             * the mouth, turned round and drove up the race carriageway. Each taper leaves 8 spans of full separation
+             * between them; a stretch too short for its median's taper gets a narrower median (3 m at least).
+             * TD5RE_TG_DIVIDED_TAPER_SCALE=0 = the flat 10 spans. */
+            {
+                const int sc = td5_env_int("TD5RE_TG_DIVIDED_TAPER_SCALE", 8, 0, 40);
+                const int avail = (hi - lo + 2) / 2 - 4;
+                int tp = TG_DIV_TAPER;
+                if (sc > 0) {
+                    tp = (int)(sc * d.median / TD5_TG_LANE_WIDTH + 0.5);
+                    if (tp > 20) tp = 20;
+                    if (tp > avail) {
+                        tp = (avail > TG_DIV_TAPER) ? avail : TG_DIV_TAPER;
+                        if (d.median > (double)tp * TD5_TG_LANE_WIDTH / sc) d.median = (double)tp * TD5_TG_LANE_WIDTH / sc;
+                        if (d.median < (double)mmin * TG_DIV_PER_M) d.median = (double)mmin * TG_DIV_PER_M;
+                    }
+                    if (tp < TG_DIV_TAPER) tp = TG_DIV_TAPER;
+                }
+                d.taper = tp;
+            }
             /* split level: the ground where the oncoming carriageway would lie, against the road */
-            for (r = lo + TG_DIV_TAPER; r <= hi + 1 - TG_DIV_TAPER; r += 3) {
+            for (r = lo + d.taper; r <= hi + 1 - d.taper; r += 3) {
                 const TG_Node *n = &nl->v[r];
                 const double lat = n->width * 0.5 + d.median + (double)d.n_on * TD5_TG_LANE_WIDTH * 0.5;
                 side_dy += tg_world_h(n->x + n->tz * lat, n->z - n->tx * lat) - n->y; nr++;
@@ -195,27 +257,55 @@ void tg_div_plan(const TG_NodeList *nl, int ring)
             }
             s_div[s_div_n] = d;
             s_div_n++;                                     /* tg_div_row reads it */
-            if (!tg_div_dry(nl, &d)) { s_div_n--; continue; }
+            if (!tg_div_dry(nl, &d) || !tg_div_no_fold(nl, &d)) { s_div_n--; continue; }
             found = 1;
-            TD5_LOG_I(LOG_TAG, "trackgen: [DIVIDED] stretch %d spans %d..%d: race %d lanes, oncoming %d, median %.1f m, "
-                      "step %+.1f m, parting %.0f m, %s", s_div_n - 1, d.lo, d.hi, d.n_race, d.n_on,
-                      d.median / TG_DIV_PER_M, d.step / TG_DIV_PER_M, d.part / TG_DIV_PER_M,
+            TD5_LOG_I(LOG_TAG, "trackgen: [DIVIDED] stretch %d spans %d..%d: race %d lanes, oncoming %d, median %.1f m "
+                      "(taper %d), step %+.1f m, parting %.0f m, %s", s_div_n - 1, d.lo, d.hi, d.n_race, d.n_on,
+                      d.median / TG_DIV_PER_M, d.taper, d.step / TG_DIV_PER_M, d.part / TG_DIV_PER_M,
                       d.style == 0 ? "barrier" : d.style == 1 ? "grass + trees" : "kerb + lamps");
         }
         if (!found) TD5_LOG_I(LOG_TAG, "trackgen: [DIVIDED] no room for stretch %d in %d..%d", part, p0, p1);
     }
     tg_div_log_medians(nl);
-    /* the oncoming carriageway is ground the world must know about: streets stop at it, the ground is laid to it */
-    for (i = 0; i < s_div_n; i++) {
-        int r;
-        for (r = s_div[i].lo; r <= s_div[i].hi; r++) {
-            double ax, ay, az, aw, bx, by, bz, bw;
-            if (!tg_div_row(nl, r, &ax, &ay, &az, &aw, NULL, NULL) ||
-                !tg_div_row(nl, r + 1, &bx, &by, &bz, &bw, NULL, NULL)) continue;
-            if (aw < 1.0 && bw < 1.0) continue;
-            tg_world_occ_seg(ax, az, bx, bz, (aw > bw ? aw : bw) * 0.5 + 600.0, TG_WO_DRIVABLE);
-            tg_world_conform_seg(ax, az, ay, bx, bz, by, (aw > bw ? aw : bw) * 0.5 + TD5_TG_ROAD_BED_VERGE, 3500.0);
+    /* each stretch becomes a LEFT fork: F = lo - 1, rows lo .. hi + 1 = F + 1 .. R, corridor frames from tg_div_row */
+    for (i = 0; i < s_div_n && s_fork_count < TD5_TG_BRANCH_MAX; i++) {
+        const TG_Div *d = &s_div[i];
+        TG_Fork *fk = &s_forks[s_fork_count];
+        const int F = d->lo - 1, L = d->hi - d->lo + 1;
+        int k;
+        if (L + 1 > TD5_TG_BYPASS_MAXK) continue;
+        memset(fk, 0, sizeof *fk);
+        fk->F = F; fk->len = L; fk->R = F + 1 + L; fk->sep = 1.0; fk->clen = L;
+        fk->lanes = d->n_on + d->n_race; fk->kind = TG_FORK_DIVIDED;
+        fk->main_lanes = d->n_race; fk->br_lanes = d->n_on;
+        fk->fm = (double)d->n_race / (double)fk->lanes; fk->fb = (double)d->n_on / (double)fk->lanes;
+        fk->side = 1;
+        for (k = 0; k <= L; k++) {
+            const TG_Node *n = &nl->v[F + 1 + k];
+            double cx, cy, cz, w, li, lo_;
+            tg_div_row(nl, F + 1 + k, &cx, &cy, &cz, &w, &li, &lo_);
+            s_ra_frame[s_fork_count].cx[k] = cx; s_ra_frame[s_fork_count].cz[k] = cz;
+            s_ra_frame[s_fork_count].tx[k] = n->tx; s_ra_frame[s_fork_count].tz[k] = n->tz;
+            s_ra_frame[s_fork_count].dy[k] = cy - n->y;
+            s_bypass_lat[s_fork_count][k] = li + w * 0.5;
         }
+        s_ra_frame[s_fork_count].n = L + 1;
+        s_ra_frame[s_fork_count].arm_len[0] = s_ra_frame[s_fork_count].arm_len[1] = s_ra_frame[s_fork_count].arm_len[2] = 0.0;
+        TD5_LOG_I(LOG_TAG, "trackgen: [DIVIDED] fork F=%d L=%d R=%d lanes %d -> race %d + oncoming %d (corridor LEFT)",
+                  F, L, fk->R, fk->lanes, d->n_race, d->n_on);
+        s_fork_count++;
+    }
+    if (s_div_n > 0) {   /* fork order = F order; corridors are appended after the ring in that order (cbase) */
+        int a2, b2, off = ring, f2;
+        for (a2 = 1; a2 < s_fork_count; a2++)
+            for (b2 = a2; b2 > 0 && s_forks[b2].F < s_forks[b2 - 1].F; b2--) {
+                TG_Fork t = s_forks[b2]; s_forks[b2] = s_forks[b2 - 1]; s_forks[b2 - 1] = t;
+                { TG_RaFrame u = s_ra_frame[b2]; s_ra_frame[b2] = s_ra_frame[b2 - 1]; s_ra_frame[b2 - 1] = u; }
+                for (f2 = 0; f2 < TD5_TG_BYPASS_MAXK; f2++) {
+                    double u = s_bypass_lat[b2][f2]; s_bypass_lat[b2][f2] = s_bypass_lat[b2 - 1][f2]; s_bypass_lat[b2 - 1][f2] = u;
+                }
+            }
+        for (a2 = 0; a2 < s_fork_count; a2++) { s_forks[a2].cbase = off + 1; off += 1 + tg_fork_clen(a2); }
     }
 }
 
@@ -249,22 +339,11 @@ int tg_div_emit_span(const TG_NodeList *nl, int si, TG_Buf *blk, size_t *moff, i
     for (r = 0; r < 2; r++)
         if (!tg_div_row(nl, si + r, &cx[r], &cy[r], &cz[r], &w[r], &li[r], &lo_[r])) return 1;
     if (w[0] < 1.0 && w[1] < 1.0) return 1;
-    /* road surface: the shared road-quad emitter on a two-node list placed on the oncoming carriageway */
-    for (r = 0; r < 2; r++) {
-        q[r] = nl->v[si + r];
-        q[r].x = cx[r]; q[r].y = cy[r]; q[r].z = cz[r];
-        q[r].width = (w[r] < 1.0) ? 1.0 : w[r];
-        q[r].lanes = d->n_on;
-    }
-    qnl.v = q; qnl.count = 2; qnl.cap = 2;
-    if (*nmesh + 2 >= maxmesh) return 1;
-    moff[(*nmesh)++] = blk->len;
-    if (!tg_emit_road_quad_taper(&qnl, 0, (double)d->n_on, 0.0, 0.0, 1.0, 1.0, tg_road_page(si), blk)) return 0;
-    tg_guard_mark(moff[*nmesh - 1], blk->len, TG_GK_DIVIDED, si);
+    (void)q; (void)qnl;   /* the corridor's road surface is the fork corridor's own mesh (td5_trackgen.c) */
     /* median: from the race road's left edge to the oncoming carriageway's inner edge */
     {
         const TG_Node *a = &nl->v[si], *b = &nl->v[si + 1];
-        const double ha = a->width * 0.5, hb = b->width * 0.5;
+        const double ha = a->width * 0.5 - w[0], hb = b->width * 0.5 - w[1];   /* the race carriageway's left edge */
         const double lift = (d->style == 1) ? 120.0 : (d->style == 2) ? 150.0 : 0.0;
         double x[4], y[4], z[4];
         const double ya = a->y, yb = b->y;
@@ -355,7 +434,7 @@ void tg_div_log_medians(const TG_NodeList *nl)
 {
     int i, r;
     for (i = 0; i < s_div_n; i++)
-        for (r = s_div[i].lo + TG_DIV_TAPER; r <= s_div[i].hi + 1 - TG_DIV_TAPER; r += 2) {   /* full separation */
+        for (r = s_div[i].lo + s_div[i].taper; r <= s_div[i].hi + 1 - s_div[i].taper; r += 2) {   /* full separation */
             const TG_Node *n = &nl->v[r];
             double li, lo_;
             if (!tg_div_row(nl, r, NULL, NULL, NULL, NULL, &li, &lo_)) continue;

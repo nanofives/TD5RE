@@ -2865,16 +2865,41 @@ int tg_emit_strip(const TG_NodeList *nl, TG_Buf *out, int *out_spans)
             ok = 0;
         }
         /* [round F FD feature 5] DIVIDED stretches for the runtime (td5_track.c ld_parse): u32 'LDIR', u32 n, then per
-         * stretch u32 lo, hi (main spans whose race road carries no oncoming lane: the oncoming carriageway is apart).
+         * run u32 lo, hi, dir (0 every lane forward, 1 every lane oncoming).
          * Only written when a stretch was built, so every other build keeps its bytes. First in the trailer chain. */
         if (ok) {
-            int dlo[8], dhi[8];
-            const int nd = tg_div_runs(dlo, dhi, 8);
+            int j, nd = 0;
+            for (j = 0; j < s_fork_count; j++) if (s_forks[j].kind == TG_FORK_DIVIDED) nd++;
             if (nd > 0) {
-                int j;
+                /* per stretch two runs, u32 lo, hi, dir: the race carriageway (main spans F+1..F+L, every lane forward)
+                 * and the corridor (its appended spans, every lane oncoming) */
+                /* plus, per stretch, the full-width road on each side of it (TG_DIV_APPROACH spans up to the mouth and
+                 * from the rejoin): dir 2 + n means sub-lanes 0..n-1 run oncoming, the rest forward. There the road
+                 * carries the stretch's split (4 + 2 on six lanes), not the default half and half (3 + 3), so a
+                 * down-track car lining up for the race carriageway's first lane does not meet an oncoming car leaving
+                 * the corridor in that same lane (seed 99991 span 1531: head-ons, a wreck at 1500, traffic jammed). */
+                const int app = 16;
                 tg_put_u32(out, 0x5249444Cu);
-                tg_put_u32(out, (unsigned int)nd);
-                for (j = 0; j < nd; j++) { tg_put_u32(out, (unsigned int)dlo[j]); tg_put_u32(out, (unsigned int)dhi[j]); }
+                tg_put_u32(out, (unsigned int)(nd * 4));
+                for (j = 0; j < s_fork_count; j++) {
+                    const TG_Fork *fk = &s_forks[j];
+                    int a0, b1;
+                    if (fk->kind != TG_FORK_DIVIDED) continue;
+                    tg_put_u32(out, (unsigned int)(fk->F + 1));
+                    tg_put_u32(out, (unsigned int)(fk->F + fk->len));
+                    tg_put_u32(out, 0u);
+                    tg_put_u32(out, (unsigned int)fk->cbase);
+                    tg_put_u32(out, (unsigned int)(fk->cbase + tg_fork_clen(j) - 1));
+                    tg_put_u32(out, 1u);
+                    a0 = fk->F - app; if (a0 < 0) a0 = 0;
+                    b1 = fk->R + app; if (b1 > s_ring_len - 1) b1 = s_ring_len - 1;
+                    tg_put_u32(out, (unsigned int)a0);
+                    tg_put_u32(out, (unsigned int)fk->F);
+                    tg_put_u32(out, (unsigned int)(2 + fk->br_lanes));
+                    tg_put_u32(out, (unsigned int)fk->R);
+                    tg_put_u32(out, (unsigned int)b1);
+                    tg_put_u32(out, (unsigned int)(2 + fk->br_lanes));
+                }
             }
         }
         /* [round F FD feature 4] ROUNDABOUTS for the runtime (td5_track.c ra_parse): u32 'RABT', u32 nrings, u32 narms,
@@ -3958,6 +3983,9 @@ static int tg_scenery_entry(int e)
                         /* [round F FD feature 4] a roundabout corridor's flank scenery would be placed off the MAIN
                          * node's frame, i.e. inside the island: the island carries its own dressing */
                         if (s_forks[fi].kind == TG_FORK_ROUNDABOUT) continue;
+                        /* [round F FD feature 5] a divided stretch's corridor is the oncoming carriageway: its outer
+                         * flank gets the left side's own scenery (td5_tg_divided.c), not the fork flank set */
+                        if (s_forks[fi].kind == TG_FORK_DIVIDED) continue;
                         if (ok && !tg_emit_branch_flora(nl, mb, cb, &meshes,
                                                         moff, &nmesh, si)) ok = 0;
                         /* [R22 CORRIDOR item 4] the corridor's own tree line,
@@ -4008,7 +4036,7 @@ static int tg_scenery_entry(int e)
                     if (ok && s_forks[fi].kind == TG_FORK_ROUNDABOUT &&   /* [round F FD feature 4] the island */
                         !tg_ra_island_span(nl, fi, j, si, &meshes, moff, &nmesh, TG_MAX_MESHES_PER_ENTRY))
                         ok = 0;
-                    if (ok && s_forks[fi].kind != TG_FORK_ROUNDABOUT) {   /* [round F FD feature 4] no gore: an island */
+                    if (ok && s_forks[fi].kind != TG_FORK_ROUNDABOUT && s_forks[fi].kind != TG_FORK_DIVIDED) {   /* [round F FD features 4/5] no gore: island / median */
                         /* Branch half widths from the SAME helper the corridor
                          * strip rows and mesh use, so the gore always meets the
                          * branch's left edge however wide the taper has made it. */

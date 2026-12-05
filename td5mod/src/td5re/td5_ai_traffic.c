@@ -1531,7 +1531,7 @@ static void traffic_smart_antifreeze(int slot, char *actor, int32_t *rs) {
      * recycle uses), then flip 180 deg for reverse-polarity (oncoming) traffic,
      * matching the spawn/recycle convention. This keeps Stage-2's heading delta
      * small so it does not immediately re-arm the recovery brake. */
-    td5_track_compute_heading((TD5_Actor *)actor);
+    td5_track_compute_heading_traffic((TD5_Actor *)actor);
     if ((rs[RS_ROUTE_DIRECTION_POLARITY] & 1) != 0)
         ACTOR_I32(actor, ACTOR_YAW_ACCUM) += 0x80000;
     td5_physics_reset_actor_state((TD5_Actor *)actor);
@@ -1558,7 +1558,7 @@ static int traffic_unstick_enabled(void) {
 }
 static void traffic_force_unstick(int slot, char *actor, int32_t *rs) {
     g_traffic_recovery_stage[slot] = 0;
-    td5_track_compute_heading((TD5_Actor *)actor);
+    td5_track_compute_heading_traffic((TD5_Actor *)actor);
     if ((rs[RS_ROUTE_DIRECTION_POLARITY] & 1) != 0)
         ACTOR_I32(actor, ACTOR_YAW_ACCUM) += 0x80000;
     td5_physics_reset_actor_state((TD5_Actor *)actor);
@@ -2564,7 +2564,13 @@ static int trf_battle_evasive_on(void)
 static int trf_dyn_lane_direction(int lane_count, int lane);
 static int trf_dyn_lane_direction_at(int span, int lane_count, int lane)
 {
-    if (!trf_force_oncoming() && span >= 0 && td5_track_span_all_forward(span)) return 0;
+    if (!trf_force_oncoming() && span >= 0) {
+        const int ld = td5_track_span_lane_dir(span);   /* the race carriageway: forward; the oncoming one: oncoming */
+        int sp;
+        if (ld >= 0) return ld;
+        sp = td5_track_span_lane_split(span);   /* the road either side of a stretch: the stretch's own split */
+        if (sp >= 0 && !trf_oneway_traffic()) return (lane < sp) ? 1 : 0;
+    }
     return trf_dyn_lane_direction(lane_count, lane);
 }
 static int trf_dyn_lane_direction(int lane_count, int lane)
@@ -4018,7 +4024,7 @@ static void trf_dyn_place(int slot, int span, int lane, int polarity)
     td5_track_init_actor_segment_placement(
         (int16_t *)(a + ACTOR_SPAN_RAW),
         (int32_t *)(a + ACTOR_WORLD_POS_X));
-    td5_track_compute_heading((TD5_Actor *)a);
+    td5_track_compute_heading_traffic((TD5_Actor *)a);
     if (polarity)
         ACTOR_I32(a, ACTOR_YAW_ACCUM) += 0x80000;  /* oncoming: 180 deg flip */
     td5_physics_reset_actor_state((TD5_Actor *)a);
@@ -4810,6 +4816,18 @@ static int trf_dyn_spawn_in_window(int slot, int anchor, int win_lo, int win_hi)
                         if (want_branch) continue;
                         bspan = -1;
                     }
+                    /* [round F FD feature 5] a divided stretch's oncoming carriageway: its traffic drives AT the
+                     * racers who take it, so never place one with a racer within TD5RE_TRAFFIC_DIV_CLEAR spans
+                     * (default 40) of this stretch of road -- no car spawned in a racer's face */
+                    if (bspan >= 0 && td5_track_span_lane_dir(bspan) == 1) {
+                        const int clr = td5_env_int("TD5RE_TRAFFIC_DIV_CLEAR", 40, 0, 400);
+                        int rs;
+                        for (rs = 0; rs < g_traffic_slot_base; rs++) {
+                            const int rp = (int)(int16_t)ACTOR_I16(actor_ptr(rs), ACTOR_SPAN_NORMALIZED);
+                            if (rp - main_span <= clr && main_span - rp <= clr) { bspan = -1; break; }
+                        }
+                        if (bspan < 0 && want_branch) continue;
+                    }
                     if (bspan >= 0) {
                         span = bspan;
                         on_branch = 1;   /* [#16] this car is on a crossing branch corridor */
@@ -4845,6 +4863,15 @@ static int trf_dyn_spawn_in_window(int slot, int anchor, int win_lo, int win_hi)
         polarity = 0;
         lane = trf_dyn_pick_lane_dir(slot, span, lane_count, cross_pol, &polarity);
         if (lane < 0) continue;
+        /* [round F FD feature 5] no down-track car within 16 spans before a divided stretch's mouth: the left lanes there
+         * become the oncoming carriageway, and a car placed that close cannot leave them before the split (seed 12, a
+         * car placed 2 spans before the mouth drove the oncoming carriageway the wrong way) */
+        if (polarity == 0 && !on_branch) {
+            int k2, near_mouth = 0;
+            for (k2 = 1; k2 <= 16 && !near_mouth; k2++)
+                if (td5_track_span_lane_dir(span + k2) == 0 && td5_track_span_lane_dir(span + k2 - 1) != 0) near_mouth = 1;
+            if (near_mouth) continue;
+        }
 
         /* [KEEP-A-LANE-FREE 2026-09-12] Narrow road (<3 lanes): never fill every
          * lane. The picked lane is currently clear, so require at least TWO clear
@@ -6083,7 +6110,7 @@ void td5_ai_update_traffic_route_plan(int slot) {
             int prev = (int)s_prev_span_raw[slot];
             /* corridor<->main crossing = the ">= ring" side changed */
             if ((prev >= ring) != (cur >= ring)) {
-                td5_track_compute_heading((TD5_Actor *)actor);
+                td5_track_compute_heading_traffic((TD5_Actor *)actor);
                 if (rs[RS_ROUTE_DIRECTION_POLARITY])
                     ACTOR_I32(actor, ACTOR_YAW_ACCUM) += 0x80000;  /* oncoming 180 flip */
                 g_traffic_recovery_stage[slot] = 0;
@@ -6626,6 +6653,11 @@ void td5_ai_update_traffic_route_plan(int slot) {
                                                 (int)ACTOR_U8(actor, ACTOR_SUB_LANE_INDEX);
                             if (cur_abs < blo || cur_abs > bhi) s_fork_choice_br[slot] = 0;
                         }
+                        /* [round F FD feature 5] a DIVIDED stretch's fork: no coin toss. Its corridor is the oncoming
+                         * carriageway, so down-track traffic keeps to the race carriageway and oncoming traffic takes
+                         * the corridor. A divided fork is one whose main half carries the 'LDIR' forward run. */
+                        if (td5_track_span_lane_dir(fs + 1) == 0 || td5_track_span_lane_dir(fs - 1) == 0)
+                            s_fork_choice_br[slot] = (polarity != 0) ? 1 : 0;
                         TD5_LOG_I(LOG_TAG, "traffic_fork_choice: slot=%d fork=%d raw=%d pol=%d -> %s (main %d-%d, branch %d-%d)",
                                   slot, fs, (int)span_raw, (int)polarity,
                                   s_fork_choice_br[slot] ? "BRANCH" : "MAIN", mlo, mhi, blo, bhi);
@@ -7248,3 +7280,10 @@ int td5_ai_traffic_dev_plant_wreck_at(int anchor, int spans_ahead)
     return pick;
 }
 #endif
+
+/* [round F FD feature 5] the selftest: a traffic slot's direction (0 down-track, 1 oncoming), -1 when not traffic */
+int td5_ai_traffic_slot_polarity(int slot)
+{
+    if (slot < g_traffic_slot_base || slot >= TD5_MAX_TOTAL_ACTORS) return -1;
+    return route_state(slot)[RS_ROUTE_DIRECTION_POLARITY] ? 1 : 0;
+}

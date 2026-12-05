@@ -1302,6 +1302,14 @@ static const RaceScenario k_races[] = {
     { .name="fd4-roundabout-race",         .track=60, .car=-1, .game_type=0, .player_is_ai=1,
       .traffic=4, .opponents=-1, .difficulty=0, .checkpoint_timers=0, .car_damage=0,
       .lane_assist=0, .auto_gearbox=1, .mp_mode=-1, .natural_finish=1, .depth=ST_DEPTH_RUN_FINISH, .u_check=504 },
+    /* [round F FD feature 5] DIVIDED stretches on the auto track (seed 99991 unless TD5RE_AUTOTRACK_SEED is set; builds
+     * with TD5RE_TG_DIVIDED=2 unless the caller set it): full AI field + traffic to the real finish. PASS = every racer
+     * finished, at least one racer drove an oncoming carriageway and at least one stayed on a race carriageway of the
+     * same stretch, and every traffic car seen on an oncoming carriageway ran oncoming (and every one on a race
+     * carriageway down-track), see st_fd5_verdict. */
+    { .name="fd5-divided-race",            .track=60, .car=-1, .game_type=0, .player_is_ai=1,
+      .traffic=4, .opponents=-1, .difficulty=0, .checkpoint_timers=0, .car_damage=0,
+      .lane_assist=0, .auto_gearbox=1, .mp_mode=-1, .natural_finish=1, .depth=ST_DEPTH_RUN_FINISH, .u_check=505 },
     { .name="fd2-forks-moscow",            .track=0,  .car=-1, .game_type=0, .player_is_ai=1,
       .traffic=0, .opponents=-1, .difficulty=0, .checkpoint_timers=0, .car_damage=0,
       .lane_assist=0, .auto_gearbox=1, .mp_mode=-1, .natural_finish=1, .depth=ST_DEPTH_RUN_FINISH, .u_check=503 },
@@ -1624,6 +1632,63 @@ static void st_yh_reset(void)
 
 static int s_fd1_left_by_us;   /* [round F FD] fd1-left-race set TD5RE_TG_NET_LEFT itself */
 static int s_fd4_ra_by_us;     /* [round F FD feature 4] fd4-roundabout-race set TD5RE_TG_ROUNDABOUTS itself */
+static int s_fd5_dv_by_us;     /* [round F FD feature 5] fd5-divided-race set TD5RE_TG_DIVIDED itself */
+/* [round F FD feature 5] racers seen on an oncoming carriageway (bit s) / on a divided race carriageway; traffic
+ * samples on each, and those running the wrong way for their carriageway */
+static unsigned s_fd5_onc, s_fd5_race;
+static long s_fd5_trf_onc, s_fd5_trf_onc_bad, s_fd5_trf_race, s_fd5_trf_race_bad;
+static void st_fd5_tick(void)
+{
+    int s, nr = td5_game_get_racer_count(), total = td5_game_get_total_actor_count();
+    if (nr > TD5_MAX_RACER_SLOTS) nr = TD5_MAX_RACER_SLOTS;
+    if (total > TD5_MAX_TOTAL_ACTORS) total = TD5_MAX_TOTAL_ACTORS;
+    for (s = 0; s < total; s++) {
+        const TD5_Actor *a = td5_game_get_actor(s);
+        int ld, pol;
+        if (!a) continue;
+        ld = td5_track_span_lane_dir((int)a->track_span_raw);
+        if (ld < 0) continue;
+        if (s < nr) {
+            if (ld == 1) s_fd5_onc |= 1u << s; else s_fd5_race |= 1u << s;
+            continue;
+        }
+        pol = td5_ai_traffic_slot_polarity(s);
+        if (pol < 0 || td5_ai_traffic_dynamic_parked(s)) continue;
+#ifndef TD5RE_RELEASE
+        {   /* DEV TD5RE_FD5_TRACE="lo,hi": per-tick trace of every traffic car on raw spans lo..hi */
+            static int t_lo = -2, t_hi = -1;
+            const int raw = (int)a->track_span_raw;
+            if (t_lo == -2) { const char *e = getenv("TD5RE_FD5_TRACE"); t_lo = -1;
+                if (e && sscanf(e, "%d,%d", &t_lo, &t_hi) != 2) t_lo = -1; }
+            if (t_lo >= 0 && raw >= t_lo && raw <= t_hi) {
+                int dl = 0, dr = 0;
+                td5_track_rail_dists(raw, a->world_pos.x, a->world_pos.z, &dl, &dr);
+                TD5_LOG_I(LOG_TAG, "fd5trace: slot=%d pol=%d span=%d sub=%d dl=%d dr=%d v=%d x=%d z=%d steer=%d yaw=%d",
+                          s, pol, raw, (int)a->track_sub_lane_index, dl, dr, (int)(a->longitudinal_speed >> 8),
+                          (int)(a->world_pos.x >> 8), (int)(a->world_pos.z >> 8), (int)a->steering_command, (int)(((a->euler_accum.yaw) >> 8) & 0xFFF));
+            }
+        }
+#endif
+        if (ld == 1) {
+            s_fd5_trf_onc++;
+            if (pol != 1) {
+                if (s_fd5_trf_onc_bad < 3)
+                    TD5_LOG_I(LOG_TAG, "fd5: traffic slot %d down-track on an oncoming carriageway: raw %d acc %d sub %d",
+                              s, (int)a->track_span_raw, (int)a->track_span_accumulated, (int)a->track_sub_lane_index);
+                s_fd5_trf_onc_bad++;
+            }
+        }
+        else {
+            s_fd5_trf_race++;
+            if (pol != 0) {
+                if (s_fd5_trf_race_bad < 3 || (s_fd5_trf_race_bad % 60) == 0)
+                    TD5_LOG_I(LOG_TAG, "fd5: traffic slot %d oncoming on a race carriageway: raw %d acc %d sub %d",
+                              s, (int)a->track_span_raw, (int)a->track_span_accumulated, (int)a->track_sub_lane_index);
+                s_fd5_trf_race_bad++;
+            }
+        }
+    }
+}
 /* [round F FD feature 4] per roundabout: which racers drove the main half (bit s) and the corridor half */
 static unsigned s_fd4_main[32], s_fd4_corr[32];
 static void st_fd4_tick(void)
@@ -3228,6 +3293,7 @@ static void st_reset_scenario_fields(void)
     _putenv("TD5RE_ROAM_CIRCUIT_LAPS=");
     if (s_fd1_left_by_us) { _putenv("TD5RE_TG_NET_LEFT="); s_fd1_left_by_us = 0; }   /* [round F FD] */
     if (s_fd4_ra_by_us) { _putenv("TD5RE_TG_ROUNDABOUTS="); s_fd4_ra_by_us = 0; }    /* [round F FD feature 4] */
+    if (s_fd5_dv_by_us) { _putenv("TD5RE_TG_DIVIDED="); s_fd5_dv_by_us = 0; }        /* [round F FD feature 5] */
     if (s_zc_mix_by_us) { _putenv("TD5RE_AI_BRANCH_RNG_MIX="); s_zc_mix_by_us = 0; }
     if (s_fd1_grid_by_us) { _putenv("TD5RE_GRID_MAIN_LANE="); s_fd1_grid_by_us = 0; }
     td5_chaos_commit_config(NULL);
@@ -4116,6 +4182,11 @@ static void st_apply_scenario(const RaceScenario *sc)
     st_fd1_reset();                                  /* [round F FD] */
     /* [round F FD] fd1-left-race builds the auto track WITH left corridors unless the caller set the knob */
     if ((sc->u_check == 501 || sc->u_check == 502) && !getenv("TD5RE_TG_NET_LEFT")) { _putenv("TD5RE_TG_NET_LEFT=1"); s_fd1_left_by_us = 1; }
+    if (sc->u_check == 505) {   /* [round F FD feature 5] */
+        s_fd5_onc = s_fd5_race = 0; s_fd5_trf_onc = s_fd5_trf_onc_bad = s_fd5_trf_race = s_fd5_trf_race_bad = 0;
+        if (!getenv("TD5RE_TG_DIVIDED")) { _putenv("TD5RE_TG_DIVIDED=2"); s_fd5_dv_by_us = 1; }
+        _putenv("TD5RE_RACE_WAIT_ALL_AI=1");
+    }
     if (sc->u_check == 504) {   /* [round F FD feature 4] */
         memset(s_fd4_main, 0, sizeof s_fd4_main); memset(s_fd4_corr, 0, sizeof s_fd4_corr);
         if (!getenv("TD5RE_TG_ROUNDABOUTS")) { _putenv("TD5RE_TG_ROUNDABOUTS=2"); s_fd4_ra_by_us = 1; }
@@ -5732,9 +5803,11 @@ static void st_sim_sample(const RaceScenario *sc, int tick)
             st_yh_tick(sc->u_check, tick - s_race_start_tick);
         if (sc->u_check == 411 || sc->u_check == 412)                   /* [round Z ZA] */
             st_za_tick(tick - s_race_start_tick);
-        if (sc->u_check == 501 || sc->u_check == 502 || sc->u_check == 503 || sc->u_check == 504)   /* [round F FD] */
+        if (sc->u_check == 501 || sc->u_check == 502 || sc->u_check == 503 || sc->u_check == 504 ||
+            sc->u_check == 505)   /* [round F FD] */
             st_fd1_tick(tick - s_race_start_tick);
         if (sc->u_check == 504) st_fd4_tick();   /* [round F FD feature 4] */
+        if (sc->u_check == 505) st_fd5_tick();   /* [round F FD feature 5] */
         if (sc->u_check == 63 && s_ue_shadow_cls == -99 && tick - s_race_start_tick >= 5)
             s_ue_shadow_cls = td5_render_shadow_sun_query(s_ue_shadow, s_ue_sky, &s_ue_sky_cls);
         for (s = g_traffic_slot_base; s < total; s++)
@@ -6278,6 +6351,17 @@ static void st_tick_races(uint32_t now)
                                  s_fd1_stall_left + s_fd1_stall_other, s_fd1_stall_left);
                         fail = s_fd1_racers <= 0 || s_fd1_finished < s_fd1_racers;
                         break;
+                    case 505: { /* [round F FD feature 5] divided stretches: both carriageways, traffic directions */
+                        int b, no = 0, nra = 0;
+                        for (b = 0; b < 32; b++) { no += (s_fd5_onc >> b) & 1u; nra += (s_fd5_race >> b) & 1u; }
+                        snprintf(un, sizeof un, "finished %d/%d stalls %d; racers on an oncoming carriageway %d; on a race "
+                                 "carriageway %d; traffic on oncoming %ld samples (wrong way %ld); on race %ld (wrong way %ld)",
+                                 s_fd1_finished, s_fd1_racers, s_fd1_stall_left + s_fd1_stall_other, no, nra,
+                                 s_fd5_trf_onc, s_fd5_trf_onc_bad, s_fd5_trf_race, s_fd5_trf_race_bad);
+                        fail = s_fd1_racers <= 0 || s_fd1_finished < s_fd1_racers || no <= 0 || nra <= 0 ||
+                               s_fd5_trf_onc_bad > 0 || s_fd5_trf_race_bad > 0 || s_fd5_trf_onc + s_fd5_trf_race <= 0;
+                        break;
+                    }
                     case 504:   /* [round F FD feature 4] roundabouts: both halves, arm traffic */
                         fail = st_fd4_verdict(un, sizeof un);
                         break;

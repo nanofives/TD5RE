@@ -197,7 +197,7 @@ static const struct { int kind; int len; double sep; } k_fork_plan[6] = {
 const char *tg_fork_kind_name(int kind)
 {
     static const char *const k_names[TG_FORK_KIND_COUNT] =
-        { "AVENUE", "ISLAND", "WIDE", "SLIP", "MAJOR", "BYPASS", "SHORTCUT", "ROUNDABOUT" };
+        { "AVENUE", "ISLAND", "WIDE", "SLIP", "MAJOR", "BYPASS", "SHORTCUT", "ROUNDABOUT", "DIVIDED" };
     return (kind >= 0 && kind < TG_FORK_KIND_COUNT) ? k_names[kind] : "?";
 }
 
@@ -774,6 +774,7 @@ void tg_fork_place(const TG_NodeList *nl, int ring)
                     s_ra_frame[s_fork_count].cz[k] = qz * (1.0 - a) + ez * a;
                     s_ra_frame[s_fork_count].tx[k] = ttx;
                     s_ra_frame[s_fork_count].tz[k] = ttz;
+                    s_ra_frame[s_fork_count].dy[k] = 0.0;
                     qx = s_ra_frame[s_fork_count].cx[k]; qz = s_ra_frame[s_fork_count].cz[k];
                     s_bypass_lat[s_fork_count][k] = (double)sd * hypot(qx - n->x, qz - n->z);
                 }
@@ -1025,7 +1026,7 @@ int tg_fork_is_bypass(int fi)
 {
     /* [round F FD feature 3] a SHORTCUT rides the same planned-lateral geometry */
     return fi >= 0 && fi < s_fork_count && (s_forks[fi].kind == TG_FORK_BYPASS || s_forks[fi].kind == TG_FORK_SHORTCUT ||
-                                            s_forks[fi].kind == TG_FORK_ROUNDABOUT);
+                                            s_forks[fi].kind == TG_FORK_ROUNDABOUT || s_forks[fi].kind == TG_FORK_DIVIDED);
 }
 
 double tg_fork_br_shift(int fi, int k, double w)
@@ -1052,7 +1053,8 @@ double tg_fork_br_shift(int fi, int k, double w)
 TG_RaFrame s_ra_frame[TD5_TG_BRANCH_MAX];
 static int tg_fork_framed(int fi, int k)
 {
-    return fi >= 0 && fi < s_fork_count && s_forks[fi].kind == TG_FORK_ROUNDABOUT && k >= 0 && k < s_ra_frame[fi].n;
+    return fi >= 0 && fi < s_fork_count && (s_forks[fi].kind == TG_FORK_ROUNDABOUT || s_forks[fi].kind == TG_FORK_DIVIDED) &&
+           k >= 0 && k < s_ra_frame[fi].n;
 }
 const TG_Node *tg_fork_corr_node(int fi, int k, const TG_Node *main, TG_Node *tmp, double *shift)
 {
@@ -1062,6 +1064,7 @@ const TG_Node *tg_fork_corr_node(int fi, int k, const TG_Node *main, TG_Node *tm
         tmp->x = s_ra_frame[fi].cx[k]; tmp->z = s_ra_frame[fi].cz[k];
         tmp->tx = (m > 1e-9) ? s_ra_frame[fi].tx[k] / m : main->tx;
         tmp->tz = (m > 1e-9) ? s_ra_frame[fi].tz[k] / m : main->tz;
+        tmp->y += s_ra_frame[fi].dy[k];   /* [round F FD feature 5] split level */
         if (shift) *shift = 0.0;
         return tmp;
     }

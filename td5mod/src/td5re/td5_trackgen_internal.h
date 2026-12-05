@@ -710,6 +710,8 @@ typedef enum {
                            * spans are physically shorter, so the car that takes it gains ground */
     TG_FORK_ROUNDABOUT,   /* [round F FD feature 4] the road splits round a ROUND island: the walk bows the main road
                            * to one side (tg_roundabout_window), the corridor takes the mirror bow (bypass laterals) */
+    TG_FORK_DIVIDED,      /* [round F FD feature 5] a DIVIDED stretch: the left lanes (the oncoming carriageway) leave
+                           * the race road and run beside it, drivable both ways (td5_tg_divided.c) */
     TG_FORK_KIND_COUNT
 } TG_ForkKind;
 int tg_roundabout_window(int si, int *first, int *len, int *side, int *plan);   /* [round F FD feature 4] */
@@ -1569,6 +1571,7 @@ extern double s_bypass_lat[TD5_TG_BRANCH_MAX][TD5_TG_BYPASS_MAXK];
 typedef struct {   /* [round F FD feature 4] a ROUNDABOUT corridor's own per-row frame (centre + tangent) */
     int n;
     double cx[TD5_TG_BYPASS_MAXK], cz[TD5_TG_BYPASS_MAXK], tx[TD5_TG_BYPASS_MAXK], tz[TD5_TG_BYPASS_MAXK];
+    double dy[TD5_TG_BYPASS_MAXK];   /* [round F FD feature 5] row height above the main node (split level), 0 else */
     double arm_len[3];   /* side arms: built length (0 = none), set by the network (tg_net_roundabout_arms) */
 } TG_RaFrame;
 int tg_ra_arm_plan(int fi, int a, int *k, int *corr_half);
