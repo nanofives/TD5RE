@@ -269,6 +269,30 @@ static void tg_net_city_streets(const TG_NodeList *nl, int nspans)
                 reach = tg_r13_fold_cap(nl, c, sg, skew, reach, "TD5RE_R13_FOLD_STREET");
                 if (reach < TD5_TG_R8_CLAMP_MIN) { s_stat_short++; lo = -1; continue; }
 
+                /* [round F FD audit] a street that stops at another street (a T) ends ON that street's centre
+                 * line: the march reports the step where it first sensed the other's paint, which can already lie
+                 * past it (seed 2096: the street from 396 ended 190 units beyond the continuation from 393, a
+                 * crossing with no junction). Snap to the nearest ray / centre-line intersection within one step.
+                 * TD5RE_TG_NET_T_SNAP=0 = the march's own end. */
+                if (why == 2 && td5_env_flag_on("TD5RE_TG_NET_T_SNAP")) {
+                    int q, k2;
+                    double best = 1e30;
+                    for (q = 0; q < s_ne; q++) {
+                        const TG_NetEdge *o = &s_edges[q];
+                        for (k2 = 0; k2 + 1 < o->npoly; k2++) {
+                            const double ax = o->px[k2], az = o->pz[k2];
+                            const double bx = o->px[k2 + 1] - ax, bz = o->pz[k2 + 1] - az;
+                            const double den = ox * bz - oz * bx;
+                            double t, v;
+                            if (fabs(den) < 1e-9) continue;
+                            t = ((ax - e[0]) * bz - (az - e[2]) * bx) / den;   /* along the street ray */
+                            v = ((ax - e[0]) * oz - (az - e[2]) * ox) / den;   /* along the other segment */
+                            if (v < 0.0 || v > 1.0 || t <= 0.0 || t > reach + TG_NET_STEP) continue;
+                            if (t < best) best = t;
+                        }
+                    }
+                    if (best < 1e29) reach = best;
+                }
                 tg_facade_block(c, left, &blk, &phase, &gs, &gl, &av);
                 kind = tg_turn_open(c, left) ? TG_NE_CONTINUATION
                      : (av ? TG_NE_AVENUE : TG_NE_STREET);
@@ -419,6 +443,19 @@ static void tg_net_country(const TG_NodeList *nl, int nspans)
                         const double sgn = lat >= 0.0 ? 1.0 : -1.0;
                         double f[10];
                         tg_city_edge_frame(nl, tt, sgn, f);
+                        /* [round F FD audit] the last leg to the kerb must not run over a street: seed 2042's loop
+                         * rejoined at 160 across the bend continuation leaving at 158 (a crossing with no junction).
+                         * Sampled 10..90 % of the leg against the street paint; a blocked span tries the next.
+                         * TD5RE_TG_NET_REJOIN_CLEAR=0 = the old unchecked leg. */
+                        if (td5_env_flag_on("TD5RE_TG_NET_REJOIN_CLEAR")) {
+                            int q, blocked = 0;
+                            for (q = 1; q <= 9 && !blocked; q++) {
+                                const double u = (double)q / 10.0;
+                                if (tg_world_occ_near(x + (f[0] - x) * u, z + (f[2] - z) * u, half + 200.0, TG_WO_STREET))
+                                    blocked = 1;
+                            }
+                            if (blocked) continue;
+                        }
                         ed->px[np] = f[0]; ed->pz[np] = f[2]; ed->py[np] = f[1]; np++;
                         joined = 1;
                         ed->rejoin_si = tt;
