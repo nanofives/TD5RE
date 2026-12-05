@@ -3599,6 +3599,15 @@ static int fd_bld_candidate(const TG_NodeList *nl, int fi, int ck, FdBld *o)
     o->floors = 3 + (int)((o->h >> 11) % 6u);                     /* 3..8 floors */
     o->hy = (double)o->floors * 450.0;
     base = tg_carriageway_clear_gap(nl, mb, fs, TD5_TG_R22_CORR_GAP0 + 1500.0, TD5_TG_CARRIAGEWAY_MARGIN);
+    /* [round F FD feature 5] beside a divided stretch the row fronts the oncoming carriageway like a street frontage:
+     * inner face at THIS row's outer edge + the town pavement + 150, along the same main-node normal tg_div_row
+     * builds that edge on. The generic clearance (two rows' max reach + 300, floor 2100) left 5-11 m of bare paving
+     * between the pavement and the buildings on seed 99991's parting. TD5RE_TG_DIVIDED_FRONTAGE=0 = the generic one. */
+    if (s_forks[fi].kind == TG_FORK_DIVIDED && td5_env_flag_on("TD5RE_TG_DIVIDED_FRONTAGE")) {
+        double dcx, dcy, dcz, dw, dli, dlo;
+        if (tg_div_row(nl, mb, &dcx, &dcy, &dcz, &dw, &dli, &dlo))
+            base = dlo - a->width * 0.5 + tg_city_sidewalk_w(b) + 150.0;
+    }
     gap = base + o->hx;
     if (!tg_flora_plant(nl, mb, b, fs, gap, 2.0 * o->hx, &o->cx, &o->cz, &o->base_y)) return 0;
     if (tg_world_occ_near(o->cx, o->cz, (o->hx > o->hz ? o->hx : o->hz) + 400.0,
