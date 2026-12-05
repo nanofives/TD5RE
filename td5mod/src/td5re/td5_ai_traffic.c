@@ -4714,7 +4714,26 @@ static int trf_dyn_spawn_in_window(int slot, int anchor, int win_lo, int win_hi)
                 if (lc <= 0) continue;
                 ln = al ? 0 : lc - 1;
                 if (!traffic_lane_is_clear(slot, as, ln, 0)) { s_ra_arm_rej[2]++; continue; }
+                /* [round F FD feature 4 follow-up] the car joins standing at the give-way line: nothing may be coming up
+                 * behind it on the ring. With only the 2-span look-back a car placed at v=0 in front of ring traffic
+                 * (seed 2006, F=679, span 1952) stopped it dead, changed lane hard, crashed and crawled; the field
+                 * queued behind it on the two-lane ring for most of the race. TD5RE_TRAFFIC_RA_ARM_BACK (default 10)
+                 * spans of progress behind the mouth must hold no traffic. */
+                {
+                    const int back = td5_env_int("TD5RE_TRAFFIC_RA_ARM_BACK", 10, 0, 100);
+                    int t2, busy = 0, nt = g_active_actor_count;
+                    if (nt > TD5_MAX_TOTAL_ACTORS) nt = TD5_MAX_TOTAL_ACTORS;
+                    for (t2 = g_traffic_slot_base; t2 < nt && back > 0 && !busy; t2++) {
+                        int tp;
+                        if (t2 == slot || !ai_peer_is_present(t2) || td5_ai_traffic_dynamic_parked(t2)) continue;
+                        tp = (int)(int16_t)ACTOR_I16(actor_ptr(t2), ACTOR_SPAN_NORMALIZED);
+                        if (tp >= ap - back && tp <= ap + 2) busy = 1;
+                    }
+                    if (busy) { s_ra_arm_rej[2]++; continue; }
+                }
                 trf_dyn_place(slot, as, ln, 0);
+                /* it keeps the lane it joined in while it settles (no hard lane change off the line) */
+                s_trf_merge_hold[slot] = (uint16_t)trf_merge_hold_ticks();
                 s_ra_arm_spawns++;
                 if (gap < s_ra_arm_min_racer) s_ra_arm_min_racer = gap;
                 if (trf_dyn_min_player_dist(ap) < s_ra_arm_min_player) s_ra_arm_min_player = trf_dyn_min_player_dist(ap);
