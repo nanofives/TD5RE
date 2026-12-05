@@ -1716,6 +1716,14 @@ void tg_landmarks_place(const TG_NodeList *nl, int nspans)
      * default is the opt-in form. */
     const int force = td5_env_int("TD5RE_PREFAB_FORCE_ALL", 0, 0, 1);
 
+    /* [round F FD feature 6] TD5RE_TG_SETPIECES != 0 on a synthetic auto track: pieces from every shipped level,
+     * matched to the area, in per-seed page slots. 0 (and every geo build): the table below, identity pages. */
+    if (tg_setpieces_knob() != 0 && !td5_geo_loaded()) {   /* placed after the network (td5_tg_pages.c) */
+        tg_prefab_reset();
+        tg_lmslot_begin();
+        return;
+    }
+    tg_lmslot_identity();
     tg_prefab_reset();
     memset(used, 0, sizeof(used));
     if (!nl || nspans <= 0) return;
@@ -5169,6 +5177,7 @@ static int tg_roam_host_prepare(int slot)
     }
     memset(&tex, 0, sizeof tex);
     memset(&inf, 0, sizeof inf);
+    tg_lmslot_identity();     /* [round F FD feature 6] free roam wears level023's landmark pages, whatever a build left */
     ok = tg_emit_roam_host_textures(&tex) && tg_emit_roam_host_levelinf(&inf, rolls.value[TD5_TG_ROLL_SKY]);
     if (ok) {
         snprintf(path, sizeof path, "%s/TEXTURES.DAT", dir);

@@ -6,6 +6,7 @@
  */
 #include "td5_trackgen_internal.h"
 #include "td5_tg_real_tex_fdstage.h"   /* [round F FD] STAGE checkpoint banners */
+#include "td5_geo.h"                 /* [round F FD feature 6] td5_geo_loaded: set pieces on the synthetic track only */
 
 /* ==== [R12 TEX items 8b + 12b] THE "TILE TEXTURE" ==========================
  *
@@ -3080,14 +3081,6 @@ static void tg_emit_roadset_pages(TG_Buf *pages)
  * opaque but 4 are alpha-keyed (type 1), so forcing 0 would turn those keyed
  * holes -- railings, windows -- solid. gen_tg_pages.py gained a per-set
  * k_*_type[] array for this; it did not previously emit one. */
-/* [round F FD feature 6] a pool page that is not level023's: read from its shipped level at build time
- * (milestone 2). Returns 0 when it could not, and the slot gets the placeholder wall. */
-int tg_setpiece_emit_shipped_page(TG_Buf *out, int pool)
-{
-    (void)out; (void)pool;
-    return 0;
-}
-
 static void tg_emit_prefab_pages(TG_Buf *pages)
 {
     /* [round F FD feature 6] the shipped page each FIXED slot must hold (td5_trackgen_internal.h): a
@@ -3112,7 +3105,7 @@ static void tg_emit_prefab_pages(TG_Buf *pages)
             tg_emit_real_page(&pages[TD5_TG_PAGE_LM_BASE + i],
                               k_lm_pf_pal[pool], k_lm_pf_paln[pool],
                               k_lm_pf_idx[pool], k_lm_pf_type[pool]);
-        else if (pool < 0 || !tg_setpiece_emit_shipped_page(&pages[TD5_TG_PAGE_LM_BASE + i], pool))
+        else
             tg_emit_texture_page_wall(&pages[TD5_TG_PAGE_LM_BASE + i], 0);
     }
 }
@@ -4008,6 +4001,10 @@ int td5_trackgen_build_level(const TD5_TrackGenSpec *spec, int level_num,
         tg_network_build(&nl, nl.count - 1);
         tg_network_write(dir, &nl, nl.count - 1);
         TG_ZONE_END(TG_ZONE_NETWORK);
+        /* [round F FD feature 6] set pieces once the streets, fork corridors and water are in the raster, so a
+         * piece can be kept off all of them; before the freeze, which makes every later read pure */
+        if (tg_setpieces_knob() != 0 && !td5_geo_loaded())
+            tg_setpieces_place(&nl, nl.count);
         tg_world_freeze();
         tg_world_log_stats("road box", s_world_box[0], s_world_box[1], s_world_box[2], s_world_box[3]);
         tg_world_dump(dir, s_world_box[0], s_world_box[1], s_world_box[2], s_world_box[3]);

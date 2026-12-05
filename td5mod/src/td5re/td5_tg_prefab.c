@@ -456,9 +456,13 @@ static const unsigned char k_pf_parked_audit[TD5_TG_PREFAB_N] = {
     [23] = 1,   /* L23.lm23 */
 };
 
+int tg_prefab_in_identity(int pf);
+
 int tg_prefab_usable(int i)
 {
     if (i < 0 || i >= TD5_TG_PREFAB_N) return 0;
+    /* [round F FD feature 6] a piece from another level has pages only a custom slot map gives it */
+    if (!s_slot_custom && !tg_prefab_in_identity(i)) return 0;
     /* [ROUND 1021 C item 13] lm02 has its own un-park knob so the round can be A/B'd against master. */
     if (k_pf_parked[i] && td5_env_flag_on("TD5RE_TG_PREFAB_PARK") &&
         (i != 2 || td5_env_flag_on("TD5RE_TG_PREFAB_PARK_1021"))) return 0;
@@ -528,6 +532,7 @@ int tg_prefab_write_at(TG_Buf *blk, int pf, double ox, double oy, double oz,
 int tg_prefab_city_ok(int pf)
 {
     if (pf < 0 || pf >= TD5_TG_PREFAB_N) return 0;
+    if (!tg_prefab_in_identity(pf)) return 0;     /* [round F FD feature 6] free roam: level023's pages only */
     /* standing ALONE in a park needs more than a closed shell: a facade sheet or a block that floated on an L23
      * building reads as broken in the open (round F FE frames: lm10, lm04, lm15); TD5RE_ROAM_SETPIECE_STANDALONE=0
      * drops this test */
@@ -661,4 +666,299 @@ int tg_prefab_place(const TG_NodeList *nl, int nspans, int si, int pf,
     /* Local +X runs along the road and local +Z along the normal, so a building
      * exported facing its original street still faces this one. */
     return tg_prefab_add(si, pf, x, y, z, tx * (double)side, tz * (double)side);
+}
+
+/* ============================================================================
+ * SECTION: SET PIECES on the auto track ([round F FD feature 6])
+ * ========================================================================== */
+/* TD5RE_TG_SETPIECES: 0 = the old Moscow-only landmark table (identity page map), -1 = rolled 3..8 per seed,
+ * N = N. A custom page map is started (only the fixed slots filled) and every placed piece's pages are
+ * ADMITTED into free slots, in placement order; a piece whose pages do not fit is left out. Every choice is a
+ * hash of the build seed (tg_roll_hash_at), never tg_rand(): the pieces and their pages are a pure function of
+ * the seed and the knobs, the same on every PC. */
+#define SP_CITY      (1u << 0)
+#define SP_FIELDS    (1u << 1)
+#define SP_FOREST    (1u << 2)
+#define SP_INDUSTRY  (1u << 3)
+#define SP_ALPINE    (1u << 4)
+#define SP_COAST     (1u << 5)
+#define SP_ORIENTAL  (1u << 6)
+#define SP_ALPTOWN   (1u << 7)
+#define SP_URBAN     (SP_CITY | SP_INDUSTRY | SP_ALPTOWN)
+#define SP_SALT      0x5E7F1EC6u
+#define SP_RUN_MIN   16                   /* spans: a run shorter than this gets no piece */
+#define SP_CLEAR     1500.0               /* clearance from the verge, as the 1200-2200 the table uses */
+#define SP_UPM       400.0                /* world units per metre (prefab heights: 11187 = 26 m) */
+
+/* Which areas a lifted piece belongs in, and how high it floats (the balloons). A level023 piece not listed
+ * keeps the old table's URBAN mask. Biome bits are k_biomes order (CITY FIELDS FOREST INDUSTRIAL ALPINE COAST
+ * ORIENTAL ALPTOWN). */
+static const struct { const char *name; unsigned areas; float lift_m; } k_sp_meta[] = {
+    { "L1.lm00",  SP_FIELDS | SP_FOREST | SP_ALPINE | SP_COAST, 32.0f },   /* Keswick balloon, purple */
+    { "L1.lm05",  SP_FIELDS | SP_FOREST | SP_ALPINE | SP_COAST, 24.0f },   /* Keswick balloon, orange */
+    /* lifted buildings stay out of CITY / INDUSTRIAL / ALPTOWN (the town's building masses behind the facades
+     * cut into them: seed 1015, the Bern house in a block wall) and out of FOREST (its solid tree band stands
+     * through them: seed 1001, the Bern house behind a wall of foliage); the balloons float above both */
+    { "L3.lm03",  SP_ALPINE | SP_FIELDS, 0.0f },                           /* Bern: hipped-roof house   */
+    { "L4.lm08",  SP_ORIENTAL | SP_FIELDS, 0.0f },                         /* Kyoto: house, forecourt   */
+    { "L6.lm08",  SP_FIELDS | SP_ALPINE, 0.0f },                           /* Munich: tower house       */
+    { "L10.lm05", SP_FIELDS | SP_COAST, 0.0f },                            /* dome                      */
+    { "L16.lm02", SP_FIELDS | SP_COAST | SP_ORIENTAL, 0.0f },              /* Edinburgh: monument       */
+    { "L17.lm13", SP_FIELDS | SP_COAST, 0.0f },                            /* Blue Ridge: white house   */
+};
+
+static int sp_meta(int pf, unsigned *areas, double *lift)
+{
+    int i;
+    const char *nm = k_tg_prefabs[pf].name;
+    for (i = 0; i < (int)(sizeof k_sp_meta / sizeof k_sp_meta[0]); i++)
+        if (!strcmp(k_sp_meta[i].name, nm)) {
+            *areas = k_sp_meta[i].areas; *lift = k_sp_meta[i].lift_m * SP_UPM; return 1;
+        }
+    *areas = SP_URBAN; *lift = 0.0;
+    return !strncmp(nm, "L23.", 4);
+}
+
+/* every pool page a piece writes: its commands, its J7 closing quads, its authored fills */
+static int sp_piece_pages(int pf, short *out, int cap)
+{
+    int n = 0, i, k;
+    const TG_PrefabDef *d = &k_tg_prefabs[pf];
+#define SP_ADD(p) do { const short p_ = (short)(p); for (k = 0; k < n && out[k] != p_; k++) {} \
+                       if (k == n && n < cap) out[n++] = p_; } while (0)
+    for (i = 0; i < d->ncmd; i++) SP_ADD(d->c[i * 3]);
+    if (td5_env_flag_on("TD5RE_TG_PREFAB_CLOSE"))
+        for (i = 0; i < (int)k_pfclose[pf][1]; i++) SP_ADD(k_pfclose_quads[k_pfclose[pf][0] + i].page_local);
+    if (tg_prefab_fills_on())
+        for (i = 0; i < (int)k_pffill[pf][1]; i++) SP_ADD(k_pffill_faces[k_pffill[pf][0] + i].page_local);
+#undef SP_ADD
+    return n;
+}
+
+/* Admit a piece's pages into free slots: all or nothing. 1 = every page has a slot now. */
+static int tg_lmslot_admit(int pf)
+{
+    short pg[128];
+    int n = sp_piece_pages(pf, pg, 128), need = 0, i, s = 0;
+    if (!s_slot_custom) return 0;
+    for (i = 0; i < n; i++) need += s_pool_slot[pg[i]] < 0;
+    {
+        int fr = 0;
+        for (i = 0; i < TD5_TG_LM_PAGES; i++) fr += s_slot_pool[i] < 0;
+        if (need > fr) return 0;
+    }
+    for (i = 0; i < n; i++) {
+        if (s_pool_slot[pg[i]] >= 0) continue;
+        while (s_slot_pool[s] >= 0) s++;
+        s_slot_pool[s] = pg[i];
+        s_pool_slot[pg[i]] = (short)s;
+    }
+    return 1;
+}
+
+/* A piece every one of whose pages has a slot in the identity map (level023's): the only pieces free roam,
+ * the geo track and the old landmark table may use. */
+int tg_prefab_in_identity(int pf)
+{
+    short pg[128];
+    int n, i;
+    if (pf < 0 || pf >= TD5_TG_PREFAB_N) return 0;
+    n = sp_piece_pages(pf, pg, 128);
+    for (i = 0; i < n; i++) if (pg[i] >= TD5_TG_LM_PAGES) return 0;
+    return 1;
+}
+
+int tg_setpieces_knob(void) { return td5_env_int("TD5RE_TG_SETPIECES", 0, -1, 16); }
+
+/* The spans and side each placed set piece stands beside: facades, trees and props stay off them
+ * (tg_side_blocked), so a lifted house is not swallowed by a generated street wall (round F FD feature 6 frames,
+ * seed 1015: the Bern house inside a town facade). Custom map only: the old table is untouched. */
+static struct { int a, b; int side; } s_sp_res[TG_PREFAB_MAX];
+static int s_sp_res_n;
+
+int tg_setpiece_covers(double x, double z, double margin)
+{
+    int i;
+    if (!s_slot_custom) return 0;
+    for (i = 0; i < s_pf_n; i++) {
+        const TG_PrefabPlace *p = &s_pf[i];
+        const double dx = x - p->ox, dz = z - p->oz;
+        const double lx = dx * p->ca + dz * p->sa;           /* inverse of the writer's rotation */
+        const double lz = -dx * p->sa + dz * p->ca;
+        if (fabs(lx) <= k_tg_prefabs[p->pf].fx * 0.5 + margin + 600.0
+            && fabs(lz) <= k_tg_prefabs[p->pf].fz * 0.5 + margin + 600.0) return 1;
+    }
+    return 0;
+}
+
+int tg_setpiece_side_reserved(int si, double side)
+{
+    int i;
+    if (!s_slot_custom) return 0;        /* the old table (and a build after a feature-6 build) reserves nothing */
+    for (i = 0; i < s_sp_res_n; i++)
+        if (si >= s_sp_res[i].a && si <= s_sp_res[i].b && side * (double)s_sp_res[i].side > 0.0) return 1;
+    return 0;
+}
+
+/* DEV, frames: TD5RE_TG_SETPIECE_ONLY="L1.lm00,L3.lm03" limits the pool to those pieces (area rule kept) */
+static int sp_only(int pf, int *active)
+{
+    const char *only = getenv("TD5RE_TG_SETPIECE_ONLY");
+    const char *nm = k_tg_prefabs[pf].name, *q;
+    const size_t n = strlen(nm);
+    *active = only && only[0];
+    if (!*active) return 1;
+    for (q = strstr(only, nm); q; q = strstr(q + 1, nm))
+        if ((q == only || q[-1] == ',') && (q[n] == ',' || q[n] == '\0')) return 1;
+    return 0;
+}
+
+/* The piece's footprint (local X along the road = fx, local Z along the normal = fz) sampled on a 5 x 5 grid:
+ * any sample on a street, a drivable corridor (a fork, the oncoming carriageway of a divided stretch, a
+ * roundabout half) or water refuses the site. The main carriageway is the on-road guard's (it is armed). A
+ * floating piece (a balloon) may hang over water. */
+/* A standing piece also needs level ground: a lifted building was modelled on its own flat plot, so on a slope
+ * one side buries its ground floor (round F FD feature 6 frames: the Blue Ridge house on a hillside). The
+ * ground under the footprint may vary by SP_SLOPE_MAX at most, and the piece stands on the LOWEST sample, so
+ * no corner floats. TD5RE_TG_SETPIECE_SLOPE (units, default SP_SLOPE_MAX) sets it. */
+#define SP_SLOPE_MAX 800.0
+#define SP_END_CLEAR 24       /* spans kept free at the start and the end of the lap (grid, gantry, run-off) */
+
+/* Does this new placement (the LAST entry) come within 15 m of a piece already placed? (seed 1001: the dome and
+ * the Kyoto house at spans 6 and 8 stood in each other) */
+static int sp_overlaps_placed(int pf, const TG_PrefabPlace *p)
+{
+    const double r = 0.5 * sqrt(k_tg_prefabs[pf].fx * k_tg_prefabs[pf].fx + k_tg_prefabs[pf].fz * k_tg_prefabs[pf].fz);
+    int i;
+    for (i = 0; i < s_pf_n - 1; i++) {
+        const TG_PrefabPlace *q = &s_pf[i];
+        const double rq = 0.5 * sqrt(k_tg_prefabs[q->pf].fx * k_tg_prefabs[q->pf].fx
+                                     + k_tg_prefabs[q->pf].fz * k_tg_prefabs[q->pf].fz);
+        if (hypot(p->ox - q->ox, p->oz - q->oz) < r + rq + 6000.0) return 1;
+    }
+    return 0;
+}
+static int sp_footprint_blocked(int pf, TG_PrefabPlace *p, int floating)
+{
+    const double hx = k_tg_prefabs[pf].fx * 0.5, hz = k_tg_prefabs[pf].fz * 0.5;
+    const unsigned bits = TG_WO_STREET | TG_WO_DRIVABLE | (floating ? 0u : TG_WO_WATER);
+    const double slope = (double)td5_env_int("TD5RE_TG_SETPIECE_SLOPE", (int)SP_SLOPE_MAX, 0, 100000);
+    static const double f[5] = { -0.95, -0.5, 0.0, 0.5, 0.95 };
+    double ylo = 1e30, yhi = -1e30;
+    int a, b;
+    for (a = 0; a < 5; a++)
+        for (b = 0; b < 5; b++) {
+            const double lx = hx * f[a], lz = hz * f[b];
+            const double wx = p->ox + p->ca * lx - p->sa * lz;
+            const double wz = p->oz + p->sa * lx + p->ca * lz;
+            const double y = tg_world_h(wx, wz);
+            if (tg_world_occ_near(wx, wz, 150.0, bits)) return 1;
+            if (y < ylo) ylo = y;
+            if (y > yhi) yhi = y;
+        }
+    if (!floating) {
+        if (yhi - ylo > slope) return 1;
+        p->oy = ylo;
+    }
+    return 0;
+}
+
+void tg_setpieces_place(const TG_NodeList *nl, int nspans)
+{
+    enum { SP_RUNS_MAX = 96 };
+    int ra[SP_RUNS_MAX], rb[SP_RUNS_MAX], nr = 0, si, k;
+    int want, rolled = 0, admitted = 0, no_site = 0, for_pages = 0, fixed = 0;
+    unsigned char used[TD5_TG_PREFAB_N];
+    const int knob = tg_setpieces_knob();
+
+    tg_prefab_reset();
+    tg_lmslot_begin();
+    s_sp_res_n = 0;
+    memset(used, 0, sizeof used);
+    if (!nl || nspans <= 0) return;
+    for (si = 0; si < nspans && nr < SP_RUNS_MAX; ) {
+        int a = si, b = si;
+        tg_biome_run_bounds(si, &a, &b);
+        if (b < a) break;
+        if (b - a + 1 >= SP_RUN_MIN) { ra[nr] = a; rb[nr] = b; nr++; }
+        si = b + 1;
+    }
+    want = knob > 0 ? knob : 3 + (int)(tg_roll_hash_at(SP_SALT, 0) % 6u);
+    for (k = 0; k < want && nr > 0; k++) {
+        const unsigned h = tg_roll_hash_at(SP_SALT + 1u, k);
+        int cand[TD5_TG_PREFAB_N], nc = 0, r = 0, t, pf, tries, placed = 0;
+        rolled++;
+        for (t = 0; t < nr && nc == 0; t++) {
+            unsigned mask;
+            int i;
+            r = (int)((h + (unsigned)t) % (unsigned)nr);
+            mask = 1u << tg_biome_cell_index(ra[r]);
+            for (i = 0; i < TD5_TG_PREFAB_N; i++) {
+                unsigned areas; double lift;
+                int only_on;   /* the area rule still holds: frames show only sites the game can roll */
+                if (!sp_only(i, &only_on)) continue;
+                if (used[i] || !sp_meta(i, &areas, &lift) || !(areas & mask)) continue;
+                if (!tg_prefab_usable(i)) continue;
+                cand[nc++] = i;
+            }
+        }
+        if (nc == 0) { no_site++; continue; }
+        pf = cand[(h >> 8) % (unsigned)nc];
+        used[pf] = 1;
+        for (tries = 0; tries < 6 && !placed; tries++) {
+            const unsigned h2 = tg_roll_hash_at(SP_SALT + 2u, k * 8 + tries);
+            const int len = rb[r] - ra[r] + 1;
+            const int at = ra[r] + (int)(h2 % (unsigned)len);
+            const int side = (h2 & 0x10000u) ? 1 : -1;
+            /* the setback clears every carriageway on that side over the spans the piece runs along (a fork, the
+             * oncoming carriageway of a divided stretch, a roundabout half): the same authority the scenery uses */
+            double clr = SP_CLEAR;
+            {
+                const int m = (int)(k_tg_prefabs[pf].fx * 0.5 / 1000.0) + 2;
+                int s2;
+                for (s2 = at - m; s2 <= at + m; s2++)
+                    if (s2 >= 0 && s2 < nspans) {
+                        /* both sides: tg_carriageway_reach's lateral sign is not tg_prefab_place's side */
+                        const double g1 = tg_carriageway_clear_gap(nl, s2, 1.0, SP_CLEAR, 600.0);
+                        const double g2 = tg_carriageway_clear_gap(nl, s2, -1.0, SP_CLEAR, 600.0);
+                        if (g1 > clr) clr = g1;
+                        if (g2 > clr) clr = g2;
+                    }
+            }
+            if (at < SP_END_CLEAR || at > nspans - 1 - SP_END_CLEAR) continue;   /* the start / finish area */
+            if (tg_prefab_place(nl, nspans, at, pf, side, clr)) {
+                unsigned areas; double lift;
+                sp_meta(pf, &areas, &lift);
+                if (sp_footprint_blocked(pf, &s_pf[s_pf_n - 1], lift > 0.0)        /* a street, corridor, water */
+                    || sp_overlaps_placed(pf, &s_pf[s_pf_n - 1])) {               /* another set piece        */
+                    s_pf_n--;
+                    continue;
+                }
+                if (!tg_lmslot_admit(pf)) {          /* placed, but its pages do not fit: take it back */
+                    s_pf_n--;
+                    for_pages++;
+                    placed = -1;
+                    break;
+                }
+                s_pf[s_pf_n - 1].oy += lift;
+                if (s_sp_res_n < TG_PREFAB_MAX) {
+                    const int m = (int)(k_tg_prefabs[pf].fx * 0.5 / 1000.0) + 2;
+                    s_sp_res[s_sp_res_n].a = at - m;
+                    s_sp_res[s_sp_res_n].b = at + m;
+                    s_sp_res[s_sp_res_n].side = side;
+                    s_sp_res_n++;
+                }
+                placed = 1;
+                admitted++;
+                TD5_LOG_I(LOG_TAG, "[SETPIECE] %s at span %d side %c (%s run %d-%d)%s", k_tg_prefabs[pf].name, at,
+                          side > 0 ? 'L' : 'R', k_biomes[tg_biome_cell_index(ra[r])].name, ra[r], rb[r],
+                          lift > 0.0 ? " floating" : "");
+            }
+        }
+        if (!placed) no_site++;
+    }
+    for (k = 0; k < TD5_TG_LMFIX_N; k++) fixed++;
+    TD5_LOG_I(LOG_TAG, "[SETPIECE] rolled %d (knob %d), admitted %d, left out for pages %d, no site %d, "
+              "pages %d/%d", rolled, knob, admitted, for_pages, no_site, tg_lmslot_used() - fixed,
+              TD5_TG_LM_PAGES - TD5_TG_LMFIX_N);
 }

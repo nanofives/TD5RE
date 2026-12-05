@@ -655,9 +655,13 @@ int  tg_lmslot_pool_of(int slot);       /* slot -> pool page, -1 empty          
 int  tg_lmslot_of(int pool);            /* pool page -> slot, -1 none                                     */
 int  tg_lmslot_used(void);              /* slots holding a page                                           */
 int  tg_pool_src(int pool, int *level, int *page);   /* the shipped (level, page) of a pool page       */
+int  tg_prefab_in_identity(int pf);     /* every page of the piece is one of level023's (identity map)    */
+int  tg_setpieces_knob(void);           /* TD5RE_TG_SETPIECES: 0 old table, -1 rolled 3..8, N             */
+int  tg_setpiece_side_reserved(int si, double side);   /* a set piece stands beside span si on that side */
+int  tg_setpiece_covers(double x, double z, double margin);   /* (x,z) within a placed set piece's footprint + margin */
 /* Literal for the same reason tg_r11_sign_pages_fit uses one: k_lm_pf_count is
  * a `static const int`, which C does not accept in a constant expression. */
-typedef char tg_lm_pages_fit[(TD5_TG_PREFAB_PAGES == TD5_TG_LM_PAGES) ? 1 : -1];
+typedef char tg_lm_pages_fit[(TD5_TG_PREFAB_PAGES >= TD5_TG_LM_PAGES) ? 1 : -1];   /* [round F FD feature 6] pool >= slots */
 
 /* [round F FD] STAGE checkpoint banners: 4 slots, filled with the TRACK's banner set (tg_banner_set: Keswick,
  * level003, or Keswick dimmed for night) from td5_tg_real_tex_fdstage.h, in this order: the shared left half
@@ -1691,7 +1695,6 @@ typedef struct {
     size_t         cap;
     int            oom;
 } TG_Buf;
-int  tg_setpiece_emit_shipped_page(TG_Buf *out, int pool);   /* [round F FD feature 6] td5_tg_pages.c */
 void tg_buf_free(TG_Buf *buf);
 int tg_buf_need(TG_Buf *buf, size_t extra);
 void tg_put_u8(TG_Buf *buf, unsigned int v);
@@ -3063,6 +3066,8 @@ int  tg_prefab_add(int si, int pf, double ox, double oy, double oz,
                    double yaw_c, double yaw_s);
 int  tg_prefab_place(const TG_NodeList *nl, int nspans, int si, int pf,
                      int side, double clearance);
+/* [round F FD feature 6] the auto track's set pieces (TD5RE_TG_SETPIECES != 0): custom page map + placement */
+void tg_setpieces_place(const TG_NodeList *nl, int nspans);
 int  tg_prefab_emit_span(int si, TG_Buf *meshes, size_t *moff, int *nmesh,
                          int entry);
 double      tg_prefab_half_depth(int pf);

@@ -260,8 +260,8 @@ def load_close():
         v = [float(t.rstrip("f")) for t in re.split(r"[,\s]+", m.group(2)) if t]
         quads.append((int(m.group(1)), [(v[k * 5], v[k * 5 + 1], v[k * 5 + 2]) for k in range(4)]))
     idx = [tuple(map(int, m.groups())) for m in re.finditer(
-        r"\{\s*(\d+)\s*,\s*(\d+)\s*\},\s*/\*\s*L23\.lm\d+", src)]
-    ex = [int(m.group(1)) for m in re.finditer(r"^\s*(\d),\s*/\*\s*L23\.lm\d+", src.split("k_pfclose_exclude")[1], re.M)]
+        r"\{\s*(\d+)\s*,\s*(\d+)\s*\},\s*/\*\s*L\d+\.lm\d+", src)]
+    ex = [int(m.group(1)) for m in re.finditer(r"^\s*(\d),\s*/\*\s*L\d+\.lm\d+", src.split("k_pfclose_exclude")[1], re.M)]
     return quads, idx, ex
 
 
@@ -280,7 +280,7 @@ def load_fills():
         v = [float(t.rstrip("f")) for t in re.split(r"[,\s]+", m.group(3)) if t]
         if n in (3, 4):
             faces.append((int(m.group(1)), [(v[k * 5], v[k * 5 + 1], v[k * 5 + 2]) for k in range(n)]))
-    idx = [tuple(map(int, t.groups())) for t in re.finditer(r"\{\s*(\d+)\s*,\s*(\d+)\s*\},\s*/\*\s*L23\.lm\d+", src.split("k_pffill[][2]")[1])]
+    idx = [tuple(map(int, t.groups())) for t in re.finditer(r"\{\s*(\d+)\s*,\s*(\d+)\s*\},\s*/\*\s*L\d+\.lm\d+", src.split("k_pffill[][2]")[1])]
     return {i: faces[a:a + n] for i, (a, n) in enumerate(idx) if n}
 
 

@@ -376,7 +376,12 @@ int tg_emit_box_mesh(TG_Buf *blk, double cx, double cy, double cz,
 int tg_emit_billboard_mesh(TG_Buf *blk, double wx, double wy, double wz,
                                   double half_w, double height, int page, int tag)
 {
-    double radius = sqrt(half_w * half_w + height * height);
+    double radius;
+    /* [round F FD feature 6] a tree (any billboard) whose foot is inside a set piece's footprint is written with
+     * no size: the caller still counts one mesh, nothing grows through the piece (seed 2010: trees through the
+     * Kyoto house). Only on a feature-6 build: the old table never reaches here with a covered point. */
+    if (tg_setpiece_covers(wx, wz, half_w * 0.5)) { half_w = 0.0; height = 0.0; }
+    radius = sqrt(half_w * half_w + height * height);
     /* A HALF page is drawn as TWO quads meeting at the billboard's vertical
      * axis, the second with u reversed -- mirror-and-duplicate, which is how
      * the shipped level placed the pair. Whole pages stay one quad. */
@@ -4524,6 +4529,7 @@ int tg_building_verge_tree(const TG_NodeList *nl, int si, TG_Buf *blk)
 int tg_side_blocked(int si, double side)
 {
     if (tg_ra_island_side(si, side)) return 1;   /* [round F FD feature 4] a roundabout's island side */
+    if (tg_setpiece_side_reserved(si, side)) return 1;   /* [round F FD feature 6] a set piece stands here */
     if (side > 0.0 && (tg_div_span(si) || tg_div_span(si - 1) || tg_div_span(si + 1)))
         return 1;                                  /* [round F FD feature 5] the oncoming carriageway's side */
     return tg_branches_enabled() && side * (double)tg_fork_side_at(si) > 0.0

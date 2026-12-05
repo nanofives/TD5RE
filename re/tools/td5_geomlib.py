@@ -1049,13 +1049,40 @@ POOL_MIN_SIDE = 3440.0      # 8 m: shallower is a facade sheet, not something th
 POOL_MIN_H = 1720.0         # 4 m
 
 
-def cmd_pool(root, out, levels, hdr_path, man_path, per_level=24):
+# [round F FD feature 6] The CURATED pool: the pieces of the other levels that read as a whole thing standing
+# alone, picked by eye on four-side renders of the 282 that pass the open-geometry audit (most of the rest are
+# cliff faces, single facade walls, road edges and hillsides cut out of their track). Names are the extractor's
+# own (rarity order per level), deterministic for the shipped data.
+POOL_PICK = (
+    "L1.lm00", "L1.lm05",          # Keswick: hot-air balloons (the hillside under them is stripped)
+    "L3.lm03",                      # Bern: house with a hipped roof
+    "L4.lm08",                      # Kyoto: house with eaves on its paved forecourt
+    "L6.lm08",                      # Munich: tower house with a red roof (L6.lm22, the cottage, left out: its
+                                    # garden walls render as black blocks in a frame)
+    "L10.lm05",                     # dome
+    "L16.lm02",                     # Edinburgh: monument column on a ring
+    "L17.lm13",                     # Blue Ridge: white house with a two-storey portico
+)
+# parts of a picked piece that are a DIFFERENT object, dropped: (roles, pages). Keswick's balloons came out with the
+# fellside under them (rock pages the role pass calls roof, and ground); the Edinburgh column with its lawn and the
+# three single-quad tree cards beside it (pages 77, 300, 301).
+POOL_DROP = {
+    "L1.lm00": ({"roof", "ground"}, {29, 30}),   # 29, 30: a strip of drystone wall
+    "L1.lm05": ({"roof", "ground"}, set()),
+    "L16.lm02": ({"ground"}, {77, 300, 301}),
+}
+
+
+def cmd_pool(root, out, levels, hdr_path, man_path, per_level=24, pick=POOL_PICK):
     """[round F FD feature 6] The SET-PIECE POOL: level023's landmarks FIRST and in their
     old order (so every per-piece table indexed by the old 0..23 keeps its meaning and the
-    Moscow pages keep local indices 0..162), then the distinctive set pieces of every other
-    shipped level, appended. A piece from another level must stand alone (footprint at
-    least POOL_MIN_SIDE deep, POOL_MIN_H tall) and wear at most POOL_MAX_PAGES pages.
-    The open-geometry audit (tg_prefab_audit / r1015c) runs over the result afterwards."""
+    Moscow pages keep local indices 0..162), then the other levels' pieces named in `pick`
+    (POOL_PICK), appended. With pick=None every piece that stands alone (footprint at
+    least POOL_MIN_SIDE deep, POOL_MIN_H tall, at most POOL_MAX_PAGES pages) goes in: the
+    survey the pick was made from. The open-geometry audit (tg_prefab_audit / r1015c)
+    runs over the result afterwards."""
+    if pick is not None:
+        pick = set(pick)
     with open(os.path.join(out, "pages.json"), encoding="utf-8") as f:
         pages_doc = json.load(f)
     prefabs = []
@@ -1065,9 +1092,16 @@ def cmd_pool(root, out, levels, hdr_path, man_path, per_level=24):
         found = al.extract_landmarks(model, role, level_dir=os.path.join(root, "level%03d" % lv))
         took = 0
         for i, o in enumerate(found[:per_level]):
-            pf = _prefab_from_landmark(o, "L%d.lm%02d" % (lv, i))
+            name = "L%d.lm%02d" % (lv, i)
+            if lv != 23 and pick is not None and name not in pick:
+                continue
+            if name in POOL_DROP:
+                roles, pgs = POOL_DROP[name]
+                o = dict(o, prims=[p for p in o["prims"]
+                                   if not all(role.get(q) in roles or q in pgs for q in p["pages"])])
+            pf = _prefab_from_landmark(o, name)
             pf["level"] = lv
-            if lv != 23:
+            if lv != 23 and pick is None:
                 npg = len(set(c[0] for c in pf["cmds"]))
                 if (min(pf["fx"], pf["fz"]) < POOL_MIN_SIDE or pf["height"] < POOL_MIN_H
                         or npg > POOL_MAX_PAGES):
