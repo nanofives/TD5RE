@@ -6632,7 +6632,10 @@ static void td5_ai_smart_branch(int slot) {
          * lane (seed 2015, 5 -> 4 + 1) the dodge took a committed racer out of lane 0 two spans before the mouth and
          * every take fell back to the main road. TD5RE_AI_FORK_BAND=0: no band. */
         g_smart_branch_umax[slot] = 1.0; g_smart_branch_umin[slot] = 0.0;
-        if (pref > 0.0 && stype == 8 && d <= SMART_FORK_BAND_SPANS && branch_span >= 0 && branch_span < span_count) {
+        /* Divided stretches only: on every fork the band stalled a racer on TD6 London reverse (za-td6-branch-london-rev,
+         * slot 4 on a branch at raw 2444); a divided fork's race carriageway carries the 'LDIR' forward run. */
+        if (pref > 0.0 && stype == 8 && d <= SMART_FORK_BAND_SPANS && branch_span >= 0 && branch_span < span_count &&
+            td5_track_span_lane_dir(s + 1) == 0) {
             const int lf = td5_track_get_span_lane_count(s), lb = td5_track_get_span_lane_count(branch_span);
             if (lf > 0 && lb > 0 && lb < lf) {
                 const double band = (double)lb / (double)lf, lw = 1.0 / (double)lf;
