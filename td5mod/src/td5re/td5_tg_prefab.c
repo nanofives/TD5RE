@@ -156,6 +156,91 @@ static int tg_prefab_drop_ground(float *v, unsigned int *lgt, unsigned short *cm
     return dropped;
 }
 
+
+/* ============================================================================
+ * SECTION: landmark page SLOTS ([round F FD feature 6])
+ * ========================================================================== */
+/* The TD5_TG_LM_PAGES landmark pages are SLOTS. Identity (the default, and what free roam and the geo track
+ * always use): slot i holds pool page i, so the block is exactly what it always was. A custom map (the auto
+ * track with TD5RE_TG_SETPIECES on) starts with only the FIXED slots filled and admits pieces while their pages
+ * fit. Set before the scenery writes a piece and before the pages are emitted, read-only afterwards (the roam
+ * stream workers only ever read it). */
+static int   s_slot_custom;
+static short s_slot_pool[TD5_TG_LM_PAGES];          /* slot -> pool page, -1 empty */
+static short s_pool_slot[TD5_TG_PREFAB_PAGES];      /* pool page -> slot, -1 none  */
+static const unsigned char k_lmfix[TD5_TG_LMFIX_N] = {
+    TD5_TG_LMFIX_STONE_GABLE, TD5_TG_LMFIX_SLATE, TD5_TG_LMFIX_PLASTER, TD5_TG_LMFIX_PALACE,
+    TD5_TG_LMFIX_BRICK, TD5_TG_LMFIX_STONE, TD5_TG_LMFIX_STONE_GREY,
+};
+
+void tg_lmslot_identity(void) { s_slot_custom = 0; }
+int  tg_lmslot_is_custom(void) { return s_slot_custom; }
+
+int tg_lmslot_pool_of(int slot)
+{
+    if (slot < 0 || slot >= TD5_TG_LM_PAGES) return -1;
+    if (!s_slot_custom) return slot < TD5_TG_PREFAB_PAGES ? slot : -1;
+    return s_slot_pool[slot];
+}
+
+int tg_lmslot_of(int pool)
+{
+    if (pool < 0 || pool >= TD5_TG_PREFAB_PAGES) return -1;
+    if (!s_slot_custom) return pool < TD5_TG_LM_PAGES ? pool : -1;
+    return s_pool_slot[pool];
+}
+
+void tg_lmslot_begin(void)
+{
+    int i;
+    s_slot_custom = 1;
+    for (i = 0; i < TD5_TG_LM_PAGES; i++) s_slot_pool[i] = -1;
+    for (i = 0; i < TD5_TG_PREFAB_PAGES; i++) s_pool_slot[i] = -1;
+    for (i = 0; i < TD5_TG_LMFIX_N; i++) {
+        s_slot_pool[k_lmfix[i]] = (short)k_lmfix[i];
+        s_pool_slot[k_lmfix[i]] = (short)k_lmfix[i];
+    }
+}
+
+int tg_lmslot_used(void)
+{
+    int i, n = 0;
+    for (i = 0; i < TD5_TG_LM_PAGES; i++) n += tg_lmslot_pool_of(i) >= 0;
+    return n;
+}
+
+int tg_pool_src(int pool, int *level, int *page)
+{
+    if (pool < 0 || pool >= TD5_TG_PREFAB_PAGES) return 0;
+    if (level) *level = (int)k_tg_pool_src[pool][0];
+    if (page)  *page  = (int)k_tg_pool_src[pool][1];
+    return 1;
+}
+
+/* Every prefab mesh goes through here: each command names a POOL page, written as its SLOT. A page with no slot
+ * means the piece was never admitted: nothing is written (and that is logged once, it is a placement bug). In
+ * identity mode a level023 page maps to itself, so the call is the one it always was, byte for byte. */
+static int tg_prefab_mesh_slotted(TG_Buf *blk, const float *v, const unsigned int *l, int nv,
+                                  const unsigned short *c, int ncmd, double ox, double oy, double oz,
+                                  double ca, double sa)
+{
+    unsigned short cm[(64 + 32 + 64) * 3];
+    int i;
+    if (ncmd <= 0 || ncmd > (int)(sizeof(cm) / sizeof(cm[0]) / 3)) return 1;
+    for (i = 0; i < ncmd; i++) {
+        const int sl = tg_lmslot_of((int)c[i * 3]);
+        if (sl < 0) {
+            static int s_warned;
+            if (!s_warned) { s_warned = 1; TD5_LOG_W(LOG_TAG, "[SETPIECE] a piece names pool page %d with no slot: not written", (int)c[i * 3]); }
+            return 1;
+        }
+        cm[i * 3 + 0] = (unsigned short)sl;
+        cm[i * 3 + 1] = c[i * 3 + 1];
+        cm[i * 3 + 2] = c[i * 3 + 2];
+    }
+    return tg_write_prefab_mesh(blk, v, l, nv, cm, ncmd, TD5_TG_PAGE_LM_BASE, ox, oy, oz, ca, sa);
+}
+
 static int tg_prefab_write_ex(TG_Buf *blk, const TG_PrefabDef *d, int pf,
                               double ox, double oy, double oz,
                               double ca, double sa, int drop_ground);
@@ -187,16 +272,14 @@ static int tg_prefab_write_ex(TG_Buf *blk, const TG_PrefabDef *d, int pf,
     }
     if (pf < 0 || pf >= TD5_TG_PREFAB_N
         || (!td5_env_flag_on("TD5RE_TG_PREFAB_CLOSE") && fn <= 0 && !drop_ground))
-        return tg_write_prefab_mesh(blk, d->v, d->l, d->nv, d->c, d->ncmd,
-                                    TD5_TG_PAGE_LM_BASE, ox, oy, oz, ca, sa);
+        return tg_prefab_mesh_slotted(blk, d->v, d->l, d->nv, d->c, d->ncmd, ox, oy, oz, ca, sa);
 
     first = (int)k_pfclose[pf][0];
     nq    = td5_env_flag_on("TD5RE_TG_PREFAB_CLOSE") ? (int)k_pfclose[pf][1] : 0;
     if ((nq <= 0 && fn <= 0 && !drop_ground)
         || d->nv + nq * 4 + fn * 4 > (int)(sizeof(lgt) / sizeof(lgt[0]))
         || d->ncmd + nq + fn > (int)(sizeof(cmd) / sizeof(cmd[0]) / 3))
-        return tg_write_prefab_mesh(blk, d->v, d->l, d->nv, d->c, d->ncmd,
-                                    TD5_TG_PAGE_LM_BASE, ox, oy, oz, ca, sa);
+        return tg_prefab_mesh_slotted(blk, d->v, d->l, d->nv, d->c, d->ncmd, ox, oy, oz, ca, sa);
 
     /* The prefab first, UNCHANGED, so the closure can only ever add faces. */
     memcpy(v, d->v, (size_t)d->nv * 5 * sizeof(float));
@@ -233,8 +316,7 @@ static int tg_prefab_write_ex(TG_Buf *blk, const TG_PrefabDef *d, int pf,
     }
     if (drop_ground) tg_prefab_drop_ground(v, lgt, cmd, &nv, &ncmd, k_pfcity_ground[pf]);
     if (nv <= 0 || ncmd <= 0) return 1;
-    return tg_write_prefab_mesh(blk, v, lgt, nv, cmd, ncmd,
-                                TD5_TG_PAGE_LM_BASE, ox, oy, oz, ca, sa);
+    return tg_prefab_mesh_slotted(blk, v, lgt, nv, cmd, ncmd, ox, oy, oz, ca, sa);
 }
 
 /* Per-BUILD, exactly like tg_acct_reset and the R12 flora ledgers: a second

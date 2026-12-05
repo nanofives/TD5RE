@@ -3080,15 +3080,39 @@ static void tg_emit_roadset_pages(TG_Buf *pages)
  * opaque but 4 are alpha-keyed (type 1), so forcing 0 would turn those keyed
  * holes -- railings, windows -- solid. gen_tg_pages.py gained a per-set
  * k_*_type[] array for this; it did not previously emit one. */
+/* [round F FD feature 6] a pool page that is not level023's: read from its shipped level at build time
+ * (milestone 2). Returns 0 when it could not, and the slot gets the placeholder wall. */
+int tg_setpiece_emit_shipped_page(TG_Buf *out, int pool)
+{
+    (void)out; (void)pool;
+    return 0;
+}
+
 static void tg_emit_prefab_pages(TG_Buf *pages)
 {
+    /* [round F FD feature 6] the shipped page each FIXED slot must hold (td5_trackgen_internal.h): a
+     * regenerated pool that moved one would re-texture civic facades, the worship palette and the roam
+     * landmark palette silently, so it is checked on every build */
+    static const unsigned short k_fix_src[TD5_TG_LMFIX_N][3] = {
+        { TD5_TG_LMFIX_STONE_GABLE, 23, 50 }, { TD5_TG_LMFIX_SLATE, 23, 330 }, { TD5_TG_LMFIX_PLASTER, 23, 272 },
+        { TD5_TG_LMFIX_PALACE, 23, 147 }, { TD5_TG_LMFIX_BRICK, 23, 297 }, { TD5_TG_LMFIX_STONE, 23, 208 },
+        { TD5_TG_LMFIX_STONE_GREY, 23, 209 },
+    };
     int i;
+    for (i = 0; i < TD5_TG_LMFIX_N; i++) {
+        int lv = -1, pg = -1;
+        tg_pool_src(k_fix_src[i][0], &lv, &pg);
+        if (lv != (int)k_fix_src[i][1] || pg != (int)k_fix_src[i][2])
+            TD5_LOG_E(LOG_TAG, "[SETPIECE] fixed landmark page %d holds level%03d page %d, expected level%03d page %d",
+                      (int)k_fix_src[i][0], lv, pg, (int)k_fix_src[i][1], (int)k_fix_src[i][2]);
+    }
     for (i = 0; i < TD5_TG_LM_PAGES; i++) {
-        if (i < k_lm_pf_count)
+        const int pool = tg_lmslot_pool_of(i);
+        if (pool >= 0 && pool < k_lm_pf_count)
             tg_emit_real_page(&pages[TD5_TG_PAGE_LM_BASE + i],
-                              k_lm_pf_pal[i], k_lm_pf_paln[i],
-                              k_lm_pf_idx[i], k_lm_pf_type[i]);
-        else
+                              k_lm_pf_pal[pool], k_lm_pf_paln[pool],
+                              k_lm_pf_idx[pool], k_lm_pf_type[pool]);
+        else if (pool < 0 || !tg_setpiece_emit_shipped_page(&pages[TD5_TG_PAGE_LM_BASE + i], pool))
             tg_emit_texture_page_wall(&pages[TD5_TG_PAGE_LM_BASE + i], 0);
     }
 }

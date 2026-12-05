@@ -630,6 +630,31 @@ typedef char tg_rs_pages_fit[(8 <= TD5_TG_RS_PER_CLASS) ? 1 : -1];
 #define TD5_TG_PAGE_LM_BASE   (TD5_TG_PAGE_RS_BASE + \
                                TD5_TG_RS_CLASSES * TD5_TG_RS_PER_CLASS)
 #define TD5_TG_LM_PAGES       163   /* [round F FD] +2: the landmarks' raised roof parts (td5_assetlib.attach_raised) */
+/* [round F FD feature 6] The block is a set of SLOTS. Per build a slot map says which POOL page (an index into
+ * td5_tg_prefab_data.h's page list, k_tg_pool_src) each slot holds; the default map is the identity over the
+ * first TD5_TG_LM_PAGES pool pages (level023's), which is the block as it always was (free roam, geo).
+ * SEVEN slots are FIXED: code wears them by index, so every build keeps them at these pool pages. The ONLY
+ * place a page index into this block may be written as a number: read TD5_TG_LMFIX_PAGE(TD5_TG_LMFIX_*)
+ * everywhere else. td5_tg_pages.c checks at build time that each one still holds the shipped page named
+ * here (k_tg_pool_src), so a regenerated pool that moves them fails loudly instead of re-texturing. */
+enum {
+    TD5_TG_LMFIX_STONE_GABLE = 25,    /* level023 page 050: stone gable (worship wall 2, roam stone_gable)  */
+    TD5_TG_LMFIX_SLATE       = 64,    /* level023 page 330: dark slate roof (worship roof, roam slate)      */
+    TD5_TG_LMFIX_PLASTER     = 95,    /* level023 page 272: cream plaster, pilasters (civic, roam plaster)  */
+    TD5_TG_LMFIX_PALACE      = 96,    /* level023 page 147: white palace front, seven bays (civic, palace)  */
+    TD5_TG_LMFIX_BRICK       = 149,   /* level023 page 297: red brick + white lancets (worship wall, brick) */
+    TD5_TG_LMFIX_STONE       = 155,   /* level023 page 208: rusticated cream stone (civic, roam stone)      */
+    TD5_TG_LMFIX_STONE_GREY  = 156    /* level023 page 209: rusticated grey stone (civic, roam stone_grey)  */
+};
+#define TD5_TG_LMFIX_N 7
+#define TD5_TG_LMFIX_PAGE(k)  (TD5_TG_PAGE_LM_BASE + (k))
+void tg_lmslot_identity(void);          /* slot i = pool page i (default; free roam, geo)                 */
+void tg_lmslot_begin(void);             /* custom map: only the fixed slots filled                        */
+int  tg_lmslot_is_custom(void);
+int  tg_lmslot_pool_of(int slot);       /* slot -> pool page, -1 empty                                    */
+int  tg_lmslot_of(int pool);            /* pool page -> slot, -1 none                                     */
+int  tg_lmslot_used(void);              /* slots holding a page                                           */
+int  tg_pool_src(int pool, int *level, int *page);   /* the shipped (level, page) of a pool page       */
 /* Literal for the same reason tg_r11_sign_pages_fit uses one: k_lm_pf_count is
  * a `static const int`, which C does not accept in a constant expression. */
 typedef char tg_lm_pages_fit[(TD5_TG_PREFAB_PAGES == TD5_TG_LM_PAGES) ? 1 : -1];
@@ -1666,6 +1691,7 @@ typedef struct {
     size_t         cap;
     int            oom;
 } TG_Buf;
+int  tg_setpiece_emit_shipped_page(TG_Buf *out, int pool);   /* [round F FD feature 6] td5_tg_pages.c */
 void tg_buf_free(TG_Buf *buf);
 int tg_buf_need(TG_Buf *buf, size_t extra);
 void tg_put_u8(TG_Buf *buf, unsigned int v);

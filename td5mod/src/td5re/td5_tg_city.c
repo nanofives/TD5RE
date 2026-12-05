@@ -2814,13 +2814,11 @@ static void tg_geo_lm_note_k(const TD5_GeoBuilding *gb, int kind, int si,
  *   706  red brick, white lancet windows -- the cathedral is brick and cement
  *   584  weathered stone gable with slit windows -- low masses, for variety
  *   621  dark slate -- every cathedral part is tagged roof:colour=Black
- * These indices are POSITIONAL against td5_tg_prefab_data.h, which is exactly
- * why the assert below exists: regenerate the prefab set and this table has to
- * be re-checked by eye against the page sheet, not silently re-textured. */
-#define TD5_TG_LM_WORSHIP_WALL   (TD5_TG_PAGE_LM_BASE + 149)
-#define TD5_TG_LM_WORSHIP_WALL2  (TD5_TG_PAGE_LM_BASE + 25)
-#define TD5_TG_LM_WORSHIP_ROOF   (TD5_TG_PAGE_LM_BASE + 64)
-typedef char tg_lm_worship_pages_fit[(TD5_TG_PREFAB_PAGES == 163) ? 1 : -1];
+ * [round F FD feature 6] The pages are FIXED slots named in td5_trackgen_internal.h (TD5_TG_LMFIX_*);
+ * td5_tg_pages.c checks every build that each still holds the shipped page named there. */
+#define TD5_TG_LM_WORSHIP_WALL   TD5_TG_LMFIX_PAGE(TD5_TG_LMFIX_BRICK)
+#define TD5_TG_LM_WORSHIP_WALL2  TD5_TG_LMFIX_PAGE(TD5_TG_LMFIX_STONE_GABLE)
+#define TD5_TG_LM_WORSHIP_ROOF   TD5_TG_LMFIX_PAGE(TD5_TG_LMFIX_SLATE)
 /* One lancet-window page cell: 7 m across, 10 m up. A storey-count UV (3 m)
  * would squash a Gothic window to a slit, and the 110 m spires would carry 36
  * rows of them. */

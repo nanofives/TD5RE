@@ -831,15 +831,15 @@ static int s3d_walls(TG_S3dMesh *m, const TG_GeoBldEnv *e, const TD5_GeoBuilding
 /* [roam JC2] THE CIVIC FACADE. Mariano's pick at the Legislatura read as "dense vertical stripes": a palace
  * drew the city's residential window grid. A civic building (TD5_GeoBuilding.civic) takes one of four
  * classical stone / plaster pages with large, spaced windows from the shipped landmark page block (local
- * index into td5_tg_real_tex_landmarks.h, looked at on a contact sheet, _archive/roam/JC/pages):
- *    95  cream plaster, pilasters, two storeys, three bays     96  white palace front, two storeys, seven bays
- *   155  rusticated cream stone, two storeys, three bays      156  rusticated grey stone, two storeys, three bays
- * ([round F FD] +1 / +2 since the prefab roof fix: level023 pages 272, 147, 208, 209; 163 pages)
+ * index into td5_tg_real_tex_landmarks.h, looked at on a contact sheet, _archive/roam/JC/pages), FIXED slots
+ * named in td5_trackgen_internal.h ([round F FD feature 6], checked every build in td5_tg_pages.c):
+ *   PLASTER  cream plaster, pilasters, two storeys, three bays     PALACE  white palace front, two storeys, seven bays
+ *   STONE    rusticated cream stone, two storeys, three bays       STONE_GREY  rusticated grey stone, two storeys, three bays
  * One page cell is the two storeys it shows (civic storeys are tall, 4.5 m) and its bays at ~4 m. */
 static const struct { int page; double cell_w_m, row_h_m; } k_s3d_civic[4] = {
-    { 95, 12.0, 9.0 }, { 96, 24.0, 9.0 }, { 155, 12.0, 9.0 }, { 156, 12.0, 9.0 },
+    { TD5_TG_LMFIX_PLASTER, 12.0, 9.0 }, { TD5_TG_LMFIX_PALACE, 24.0, 9.0 },
+    { TD5_TG_LMFIX_STONE, 12.0, 9.0 },   { TD5_TG_LMFIX_STONE_GREY, 12.0, 9.0 },
 };
-typedef char s3d_civic_pages_fit[(TD5_TG_LM_PAGES == 163) ? 1 : -1];   /* re-check the indices if the block changes */
 
 int tg_s3d_build(const TG_GeoBldEnv *e, const TD5_GeoBuilding *gb, const double *rx_in, const double *rz_in,
                  int n_in, double by, double H, double floor_h, double cell_w, double lm_row_h, int storeys,
