@@ -13,7 +13,11 @@
  * tg_div_row, so the split level and the parting ride the same strip / mesh / network code as a roundabout corridor.
  * Traffic: the race carriageway's lanes all run forward, the corridor's all oncoming (the 'LDIR' strip trailer).
  *
- * TD5RE_TG_DIVIDED: 0 = off (default until accepted), -1 = rolled 0..3 stretches per seed, N = N stretches.
+ * TD5RE_TG_DIVIDED: 0 = off, -1 = rolled 0..3 stretches per seed (default), N = N stretches (town or not).
+ * Where (Mariano: mostly country and outskirts, town boulevards allowed): a rolled stretch stands in town only on a
+ * TD5RE_TG_DIVIDED_TOWN_PCT roll (25). The taper grows with the median, about 10 degrees at most
+ * (TD5RE_TG_DIVIDED_TAPER_SCALE 8: taper = 8 x median / lane width spans, 10..20). Past the oncoming carriageway's outer
+ * edge: its pavement or verge, tree line and town buildings (the fork corridor flank set, TD5RE_TG_DIVIDED_FLANK).
  * Rolled per stretch: length TD5RE_TG_DIVIDED_LEN_MIN..MAX spans (30..120), oncoming lanes 1..3 and race lanes 2..4
  * (never equal, summing to the road's lanes), median TD5RE_TG_DIVIDED_MEDIAN_MIN..MAX m (3..12), split level up to TD5RE_TG_DIVIDED_STEP m (4) where
  * the ground beside the road is that much higher or lower, parting up to TD5RE_TG_DIVIDED_PART m (60) one stretch in
@@ -164,17 +168,21 @@ static int tg_div_no_fold(const TG_NodeList *nl, const TG_Div *d)
 
 void tg_div_plan(const TG_NodeList *nl, int ring)
 {
-    const int knob = td5_env_int("TD5RE_TG_DIVIDED", 0, -1, TG_DIV_MAX);
+    const int knob = td5_env_int("TD5RE_TG_DIVIDED", -1, -1, TG_DIV_MAX);   /* default: rolled 0..3 per seed */
     const int lmin = td5_env_int("TD5RE_TG_DIVIDED_LEN_MIN", 30, 12, 300);
     int lmax = td5_env_int("TD5RE_TG_DIVIDED_LEN_MAX", 120, 12, 300);
     const int mmin = td5_env_int("TD5RE_TG_DIVIDED_MEDIAN_MIN", 3, 1, 40);
     int mmax = td5_env_int("TD5RE_TG_DIVIDED_MEDIAN_MAX", 12, 1, 40);
     const int stepmax = td5_env_int("TD5RE_TG_DIVIDED_STEP", 4, 0, 10);
     const int partmax = td5_env_int("TD5RE_TG_DIVIDED_PART", 60, 0, 150);
+    const int townpct = td5_env_int("TD5RE_TG_DIVIDED_TOWN_PCT", 25, 0, 100);
     const unsigned salt = 0x44495644u + s_fork_plan_seed * 2654435761u;   /* 'DIVD' */
     int want, part, a = TD5_TG_GRID_SPAN + 40, b = tg_finish_span(ring) - 40, i;
     s_div_n = 0;
-    if (knob == 0 || !nl || b - a < 200) return;
+    if (knob == 0 || !nl || b - a < 200) {
+        if (knob != 0) TD5_LOG_I(LOG_TAG, "trackgen: [DIVIDED] no stretch: lap window %d..%d too short", a, b);
+        return;
+    }
     if (lmax < lmin) lmax = lmin;
     if (mmax < mmin) mmax = mmin;
     want = (knob > 0) ? knob : (int)(tg_roll_hash_at(salt, 0) % 4u);
@@ -182,8 +190,21 @@ void tg_div_plan(const TG_NodeList *nl, int ring)
     for (part = 0; part < want && s_div_n < TG_DIV_MAX; part++) {
         const int p0 = a + (b - a) * part / want, p1 = a + (b - a) * (part + 1) / want;
         const int L = lmin + (int)(tg_roll_hash_at(salt, 10 + part) % (unsigned)(lmax - lmin + 1));
-        int lo, found = 0;
-        for (lo = p0 + (int)(tg_roll_hash_at(salt, 20 + part) % 40u); lo + lmin < p1 && !found; lo += 4) {
+        /* Mariano: mostly country and outskirts, town boulevards allowed. This stretch may stand in town (biome
+         * urbanity 2+) only on a TD5RE_TG_DIVIDED_TOWN_PCT roll (default 25); otherwise it looks for a country or
+         * outskirts window in its part of the lap and, with none, the part gets no stretch. */
+        const int town_ok = knob > 0 || (int)(tg_roll_hash_at(salt, 40 + part) % 100u) < townpct;
+        int lo, found = 0, c_app = 0, c_run = 0, c_win = 0, c_town = 0, c_split = 0, c_dry = 0;
+        /* pass 0: this stretch's own part of the lap; pass 1, when that part had no room (forks, lane changes and
+         * structures crowd it): anywhere in the lap that is still free. The 40-seed sweep lost 26 of 43 rolled
+         * stretches to "no room" with the part-only search. TD5RE_TG_DIVIDED_ANYWHERE=0 = part only. */
+        int pass, s0 = p0, s1 = p1;
+        for (pass = 0; pass < 2 && !found; pass++) {
+        if (pass == 1) {
+            if (!td5_env_flag_on("TD5RE_TG_DIVIDED_ANYWHERE")) break;
+            s0 = a; s1 = b;
+        }
+        for (lo = s0 + (int)(tg_roll_hash_at(salt, 20 + part + 8 * pass) % 40u); lo + lmin < s1 && !found; lo += 4) {
             TG_Div d;
             /* the longest run from lo with one lane count (the fork arithmetic needs it over the widened approach too),
              * no bridge / tunnel and no lifted span (a pier brace would cross under the oncoming carriageway), capped by
@@ -192,17 +213,18 @@ void tg_div_plan(const TG_NodeList *nl, int ring)
             if (lo - TD5_TG_BRANCH_WIDEN - 3 < 1) continue;
             for (q = lo - TD5_TG_BRANCH_WIDEN - 3; q < lo; q++)
                 if (nl->v[q].lanes != nl->v[lo].lanes || tg_struct_kind(q) != TG_ST_NONE) break;
-            if (q < lo) continue;
-            for (q = lo; q < lo + L && q + 4 < nl->count && q + 4 < p1; q++) {
+            if (q < lo) { c_app++; continue; }
+            for (q = lo; q < lo + L && q + 4 < nl->count && q + 4 < s1; q++) {
                 if (nl->v[q + 3].lanes != nl->v[lo].lanes || tg_struct_kind(q + 3) != TG_ST_NONE) break;
                 if (nl->v[q].y - tg_local_ground_y(nl, q) > TD5_TG_BRIDGE_MIN_LIFT * 0.8) break;
                 hi = q;
             }
-            if (hi - lo + 1 < lmin) continue;
+            if (hi - lo + 1 < lmin) { c_run++; continue; }
             double side_dy = 0.0;
             int r, nr = 0;
             unsigned h;
-            if (!tg_div_window_ok(nl, lo, hi, ring)) continue;
+            if (!tg_div_window_ok(nl, lo, hi, ring)) { c_win++; continue; }
+            if (!town_ok && k_biomes[tg_scenery_biome_index((lo + hi) / 2)].urbanity >= 2) { c_town++; continue; }
             memset(&d, 0, sizeof d);
             d.lo = lo; d.hi = hi;
             h = tg_roll_hash_at(salt, 30 + part);
@@ -213,7 +235,7 @@ void tg_div_plan(const TG_NodeList *nl, int ring)
                     const int on = 1 + (int)((h + (unsigned)q) % 3u), ra = L0 - on;
                     if (ra >= 2 && ra <= 4 && ra != on) { d.n_on = on; d.n_race = ra; ok = 1; }
                 }
-                if (!ok) continue;
+                if (!ok) { c_split++; continue; }
             }
             d.median = (double)(mmin + (int)((h >> 4) % (unsigned)(mmax - mmin + 1))) * TG_DIV_PER_M;
             /* the taper grows with the median: the oncoming carriageway leaves the race road at about 10 degrees at most
@@ -248,23 +270,55 @@ void tg_div_plan(const TG_NodeList *nl, int ring)
             if (stepmax > 0 && fabs(side_dy) > 1.5 * TG_DIV_PER_M) {
                 const double cap = (double)stepmax * TG_DIV_PER_M;
                 d.step = (side_dy > cap) ? cap : (side_dy < -cap ? -cap : side_dy);
+            } else if (stepmax > 1 && ((h >> 20) & 3u) == 0) {
+                /* rolled split level, one stretch in four (Mariano: a rolled mix): the ground beside the road is nearly
+                 * level, so the step goes the way it leans, 1.5 m up to TD5RE_TG_DIVIDED_STEP */
+                const double mag = (1.5 + (double)((h >> 22) % (unsigned)(stepmax * 2 - 2)) * 0.5) * TG_DIV_PER_M;
+                d.step = (side_dy < 0.0 || (side_dy == 0.0 && ((h >> 26) & 1u))) ? -mag : mag;
             }
             if (partmax > 0 && ((h >> 12) & 3u) == 0)
                 d.part = (double)(20 + (int)((h >> 14) % (unsigned)(partmax > 20 ? partmax - 19 : 1))) * TG_DIV_PER_M;
+            {   /* DEV / frames: TD5RE_TG_DIVIDED_FORCE_STEP=<m> (signed) and TD5RE_TG_DIVIDED_FORCE_PART=<m> */
+                const int fs = td5_env_int("TD5RE_TG_DIVIDED_FORCE_STEP", 0, -10, 10);
+                const int fp = td5_env_int("TD5RE_TG_DIVIDED_FORCE_PART", 0, 0, 150);
+                if (fs != 0) d.step = (double)fs * TG_DIV_PER_M;
+                if (fp > 0)  d.part = (double)fp * TG_DIV_PER_M;
+            }
             {
                 const int urb = k_biomes[tg_scenery_biome_index((lo + hi) / 2)].urbanity;
                 d.style = (urb >= 2) ? 2 : (d.step != 0.0 || d.median < 5.0 * TG_DIV_PER_M) ? 0 : 1;
             }
             s_div[s_div_n] = d;
             s_div_n++;                                     /* tg_div_row reads it */
-            if (!tg_div_dry(nl, &d) || !tg_div_no_fold(nl, &d)) { s_div_n--; continue; }
+            if (!tg_div_dry(nl, &d) || !tg_div_no_fold(nl, &d)) {
+                /* a parting too wide for this bend: narrower, 10 m at a time down to 20 m */
+                int fit = 0;
+                while (d.part > 20.5 * TG_DIV_PER_M && !fit) {
+                    d.part -= 10.0 * TG_DIV_PER_M;
+                    if (d.part < 20.0 * TG_DIV_PER_M) d.part = 20.0 * TG_DIV_PER_M;
+                    s_div[s_div_n - 1] = d;
+                    fit = tg_div_dry(nl, &d) && tg_div_no_fold(nl, &d);
+                }
+                if (fit) TD5_LOG_I(LOG_TAG, "trackgen: [DIVIDED] spans %d..%d: parting narrowed to %.0f m to fit the bend",
+                                   lo, hi, d.part / TG_DIV_PER_M);
+                /* a parting or a step that will not fit here: the same window plain, rather than no stretch */
+                else if (d.part > 0.0 || d.step != 0.0) {
+                    d.part = 0.0; d.step = 0.0;
+                    s_div[s_div_n - 1] = d;
+                    if (!tg_div_dry(nl, &d) || !tg_div_no_fold(nl, &d)) { s_div_n--; c_dry++; continue; }
+                    TD5_LOG_I(LOG_TAG, "trackgen: [DIVIDED] spans %d..%d: the parting / step did not fit, built plain", lo, hi);
+                } else { s_div_n--; c_dry++; continue; }
+            }
             found = 1;
             TD5_LOG_I(LOG_TAG, "trackgen: [DIVIDED] stretch %d spans %d..%d: race %d lanes, oncoming %d, median %.1f m "
                       "(taper %d), step %+.1f m, parting %.0f m, %s", s_div_n - 1, d.lo, d.hi, d.n_race, d.n_on,
                       d.median / TG_DIV_PER_M, d.taper, d.step / TG_DIV_PER_M, d.part / TG_DIV_PER_M,
                       d.style == 0 ? "barrier" : d.style == 1 ? "grass + trees" : "kerb + lamps");
         }
-        if (!found) TD5_LOG_I(LOG_TAG, "trackgen: [DIVIDED] no room for stretch %d in %d..%d", part, p0, p1);
+        }   /* pass */
+        if (!found) TD5_LOG_I(LOG_TAG, "trackgen: [DIVIDED] no room for stretch %d in %d..%d (approach %d, run %d, "
+                              "window %d, town %d, lane split %d, water / fold %d)", part, p0, p1, c_app, c_run, c_win,
+                              c_town, c_split, c_dry);
     }
     tg_div_log_medians(nl);
     /* each stretch becomes a LEFT fork: F = lo - 1, rows lo .. hi + 1 = F + 1 .. R, corridor frames from tg_div_row */

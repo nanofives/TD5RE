@@ -31,6 +31,11 @@ static const TD5_ChangelogLine k_changelog_lines[] = {
 
     { CL_SECTION, "LAST 7 DAYS" },
     { CL_BLANK,   "" },
+    { CL_DATE,    "December 5 (round F)" },
+    { CL_ITEM,    "AUTO TRACK: divided stretches. The oncoming" },
+    { CL_ITEM,    "  side runs apart past a median, with its own" },
+    { CL_ITEM,    "  lanes. Take it against the traffic if you dare." },
+    { CL_BLANK,   "" },
     { CL_DATE,    "December 4 (round F)" },
     { CL_ITEM,    "AUTO TRACK: roundabouts, 15 to 100 m, take" },
     { CL_ITEM,    "  either half. Planted island, side streets" },

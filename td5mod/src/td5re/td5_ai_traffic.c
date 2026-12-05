@@ -7281,9 +7281,11 @@ int td5_ai_traffic_dev_plant_wreck_at(int anchor, int spans_ahead)
 }
 #endif
 
-/* [round F FD feature 5] the selftest: a traffic slot's direction (0 down-track, 1 oncoming), -1 when not traffic */
+/* [round F FD feature 5] the selftest: a traffic slot's direction (0 down-track, 1 oncoming), -1 when not traffic or
+ * a wreck (a wreck does not drive: seed 2001, a crashed car shunted onto a corridor's first span read as wrong way) */
 int td5_ai_traffic_slot_polarity(int slot)
 {
     if (slot < g_traffic_slot_base || slot >= TD5_MAX_TOTAL_ACTORS) return -1;
+    if (g_actor_broken_down[slot]) return -1;
     return route_state(slot)[RS_ROUTE_DIRECTION_POLARITY] ? 1 : 0;
 }

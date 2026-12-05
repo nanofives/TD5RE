@@ -14,7 +14,42 @@
 A DIVIDED stretch: the race carriageway and the oncoming carriageway apart, with different lane counts, a median
 between them, and (rolled) a height step or a short separation of the two alignments.
 
-## Play choices (sent 2026-12-04, recommendation first; answers pending)
+## Mariano's answers (2026-12-04)
+1. BOTH carriageways drivable like a fork: the oncoming carriageway is a drivable corridor, a risky line against
+   oncoming traffic. Progress, walker, AI and checkpoints treat it as a fork corridor; the AI takes it by skill (the
+   fork-commit roll) and avoids head-ons; no closed median at the mouths; no traffic spawned in a racer's face there.
+2. Lanes rolled, never equal: race 2..4, oncoming 1..3.
+3. Rolled mix: flat median 3..12 m, split level, occasional parting.
+4. 0..3 stretches per seed, mostly country and outskirts, town boulevards allowed.
+5. Median dressing by area.
+6. Traffic on its proper side.
+
+## As built
+- A stretch is a LEFT fork of kind `TG_FORK_DIVIDED` (td5_tg_divided.c `tg_div_plan`, appended after the shortcut
+  planner): at the mouth the road's left n_on lanes leave as the corridor, the right n_race lanes go on as the race
+  carriageway. The corridor's rows are frames (`s_ra_frame`: centre, tangent, `dy` for the split level) from
+  `tg_div_row`, so the strip, meshes and network ride the roundabout corridor code.
+- Knobs: `TD5RE_TG_DIVIDED` (-1 rolled 0..3 per seed, default; 0 off; N forced, town or not), `_LEN_MIN/_MAX` (30/120
+  spans), `_MEDIAN_MIN/_MAX` (3/12 m), `_STEP` (4 m), `_PART` (60 m), `_TOWN_PCT` (25: a rolled stretch stands in town
+  only on that roll), `_TAPER_SCALE` (8: taper = 8 x median / lane width spans, 10..20, about 10 degrees at most; a
+  stretch too short for its median's taper gets a narrower median), `_FLANK` (1: tree line and town buildings past the
+  oncoming carriageway's outer edge).
+- Median: kerb faces, retaining wall on a split level, concrete barrier, trees or lamp posts by style (barrier: split
+  level / narrow / country; grass + trees: wide flat median; kerb + lamps: town). MESHTAG kind DIVIDED, guard EXEMPT.
+- Left side: the street wall, pavement and tree band of the main road are off on the stretch's left (they would stand
+  on the oncoming carriageway); the corridor brings its own pavement or verge, tree line and buildings.
+- 'LDIR' strip trailer (td5_track.c `ld_parse`): race carriageway runs forward, corridor runs oncoming, and 16 spans of
+  full-width road either side carry the stretch's own split (sub-lanes below n_on oncoming).
+- Traffic: a divided fork's choice follows polarity; no oncoming spawn within `TD5RE_TRAFFIC_DIV_CLEAR` (40) spans of a
+  racer; no down-track spawn just before a mouth; a car placed or reset on a junction span (types 8..11) gets a road
+  heading (`td5_track_compute_heading_traffic`, `TD5RE_TRAFFIC_JUNCTION_HEADING`): the slot-index heading of the
+  original's default branch jammed the 99991 corridor mouth.
+- Audit: verify/ra_island_audit.py fails any non-DIVIDED, non-ground mesh standing on the oncoming carriageway (fully
+  separated rows, trimmed 15 % each edge).
+- Selftest row `fd5-divided-race` (505): full field + traffic, two stretches forced unless set; PASS = all finish, at
+  least one racer on each carriageway, traffic sampled, no traffic the wrong way on either carriageway.
+
+## Play choices as sent
 1. Who drives where: racers on their carriageway, the other is oncoming traffic, median closed / both drivable like a
    fork / flush median, crossable.
 2. Lane split: rolled, never equal / race side wider / race side narrower.
@@ -25,18 +60,7 @@ between them, and (rolled) a height step or a short separation of the two alignm
 5. Median dressing by biome (barrier / grass + trees / kerb + lamps) / one style.
 6. Traffic: same direction on the race carriageway, oncoming on the other / as today.
 
-## Plan (independent of the answers)
-- `TD5RE_TG_DIVIDED` (0 off until accepted, -1 rolled, N forced count), `_LEN_MIN/_MAX`, `_MEDIAN_MIN/_MAX` (m),
-  `_STEP` (split-level height, m), `_PART` (max parting, m).
-- Planned like every fork window (the walk knows the window, keeps it out of fork / roundabout / structure / grid /
-  finish run-off windows), so stretches never overlap another feature.
-- Geometry rides the fork corridor model: the "other" carriageway is a corridor with its own per-row frame
-  (`s_ra_frame`-style), the median is a gore / divider, height step = a per-row y offset on the corridor rows.
-- Per-span lane-direction table so traffic follows the stretch's split (answer 6).
-- Island audit generalised to medians: nothing but the median's own meshes between the two carriageways.
-
 ## Tests
-Seed 99991 bytes with the knob at 0 = today's reference (DB543601 with roundabouts on, 7C3C2B73 with all FD knobs at
-0). 40-seed sweep with every earlier check (audits, timeouts 0, wet spans without a deck 0, island audit 0). Rows:
-a full field through a divided stretch (no stall, the race side used as chosen), traffic on both carriageways.
-Frames: entry, median, split level, parting; driver's seat and top.
+Seed 99991 at the default rolls no stretch: bytes unchanged (MODELS DB543601, STRIP BE8DA5BF, TEXTURES 46F49DC9).
+40-seed sweep with every earlier check (audits, timeouts 0, wet spans without a deck 0, island / median audit 0).
+Frames: entry, median, oncoming carriageway, rejoin; driver's seat and top.

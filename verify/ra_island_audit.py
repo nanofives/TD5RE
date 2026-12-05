@@ -109,13 +109,16 @@ def main():
             pts = None
             if quads:
                 pts = [struct.unpack_from("<3f", b, m + vo + v * 44) for v in range(nv)]
+                if kn == "GANTRY":   # a gantry spans the oncoming carriageway overhead: only its feet (bottom 1000) count
+                    y0 = min(p[1] for p in pts)
+                    pts = [p for p in pts if p[1] < y0 + 1000.0]
                 hit = None
                 for (si_, r0, q) in quads:
                     if any(in_quad(p[0], p[2], q) for p in pts):
                         hit = (si_, r0); break
                 if hit:
                     pages = sorted(set(struct.unpack_from("<HHIHHI", b, m + co + q * 16)[1] for q in range(ncmd)))
-                    print("FAIL divided stretch %d row %d: %s mesh (entry span %d, pages %s) stands on the oncoming "
+                    print("FAIL divided stretch %d row %d: %s mesh (entry span %d, pages %s) stands on the "
                           "oncoming carriageway" % (hit[0], hit[1], kn, e * 4, pages))
                     fails += 1
                     continue

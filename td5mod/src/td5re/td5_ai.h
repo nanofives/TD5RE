@@ -225,7 +225,7 @@ int  td5_ai_traffic_battle_hwm(int slot);
 /* Race-start seeding (called from td5_ai_init_traffic_actors). */
 void td5_ai_traffic_dynamic_race_init(void);
 void td5_ai_traffic_ra_arm_stats(int *spawns, int *min_racer_gap, int *min_player_dist);   /* [round F FD feature 4] */
-int  td5_ai_traffic_slot_polarity(int slot);   /* [round F FD feature 5] 0 down-track, 1 oncoming, -1 not traffic */
+int  td5_ai_traffic_slot_polarity(int slot);   /* [round F FD feature 5] 0 down-track, 1 oncoming, -1 not traffic / wreck */
 
 /* --- Wanted mode (cop chase game type 8) --- */
 /* Award damage to a SUSPECT on cop<->suspect V2V collision.

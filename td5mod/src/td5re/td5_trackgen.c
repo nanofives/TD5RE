@@ -3983,11 +3983,13 @@ static int tg_scenery_entry(int e)
                         /* [round F FD feature 4] a roundabout corridor's flank scenery would be placed off the MAIN
                          * node's frame, i.e. inside the island: the island carries its own dressing */
                         if (s_forks[fi].kind == TG_FORK_ROUNDABOUT) continue;
-                        /* [round F FD feature 5] a divided stretch's corridor is the oncoming carriageway: its outer
-                         * flank gets the left side's own scenery (td5_tg_divided.c), not the fork flank set */
-                        if (s_forks[fi].kind == TG_FORK_DIVIDED) continue;
-                        if (ok && !tg_emit_branch_flora(nl, mb, cb, &meshes,
-                                                        moff, &nmesh, si)) ok = 0;
+                        /* [round F FD feature 5] a divided stretch's corridor is the oncoming carriageway: the main
+                         * node's flank set would stand in the median, but its own tree line and buildings stand past
+                         * its outer edge, where the road's left side would have had them without the stretch.
+                         * TD5RE_TG_DIVIDED_FLANK=0 = bare (the WIP look). */
+                        if (s_forks[fi].kind == TG_FORK_DIVIDED && !td5_env_flag_on("TD5RE_TG_DIVIDED_FLANK")) continue;
+                        if (ok && s_forks[fi].kind != TG_FORK_DIVIDED &&
+                            !tg_emit_branch_flora(nl, mb, cb, &meshes, moff, &nmesh, si)) ok = 0;
                         /* [R22 CORRIDOR item 4] the corridor's own tree line,
                          * standing on the far-band ground the main road already
                          * lays past the fork. See tg_emit_corridor_flora. */
