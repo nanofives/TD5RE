@@ -44,6 +44,15 @@ between them, and (rolled) a height step or a short separation of the two alignm
   racer; no down-track spawn just before a mouth; a car placed or reset on a junction span (types 8..11) gets a road
   heading (`td5_track_compute_heading_traffic`, `TD5RE_TRAFFIC_JUNCTION_HEADING`): the slot-index heading of the
   original's default branch jammed the 99991 corridor mouth.
+- One-lane oncoming side (Mariano 2026-12-05, option 1): an oncoming car about to enter it waits on the full-width
+  road short of the rejoin while a moving racer is inside or within `TD5RE_TRAFFIC_DIV_WAIT` (30) spans of the mouth;
+  no traffic is placed inside one; no parting on one (`TD5RE_TG_DIVIDED_PART_MIN2`). Waiting inside the lane was
+  tried and dropped (the waiting car blocked the racer it waited for).
+- Beside a stretch the smart traffic lane chooser bars lanes of the other direction (the split runs).
+- AI: a committed fork take holds the corridor's lanes over the last 10 spans (`TD5RE_AI_FORK_BAND`), so a racer
+  reaches a one-lane oncoming side.
+- Checkpoint on a stretch: one gantry over both carriageways, or one per carriageway on a split level / parting
+  (`TD5RE_TG_DIVIDED_GANTRY`).
 - Audit: verify/ra_island_audit.py fails any non-DIVIDED, non-ground mesh standing on the oncoming carriageway (fully
   separated rows, trimmed 15 % each edge).
 - Selftest row `fd5-divided-race` (505): full field + traffic, two stretches forced unless set; PASS = all finish, at
@@ -62,5 +71,8 @@ between them, and (rolled) a height step or a short separation of the two alignm
 
 ## Tests
 Seed 99991 at the default rolls no stretch: bytes unchanged (MODELS DB543601, STRIP BE8DA5BF, TEXTURES 46F49DC9).
+40-seed generation sweep 2001-2040 (default roll): 40/40 audits clean, 0 wet spans open, 27 stretches on 22 seeds
+(13 seeds roll BRANCHES off). Race sweep with two forced, 27 seeds: 25/27; 2006 and 2016 lose a racer to a traffic
+wreck near the finish on the main road (master wreck behaviour, 2016 builds no stretch).
 40-seed sweep with every earlier check (audits, timeouts 0, wet spans without a deck 0, island / median audit 0).
 Frames: entry, median, oncoming carriageway, rejoin; driver's seat and top.
