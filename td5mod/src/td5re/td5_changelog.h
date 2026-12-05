@@ -35,6 +35,8 @@ static const TD5_ChangelogLine k_changelog_lines[] = {
     { CL_ITEM,    "AUTO TRACK: divided stretches. The oncoming" },
     { CL_ITEM,    "  side runs apart past a median, with its own" },
     { CL_ITEM,    "  lanes. Take it against the traffic if you dare." },
+    { CL_ITEM,    "AUTO TRACK: landmark roofs are back. The" },
+    { CL_ITEM,    "  Moscow tower no longer floats a bare ring." },
     { CL_BLANK,   "" },
     { CL_DATE,    "December 4 (round F)" },
     { CL_ITEM,    "AUTO TRACK: roundabouts, 15 to 100 m, take" },

@@ -101,13 +101,13 @@ typedef struct { const char *name; int page; double cell_w_m, row_h_m; } LmPal;
 static int lm_pal_page(int k)
 {
     switch (k) {
-    case 0: return TD5_TG_PAGE_LM_BASE + 94;     /* plaster: cream plaster, pilasters           */
-    case 1: return TD5_TG_PAGE_LM_BASE + 95;     /* palace: white palace front, seven bays      */
-    case 2: return TD5_TG_PAGE_LM_BASE + 153;    /* stone: rusticated cream stone                */
-    case 3: return TD5_TG_PAGE_LM_BASE + 154;    /* stone_grey: rusticated grey stone            */
-    case 4: return TD5_TG_PAGE_LM_BASE + 147;    /* brick: red brick + white lancets (worship)   */
+    case 0: return TD5_TG_PAGE_LM_BASE + 95;     /* plaster: cream plaster, pilasters           */
+    case 1: return TD5_TG_PAGE_LM_BASE + 96;     /* palace: white palace front, seven bays      */
+    case 2: return TD5_TG_PAGE_LM_BASE + 155;    /* stone: rusticated cream stone                */
+    case 3: return TD5_TG_PAGE_LM_BASE + 156;    /* stone_grey: rusticated grey stone            */
+    case 4: return TD5_TG_PAGE_LM_BASE + 149;    /* brick: red brick + white lancets (worship)   */
     case 5: return TD5_TG_PAGE_LM_BASE + 25;     /* stone_gable                                  */
-    case 6: return TD5_TG_PAGE_LM_BASE + 62;     /* slate: dark slate roof                       */
+    case 6: return TD5_TG_PAGE_LM_BASE + 64;     /* slate: dark slate roof                       */
     case 7: return TD5_TG_PAGE_R4_PIER;          /* cast: smooth cast stone / concrete           */
     case 8: return TD5_TG_PAGE_R11_SIGN_POST;    /* metal: brushed metal                         */
     default: return TD5_TG_PAGE_SNOW;            /* white: near-white, every tint reads          */
