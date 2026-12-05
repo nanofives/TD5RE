@@ -276,7 +276,10 @@ void tg_div_plan(const TG_NodeList *nl, int ring)
                 const double mag = (1.5 + (double)((h >> 22) % (unsigned)(stepmax * 2 - 2)) * 0.5) * TG_DIV_PER_M;
                 d.step = (side_dy < 0.0 || (side_dy == 0.0 && ((h >> 26) & 1u))) ? -mag : mag;
             }
-            if (partmax > 0 && ((h >> 12) & 3u) == 0)
+            /* no parting on a ONE-lane oncoming side: the S-bend it makes in a single lane jammed the field (seeds 2029
+             * and 2031, partings of 29-30 m over ~34 spans: five racers piled up in one lane and in-place recovery put
+             * them back into the pile) */
+            if (partmax > 0 && ((h >> 12) & 3u) == 0 && (d.n_on >= 2 || !td5_env_flag_on("TD5RE_TG_DIVIDED_PART_MIN2")))
                 d.part = (double)(20 + (int)((h >> 14) % (unsigned)(partmax > 20 ? partmax - 19 : 1))) * TG_DIV_PER_M;
             {   /* DEV / frames: TD5RE_TG_DIVIDED_FORCE_STEP=<m> (signed) and TD5RE_TG_DIVIDED_FORCE_PART=<m> */
                 const int fs = td5_env_int("TD5RE_TG_DIVIDED_FORCE_STEP", 0, -10, 10);

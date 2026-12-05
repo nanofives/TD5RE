@@ -8067,6 +8067,13 @@ static int traffic_lane_hyst_cooldown(void) { /* ticks between committed changes
          * one, so it is a strong preference, not a ban. */
         if (!td5_ai_traffic_lane_is_authored(target_span, lane_count, polarity, l)) score += 3.0;
         score += (double)smart_iabs(l - base) * (1.4 - skill * 0.7);
+        /* [round F FD feature 5] beside a divided stretch the road carries the stretch's split ('LDIR'): a lane of
+         * the other direction is barred (seed 2029: an oncoming car waiting at a one-lane side moved into the
+         * down-track lane 1 and crossed the rejoin onto the race carriageway). Elsewhere: no change. */
+        {
+            const int split = td5_track_span_lane_split(target_span);
+            if (split >= 0 && ((l < split) != (polarity != 0))) score += 50.0;
+        }
         if (score < best_score) { best_score = score; best = l; }
     }
     if (best > base + 1) best = base + 1;

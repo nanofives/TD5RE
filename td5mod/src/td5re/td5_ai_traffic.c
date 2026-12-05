@@ -4845,6 +4845,13 @@ static int trf_dyn_spawn_in_window(int slot, int anchor, int win_lo, int win_hi)
                     /* [round F FD feature 5] a divided stretch's oncoming carriageway: its traffic drives AT the
                      * racers who take it, so never place one with a racer within TD5RE_TRAFFIC_DIV_CLEAR spans
                      * (default 40) of this stretch of road -- no car spawned in a racer's face */
+                    /* [round F FD feature 5] no traffic is placed inside a ONE-lane oncoming side: cars enter it only
+                     * through the rejoin gate (the wait before it), never in a racer's way */
+                    if (bspan >= 0 && td5_track_span_lane_dir(bspan) == 1 && td5_track_get_span_lane_count(bspan) == 1 &&
+                        td5_env_int("TD5RE_TRAFFIC_DIV_WAIT", 30, 0, 400) > 0) {
+                        if (want_branch) continue;
+                        bspan = -1;
+                    }
                     if (bspan >= 0 && td5_track_span_lane_dir(bspan) == 1) {
                         const int clr = td5_env_int("TD5RE_TRAFFIC_DIV_CLEAR", 40, 0, 400);
                         int rs;
@@ -6043,7 +6050,9 @@ void td5_ai_update_traffic_route_plan(int slot) {
         }
         int16_t cur_span = ACTOR_I16(actor, ACTOR_SPAN_RAW);
         int32_t lspd     = ACTOR_I32(actor, ACTOR_LONGITUDINAL_SPEED);
-        if (cur_span == s_stuck_last_span[slot] && lspd < 0x1000 && lspd > -0x1000) {
+        if (s_div_wait_on[slot]) {
+            s_stuck_ticks[slot] = 0;   /* [round F FD feature 5] waiting for a racer on a one-lane side is not stuck */
+        } else if (cur_span == s_stuck_last_span[slot] && lspd < 0x1000 && lspd > -0x1000) {
             s_stuck_ticks[slot]++;
             if (traffic_diag_enabled() && s_stuck_ticks[slot] == 60 &&
                 !s_stuck_logged[slot]) {
@@ -6386,41 +6395,45 @@ void td5_ai_update_traffic_route_plan(int slot) {
         }
     }
 
-    /* [round F FD feature 5] ONE-LANE ONCOMING SIDE (Mariano, 2026-12-05, option 1): an oncoming car on a divided
-     * stretch's one-lane oncoming carriageway stops and waits while a racer comes up that carriageway at it within
-     * TD5RE_TRAFFIC_DIV_WAIT spans (default 12, 0 = off). In one lane no AI can get round a head-on, and the wreck it
-     * left plugged the lane for the rest of the race (seeds 2029, 2031). The waiting car stays a solid car: a player
-     * who drives into it hits it. Applied last, after every throttle / brake decision above. */
+    /* [round F FD feature 5] ONE-LANE ONCOMING SIDE (Mariano, 2026-12-05, option 1): an oncoming car about to ENTER a
+     * divided stretch's one-lane oncoming carriageway stops and waits on the full-width road short of the rejoin (in
+     * its oncoming lane, within 6 spans) while a racer that is moving is inside that carriageway or within
+     * TD5RE_TRAFFIC_DIV_WAIT spans (default 30, 0 = off) of its mouth; and no traffic is spawned inside one (see
+     * trf_dyn spawn). In one lane no AI can get round a head-on, and the wreck left plugged the lane for the rest of
+     * the race (seeds 2029, 2031). Waiting INSIDE the lane was tried and dropped: the waiting car blocked the racer it
+     * waited for. The waiting car stays a solid car: a player who drives into it hits it. A car still in a down-track
+     * lane is not held, so the lane chooser (td5_ai.c, the split bar) can bring it across first. Applied last. */
     {
         static int s_wait_spans = -1;
         const int traw = (int)ACTOR_I16(actor, ACTOR_SPAN_RAW);
-        if (s_wait_spans < 0) s_wait_spans = td5_env_int("TD5RE_TRAFFIC_DIV_WAIT", 12, 0, 200);
+        int waiting = 0;
+        if (s_wait_spans < 0) s_wait_spans = td5_env_int("TD5RE_TRAFFIC_DIV_WAIT", 30, 0, 400);
         if (s_wait_spans > 0 && slot >= g_traffic_slot_base && slot < TD5_MAX_TOTAL_ACTORS &&
-            route_state(slot)[RS_ROUTE_DIRECTION_POLARITY] != 0 &&
-            td5_track_span_lane_dir(traw) == 1 && td5_track_get_span_lane_count(traw) == 1) {
-            int r, near_r = -1;
-            for (r = 0; r < g_traffic_slot_base && near_r < 0; r++) {
-                const int rr = (int)ACTOR_I16(actor_ptr(r), ACTOR_SPAN_RAW);
-                if (!ai_peer_is_present(r)) continue;
-                /* the racer drives the corridor up (raw rising) toward this car, which drives it down */
-                if (td5_track_span_lane_dir(rr) == 1 && rr <= traw && rr >= traw - s_wait_spans) near_r = r;
+            route_state(slot)[RS_ROUTE_DIRECTION_POLARITY] != 0) {
+            int c0, c1, Fm, non, r, near_r = -1;
+            if (td5_track_div_after_rejoin(traw, &c0, &c1, &Fm, &non) && non == 1 && traw - (c1 - c0 + Fm + 2) <= 6 &&
+                (int)ACTOR_U8(actor, ACTOR_SUB_LANE_INDEX) < non) {
+                for (r = 0; r < g_traffic_slot_base && near_r < 0; r++) {
+                    char *ra = actor_ptr(r);
+                    const int rr = (int)ACTOR_I16(ra, ACTOR_SPAN_RAW);
+                    const int32_t rv = ACTOR_I32(ra, ACTOR_LONGITUDINAL_SPEED);
+                    if (!ai_peer_is_present(r) || rv < 0x2000) continue;   /* a parked / stalled racer holds nothing */
+                    if ((rr >= c0 && rr <= c1) || (rr <= Fm && rr >= Fm - s_wait_spans)) near_r = r;
+                }
             }
             if (near_r >= 0) {
+                waiting = 1;
                 ACTOR_I16(actor, ACTOR_ENCOUNTER_STEER) = 0;
                 ACTOR_U8(actor, ACTOR_BRAKE_FLAG) = 1;
                 if (brake_why == TRF_BRK_NONE) brake_why = TRF_BRK_PEER;
                 if (!s_div_wait_on[slot]) {
-                    s_div_wait_on[slot] = 1;
                     s_div_wait_n++;
-                    TD5_LOG_I(LOG_TAG, "traffic_div_wait: slot=%d span=%d racer=%d at %d: waiting on the one-lane oncoming side",
+                    TD5_LOG_I(LOG_TAG, "traffic_div_wait: slot=%d span=%d racer=%d at %d: waiting before the one-lane oncoming side",
                               slot, traw, near_r, (int)ACTOR_I16(actor_ptr(near_r), ACTOR_SPAN_RAW));
                 }
-            } else {
-                s_div_wait_on[slot] = 0;
             }
-        } else if (slot >= 0 && slot < TD5_MAX_TOTAL_ACTORS) {
-            s_div_wait_on[slot] = 0;
         }
+        if (slot >= 0 && slot < TD5_MAX_TOTAL_ACTORS) s_div_wait_on[slot] = (uint8_t)waiting;
     }
 
     /* --- Stage 5: Compute target span and deviation

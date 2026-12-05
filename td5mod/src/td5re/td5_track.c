@@ -238,6 +238,23 @@ int td5_track_span_lane_dir(int span)
         if (s_ld_dir[i] <= 1 && span >= s_ld_lo[i] && span <= s_ld_hi[i]) return s_ld_dir[i];
     return -1;
 }
+/* [round F FD feature 5] span lies on the full-width road just past a divided stretch's rejoin (its 4th 'LDIR' run:
+ * the writer emits race, corridor, before-mouth, after-rejoin per stretch): the stretch's corridor c0..c1, its mouth
+ * span F and its oncoming lane count. 0 when not. */
+int td5_track_div_after_rejoin(int span, int *c0, int *c1, int *F, int *n_on)
+{
+    int i;
+    for (i = 3; i < s_ld_n; i += 4) {
+        if (s_ld_dir[i] < 2 || span < s_ld_lo[i] || span > s_ld_hi[i]) continue;
+        if (s_ld_dir[i - 2] != 1 || s_ld_dir[i - 3] != 0) return 0;
+        if (c0) *c0 = s_ld_lo[i - 2];
+        if (c1) *c1 = s_ld_hi[i - 2];
+        if (F) *F = s_ld_lo[i - 3] - 1;
+        if (n_on) *n_on = s_ld_dir[i] - 2;
+        return 1;
+    }
+    return 0;
+}
 int td5_track_span_lane_split(int span)
 {
     int i;

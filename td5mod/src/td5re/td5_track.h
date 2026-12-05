@@ -230,7 +230,8 @@ int              td5_track_ra_arm(int i, int *span, int *left, int *prog);      
 int              td5_track_ra_ring_count(void);
 int              td5_track_span_all_forward(int span);   /* [round F FD feature 5] divided stretch: no oncoming lane */
 int              td5_track_span_lane_dir(int span);      /* -1 none, 0 every lane forward, 1 every lane oncoming */
-int              td5_track_span_lane_split(int span);    /* beside a divided stretch: sub-lanes below it oncoming, else -1 */
+int              td5_track_span_lane_split(int span);
+int              td5_track_div_after_rejoin(int span, int *c0, int *c1, int *F, int *n_on);   /* [round F FD feature 5] */    /* beside a divided stretch: sub-lanes below it oncoming, else -1 */
 int              td5_track_ra_ring(int i, int *F, int *R, int *c0, int *c1);       /* roundabout i: main F..R, corridor c0..c1 */
 int              td5_track_branch_corridor_span(int main_span, int which);
 /* Are TD6 branch corridors currently drivable (walker takes/traverses them)? */
