@@ -118,7 +118,6 @@ static const unsigned short k_pffill[][2] = {
     { 68, 0 },   /* L23.lm23 */
     { 68, 0 },   /* L1.lm00 */
     { 68, 0 },   /* L1.lm05 */
-    { 68, 0 },   /* L3.lm03 */
     { 68, 0 },   /* L4.lm08 */
     { 68, 0 },   /* L6.lm08 */
     { 68, 0 },   /* L10.lm05 */
@@ -155,7 +154,6 @@ static const unsigned char k_pfcity_ok[] = {
     1,   /* L23.lm23: depth 31.6 m, no floating part */
     0,   /* L1.lm00: floating part 97 m2 at 3.4 m */
     0,   /* L1.lm05: floating part 100 m2 at 3.4 m */
-    1,   /* L3.lm03: depth 19.2 m, no floating part */
     1,   /* L4.lm08: depth 20.3 m, no floating part */
     1,   /* L6.lm08: depth 16.3 m, no floating part */
     1,   /* L10.lm05: depth 16.0 m, no floating part */
@@ -192,7 +190,6 @@ static const float k_pfcity_ground[] = {
     0.0f,   /* L23.lm23 */
     0.0f,   /* L1.lm00 */
     0.0f,   /* L1.lm05 */
-    0.0f,   /* L3.lm03 */
     0.0f,   /* L4.lm08 */
     102.8f,   /* L6.lm08 */
     0.0f,   /* L10.lm05 */

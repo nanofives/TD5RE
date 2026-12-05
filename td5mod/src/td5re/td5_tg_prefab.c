@@ -699,7 +699,6 @@ static const struct { const char *name; unsigned areas; float lift_m; } k_sp_met
     /* lifted buildings stay out of CITY / INDUSTRIAL / ALPTOWN (the town's building masses behind the facades
      * cut into them: seed 1015, the Bern house in a block wall) and out of FOREST (its solid tree band stands
      * through them: seed 1001, the Bern house behind a wall of foliage); the balloons float above both */
-    { "L3.lm03",  SP_ALPINE | SP_FIELDS, 0.0f },                           /* Bern: hipped-roof house   */
     { "L4.lm08",  SP_ORIENTAL | SP_FIELDS, 0.0f },                         /* Kyoto: house, forecourt   */
     { "L6.lm08",  SP_FIELDS | SP_ALPINE, 0.0f },                           /* Munich: tower house       */
     { "L10.lm05", SP_FIELDS | SP_COAST, 0.0f },                            /* dome                      */
@@ -787,6 +786,25 @@ int tg_setpiece_covers(double x, double z, double margin)
         const double lz = -dx * p->sa + dz * p->ca;
         if (fabs(lx) <= k_tg_prefabs[p->pf].fx * 0.5 + margin + 600.0
             && fabs(lz) <= k_tg_prefabs[p->pf].fz * 0.5 + margin + 600.0) return 1;
+    }
+    return 0;
+}
+
+/* A point inside a placed, standing set piece's CORE (a circle of 0.45 x its smaller side about its centre),
+ * between 0.5 m over its base and its top. Floating pieces (the balloons) have no core. */
+int tg_setpiece_core_hit(double x, double y, double z)
+{
+    int i;
+    if (!s_slot_custom) return 0;
+    for (i = 0; i < s_pf_n; i++) {
+        const TG_PrefabPlace *p = &s_pf[i];
+        const TG_PrefabDef *d = &k_tg_prefabs[p->pf];
+        unsigned areas; double lift;
+        const double r = 0.45 * (d->fx < d->fz ? d->fx : d->fz);
+        sp_meta(p->pf, &areas, &lift);
+        if (lift > 0.0) continue;
+        if (y < p->oy + 200.0 || y > p->oy + d->height) continue;
+        if ((x - p->ox) * (x - p->ox) + (z - p->oz) * (z - p->oz) < r * r) return 1;
     }
     return 0;
 }

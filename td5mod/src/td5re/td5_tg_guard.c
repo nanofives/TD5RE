@@ -1113,6 +1113,46 @@ static int tg_yf_wet_plane_hit(const unsigned char *b, size_t off, size_t mlen,
     return 0;
 }
 
+/* [round F FD feature 6] SET-PIECE GUARD: does a kept scenery / furniture mesh stand inside a placed set piece?
+ * Same header walk as the water audit below. A mesh whose every command wears a landmark-block page is a set
+ * piece itself and is not judged. Only a feature-6 build has pieces to test (tg_setpiece_core_hit). */
+static long s_sp_guard_drop;
+static int tg_guard_setpiece_intrudes(const unsigned char *b, size_t off, size_t mlen, int cls)
+{
+    const size_t vtxoff = (size_t)tg_rd_u32(b + off + 0x30);
+    const size_t cmdoff = (size_t)tg_rd_u32(b + off + 0x2C);
+    const unsigned vtxcnt = tg_rd_u32(b + off + 0x08);
+    const unsigned ncmd = tg_rd_u32(b + off + 0x04);
+    const int tag = (int)tg_rd_u16(b + off + 0x02);
+    double ox = 0.0, oy = 0.0, oz = 0.0;
+    unsigned vi, ci;
+    int own = 1;
+    if (!tg_lmslot_is_custom()) return 0;
+    if (cls != TG_GKC_SCENERY && cls != TG_GKC_FURNITURE) return 0;
+    if (vtxcnt == 0 || vtxcnt > 65536 || ncmd == 0 || ncmd > 4096) return 0;
+    for (ci = 0; ci < ncmd; ci++) {
+        const size_t co = off + cmdoff + (size_t)ci * 16u;
+        unsigned pg;
+        if (co + 4 > off + mlen) { own = 0; break; }
+        pg = tg_rd_u16(b + co + 2);
+        if (pg < (unsigned)TD5_TG_PAGE_LM_BASE || pg >= (unsigned)(TD5_TG_PAGE_LM_BASE + TD5_TG_LM_PAGES)) { own = 0; break; }
+    }
+    if (own) return 0;
+    if (tag) {
+        ox = (double)tg_rd_f32(b + off + 0x1C) / 256.0;
+        oy = (double)tg_rd_f32(b + off + 0x20) / 256.0;
+        oz = (double)tg_rd_f32(b + off + 0x24) / 256.0;
+    }
+    for (vi = 0; vi < vtxcnt; vi++) {
+        const unsigned char *vp = b + off + vtxoff + (size_t)vi * TD5_TG_VTX_SIZE;
+        if ((size_t)(vp + 12 - b) > off + mlen) break;
+        if (tg_setpiece_core_hit(ox + (double)tg_rd_f32(vp), oy + (double)tg_rd_f32(vp + 4),
+                                 oz + (double)tg_rd_f32(vp + 8)))
+            return 1;
+    }
+    return 0;
+}
+
 static int tg_r9_water_audit_mesh(const TG_NodeList *nl, const unsigned char *b,
                                   size_t off, size_t mlen, int kind)
 {
@@ -2018,6 +2058,16 @@ int tg_guard_validate_entry(const TG_NodeList *nl, int ring, int s0,
             if (s_r15_pair_drop <= 8)
                 TD5_LOG_W(LOG_TAG, "pair guard: dropped %s mesh at span %d "
                           "(overlapped a higher-priority neighbour)",
+                          k_guard_kind_name[kind], mark_si);
+        }
+        /* [round F FD feature 6] nothing else stands inside a set piece: a tree band, a ridge wall, a town
+         * building from a part of the lap that passes close (seeds 1001 and 2001 frames) */
+        if (keep && mlen > 0 && off + mlen <= meshes->len && tg_guard_setpiece_intrudes(b, off, mlen, cls)) {
+            keep = 0;
+            rejected++;
+            tg_furn_drop_note(b, off, meshes->len, TG_FDROP_PAIR);
+            if (++s_sp_guard_drop <= 8)
+                TD5_LOG_I(LOG_TAG, "set-piece guard: dropped %s mesh at span %d (stood inside a set piece)",
                           k_guard_kind_name[kind], mark_si);
         }
         /* [R14 COAST item 5a] The straddle census -- meshes that CROSS the

@@ -3650,6 +3650,9 @@ static int tg_emit_corridor_buildings(const TG_NodeList *nl, int mb, int ck, int
     }
     /* the previous block of the row (step ck-2), recomputed: on the inside of a bend two neighbours meet */
     if (fd_bld_candidate(nl, fi, ck - 2, &prev) && fd_bld_overlap(&c, &prev)) { s_fd_corr_bld_skip++; return 1; }
+    /* [round F FD feature 6] not into a set piece: corridor entries sit past the ring, where the on-road guard (and
+     * its set-piece pass) does not run (seed 2001: two corridor blocks inside the Edinburgh column) */
+    if (tg_setpiece_covers(c.cx, c.cz, c.hx > c.hz ? c.hx : c.hz)) { s_fd_corr_bld_skip++; return 1; }
     b0 = blk->len;
     moff[(*nmesh)++] = blk->len;
     if (!tg_emit_box_mesh(blk, c.cx, c.base_y + c.hy, c.cz, c.hx, c.hy, c.hz, c.ux, c.uz, c.page, 3000.0, 0xFFFFFFFFu))

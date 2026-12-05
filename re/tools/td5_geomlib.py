@@ -1055,7 +1055,7 @@ POOL_MIN_H = 1720.0         # 4 m
 # own (rarity order per level), deterministic for the shipped data.
 POOL_PICK = (
     "L1.lm00", "L1.lm05",          # Keswick: hot-air balloons (the hillside under them is stripped)
-    "L3.lm03",                      # Bern: house with a hipped roof
+    # L3.lm03 (Bern, hipped roof) left out: one side is open, seen from behind its wall reads sheared (seed 1001)
     "L4.lm08",                      # Kyoto: house with eaves on its paved forecourt
     "L6.lm08",                      # Munich: tower house with a red roof (L6.lm22, the cottage, left out: its
                                     # garden walls render as black blocks in a frame)
