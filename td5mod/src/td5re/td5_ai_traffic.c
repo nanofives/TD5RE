@@ -4906,6 +4906,28 @@ static int trf_dyn_spawn_in_window(int slot, int anchor, int win_lo, int win_hi)
             if (near_mouth) continue;
         }
 
+        /* [LANE DROP SPAWN 2026-12-05] Never place a car in a lane that ENDS within TD5RE_TRAFFIC_LANE_END_CLEAR spans
+         * (default 8) of its way: placed standing in the dropping lane one span before the taper (seed 2006, span 116,
+         * lane 0 of 3, gone at 118), it was pinned on the taper rail, the lane queued behind it and a crash there left
+         * the wreck the field piled into. The lane is the ABSOLUTE lane (span base + sub-lane), as the walker keeps it.
+         * 0 = off. */
+        {
+            const int clr = td5_env_int("TD5RE_TRAFFIC_LANE_END_CLEAR", 8, 0, 64);
+            const int nsp = td5_track_get_span_count();
+            const int abs_l = td5_track_span_lane_base(span) + lane;
+            int k3, ends = 0;
+            for (k3 = 1; k3 <= clr && !ends; k3++) {
+                const int s3 = polarity ? span - k3 : span + k3;
+                int b3, n3;
+                if (s3 < 0 || s3 >= nsp) break;
+                b3 = td5_track_span_lane_base(s3);
+                n3 = td5_track_get_span_lane_count(s3);
+                if (n3 <= 0) break;
+                if (abs_l < b3 || abs_l > b3 + n3 - 1) ends = 1;
+            }
+            if (ends) continue;
+        }
+
         /* [KEEP-A-LANE-FREE 2026-09-12] Narrow road (<3 lanes): never fill every
          * lane. The picked lane is currently clear, so require at least TWO clear
          * lanes now — placing here consumes one and still leaves one open. A
