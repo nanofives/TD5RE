@@ -6356,9 +6356,11 @@ static void st_tick_races(uint32_t now)
                         int b, no = 0, nra = 0;
                         for (b = 0; b < 32; b++) { no += (s_fd5_onc >> b) & 1u; nra += (s_fd5_race >> b) & 1u; }
                         snprintf(un, sizeof un, "finished %d/%d stalls %d; racers on an oncoming carriageway %d; on a race "
-                                 "carriageway %d; traffic on oncoming %ld samples (wrong way %ld); on race %ld (wrong way %ld)",
+                                 "carriageway %d; traffic on oncoming %ld samples (wrong way %ld); on race %ld (wrong way %ld); "
+                                 "one-lane waits %d",
                                  s_fd1_finished, s_fd1_racers, s_fd1_stall_left + s_fd1_stall_other, no, nra,
-                                 s_fd5_trf_onc, s_fd5_trf_onc_bad, s_fd5_trf_race, s_fd5_trf_race_bad);
+                                 s_fd5_trf_onc, s_fd5_trf_onc_bad, s_fd5_trf_race, s_fd5_trf_race_bad,
+                                 td5_ai_traffic_div_wait_count());
                         fail = s_fd1_racers <= 0 || s_fd1_finished < s_fd1_racers || no <= 0 || nra <= 0 ||
                                s_fd5_trf_onc_bad > 0 || s_fd5_trf_race_bad > 0 || s_fd5_trf_onc + s_fd5_trf_race <= 0;
                         break;

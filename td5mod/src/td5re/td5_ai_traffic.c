@@ -1440,6 +1440,11 @@ static int8_t   s_racer_contact_peer[TD5_MAX_TOTAL_ACTORS];    /* slot most rece
 static int16_t  s_racer_contact_load[TD5_MAX_TOTAL_ACTORS];    /* leaky accumulator of recent contacts */
 static int8_t   s_racer_block_peer[TD5_MAX_TOTAL_ACTORS];      /* [round Y YE] car the steer-around armed on, -1 none */
 static uint32_t s_trf_racer_touch_tick[TD5_MAX_TOTAL_ACTORS];  /* [round Z ZB] last sim tick + 1 a racer touched this traffic car, 0 never */
+/* [round F FD feature 5] one-lane oncoming side: cars waiting for a racer (per slot) and waits begun this race */
+static uint8_t s_div_wait_on[TD5_MAX_TOTAL_ACTORS];
+static int     s_div_wait_n;
+int td5_ai_traffic_div_wait_count(void) { return s_div_wait_n; }
+
 /* [integ round Z] g_ai_frame_counter stamp of a slot's last off-road relocation. It was a function
  * static that outlived the race (and the counter it compares with now restarts every race), so a
  * stale stamp could escalate a reset to a despawn in the next race. Cleared in td5_traffic_smart_reset,
@@ -1493,6 +1498,8 @@ void td5_traffic_smart_reset(void) {
         s_racer_pass_logged[i]     = 0;
         s_racer_contact_load[i]    = 0;
         s_trf_racer_touch_tick[i]  = 0;     /* [round Z ZB item 2] */
+        s_div_wait_on[i] = 0;               /* [round F FD feature 5] */
+        s_div_wait_n = 0;
     }
     memset(s_last_offroad_frame, 0, sizeof(s_last_offroad_frame));   /* [integ round Z] */
     s_trf_sd_init = 0;
@@ -6376,6 +6383,43 @@ void td5_ai_update_traffic_route_plan(int slot) {
                     TD5_LOG_I(LOG_TAG, "smart_ray_traffic_wall: slot=%d span=%d front=%.0f",
                               slot, tspan, tse.front_clear);
             }
+        }
+    }
+
+    /* [round F FD feature 5] ONE-LANE ONCOMING SIDE (Mariano, 2026-12-05, option 1): an oncoming car on a divided
+     * stretch's one-lane oncoming carriageway stops and waits while a racer comes up that carriageway at it within
+     * TD5RE_TRAFFIC_DIV_WAIT spans (default 12, 0 = off). In one lane no AI can get round a head-on, and the wreck it
+     * left plugged the lane for the rest of the race (seeds 2029, 2031). The waiting car stays a solid car: a player
+     * who drives into it hits it. Applied last, after every throttle / brake decision above. */
+    {
+        static int s_wait_spans = -1;
+        const int traw = (int)ACTOR_I16(actor, ACTOR_SPAN_RAW);
+        if (s_wait_spans < 0) s_wait_spans = td5_env_int("TD5RE_TRAFFIC_DIV_WAIT", 12, 0, 200);
+        if (s_wait_spans > 0 && slot >= g_traffic_slot_base && slot < TD5_MAX_TOTAL_ACTORS &&
+            route_state(slot)[RS_ROUTE_DIRECTION_POLARITY] != 0 &&
+            td5_track_span_lane_dir(traw) == 1 && td5_track_get_span_lane_count(traw) == 1) {
+            int r, near_r = -1;
+            for (r = 0; r < g_traffic_slot_base && near_r < 0; r++) {
+                const int rr = (int)ACTOR_I16(actor_ptr(r), ACTOR_SPAN_RAW);
+                if (!ai_peer_is_present(r)) continue;
+                /* the racer drives the corridor up (raw rising) toward this car, which drives it down */
+                if (td5_track_span_lane_dir(rr) == 1 && rr <= traw && rr >= traw - s_wait_spans) near_r = r;
+            }
+            if (near_r >= 0) {
+                ACTOR_I16(actor, ACTOR_ENCOUNTER_STEER) = 0;
+                ACTOR_U8(actor, ACTOR_BRAKE_FLAG) = 1;
+                if (brake_why == TRF_BRK_NONE) brake_why = TRF_BRK_PEER;
+                if (!s_div_wait_on[slot]) {
+                    s_div_wait_on[slot] = 1;
+                    s_div_wait_n++;
+                    TD5_LOG_I(LOG_TAG, "traffic_div_wait: slot=%d span=%d racer=%d at %d: waiting on the one-lane oncoming side",
+                              slot, traw, near_r, (int)ACTOR_I16(actor_ptr(near_r), ACTOR_SPAN_RAW));
+                }
+            } else {
+                s_div_wait_on[slot] = 0;
+            }
+        } else if (slot >= 0 && slot < TD5_MAX_TOTAL_ACTORS) {
+            s_div_wait_on[slot] = 0;
         }
     }
 
