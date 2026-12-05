@@ -151,10 +151,10 @@ def run_seed(root: str, seed: str, out: str, extra: dict, a, idx: int, total: in
     row["models"] = "%s/%s" % sha_md5(md) if os.path.exists(md) else "-"
     # [round F FD feature 4] no foreign mesh inside a roundabout island (verify/ra_island_audit.py)
     row["ra_island"] = 0
-    if os.path.exists(md) and os.path.exists(os.path.join(dst, "MESHTAG.BIN")) and "island of F=" in race:
+    if os.path.exists(md) and os.path.exists(os.path.join(dst, "MESHTAG.BIN")) and ("island of F=" in race or "[DIVIDED] median" in race):
         lg = os.path.join(dst, "_ra_islands.log")
         with open(lg, "w", encoding="utf-8") as fh:
-            fh.write("\n".join(l for l in race.splitlines() if "island of F=" in l or "outline F=" in l))
+            fh.write("\n".join(l for l in race.splitlines() if "island of F=" in l or "outline F=" in l or "[DIVIDED] median" in l))
         out = subprocess.run([sys.executable, os.path.join(root, "verify", "ra_island_audit.py"), dst, lg],
                              capture_output=True, text=True)
         row["ra_island"] = len(re.findall(r"^FAIL", out.stdout, re.M))

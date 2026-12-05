@@ -4067,6 +4067,8 @@ static int tg_emit_street_wall(const TG_NodeList *nl, int si,
     tg_r13_faces_visit(si);
     tg_side_geom(nl, si, 0, b, &sd[0]);
     tg_side_geom(nl, si, 1, b, &sd[1]);
+    /* [round F FD feature 5] a divided stretch's left side: the oncoming carriageway runs where the frontage stood */
+    if (tg_div_span(si) || tg_div_span(si - 1) || tg_div_span(si + 1)) sd[1].built = 0;
 
     /* [R18 WATER item 2] "these buildings are floating over water." A frontage
      * stands at ROAD level (g->by = node y + kerb) and was blind to a bridge
@@ -4524,6 +4526,8 @@ int tg_building_verge_tree(const TG_NodeList *nl, int si, TG_Buf *blk)
 int tg_side_blocked(int si, double side)
 {
     if (tg_ra_island_side(si, side)) return 1;   /* [round F FD feature 4] a roundabout's island side */
+    if (side > 0.0 && (tg_div_span(si) || tg_div_span(si - 1) || tg_div_span(si + 1)))
+        return 1;                                  /* [round F FD feature 5] the oncoming carriageway's side */
     return tg_branches_enabled() && side * (double)tg_fork_side_at(si) > 0.0
         && tg_span_in_fork_clear(si);
 }
@@ -4561,6 +4565,7 @@ int tg_side_corridor_here(const TG_NodeList *nl, int si, double side)
     /* [1014 B item 8] a street that starts beyond the avenue is clear of the
      * corridor by construction (the network refused every other one). */
     if (tg_ra_island_side(si, side)) return 1;   /* [round F FD feature 4] a roundabout's island side */
+    if (side > 0.0 && tg_div_span(si)) return 1;  /* [round F FD feature 5] */
     if (tg_net_mouth_shift(si, side > 0.0) > 0.0) return 0;
     if (!td5_env_flag_on("TD5RE_R9_CITY_ARM_MEASURED"))
         return tg_side_blocked(si, side);
@@ -4681,6 +4686,8 @@ double tg_pavement_side_width(const TG_NodeList *nl, int si,
 {
     double over, half, reach;
     if (!(sw > 0.0)) return 0.0;
+    /* [round F FD feature 5] a divided stretch's left side: the median and the oncoming carriageway, no pavement */
+    if (side > 0.0 && (tg_div_span(si) || tg_div_span(si + 1))) return 0.0;
     /* [R14 FCROSS item 1d] "the sidewalk must STOP where the street is." The
      * forest verge band ran straight across the crossing mouth, so the lane
      * came out with a paved stripe painted over its throat. This is the ONLY

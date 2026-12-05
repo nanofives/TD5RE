@@ -209,6 +209,60 @@ static size_t ra_parse(const uint8_t *blob, size_t size, size_t pos)
     return p;
 }
 int td5_track_ra_ring_count(void) { return s_ra_ring_n; }
+/* [round F FD feature 5] DIVIDED stretches (auto track): u32 'LDIR' (0x5249444C), u32 n, then per run u32 lo, hi, dir:
+ * the race carriageway's main spans (dir 0: every lane runs forward) and the oncoming carriageway's corridor spans
+ * (dir 1: every lane runs oncoming), and the full-width road on each side of a stretch (dir 2 + n: sub-lanes 0..n-1
+ * oncoming, the rest forward). Read by the traffic. Absent = none. */
+static int s_ld_lo[32], s_ld_hi[32], s_ld_dir[32], s_ld_n = 0;
+static size_t ld_parse(const uint8_t *blob, size_t size, size_t pos)
+{
+    uint32_t magic, n, i, w[3];
+    s_ld_n = 0;
+    if (!blob || pos + 8 > size) return pos;
+    memcpy(&magic, blob + pos, 4);
+    if (magic != 0x5249444Cu) return pos;
+    memcpy(&n, blob + pos + 4, 4);
+    if (n == 0 || n > 32u || pos + 8 + (size_t)n * 12u > size) return pos;
+    for (i = 0; i < n; i++) {
+        memcpy(w, blob + pos + 8 + (size_t)i * 12u, 12u);
+        if ((int)w[0] < 0 || w[1] < w[0] || (int)w[1] >= s_span_count || w[2] > 9u) continue;
+        s_ld_lo[s_ld_n] = (int)w[0]; s_ld_hi[s_ld_n] = (int)w[1]; s_ld_dir[s_ld_n] = (int)w[2]; s_ld_n++;
+    }
+    TD5_LOG_I(LOG_TAG, "divided stretches: %d direction run(s) read from the strip trailer", s_ld_n);
+    return pos + 8 + (size_t)n * 12u;
+}
+int td5_track_span_lane_dir(int span)
+{
+    int i;
+    for (i = 0; i < s_ld_n; i++)
+        if (s_ld_dir[i] <= 1 && span >= s_ld_lo[i] && span <= s_ld_hi[i]) return s_ld_dir[i];
+    return -1;
+}
+/* [round F FD feature 5] span lies on the full-width road just past a divided stretch's rejoin (its 4th 'LDIR' run:
+ * the writer emits race, corridor, before-mouth, after-rejoin per stretch): the stretch's corridor c0..c1, its mouth
+ * span F and its oncoming lane count. 0 when not. */
+int td5_track_div_after_rejoin(int span, int *c0, int *c1, int *F, int *n_on)
+{
+    int i;
+    for (i = 3; i < s_ld_n; i += 4) {
+        if (s_ld_dir[i] < 2 || span < s_ld_lo[i] || span > s_ld_hi[i]) continue;
+        if (s_ld_dir[i - 2] != 1 || s_ld_dir[i - 3] != 0) return 0;
+        if (c0) *c0 = s_ld_lo[i - 2];
+        if (c1) *c1 = s_ld_hi[i - 2];
+        if (F) *F = s_ld_lo[i - 3] - 1;
+        if (n_on) *n_on = s_ld_dir[i] - 2;
+        return 1;
+    }
+    return 0;
+}
+int td5_track_span_lane_split(int span)
+{
+    int i;
+    for (i = 0; i < s_ld_n; i++)
+        if (s_ld_dir[i] >= 2 && span >= s_ld_lo[i] && span <= s_ld_hi[i]) return s_ld_dir[i] - 2;
+    return -1;
+}
+int td5_track_span_all_forward(int span) { return td5_track_span_lane_dir(span) == 0; }
 int td5_track_ra_ring(int i, int *F, int *R, int *c0, int *c1)
 {
     if (i < 0 || i >= s_ra_ring_n) return 0;
@@ -4799,6 +4853,7 @@ int td5_track_load_strip(const void *data, size_t size)
     corr_map_free();
     sl_free();
     s_ra_arm_n = 0; s_ra_ring_n = 0;   /* [round F FD feature 4] */
+    s_ld_n = 0;                         /* [round F FD feature 5] */
     mg_free();
     td5_camera_bind_track_geometry(NULL, NULL);
     free_display_lists();
@@ -4920,7 +4975,8 @@ int td5_track_load_strip(const void *data, size_t size)
     if (s_jump_entries && s_jump_entry_count > 0 && g_active_td6_level == 0) {
         /* [R1018 L] the side-link trailer (block loops) sits in front of the corridor map */
         size_t tpos = (size_t)vertex_offset + (size_t)s_secondary_count * 6u;
-        tpos = ra_parse(s_strip_blob, size, tpos);      /* [round F FD feature 4] roundabout arms, first */
+        tpos = ld_parse(s_strip_blob, size, tpos);      /* [round F FD feature 5] divided stretches, first */
+        tpos = ra_parse(s_strip_blob, size, tpos);      /* [round F FD feature 4] roundabout arms */
         tpos = mg_parse(s_strip_blob, size, tpos);      /* [R1023 D] median gaps come first */
         tpos = sl_parse(s_strip_blob, size, tpos);
         corr_map_parse(s_strip_blob, size, tpos);
@@ -8169,6 +8225,43 @@ void td5_track_compute_heading(TD5_Actor *actor)
     heading_normal[2] = (int16_t)dz;
 
     /* Store yaw to euler accumulator at +0x1F4. [CONFIRMED @ 0x00434501] */
+    actor->euler_accum.yaw = FP_SCALE((angle + 0x800));
+}
+
+/* [round F FD feature 5] PORT-ONLY. td5_track_compute_heading for a TRAFFIC car placed or reset in place: on a
+ * junction span (types 8..11: a fork, a corridor's first or last span, a rejoin) the original takes its default branch
+ * and builds the heading from the slot index (AngleFromVector12(slot, slot)), a direction unrelated to the road. A car
+ * spawned or force-reset there faced across the road: seed 99991, oncoming traffic placed on corridor span 2219 at
+ * heading 0x6C against a road at 0xD5E, pinned on the kerb and reset on the same span 1698 times, which jammed the
+ * oncoming carriageway. Here those spans take the standard four-vertex formula (case 1, first two vertices of the
+ * start and end rows, valid for any lane count). Every other span: exactly td5_track_compute_heading. Racers keep the
+ * byte-faithful path. TD5RE_TRAFFIC_JUNCTION_HEADING=0 = the old heading. */
+void td5_track_compute_heading_traffic(TD5_Actor *actor)
+{
+    static int s_on = -1;
+    TD5_StripSpan *sp;
+    TD5_StripVertex *vl0, *vl1, *vr0, *vr1;
+    int32_t dx, dz;
+    int span_idx, angle;
+    int16_t *hn;
+    td5_track_compute_heading(actor);
+    if (s_on < 0) s_on = td5_env_flag_on("TD5RE_TRAFFIC_JUNCTION_HEADING");
+    if (!s_on || !actor || !s_span_array) return;
+    span_idx = (int)*(int16_t *)((uint8_t *)actor + 0x80);
+    if (span_idx < 0 || span_idx >= s_span_count) return;
+    sp = &s_span_array[span_idx];
+    if (sp->span_type < 8 || sp->span_type > 11) return;
+    vl0 = vertex_at(sp->left_vertex_index);
+    vl1 = vertex_at(sp->left_vertex_index + 1);
+    vr0 = vertex_at(sp->right_vertex_index);
+    vr1 = vertex_at(sp->right_vertex_index + 1);
+    dx = ((int32_t)vl1->x - (int32_t)vr1->x) - (int32_t)vr0->x + (int32_t)vl0->x;
+    dz = ((int32_t)vl1->z - (int32_t)vr1->z) - (int32_t)vr0->z + (int32_t)vl0->z;
+    dx = (dx + ((dx >> 31) & 3)) >> 2;
+    dz = (dz + ((dz >> 31) & 3)) >> 2;
+    angle = AngleFromVector12(dx, dz) & 0xFFF;
+    hn = (int16_t *)&actor->heading_normal;
+    hn[0] = (int16_t)dx; hn[1] = 0; hn[2] = (int16_t)dz;
     actor->euler_accum.yaw = FP_SCALE((angle + 0x800));
 }
 

@@ -133,7 +133,8 @@ double tg_flora_gap_clear(const TG_NodeList *nl, int si, double side,
      * verge tree on a LEFT corridor's side was planted on the corridor and the on-road guard then rejected it
      * (seed 1015, every bypass left: 41 rejected tree billboards). A left side beside a left fork is now cleared
      * like the right one. TD5RE_TG_LEFT_FLORA=0 = the old right-only clearing. */
-    if (side > 0.0 && !(tg_fork_side_at(si) > 0 && td5_env_flag_on("TD5RE_TG_LEFT_FLORA"))) return gap;
+    if (side > 0.0 && !(tg_fork_side_at(si) > 0 && td5_env_flag_on("TD5RE_TG_LEFT_FLORA")) &&
+        !tg_div_near(si, 20)) return gap;   /* [round F FD feature 5] near a divided stretch's left */
     /* Default ON (2026-08-26); TD5RE_AUTOTRACK_FLORA_CLEAR=0 restores the old
      * placement, i.e. trees standing on the branch. */
     if (!td5_env_flag_on("TD5RE_AUTOTRACK_FLORA_CLEAR")) return gap;
@@ -2911,6 +2912,9 @@ int tg_emit_fb_flora(const TG_FBHook *h)
         const TG_Node *n1 = &nl->v[si + 1];
         const double lx0 = n0->tz * side, lz0 = -n0->tx * side;
         const double lx1 = n1->tz * side, lz1 = -n1->tx * side;
+        /* [round F FD feature 5] a divided stretch's left side: no tree band (a parting bends the oncoming carriageway
+         * behind a band laid at a fixed setback) */
+        if (side > 0.0 && tg_div_near(si, 20)) continue;
         /* [round F FD feature 4] a roundabout's island side: a wall at a fixed setback off the main half would run
          * through the island and across the far half of the ring */
         if (tg_ra_island_side(si, side)) continue;
@@ -4808,7 +4812,9 @@ int tg_emit_fb_terrain(const TG_FBHook *h)
             int q;
             s_fb_drop_wall = 0;
             for (q = 0; q < TD5_TG_SPANS_PER_ENTRY; q++)
-                if (tg_ra_island_side(h->si + q, is_left ? 1.0 : -1.0)) s_fb_drop_wall = 1;
+                if (tg_ra_island_side(h->si + q, is_left ? 1.0 : -1.0) ||
+                    (is_left && tg_div_span(h->si + q)))   /* [round F FD feature 5] the oncoming carriageway's side */
+                    s_fb_drop_wall = 1;
         }
         if (*h->nmesh + 2 >= h->maxmesh) break;
         if (!TG_SUB2(TG_SUB2_FARBAND, tg_emit_far_band(h, is_left, side_ridge))) { s_fb_drop_wall = 0; return 0; }

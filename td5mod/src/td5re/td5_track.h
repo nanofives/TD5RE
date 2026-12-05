@@ -228,6 +228,10 @@ int              td5_track_count_branch_corridors(int main_span);
 int              td5_track_ra_arm_count(void);                                     /* [round F FD feature 4] */
 int              td5_track_ra_arm(int i, int *span, int *left, int *prog);         /* roundabout side arm i */
 int              td5_track_ra_ring_count(void);
+int              td5_track_span_all_forward(int span);   /* [round F FD feature 5] divided stretch: no oncoming lane */
+int              td5_track_span_lane_dir(int span);      /* -1 none, 0 every lane forward, 1 every lane oncoming */
+int              td5_track_span_lane_split(int span);
+int              td5_track_div_after_rejoin(int span, int *c0, int *c1, int *F, int *n_on);   /* [round F FD feature 5] */    /* beside a divided stretch: sub-lanes below it oncoming, else -1 */
 int              td5_track_ra_ring(int i, int *F, int *R, int *c0, int *c1);       /* roundabout i: main F..R, corridor c0..c1 */
 int              td5_track_branch_corridor_span(int main_span, int which);
 /* Are TD6 branch corridors currently drivable (walker takes/traverses them)? */
@@ -397,6 +401,7 @@ void td5_track_update_probe_position(struct TD5_TrackProbeState *probe,
 void td5_track_compute_probe_contact_vertices(struct TD5_TrackProbeState *probe);
 int  td5_track_get_surface_type(TD5_Actor *actor, int probe_index);
 void td5_track_compute_heading(TD5_Actor *actor);
+void td5_track_compute_heading_traffic(TD5_Actor *actor);   /* PORT-ONLY: junction spans get a road heading */
 
 /* InterpolateTrackSegmentNormal (byte-faithful port of 0x00445E30).
  * Inner helper used by ComputeActorHeadingFromTrackSegment (0x00445B90) to

@@ -710,6 +710,8 @@ typedef enum {
                            * spans are physically shorter, so the car that takes it gains ground */
     TG_FORK_ROUNDABOUT,   /* [round F FD feature 4] the road splits round a ROUND island: the walk bows the main road
                            * to one side (tg_roundabout_window), the corridor takes the mirror bow (bypass laterals) */
+    TG_FORK_DIVIDED,      /* [round F FD feature 5] a DIVIDED stretch: the left lanes (the oncoming carriageway) leave
+                           * the race road and run beside it, drivable both ways (td5_tg_divided.c) */
     TG_FORK_KIND_COUNT
 } TG_ForkKind;
 int tg_roundabout_window(int si, int *first, int *len, int *side, int *plan);   /* [round F FD feature 4] */
@@ -1569,6 +1571,7 @@ extern double s_bypass_lat[TD5_TG_BRANCH_MAX][TD5_TG_BYPASS_MAXK];
 typedef struct {   /* [round F FD feature 4] a ROUNDABOUT corridor's own per-row frame (centre + tangent) */
     int n;
     double cx[TD5_TG_BYPASS_MAXK], cz[TD5_TG_BYPASS_MAXK], tx[TD5_TG_BYPASS_MAXK], tz[TD5_TG_BYPASS_MAXK];
+    double dy[TD5_TG_BYPASS_MAXK];   /* [round F FD feature 5] row height above the main node (split level), 0 else */
     double arm_len[3];   /* side arms: built length (0 = none), set by the network (tg_net_roundabout_arms) */
 } TG_RaFrame;
 int tg_ra_arm_plan(int fi, int a, int *k, int *corr_half);
@@ -1577,7 +1580,16 @@ void tg_ra_log_outline(const TG_NodeList *nl, int fi);   /* the island's inner e
 int tg_ra_island_side(int si, double side);   /* main span si of a roundabout, side facing its island */
 int tg_ra_arm_at(int si, double side);        /* a built arm leaves main span si on that side */
 int tg_ra_corr_arm_at(int fi, int k);         /* a built arm leaves corridor row k */
-int tg_ra_span_near(int si, int pad);         /* main span si within pad spans of a roundabout */   /* arm a of roundabout fork fi: row + half; 0 = none */
+int tg_ra_span_near(int si, int pad);         /* main span si within pad spans of a roundabout */
+/* [round F FD feature 5] divided stretches (td5_tg_divided.c) */
+void   tg_div_plan(const TG_NodeList *nl, int ring);
+int    tg_div_count(void);
+int    tg_div_span(int si);
+int    tg_div_near(int si, int pad);
+int    tg_div_row(const TG_NodeList *nl, int row, double *cx, double *cy, double *cz, double *w, double *lat_in, double *lat_out);
+double tg_div_reach(const TG_NodeList *nl, int si, double side);
+void   tg_div_log_medians(const TG_NodeList *nl);
+int    tg_div_runs(int *lo, int *hi, int max);   /* arm a of roundabout fork fi: row + half; 0 = none */
 int tg_ra_outer_point(const TG_NodeList *nl, int fi, int k, int corr_half, double *x, double *z, double *y,
                       double *ox, double *oz);                  /* arm root on the outer edge + island centre */
 extern TG_RaFrame s_ra_frame[];
@@ -2035,6 +2047,7 @@ enum {
     TG_GK_PARKTREE, TG_GK_TERRAIN, TG_GK_BUILDING, TG_GK_PROP, TG_GK_RAIL,
     TG_GK_BRANCHSIDE,
     TG_GK_ISLAND,   /* [round F FD feature 4] a roundabout island (top, kerb, monument, trees): between the halves */
+    TG_GK_DIVIDED,  /* [round F FD feature 5] a divided stretch's oncoming carriageway, median, wall, dressing */
     TG_GK_COUNT
 };
 extern const char *const k_guard_kind_name[TG_GK_COUNT];
@@ -2478,6 +2491,7 @@ int tg_emit_billboard_mesh(TG_Buf *blk, double wx, double wy, double wz, double 
 int tg_write_quad_mesh(TG_Buf *blk, const double *px, const double *py, const double *pz, const double *uu, const double *vv, int n, const int *seg_page, const int *seg_nq, int nseg);
 /* [round F FD feature 4] */
 int tg_ra_island_span(const TG_NodeList *nl, int fi, int j, int si, TG_Buf *blk, size_t *moff, int *nmesh, int maxmesh);
+int tg_div_emit_span(const TG_NodeList *nl, int si, TG_Buf *blk, size_t *moff, int *nmesh, int maxmesh);   /* [round F FD feature 5] */
 int tg_write_quad_mesh_col(TG_Buf *blk, const double *px, const double *py, const double *pz, const double *uu, const double *vv, const unsigned int *col, int n, const int *seg_page, const int *seg_nq, int nseg);
 /* [GEOMLIB] Place a shipped-geometry PREFAB. Handles triangles as well as
  * quads, preserves baked per-vertex ARGB, and rebases the prefab's LOCAL page

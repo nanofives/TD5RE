@@ -651,6 +651,10 @@ static int tg_banner_page(int word, int half)
 
 /* Gantry across span si. `word` picks the artwork: 0 START, 1 FINISH, 2..4 STAGE 1..3 [round F FD].
  * Returns 0 on OOM. */
+/* [round F FD feature 5] when s_gantry_ovr is set, the gantry's two feet stand at these laterals off the main node of
+ * its row (+ = left) and at the node height + s_gantry_dy, instead of the race road's own edges */
+static int    s_gantry_ovr;
+static double s_gantry_lat_l, s_gantry_lat_r, s_gantry_dy;
 static int tg_emit_gantry(const TG_NodeList *nl, int si, TG_Buf *blk, int word)
 {
     double lx, ly, lz, rx, ry, rz;     /* road edge at the span's near row */
@@ -678,6 +682,11 @@ static int tg_emit_gantry(const TG_NodeList *nl, int si, TG_Buf *blk, int word)
     const double ins   = fix ? TD5_TG_FACADE_UV_INSET : 0.0;
 
     tg_road_edge(nl, si, 0.0, 0.0, 1.0, &lx, &ly, &lz, &rx, &ry, &rz);
+    if (s_gantry_ovr) {
+        const TG_Node *gn = &nl->v[si];
+        lx = gn->x + gn->tz * s_gantry_lat_l; lz = gn->z - gn->tx * s_gantry_lat_l; ly = gn->y + s_gantry_dy;
+        rx = gn->x + gn->tz * s_gantry_lat_r; rz = gn->z - gn->tx * s_gantry_lat_r; ry = gn->y + s_gantry_dy;
+    }
     dx = lx - rx; dz = lz - rz;
     len = sqrt(dx * dx + dz * dz);
     if (len < 1e-6) return 1;          /* degenerate span: nothing to straddle */
@@ -929,6 +938,42 @@ int tg_emit_fb_track(const TG_FBHook *h)
     if (word >= 2 && tg_ra_span_near(h->si, 2)) return 1;
     if (word < 0) return 1;
     if (!td5_env_flag_on("TD5RE_AUTOTRACK_BANNERS")) return 1;
+    /* [round F FD feature 5] a checkpoint on a DIVIDED stretch: both carriageways are raced, so both get the marker.
+     * Level carriageways: ONE motorway gantry over the race carriageway, the median and the oncoming carriageway, its
+     * left foot past the oncoming carriageway's outer edge (seed 2022 span 452: the plain gantry's left foot stood on
+     * the oncoming carriageway). A split level step or a parting at that row (or a span over 45 m): one gantry on each
+     * carriageway at its own height. Start / finish never reach a stretch (tg_div_window_ok keeps it off the grid and
+     * the finish run-off). TD5RE_TG_DIVIDED_GANTRY=0: the plain gantry. */
+    {
+        double cx, cy, cz, w, li, lo_;
+        const TG_Node *gn = &h->nl->v[h->si];
+        if (td5_env_flag_on("TD5RE_TG_DIVIDED_GANTRY") &&
+            tg_div_row(h->nl, h->si, &cx, &cy, &cz, &w, &li, &lo_) && li > gn->width * 0.5 - w + 1.0) {
+            const double hw = gn->width * 0.5, race_l = hw - w, dy = cy - gn->y;
+            const int one = fabs(dy) < 100.0 && (lo_ + hw) < 45.0 * 410.0 &&
+                            li - race_l < 13.0 * 410.0;          /* no parting beyond the rolled median */
+            int ok = 1;
+            if (*h->nmesh + (one ? 1 : 2) >= h->maxmesh) return 1;
+            s_gantry_ovr = 1;
+            if (one) {
+                s_gantry_lat_l = lo_; s_gantry_lat_r = -hw; s_gantry_dy = 0.0;
+                h->moff[(*h->nmesh)++] = h->blk->len;
+                ok = tg_emit_gantry(h->nl, h->si, h->blk, word);
+            } else {
+                s_gantry_lat_l = race_l; s_gantry_lat_r = -hw; s_gantry_dy = 0.0;
+                h->moff[(*h->nmesh)++] = h->blk->len;
+                ok = tg_emit_gantry(h->nl, h->si, h->blk, word);
+                s_gantry_lat_l = lo_; s_gantry_lat_r = li; s_gantry_dy = dy;
+                h->moff[(*h->nmesh)++] = h->blk->len;
+                if (ok) ok = tg_emit_gantry(h->nl, h->si, h->blk, word);
+            }
+            s_gantry_ovr = 0;
+            TD5_LOG_I(LOG_TAG, "trackgen: [DIVIDED] checkpoint gantry at span %d: %s (step %.1f m, width %.1f m)",
+                      h->si, one ? "one over both carriageways" : "one per carriageway", dy / 410.0,
+                      (lo_ + hw) / 410.0);
+            return ok;
+        }
+    }
     if (*h->nmesh + 1 >= h->maxmesh) return 1;
     h->moff[(*h->nmesh)++] = h->blk->len;
     /* The finish span wins a tie: on a circuit the grid span and the finish can

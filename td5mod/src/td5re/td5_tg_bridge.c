@@ -2520,7 +2520,7 @@ static void tg_r12_median_gore_w(const TG_NodeList *nl, int si, int fi,
                                  int br_lanes, double *gw0, double *gw1)
 {
     (void)br_lanes;   /* [FORK KINDS] the fork's own split is read via fi */
-    if (s_forks[fi].kind == TG_FORK_ROUNDABOUT) { *gw0 = *gw1 = 0.0; return; }   /* [round F FD feature 4] the island */
+    if (s_forks[fi].kind == TG_FORK_ROUNDABOUT || s_forks[fi].kind == TG_FORK_DIVIDED) { *gw0 = *gw1 = 0.0; return; }   /* [round F FD features 4/5] island / median */
     const int    j   = si - s_forks[fi].F - 1;
     const double sh0 = tg_fork_br_shift(fi, j,     nl->v[si].width);
     const double sh1 = tg_fork_br_shift(fi, j + 1, nl->v[si + 1].width);

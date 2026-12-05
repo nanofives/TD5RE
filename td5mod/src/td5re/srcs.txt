@@ -70,6 +70,7 @@ td5_tg_world.c
 td5_tg_road.c
 td5_tg_network.c
 td5_tg_branch.c
+td5_tg_divided.c
 td5_tg_guard.c
 td5_tg_city.c
 td5_tg_s3d.c

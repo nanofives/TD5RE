@@ -2864,6 +2864,44 @@ int tg_emit_strip(const TG_NodeList *nl, TG_Buf *out, int *out_spans)
                       out->len, (unsigned)(vtx_off + vtx_count * 6));
             ok = 0;
         }
+        /* [round F FD feature 5] DIVIDED stretches for the runtime (td5_track.c ld_parse): u32 'LDIR', u32 n, then per
+         * run u32 lo, hi, dir (0 every lane forward, 1 every lane oncoming).
+         * Only written when a stretch was built, so every other build keeps its bytes. First in the trailer chain. */
+        if (ok) {
+            int j, nd = 0;
+            for (j = 0; j < s_fork_count; j++) if (s_forks[j].kind == TG_FORK_DIVIDED) nd++;
+            if (nd > 0) {
+                /* per stretch two runs, u32 lo, hi, dir: the race carriageway (main spans F+1..F+L, every lane forward)
+                 * and the corridor (its appended spans, every lane oncoming) */
+                /* plus, per stretch, the full-width road on each side of it (TG_DIV_APPROACH spans up to the mouth and
+                 * from the rejoin): dir 2 + n means sub-lanes 0..n-1 run oncoming, the rest forward. There the road
+                 * carries the stretch's split (4 + 2 on six lanes), not the default half and half (3 + 3), so a
+                 * down-track car lining up for the race carriageway's first lane does not meet an oncoming car leaving
+                 * the corridor in that same lane (seed 99991 span 1531: head-ons, a wreck at 1500, traffic jammed). */
+                const int app = 16;
+                tg_put_u32(out, 0x5249444Cu);
+                tg_put_u32(out, (unsigned int)(nd * 4));
+                for (j = 0; j < s_fork_count; j++) {
+                    const TG_Fork *fk = &s_forks[j];
+                    int a0, b1;
+                    if (fk->kind != TG_FORK_DIVIDED) continue;
+                    tg_put_u32(out, (unsigned int)(fk->F + 1));
+                    tg_put_u32(out, (unsigned int)(fk->F + fk->len));
+                    tg_put_u32(out, 0u);
+                    tg_put_u32(out, (unsigned int)fk->cbase);
+                    tg_put_u32(out, (unsigned int)(fk->cbase + tg_fork_clen(j) - 1));
+                    tg_put_u32(out, 1u);
+                    a0 = fk->F - app; if (a0 < 0) a0 = 0;
+                    b1 = fk->R + app; if (b1 > s_ring_len - 1) b1 = s_ring_len - 1;
+                    tg_put_u32(out, (unsigned int)a0);
+                    tg_put_u32(out, (unsigned int)fk->F);
+                    tg_put_u32(out, (unsigned int)(2 + fk->br_lanes));
+                    tg_put_u32(out, (unsigned int)fk->R);
+                    tg_put_u32(out, (unsigned int)b1);
+                    tg_put_u32(out, (unsigned int)(2 + fk->br_lanes));
+                }
+            }
+        }
         /* [round F FD feature 4] ROUNDABOUTS for the runtime (td5_track.c ra_parse): u32 'RABT', u32 nrings, u32 narms,
          * then per ring u32 F, R, corridor first, corridor last, then per arm u32 span (the ring span the arm leaves: a
          * main span, or a corridor span), u32 left (the arm is on that span's left), u32 progress (the main span beside
@@ -3561,6 +3599,15 @@ static int fd_bld_candidate(const TG_NodeList *nl, int fi, int ck, FdBld *o)
     o->floors = 3 + (int)((o->h >> 11) % 6u);                     /* 3..8 floors */
     o->hy = (double)o->floors * 450.0;
     base = tg_carriageway_clear_gap(nl, mb, fs, TD5_TG_R22_CORR_GAP0 + 1500.0, TD5_TG_CARRIAGEWAY_MARGIN);
+    /* [round F FD feature 5] beside a divided stretch the row fronts the oncoming carriageway like a street frontage:
+     * inner face at THIS row's outer edge + the town pavement + 150, along the same main-node normal tg_div_row
+     * builds that edge on. The generic clearance (two rows' max reach + 300, floor 2100) left 5-11 m of bare paving
+     * between the pavement and the buildings on seed 99991's parting. TD5RE_TG_DIVIDED_FRONTAGE=0 = the generic one. */
+    if (s_forks[fi].kind == TG_FORK_DIVIDED && td5_env_flag_on("TD5RE_TG_DIVIDED_FRONTAGE")) {
+        double dcx, dcy, dcz, dw, dli, dlo;
+        if (tg_div_row(nl, mb, &dcx, &dcy, &dcz, &dw, &dli, &dlo))
+            base = dlo - a->width * 0.5 + tg_city_sidewalk_w(b) + 150.0;
+    }
     gap = base + o->hx;
     if (!tg_flora_plant(nl, mb, b, fs, gap, 2.0 * o->hx, &o->cx, &o->cz, &o->base_y)) return 0;
     if (tg_world_occ_near(o->cx, o->cz, (o->hx > o->hz ? o->hx : o->hz) + 400.0,
@@ -3945,8 +3992,13 @@ static int tg_scenery_entry(int e)
                         /* [round F FD feature 4] a roundabout corridor's flank scenery would be placed off the MAIN
                          * node's frame, i.e. inside the island: the island carries its own dressing */
                         if (s_forks[fi].kind == TG_FORK_ROUNDABOUT) continue;
-                        if (ok && !tg_emit_branch_flora(nl, mb, cb, &meshes,
-                                                        moff, &nmesh, si)) ok = 0;
+                        /* [round F FD feature 5] a divided stretch's corridor is the oncoming carriageway: the main
+                         * node's flank set would stand in the median, but its own tree line and buildings stand past
+                         * its outer edge, where the road's left side would have had them without the stretch.
+                         * TD5RE_TG_DIVIDED_FLANK=0 = bare (the WIP look). */
+                        if (s_forks[fi].kind == TG_FORK_DIVIDED && !td5_env_flag_on("TD5RE_TG_DIVIDED_FLANK")) continue;
+                        if (ok && s_forks[fi].kind != TG_FORK_DIVIDED &&
+                            !tg_emit_branch_flora(nl, mb, cb, &meshes, moff, &nmesh, si)) ok = 0;
                         /* [R22 CORRIDOR item 4] the corridor's own tree line,
                          * standing on the far-band ground the main road already
                          * lays past the fork. See tg_emit_corridor_flora. */
@@ -3972,6 +4024,8 @@ static int tg_scenery_entry(int e)
             }
             /* [R7 GUARD] the ground skirt underlaps the road by design. */
             tg_guard_mark(moff[nmesh - 1], meshes.len, TG_GK_SKIRT, si);
+            /* [round F FD feature 5] a divided stretch: the oncoming carriageway, median, wall, dressing */
+            if (si < s_ring_len && !tg_div_emit_span(nl, si, &meshes, moff, &nmesh, TG_MAX_MESHES_PER_ENTRY)) { ok = 0; break; }
             {
             const size_t road_ex0 = meshes.len;   /* [R7 GUARD] road+gore+divider */
             moff[nmesh++] = meshes.len;
@@ -3993,7 +4047,7 @@ static int tg_scenery_entry(int e)
                     if (ok && s_forks[fi].kind == TG_FORK_ROUNDABOUT &&   /* [round F FD feature 4] the island */
                         !tg_ra_island_span(nl, fi, j, si, &meshes, moff, &nmesh, TG_MAX_MESHES_PER_ENTRY))
                         ok = 0;
-                    if (ok && s_forks[fi].kind != TG_FORK_ROUNDABOUT) {   /* [round F FD feature 4] no gore: an island */
+                    if (ok && s_forks[fi].kind != TG_FORK_ROUNDABOUT && s_forks[fi].kind != TG_FORK_DIVIDED) {   /* [round F FD features 4/5] no gore: island / median */
                         /* Branch half widths from the SAME helper the corridor
                          * strip rows and mesh use, so the gore always meets the
                          * branch's left edge however wide the taper has made it. */
