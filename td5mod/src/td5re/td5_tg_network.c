@@ -291,7 +291,10 @@ static void tg_net_city_streets(const TG_NodeList *nl, int nspans)
                             if (t < best) best = t;
                         }
                     }
-                    if (best < 1e29) reach = best;
+                    /* only ever SHORTEN, and stop just short of the centre line: a street that had stopped short
+                     * (seed 2094, continuation from 681, 100 before the other's centre) must stay a clean T, an end
+                     * placed exactly on the line reads as a crossing */
+                    if (best < 1e29 && best - 50.0 < reach) reach = best - 50.0;
                 }
                 tg_facade_block(c, left, &blk, &phase, &gs, &gl, &av);
                 kind = tg_turn_open(c, left) ? TG_NE_CONTINUATION
