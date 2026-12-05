@@ -5209,6 +5209,22 @@ static float   g_smart_skill[TD5_MAX_TOTAL_ACTORS];       /* 0..1 competence */
 static int8_t  g_smart_branch_pref[TD5_MAX_TOTAL_ACTORS]; /* -1/+1 per-car tie-break */
 static double  g_smart_branch_pull[TD5_MAX_TOTAL_ACTORS]; /* cached fork pull -1..+1 */
 static int8_t  g_smart_branch_left[TD5_MAX_TOTAL_ACTORS]; /* [1019 V] the fork the pull belongs to has its corridor on the LEFT */
+/* [round F FD feature 5] a committed TAKE: the corridor's lane band as a road fraction, held over the last
+ * SMART_FORK_BAND_SPANS spans before the mouth. umax < 1: a LEFT corridor (target u at most umax); umin > 0: a right
+ * one (at least umin). 1 / 0 = no band. */
+static double  g_smart_branch_umax[TD5_MAX_TOTAL_ACTORS];
+static double  g_smart_branch_umin[TD5_MAX_TOTAL_ACTORS];
+#define SMART_FORK_BAND_SPANS 10
+static double smart_fork_band(int slot, double u)
+{
+    static int s_on = -1;
+    if (s_on < 0) s_on = td5_env_flag_on("TD5RE_AI_FORK_BAND");
+    if (!s_on || slot < 0 || slot >= TD5_MAX_TOTAL_ACTORS) return u;
+    if (g_smart_branch_umax[slot] > 0.0 && g_smart_branch_umax[slot] < 1.0 && u > g_smart_branch_umax[slot])
+        u = g_smart_branch_umax[slot];
+    if (g_smart_branch_umin[slot] > 0.0 && u < g_smart_branch_umin[slot]) u = g_smart_branch_umin[slot];
+    return u;
+}
 /* [1019 V] The lateral anchor of a committed fork choice, as a fraction of the road width (0 = left rail).
  * A RIGHT corridor lies on the high lanes (take 0.86, stay 0.18); a LEFT one is the mirror (take 0.14,
  * stay 0.82). TD5RE_AI_LEFT_ANCHOR=0 keeps the right-hand anchors everywhere (master). */
@@ -5492,6 +5508,7 @@ static void td5_ai_smart_race_init(void) {
         g_smart_skill[s] = sk;
         g_smart_branch_pref[s] = (int8_t)(((h >> 17) & 1u) ? 1 : -1);
         g_smart_branch_pull[s] = 0.0;
+        g_smart_branch_umax[s] = 1.0; g_smart_branch_umin[s] = 0.0;
         g_smart_branch_left[s] = 0;
         g_smart_lane_u[s] = -1.0;   /* snap to the car's actual u on first sight */
         g_smart_target_lane[s] = -1;
@@ -6322,6 +6339,7 @@ static void smart_loop_pair_decide(int slot, int da, int db, int span_count)
 
 static void td5_ai_smart_branch(int slot) {
     g_smart_branch_pull[slot] = 0.0;
+    g_smart_branch_umax[slot] = 1.0; g_smart_branch_umin[slot] = 0.0;
     const uint8_t *strips = (const uint8_t *)g_strip_span_base;
     int span_count = td5_track_get_span_count();
     if (!strips || span_count <= 0) {
@@ -6609,6 +6627,19 @@ static void td5_ai_smart_branch(int slot) {
         double strength = 0.6 + 0.4 * proximity;                  /* 0.6 far -> 1.0 at fork */
         if (strength > 1.0) strength = 1.0;
         g_smart_branch_pull[slot] = pref * strength;
+        /* [round F FD feature 5] a committed take of a forward fork: within SMART_FORK_BAND_SPANS of the mouth the
+         * target stays inside the corridor's lanes, whatever the racing line or a dodge wants. With one oncoming
+         * lane (seed 2015, 5 -> 4 + 1) the dodge took a committed racer out of lane 0 two spans before the mouth and
+         * every take fell back to the main road. TD5RE_AI_FORK_BAND=0: no band. */
+        g_smart_branch_umax[slot] = 1.0; g_smart_branch_umin[slot] = 0.0;
+        if (pref > 0.0 && stype == 8 && d <= SMART_FORK_BAND_SPANS && branch_span >= 0 && branch_span < span_count) {
+            const int lf = td5_track_get_span_lane_count(s), lb = td5_track_get_span_lane_count(branch_span);
+            if (lf > 0 && lb > 0 && lb < lf) {
+                const double band = (double)lb / (double)lf, lw = 1.0 / (double)lf;
+                if (g_smart_branch_left[slot] == 1) g_smart_branch_umax[slot] = band - 0.3 * lw;
+                else if (g_smart_branch_left[slot] == 0) g_smart_branch_umin[slot] = 1.0 - band + 0.3 * lw;
+            }
+        }
         if ((g_ai_frame_counter % 60u) == 0u) {
             TD5_LOG_I(LOG_TAG, "smart_branch: slot=%d fork=%d d=%d type=%d "
                       "main=%d(c%d) branch=%d(c%d) takeable=%d pull=%.2f",
@@ -6807,7 +6838,7 @@ static void td5_ai_smart_lane_bias(int slot) {
              * (0.06) leaves headroom to 0.94, so neither anchor is clamped. */
             double anchor = smart_fork_anchor(slot, bpull);
             double w = (bpull < 0.0) ? -bpull : bpull; if (w > 1.0) w = 1.0;
-            target_u = u_base * (1.0 - w) + anchor * w + se.avoid_u;
+            target_u = smart_fork_band(slot, u_base * (1.0 - w) + anchor * w + se.avoid_u);
         } else if (td5_ai_line_aim_on() && span_raw < ring_len) {
             /* [round Z ZC] the computed racing line instead of the ray brain's
              * apex shift. The aim point sits on span+4 (lin_span: route byte of
@@ -6916,7 +6947,7 @@ static void td5_ai_smart_lane_bias(int slot) {
             double anchor = smart_fork_anchor(slot, pull);
             double w = (pull < 0.0) ? -pull : pull;   /* 0..1 */
             if (w > 1.0) w = 1.0;
-            target_u = u_base * (1.0 - w) + anchor * w;
+            target_u = smart_fork_band(slot, u_base * (1.0 - w) + anchor * w);
         } else {
             /* SPREAD across the width. Score every lane and CLAIM the one that
              * is clearest of nearby cars, so the field fans out instead of

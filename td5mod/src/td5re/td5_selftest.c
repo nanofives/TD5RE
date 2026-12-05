@@ -1647,8 +1647,8 @@ static void st_fd5_tick(void)
         int ld, pol;
         if (!a) continue;
         ld = td5_track_span_lane_dir((int)a->track_span_raw);
-        if (ld < 0) continue;
         if (s < nr) {
+            if (ld < 0) continue;
             if (ld == 1) s_fd5_onc |= 1u << s; else s_fd5_race |= 1u << s;
             continue;
         }
@@ -1669,6 +1669,7 @@ static void st_fd5_tick(void)
             }
         }
 #endif
+        if (ld < 0) continue;
         if (ld == 1) {
             s_fd5_trf_onc++;
             if (pol != 1) {
