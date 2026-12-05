@@ -152,7 +152,12 @@ includers, no new compiler warnings per -W class.
   **A fresh worktree is NOT a variable**: the same exe and seed give the same
   bytes in the main tree and in fresh worktrees; only a knob that changes
   generation moves them. Synthetic level090 reference (seed 99991): MODELS
-  sha256 `DB543601…`, md5 `7A1B993A…`, STRIP `BE8DA5BF…`, TEXTURES `46F49DC9…`
+  sha256 `BE77E2E9…`, md5 `12DE9935…`, STRIP `BE8DA5BF…`, TEXTURES `0D516215…`
+  (round F FD prefab roofs, 2026-12-05: `re/tools/td5_assetlib.py` attach_raised keeps
+  a landmark's raised non-flat "ground"-role parts as structure, so L23.lm11's roof cone
+  and parts of lm01/lm02/lm03/lm14 come back; 163 landmark pages, was 161. This is a data
+  change with no knob: the bytes before it were MODELS sha256 `DB543601…`, md5 `7A1B993A…`,
+  TEXTURES `46F49DC9…`, and every older value below is from the old prefab data)
   (round F FD feature 5, 2026-12-05: DIVIDED stretches, default rolled 0..3 per seed,
   `TD5RE_TG_DIVIDED`; 99991 rolls none, so these bytes are unchanged)
   (round F FD feature 4, 2026-12-04: ROUNDABOUTS, default rolled 0..2 per seed,

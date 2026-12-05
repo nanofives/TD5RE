@@ -664,6 +664,62 @@ def attach_slabs(landmarks, slabs, pad=SLAB_PAD, y_tol=SLAB_Y_TOL,
     return n
 
 
+RAISED_MIN = 300.0       # a part must start this far above the landmark's base to be a roof, not ground
+RAISED_FRAC = 0.30       # ...and at least this fraction of the structure's height (a low slope is ground)
+RAISED_REACH = 2500.0    # ...and no further than this above the structure's current top (it rests on it)
+RAISED_OVERHANG = 600.0  # ...and overhang the STRUCTURE's footprint by no more than this (a roof, not a neighbour)
+
+
+def attach_raised(landmarks, slabs, pad=SLAB_PAD):
+    """[round F FD] Give each landmark back its RAISED sloped parts that the page roles filed as ground.
+
+    level_prims sends every part on a page the role pass calls ground or road to the slab list, and attach_slabs only
+    adopts slabs at the BASE. A roof textured with such a page (L23.lm11 page 27: the cone between the wall tops and
+    the ring, and the cap above it) therefore never came back, and the lifted prefab had a ring floating over nothing
+    with only the low skirts of the roof sticking out. A part comes back here when it is from one of the landmark's
+    OWN source meshes, not road, not flat, raised above the base, centred in the padded footprint, and starts no
+    further than RAISED_REACH above the structure's current top (it rests on it). Repeated until nothing joins, so a
+    cap can follow the roof it sits on. Returns the number of parts added."""
+    if not landmarks or not slabs:
+        return 0
+    used = set()
+    for o in landmarks:
+        for p in o["prims"]:
+            used.add(id(p))
+    n = 0
+    for o in landmarks:
+        own = {p.get("mesh_index") for p in o["prims"] if p.get("mesh_index") is not None}
+        base = o["aabb"][1]
+        foot = list(o["aabb"])   # the structure's own footprint, before anything raised joins
+        need = base + max(RAISED_MIN, RAISED_FRAC * (foot[4] - base))
+        while True:
+            a = o["aabb"]
+            add = []
+            for s in slabs:
+                if id(s) in used or s.get("role") == "road" or s.get("mesh_index") not in own:
+                    continue
+                b = s["aabb"]
+                if (b[4] - b[1]) <= SEG_FLAT_Y or b[1] < need or b[1] > a[4] + RAISED_REACH:
+                    continue
+                if (foot[0] - b[0] > RAISED_OVERHANG or b[3] - foot[3] > RAISED_OVERHANG or
+                        foot[2] - b[2] > RAISED_OVERHANG or b[5] - foot[5] > RAISED_OVERHANG):
+                    continue
+                scx, scz = (b[0] + b[3]) * 0.5, (b[2] + b[5]) * 0.5
+                if not (a[0] - pad <= scx <= a[3] + pad and a[2] - pad <= scz <= a[5] + pad):
+                    continue
+                add.append(s)
+            if not add:
+                break
+            for s in add:
+                used.add(id(s))
+            merged = _merge_prims(o["prims"] + add, o["kind_hint"])
+            for k in ("prims", "aabb", "extent", "pages", "nface"):
+                o[k] = merged[k]
+            o["raised"] = o.get("raised", 0) + len(add)
+            n += len(add)
+    return n
+
+
 # ---------------------------------------------------------------------------
 # ROAD-CORRIDOR segmentation
 # ---------------------------------------------------------------------------
@@ -1020,6 +1076,7 @@ def extract_landmarks(model, page_role, rare_max=LM_RARE_MAX,
     out.sort(key=lambda o: (o["rarity"], -o["nface"]))
     if with_slabs:
         attach_slabs(out, slabs)
+        attach_raised(out, slabs)
     return out
 
 

@@ -1567,6 +1567,44 @@ static void tg_road_pad_bridges(int *out_runs, int *out_spans)
     if (out_spans) *out_spans = added;
 }
 
+/* [round F FD audit] FINAL tunnel tidy over the whole finished table. The walk classifies window by window and its
+ * tidy never reaches back past s_struct_fin, so a bore that straddled that boundary was measured from it, its tail
+ * dropped as "too short", and the head left behind as a 1-2 span bore (seeds 2137 span 308, 2150 span 1292, 2187
+ * 390-391, the last also 7 spans from a bridge). Here a tunnel run under TG_ROAD_TUNNEL_MIN spans, or within
+ * TD5_TG_BRIDGE_TUNNEL_CLEAR spans of a bridge that is longer or over water, is CONFORMED (dropped: the road
+ * clips a crest, it reads as a cutting; the conform pass below lays the ground to the road). Extending it instead
+ * would bury road under no hill. TD5RE_TG_TUNNEL_FINAL_TIDY=0 = off. */
+static void tg_road_final_tunnel_tidy(void)
+{
+    int s, dropped = 0, spans = 0;
+    if (!td5_env_flag_on("TD5RE_TG_TUNNEL_FINAL_TIDY")) return;
+    for (s = 0; s < s_struct_n; ) {
+        int e = s, len, q, lo, hi, drop = 0;
+        if (s_struct[s] != TG_ST_TUNNEL) { s++; continue; }
+        while (e + 1 < s_struct_n && s_struct[e + 1] == TG_ST_TUNNEL) e++;
+        len = e - s + 1;
+        if (len < TG_ROAD_TUNNEL_MIN) drop = 1;
+        lo = s - TD5_TG_BRIDGE_TUNNEL_CLEAR; if (lo < 0) lo = 0;
+        hi = e + TD5_TG_BRIDGE_TUNNEL_CLEAR; if (hi > s_struct_n - 1) hi = s_struct_n - 1;
+        for (q = lo; q <= hi && !drop; q++) {
+            if (s_struct[q] == TG_ST_BRIDGE) {
+                int o0, o1, w, wet = 0;
+                tg_struct_run_bounds(q, &o0, &o1);
+                for (w = o0; w <= o1 + 1 && w < s_rn_n; w++) if (s_rn[w].wet) { wet = 1; break; }
+                if (wet || o1 - o0 + 1 >= len) drop = 1;
+            }
+        }
+        if (drop) {
+            for (q = s; q <= e; q++) s_struct[q] = TG_ST_NONE;
+            dropped++; spans += len;
+            TD5_LOG_I(LOG_TAG, "trackgen: [STRUCT] final tidy: tunnel %d-%d (%d span(s)) conformed (%s)",
+                      s, e, len, len < TG_ROAD_TUNNEL_MIN ? "under the minimum" : "against a bridge");
+        }
+        s = e + 1;
+    }
+    if (dropped) TD5_LOG_I(LOG_TAG, "trackgen: [STRUCT] final tidy: %d tunnel run(s), %d span(s) conformed", dropped, spans);
+}
+
 void tg_apply_elevation(const TD5_TrackGenSpec *spec, TG_NodeList *nl)
 {
     const double span_len = (double)spec->span_length;
@@ -1580,6 +1618,7 @@ void tg_apply_elevation(const TD5_TrackGenSpec *spec, TG_NodeList *nl)
     tg_track_min_y_invalidate();
     tg_road_revise(nl, NULL, NULL);
     s_struct_fin = s_struct_n;
+    tg_road_final_tunnel_tidy();
 
     /* [R22] Grow short decks into abutments before anything reads the table. */
     {
