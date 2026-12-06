@@ -1716,6 +1716,14 @@ void tg_landmarks_place(const TG_NodeList *nl, int nspans)
      * default is the opt-in form. */
     const int force = td5_env_int("TD5RE_PREFAB_FORCE_ALL", 0, 0, 1);
 
+    /* [round F FD feature 6] TD5RE_TG_SETPIECES != 0 on a synthetic auto track: pieces from every shipped level,
+     * matched to the area, in per-seed page slots. 0 (and every geo build): the table below, identity pages. */
+    if (tg_setpieces_knob() != 0 && !td5_geo_loaded()) {   /* placed after the network (td5_tg_pages.c) */
+        tg_prefab_reset();
+        tg_lmslot_begin();
+        return;
+    }
+    tg_lmslot_identity();
     tg_prefab_reset();
     memset(used, 0, sizeof(used));
     if (!nl || nspans <= 0) return;
@@ -3642,6 +3650,9 @@ static int tg_emit_corridor_buildings(const TG_NodeList *nl, int mb, int ck, int
     }
     /* the previous block of the row (step ck-2), recomputed: on the inside of a bend two neighbours meet */
     if (fd_bld_candidate(nl, fi, ck - 2, &prev) && fd_bld_overlap(&c, &prev)) { s_fd_corr_bld_skip++; return 1; }
+    /* [round F FD feature 6] not into a set piece: corridor entries sit past the ring, where the on-road guard (and
+     * its set-piece pass) does not run (seed 2001: two corridor blocks inside the Edinburgh column) */
+    if (tg_setpiece_covers(c.cx, c.cz, c.hx > c.hz ? c.hx : c.hz)) { s_fd_corr_bld_skip++; return 1; }
     b0 = blk->len;
     moff[(*nmesh)++] = blk->len;
     if (!tg_emit_box_mesh(blk, c.cx, c.base_y + c.hy, c.cz, c.hx, c.hy, c.hz, c.ux, c.uz, c.page, 3000.0, 0xFFFFFFFFu))
@@ -4264,6 +4275,8 @@ static int tg_scenery_entry(int e)
                 {
                     size_t k0 = meshes.len;
                     if (!TG_SUB(TG_SUB_TRACK, tg_emit_fb_track(&hook))) { ok = 0; break; }
+                    /* [round F FD feature 6] the road-through arch: across the road like the gantry */
+                    if (!tg_arch_emit(nl, si, &meshes, moff, &nmesh, TG_MAX_MESHES_PER_ENTRY)) { ok = 0; break; }
                     tg_guard_mark(k0, meshes.len, TG_GK_GANTRY, si);
                 }
             }
@@ -5169,6 +5182,7 @@ static int tg_roam_host_prepare(int slot)
     }
     memset(&tex, 0, sizeof tex);
     memset(&inf, 0, sizeof inf);
+    tg_lmslot_identity();     /* [round F FD feature 6] free roam wears level023's landmark pages, whatever a build left */
     ok = tg_emit_roam_host_textures(&tex) && tg_emit_roam_host_levelinf(&inf, rolls.value[TD5_TG_ROLL_SKY]);
     if (ok) {
         snprintf(path, sizeof path, "%s/TEXTURES.DAT", dir);

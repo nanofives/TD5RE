@@ -158,6 +158,19 @@ def run_seed(root: str, seed: str, out: str, extra: dict, a, idx: int, total: in
         out = subprocess.run([sys.executable, os.path.join(root, "verify", "ra_island_audit.py"), dst, lg],
                              capture_output=True, text=True)
         row["ra_island"] = len(re.findall(r"^FAIL", out.stdout, re.M))
+    # [round F FD feature 6] set pieces: nothing inside one (verify/sp_footprint_audit.py), and the smallest
+    # measured setback of a standing piece from the road edge
+    row["sp_fail"] = 0
+    gaps = [float(g) for g in re.findall(r"\[SETPIECE\] \S+ at span \d+ side [LR] \(\S+ run \d+-\d+\) gap ([\d.]+) m(?! floating)", race)]
+    row["sp_n"] = len(re.findall(r"\[SETPIECE\] \S+ at span", race))
+    row["sp_mingap"] = ("%.1f" % min(gaps)) if gaps else "-"
+    if os.path.exists(md) and os.path.exists(os.path.join(dst, "MESHTAG.BIN")) and row["sp_n"]:
+        lg = os.path.join(dst, "_sp.log")
+        with open(lg, "w", encoding="utf-8") as fh:
+            fh.write(chr(10).join(l for l in race.splitlines() if "[PREFAB] span" in l))
+        out = subprocess.run([sys.executable, os.path.join(root, "verify", "sp_footprint_audit.py"), dst, lg],
+                             capture_output=True, text=True)
+        row["sp_fail"] = len(re.findall(r"^FAIL", out.stdout, re.M))
     if a.mode == "race":
         rep = os.path.join(dst, "selftest_report.csv")
         verdicts = []
@@ -174,13 +187,16 @@ def run_seed(root: str, seed: str, out: str, extra: dict, a, idx: int, total: in
         th = re.findall(r"^# end race \d+ row=(\S+) ticks=(\d+) final=([0-9A-F]+)",
                         open(thp, encoding="utf-8", errors="replace").read(), re.M) if os.path.exists(thp) else []
         row["tick_hash"] = " ".join("%s:%s@%s" % (r, f, t) for r, t, f in th) if th else "-"
-    ok = (row["strip_audit"] == 0 and row["net_audit"] == 0 and row["ra_island"] == 0 and rc in (0, "0"))
+    ok = (row["strip_audit"] == 0 and row["net_audit"] == 0 and row["ra_island"] == 0 and row["sp_fail"] == 0
+          and rc in (0, "0"))
     if a.mode == "race":
         ok = ok and "FAIL" not in row.get("rows", "") and row.get("rows") != "NO-REPORT"
     row["status"] = "PASS" if ok else "FAIL"
-    print("[%d/%d] seed %s %s (rc=%s %ds forks=%d left=%d guard=%d water=%d net=%s strip=%s raisl=%s %s %s)" % (
+    print("[%d/%d] seed %s %s (rc=%s %ds forks=%d left=%d guard=%d water=%d net=%s strip=%s raisl=%s sp=%d spfail=%d "
+          "spgap=%s %s %s)" % (
         idx, total, seed, row["status"], rc, dt, row["forks"], row["left"], row["guard_rej"],
-        row["water_rej"], row["net_audit"], row["strip_audit"], row["ra_island"], row.get("rows", ""),
+        row["water_rej"], row["net_audit"], row["strip_audit"], row["ra_island"], row["sp_n"], row["sp_fail"],
+        row["sp_mingap"], row.get("rows", ""),
         row.get("tick_hash", "")), flush=True)
     return row
 

@@ -101,13 +101,13 @@ typedef struct { const char *name; int page; double cell_w_m, row_h_m; } LmPal;
 static int lm_pal_page(int k)
 {
     switch (k) {
-    case 0: return TD5_TG_PAGE_LM_BASE + 95;     /* plaster: cream plaster, pilasters           */
-    case 1: return TD5_TG_PAGE_LM_BASE + 96;     /* palace: white palace front, seven bays      */
-    case 2: return TD5_TG_PAGE_LM_BASE + 155;    /* stone: rusticated cream stone                */
-    case 3: return TD5_TG_PAGE_LM_BASE + 156;    /* stone_grey: rusticated grey stone            */
-    case 4: return TD5_TG_PAGE_LM_BASE + 149;    /* brick: red brick + white lancets (worship)   */
-    case 5: return TD5_TG_PAGE_LM_BASE + 25;     /* stone_gable                                  */
-    case 6: return TD5_TG_PAGE_LM_BASE + 64;     /* slate: dark slate roof                       */
+    case 0: return TD5_TG_LMFIX_PAGE(TD5_TG_LMFIX_PLASTER);       /* cream plaster, pilasters         */
+    case 1: return TD5_TG_LMFIX_PAGE(TD5_TG_LMFIX_PALACE);        /* white palace front, seven bays   */
+    case 2: return TD5_TG_LMFIX_PAGE(TD5_TG_LMFIX_STONE);         /* rusticated cream stone           */
+    case 3: return TD5_TG_LMFIX_PAGE(TD5_TG_LMFIX_STONE_GREY);    /* rusticated grey stone            */
+    case 4: return TD5_TG_LMFIX_PAGE(TD5_TG_LMFIX_BRICK);         /* red brick + white lancets        */
+    case 5: return TD5_TG_LMFIX_PAGE(TD5_TG_LMFIX_STONE_GABLE);   /* stone gable                      */
+    case 6: return TD5_TG_LMFIX_PAGE(TD5_TG_LMFIX_SLATE);         /* dark slate roof                  */
     case 7: return TD5_TG_PAGE_R4_PIER;          /* cast: smooth cast stone / concrete           */
     case 8: return TD5_TG_PAGE_R11_SIGN_POST;    /* metal: brushed metal                         */
     default: return TD5_TG_PAGE_SNOW;            /* white: near-white, every tint reads          */

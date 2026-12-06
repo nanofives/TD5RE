@@ -794,6 +794,30 @@ static int tg_walk_push_section(const TD5_TrackGenSpec *spec, TG_NodeList *nl,
     return 1;
 }
 
+/* [round F FD feature 6] THE ROAD-THROUGH ARCH: at most one per seed. When it is rolled, the walk keeps one
+ * straight section past a hashed point of the lap for it and narrows that section by up to two lanes (never under
+ * 2) through the ordinary lane-change path, whose transition spans are the tapers; the arch stands at the middle
+ * of the section with its posts outside the strip edges, so the strip walls are the solid walls you pass between.
+ * Every tg_rand() draw is kept: with feature 6 off, or no arch rolled, the walk is the old one. Read by the
+ * set-piece placer (td5_tg_prefab.c), which still checks the span is clear of forks, divided stretches,
+ * roundabouts, bridges and tunnels before it builds the arch. */
+static int s_arch_span = -1, s_arch_lanes, s_arch_from;
+int tg_arch_span(void) { return s_arch_span; }
+int tg_arch_lanes(void) { return s_arch_lanes; }
+int tg_arch_narrowed_from(void) { return s_arch_from; }
+static int tg_arch_wanted(int want_nodes, int *at_out)
+{
+    int knob;
+    if (tg_setpieces_knob() == 0 || td5_geo_loaded()) return 0;
+    if (!td5_env_flag_on("TD5RE_AUTOTRACK_SCENERY")) return 0;   /* a SCENERY-off seed has nowhere to build it */
+    knob = td5_env_int("TD5RE_TG_ARCH", -1, -1, 1);           /* -1 rolled (TD5RE_TG_ARCH_PCT), 0 off, 1 forced */
+    if (knob == 0) return 0;
+    if (knob < 0 && (int)(tg_roll_hash_at(0x5E7A4C01u, 0) % 100u) >= td5_env_int("TD5RE_TG_ARCH_PCT", 60, 0, 100))
+        return 0;
+    *at_out = (int)((0.25 + 0.40 * (double)(tg_roll_hash_at(0x5E7A4C02u, 0) % 1000u) / 1000.0) * want_nodes);
+    return 1;
+}
+
 int tg_build_centerline(const TD5_TrackGenSpec *spec, TG_NodeList *nl,
                         int section_tally[TD5_TG_SECTION_COUNT])
 {
@@ -821,7 +845,10 @@ int tg_build_centerline(const TD5_TrackGenSpec *spec, TG_NodeList *nl,
     const int    skip        = tg_adjacent_skip(spec, limit_max);
     const int    steer       = tg_steer_enabled();
     int attempts = 0, rejected_cap = 0, rejected_overlap = 0;
+    int arch_at = -1;
+    const int arch_on = tg_arch_wanted(want_nodes, &arch_at);
 
+    s_arch_span = -1; s_arch_lanes = 0; s_arch_from = 0;
     if (!tg_world_ready()) tg_world_build(spec->seed, spec->target_spans);
     s_spec = spec;
     s_max_grade = spec->max_grade_x1000 / 1000.0;
@@ -865,6 +892,7 @@ int tg_build_centerline(const TD5_TrackGenSpec *spec, TG_NodeList *nl,
         double best_cost = 1e30;
         double cx = x, cz = z, cheading = heading, cwidth = width, cjx = cum_jx, cjz = cum_jz;
         int why_kind = 0, why_len = 0, any_overlap = 0, any_cap = 0, forced_done = 0;
+        int arch_this = 0;
 
         memset(&p, 0, sizeof(p));
         p.sec = tg_pick_section(spec, nl->count);
@@ -936,6 +964,20 @@ int tg_build_centerline(const TD5_TrackGenSpec *spec, TG_NodeList *nl,
                 side = both ? 2 : ((tg_rand() & 1) ? 1 : -1);
                 if (ahead >= 0 && want < tg_fork_kind_min_lanes(ahead)) want = cur_lanes;
             }
+            /* [round F FD feature 6] the arch section: a long straight past the hashed point, no fork within 60
+             * spans; every draw above has been made, so only this section's lane count changes */
+            if (arch_on && s_arch_span < 0 && seam >= arch_at && p.sec == TD5_TG_STRAIGHT && p.len_spans >= 12
+                && !pre_fork && tg_fork_window_ahead(seam, p.len_spans + 40) < 0
+                && ((cur_lanes >= 3 && cur_lanes <= 4) || seam > (int)(0.85 * want_nodes))) {   /* something to narrow */
+                int q2, clear = 1;
+                for (q2 = seam - 20; q2 <= seam + p.len_spans + 20 && clear; q2++)
+                    if (q2 >= 0 && tg_span_in_fork_run(q2)) clear = 0;
+                if (clear) {
+                    arch_this = 1;
+                    want = cur_lanes - 2 >= 2 ? cur_lanes - 2 : (cur_lanes > 2 ? 2 : cur_lanes);
+                    side = (cur_lanes - want == 2) ? 2 : ((tg_roll_hash_at(0x5E7A4C03u, seam) & 1u) ? 1 : -1);
+                }
+            }
             if (want < lanes_min) want = lanes_min;
             if (want > lanes_max) want = lanes_max;
             if (want != cur_lanes) {
@@ -979,6 +1021,7 @@ int tg_build_centerline(const TD5_TrackGenSpec *spec, TG_NodeList *nl,
                     }
                 } else {
                     lane_skipped++;
+                    arch_this = 0;                          /* [round F FD feature 6] no narrowing here: try a later one */
                     if (pre_fork)
                         TD5_LOG_I(LOG_TAG, "trackgen: [LANES] pre-fork widening to %d "
                                   "at seam %d blocked (grid/fork/bridge/tunnel/finish "
@@ -1118,6 +1161,18 @@ int tg_build_centerline(const TD5_TrackGenSpec *spec, TG_NodeList *nl,
         if (lane_vary) {
             cur_lanes = p.sec_lanes; cur_base = p.sec_base;
             if (p.sec_lanes != save_lanes) lane_changes++;
+        }
+        if (arch_this && s_arch_span < 0 && p.radius <= 0.0) {   /* committed, still straight, no structure on it */
+            int q2;
+            for (q2 = sv.count - 1; q2 < nl->count && arch_this; q2++)
+                if (tg_struct_kind(q2) != TG_ST_NONE) arch_this = 0;
+        }
+        if (arch_this && s_arch_span < 0 && p.radius <= 0.0) {
+            s_arch_span = sv.count - 1 + (nl->count - sv.count) / 2;
+            s_arch_lanes = p.sec_lanes;
+            s_arch_from = save_lanes;
+            TD5_LOG_I(LOG_TAG, "trackgen: [ARCH] section %d-%d held at %d lane(s) (was %d), arch at span %d",
+                      sv.count - 1, nl->count - 1, p.sec_lanes, save_lanes, s_arch_span);
         }
         prev_radius = (p.radius > 0.0) ? p.radius : 0.0;   /* [round F FD] the bend guard's previous section */
         tg_road_finalize_to(nl->count - 1);

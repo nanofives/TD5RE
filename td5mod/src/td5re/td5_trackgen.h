@@ -327,6 +327,8 @@ int td5_trackgen_prepare_race(int restart, int streamed);
 
 /* Build progress 0..100 for the loading-screen bar (readable from any thread). */
 int td5_trackgen_progress(void);
+/* [round F FD feature 6] the span of the road-through arch the LAST build in this process placed, -1 none */
+int td5_trackgen_arch_span(void);
 
 /* Is the auto-generated track a NIGHT track? Decided ONCE per race entry (in
  * td5_trackgen_regenerate, which every race launch calls) and latched, so every

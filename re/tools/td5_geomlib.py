@@ -1044,6 +1044,80 @@ def cmd_prefabs(root, out, level, entries, kinds, min_faces, hdr_path, man_path)
     return _write_prefabs(prefabs, level, hdr_path, man_path)
 
 
+POOL_MAX_PAGES = 20         # a piece over this many pages is left out of the pool (slot block 156)
+POOL_MIN_SIDE = 3440.0      # 8 m: shallower is a facade sheet, not something that stands alone
+POOL_MIN_H = 1720.0         # 4 m
+
+
+# [round F FD feature 6] The CURATED pool: the pieces of the other levels that read as a whole thing standing
+# alone, picked by eye on four-side renders of the 282 that pass the open-geometry audit (most of the rest are
+# cliff faces, single facade walls, road edges and hillsides cut out of their track). Names are the extractor's
+# own (rarity order per level), deterministic for the shipped data.
+POOL_PICK = (
+    "L1.lm00", "L1.lm05",          # Keswick: hot-air balloons (the hillside under them is stripped)
+    # L3.lm03 (Bern, hipped roof) left out: one side is open, seen from behind its wall reads sheared (seed 1001)
+    "L4.lm08",                      # Kyoto: house with eaves on its paved forecourt
+    "L6.lm08",                      # Munich: tower house with a red roof (L6.lm22, the cottage, left out: its
+                                    # garden walls render as black blocks in a frame)
+    "L10.lm05",                     # dome
+    "L16.lm02",                     # Edinburgh: monument column on a ring
+    "L17.lm13",                     # Blue Ridge: white house with a two-storey portico
+)
+# parts of a picked piece that are a DIFFERENT object, dropped: (roles, pages). Keswick's balloons came out with the
+# fellside under them (rock pages the role pass calls roof, and ground); the Edinburgh column with its lawn and the
+# three single-quad tree cards beside it (pages 77, 300, 301).
+POOL_DROP = {
+    "L1.lm00": ({"roof", "ground"}, {29, 30}),   # 29, 30: a strip of drystone wall
+    "L1.lm05": ({"roof", "ground"}, set()),
+    "L16.lm02": ({"ground"}, {77, 300, 301}),
+    "L6.lm08": (set(), {48}),     # a near-black panel standing beside the house (seed 2001 frame)
+}
+
+
+def cmd_pool(root, out, levels, hdr_path, man_path, per_level=24, pick=POOL_PICK):
+    """[round F FD feature 6] The SET-PIECE POOL: level023's landmarks FIRST and in their
+    old order (so every per-piece table indexed by the old 0..23 keeps its meaning and the
+    Moscow pages keep local indices 0..162), then the other levels' pieces named in `pick`
+    (POOL_PICK), appended. With pick=None every piece that stands alone (footprint at
+    least POOL_MIN_SIDE deep, POOL_MIN_H tall, at most POOL_MAX_PAGES pages) goes in: the
+    survey the pick was made from. The open-geometry audit (tg_prefab_audit / r1015c)
+    runs over the result afterwards."""
+    if pick is not None:
+        pick = set(pick)
+    with open(os.path.join(out, "pages.json"), encoding="utf-8") as f:
+        pages_doc = json.load(f)
+    prefabs = []
+    for lv in [23] + [x for x in levels if x != 23]:
+        role = {p["page"]: p["role"] for p in pages_doc["pages"] if p["level"] == lv}
+        model = _load_model(root, lv)
+        found = al.extract_landmarks(model, role, level_dir=os.path.join(root, "level%03d" % lv))
+        took = 0
+        for i, o in enumerate(found[:per_level]):
+            name = "L%d.lm%02d" % (lv, i)
+            if lv != 23 and pick is not None and name not in pick:
+                continue
+            if name in POOL_DROP:
+                roles, pgs = POOL_DROP[name]
+                o = dict(o, prims=[p for p in o["prims"]
+                                   if not all(role.get(q) in roles or q in pgs for q in p["pages"])])
+            pf = _prefab_from_landmark(o, name)
+            pf["level"] = lv
+            if lv != 23 and pick is None:
+                npg = len(set(c[0] for c in pf["cmds"]))
+                if (min(pf["fx"], pf["fz"]) < POOL_MIN_SIDE or pf["height"] < POOL_MIN_H
+                        or npg > POOL_MAX_PAGES):
+                    continue
+            prefabs.append(pf)
+            took += 1
+        print("  level%03d: %d of %d candidate(s) into the pool" % (lv, took, len(found)), flush=True)
+    if pick is not None:                       # [round F FD feature 6] the generator-built pieces, last
+        from tg_built_pieces import built_pieces
+        built = built_pieces()
+        prefabs.extend(built)
+        print("  built: %d piece(s): %s" % (len(built), " ".join(p["name"] for p in built)), flush=True)
+    return _write_prefabs(prefabs, 23, hdr_path, man_path)
+
+
 def _write_prefabs(prefabs, level, hdr_path, man_path):
     """Emit the geometry header + the positional page manifest. Shared by
     cmd_prefabs and cmd_landmarks so the two cannot drift on the page-index
@@ -1052,11 +1126,14 @@ def _write_prefabs(prefabs, level, hdr_path, man_path):
         print("  nothing to write")
         return None
     pages, page_ix = [], {}
+    # [round F FD feature 6] a page is keyed by (level, page): the set-piece POOL mixes
+    # pieces from several shipped levels; a single-level run keys every page by `level`
     for g in prefabs:
+        lv = g.get("level", level)
         for pg, _t, _q in g["cmds"]:
-            if pg not in page_ix:
-                page_ix[pg] = len(pages)
-                pages.append(pg)
+            if (lv, pg) not in page_ix:
+                page_ix[(lv, pg)] = len(pages)
+                pages.append((lv, pg))
 
     # page manifest -- one set, indexed positionally by the geometry header
     man = {"header": "td5_tg_real_tex_landmarks.h", "prefix": "k_lm",
@@ -1065,9 +1142,9 @@ def _write_prefabs(prefabs, level, hdr_path, man_path):
                     "td5_tg_prefab_data.h. Positional: page i here is local "
                     "index i there, so the two files must be regenerated "
                     "together by re/tools/td5_geomlib.py prefabs.",
-           "sets": {"pf": [["level%03d" % level, pg,
+           "sets": {"pf": [["level%03d" % lv, pg,
                             "prefab page (local index %d)" % i]
-                           for i, pg in enumerate(pages)]}}
+                           for i, (lv, pg) in enumerate(pages)]}}
     os.makedirs(os.path.dirname(man_path), exist_ok=True)
     with open(man_path, "w", newline="\n", encoding="utf-8") as f:
         json.dump(man, f, indent=2)
@@ -1113,7 +1190,7 @@ def _write_prefabs(prefabs, level, hdr_path, man_path):
                                           for x in g["light"][k:k + 8]) + "\n")
             f.write("};\n")
             f.write("static const unsigned short %s_c[] = { %s };\n"
-                    % (sym, " ".join("%d,%d,%d," % (page_ix[p], t, q)
+                    % (sym, " ".join("%d,%d,%d," % (page_ix[(g.get("level", level), p)], t, q)
                                      for p, t, q in g["cmds"])))
             f.write("\n")
         f.write("typedef struct {\n"
@@ -1133,6 +1210,12 @@ def _write_prefabs(prefabs, level, hdr_path, man_path):
                        g["fx"], g["fz"], g["height"]))
         f.write("};\n#define TD5_TG_PREFAB_N %d\n" % len(prefabs))
         f.write("#define TD5_TG_PREFAB_PAGES %d\n\n" % len(pages))
+        # [round F FD feature 6] where every POOL page comes from: (shipped level, page). The generator
+        # checks its fixed slots against this and reads non-level023 pages from that level's textures.src.
+        f.write("static const unsigned short k_tg_pool_src[TD5_TG_PREFAB_PAGES][2] = {\n")
+        for k in range(0, len(pages), 8):
+            f.write("    " + " ".join("{%d,%d}," % lp for lp in pages[k:k + 8]) + "\n")
+        f.write("};\n\n")
         f.write("#endif /* TD5_TG_PREFAB_DATA_H */\n")
 
     print("  %d prefabs, %d verts, %d distinct pages" % (len(prefabs), nv, len(pages)))
@@ -1148,7 +1231,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("cmd", choices=["pages", "objects", "build", "show", "verify",
-                                    "roads", "prefabs", "landmarks"])
+                                    "roads", "prefabs", "landmarks", "pool"])
     ap.add_argument("--entries", default="25,27,28,29,32,50,53")
     ap.add_argument("--kinds", default="landmark,building,plaza")
     ap.add_argument("--min-faces", type=int, default=8)
@@ -1157,6 +1240,8 @@ def main():
     ap.add_argument("--level", type=int)
     ap.add_argument("--entry", type=int)
     ap.add_argument("--slot", type=int, default=0)
+    ap.add_argument("--hdr", default=None, help="pool: geometry header path (default the source tree's)")
+    ap.add_argument("--man", default=None, help="pool: page manifest path (default re/tools/manifests)")
     a = ap.parse_args()
 
     root = _levels_dir()
@@ -1179,6 +1264,13 @@ def main():
         cmd_landmarks(root, out, a.level or 23,
                       os.path.join(src, "td5_tg_prefab_data.h"),
                       os.path.join(HERE, "manifests", "landmarks.json"))
+        return 0
+    if a.cmd == "pool":
+        src = os.path.join(os.path.dirname(os.path.dirname(HERE)),
+                           "td5mod", "src", "td5re")
+        cmd_pool(root, out, levels,
+                 a.hdr or os.path.join(src, "td5_tg_prefab_data.h"),
+                 a.man or os.path.join(HERE, "manifests", "landmarks.json"))
         return 0
     if a.cmd == "prefabs":
         src = os.path.join(os.path.dirname(os.path.dirname(HERE)),

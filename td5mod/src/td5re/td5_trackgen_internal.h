@@ -630,9 +630,43 @@ typedef char tg_rs_pages_fit[(8 <= TD5_TG_RS_PER_CLASS) ? 1 : -1];
 #define TD5_TG_PAGE_LM_BASE   (TD5_TG_PAGE_RS_BASE + \
                                TD5_TG_RS_CLASSES * TD5_TG_RS_PER_CLASS)
 #define TD5_TG_LM_PAGES       163   /* [round F FD] +2: the landmarks' raised roof parts (td5_assetlib.attach_raised) */
+/* [round F FD feature 6] The block is a set of SLOTS. Per build a slot map says which POOL page (an index into
+ * td5_tg_prefab_data.h's page list, k_tg_pool_src) each slot holds; the default map is the identity over the
+ * first TD5_TG_LM_PAGES pool pages (level023's), which is the block as it always was (free roam, geo).
+ * SEVEN slots are FIXED: code wears them by index, so every build keeps them at these pool pages. The ONLY
+ * place a page index into this block may be written as a number: read TD5_TG_LMFIX_PAGE(TD5_TG_LMFIX_*)
+ * everywhere else. td5_tg_pages.c checks at build time that each one still holds the shipped page named
+ * here (k_tg_pool_src), so a regenerated pool that moves them fails loudly instead of re-texturing. */
+enum {
+    TD5_TG_LMFIX_STONE_GABLE = 25,    /* level023 page 050: stone gable (worship wall 2, roam stone_gable)  */
+    TD5_TG_LMFIX_SLATE       = 64,    /* level023 page 330: dark slate roof (worship roof, roam slate)      */
+    TD5_TG_LMFIX_PLASTER     = 95,    /* level023 page 272: cream plaster, pilasters (civic, roam plaster)  */
+    TD5_TG_LMFIX_PALACE      = 96,    /* level023 page 147: white palace front, seven bays (civic, palace)  */
+    TD5_TG_LMFIX_BRICK       = 149,   /* level023 page 297: red brick + white lancets (worship wall, brick) */
+    TD5_TG_LMFIX_STONE       = 155,   /* level023 page 208: rusticated cream stone (civic, roam stone)      */
+    TD5_TG_LMFIX_STONE_GREY  = 156    /* level023 page 209: rusticated grey stone (civic, roam stone_grey)  */
+};
+#define TD5_TG_LMFIX_N 7
+#define TD5_TG_LMFIX_PAGE(k)  (TD5_TG_PAGE_LM_BASE + (k))
+void tg_lmslot_identity(void);          /* slot i = pool page i (default; free roam, geo)                 */
+void tg_lmslot_begin(void);             /* custom map: only the fixed slots filled                        */
+int  tg_lmslot_is_custom(void);
+int  tg_lmslot_pool_of(int slot);       /* slot -> pool page, -1 empty                                    */
+int  tg_lmslot_of(int pool);            /* pool page -> slot, -1 none                                     */
+int  tg_lmslot_used(void);              /* slots holding a page                                           */
+int  tg_pool_src(int pool, int *level, int *page);   /* the shipped (level, page) of a pool page       */
+int  tg_prefab_in_identity(int pf);     /* every page of the piece is one of level023's (identity map)    */
+int  tg_setpieces_knob(void);           /* TD5RE_TG_SETPIECES: 0 old table, -1 rolled 3..8, N             */
+int  tg_setpiece_side_reserved(int si, double side);   /* a set piece stands beside span si on that side */
+int  tg_setpiece_covers(double x, double z, double margin);   /* (x,z) within a placed set piece's footprint + margin */
+int  tg_setpiece_core_hit(double x, double y, double z);      /* inside a standing set piece's core volume */
+int  tg_arch_span(void);                /* [round F FD feature 6] the road-through arch's span, -1 none (td5_tg_road.c) */
+int  tg_arch_lanes(void);
+int  tg_arch_narrowed_from(void);
+int  tg_arch_built(void);               /* the placer accepted the site (td5_tg_prefab.c) */
 /* Literal for the same reason tg_r11_sign_pages_fit uses one: k_lm_pf_count is
  * a `static const int`, which C does not accept in a constant expression. */
-typedef char tg_lm_pages_fit[(TD5_TG_PREFAB_PAGES == TD5_TG_LM_PAGES) ? 1 : -1];
+typedef char tg_lm_pages_fit[(TD5_TG_PREFAB_PAGES >= TD5_TG_LM_PAGES) ? 1 : -1];   /* [round F FD feature 6] pool >= slots */
 
 /* [round F FD] STAGE checkpoint banners: 4 slots, filled with the TRACK's banner set (tg_banner_set: Keswick,
  * level003, or Keswick dimmed for night) from td5_tg_real_tex_fdstage.h, in this order: the shared left half
@@ -3037,6 +3071,10 @@ int  tg_prefab_add(int si, int pf, double ox, double oy, double oz,
                    double yaw_c, double yaw_s);
 int  tg_prefab_place(const TG_NodeList *nl, int nspans, int si, int pf,
                      int side, double clearance);
+/* [round F FD feature 6] the auto track's set pieces (TD5RE_TG_SETPIECES != 0): custom page map + placement */
+void tg_setpieces_place(const TG_NodeList *nl, int nspans);
+int  tg_r9_point_under_water(const TG_NodeList *nl, double x, double z, double y);   /* td5_tg_guard.c */
+int  tg_arch_emit(const TG_NodeList *nl, int si, TG_Buf *meshes, size_t *moff, int *nmesh, int maxmesh);
 int  tg_prefab_emit_span(int si, TG_Buf *meshes, size_t *moff, int *nmesh,
                          int entry);
 double      tg_prefab_half_depth(int pf);

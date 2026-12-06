@@ -78,7 +78,7 @@ def close_quads():
         v = [float(t.rstrip("f")) for t in re.split(r"[,\s]+", m.group(2)) if t]
         quads.append(dict(page=int(m.group(1)), p=[tuple(v[k * 5:k * 5 + 3]) for k in range(4)],
                           t=[tuple(v[k * 5 + 3:k * 5 + 5]) for k in range(4)], l=[0xFFA0A0A0] * 4, src="j7"))
-    idx = [tuple(map(int, m.groups())) for m in re.finditer(r"\{\s*(\d+)\s*,\s*(\d+)\s*\},\s*/\*\s*L23\.lm\d+", src)]
+    idx = [tuple(map(int, m.groups())) for m in re.finditer(r"\{\s*(\d+)\s*,\s*(\d+)\s*\},\s*/\*\s*L\d+\.lm\d+", src)]
     return quads, idx
 
 

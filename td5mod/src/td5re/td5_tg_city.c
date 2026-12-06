@@ -376,7 +376,12 @@ int tg_emit_box_mesh(TG_Buf *blk, double cx, double cy, double cz,
 int tg_emit_billboard_mesh(TG_Buf *blk, double wx, double wy, double wz,
                                   double half_w, double height, int page, int tag)
 {
-    double radius = sqrt(half_w * half_w + height * height);
+    double radius;
+    /* [round F FD feature 6] a tree (any billboard) whose foot is inside a set piece's footprint is written with
+     * no size: the caller still counts one mesh, nothing grows through the piece (seed 2010: trees through the
+     * Kyoto house). Only on a feature-6 build: the old table never reaches here with a covered point. */
+    if (tg_setpiece_covers(wx, wz, half_w * 0.5)) { half_w = 0.0; height = 0.0; }
+    radius = sqrt(half_w * half_w + height * height);
     /* A HALF page is drawn as TWO quads meeting at the billboard's vertical
      * axis, the second with u reversed -- mirror-and-duplicate, which is how
      * the shipped level placed the pair. Whole pages stay one quad. */
@@ -2814,13 +2819,11 @@ static void tg_geo_lm_note_k(const TD5_GeoBuilding *gb, int kind, int si,
  *   706  red brick, white lancet windows -- the cathedral is brick and cement
  *   584  weathered stone gable with slit windows -- low masses, for variety
  *   621  dark slate -- every cathedral part is tagged roof:colour=Black
- * These indices are POSITIONAL against td5_tg_prefab_data.h, which is exactly
- * why the assert below exists: regenerate the prefab set and this table has to
- * be re-checked by eye against the page sheet, not silently re-textured. */
-#define TD5_TG_LM_WORSHIP_WALL   (TD5_TG_PAGE_LM_BASE + 149)
-#define TD5_TG_LM_WORSHIP_WALL2  (TD5_TG_PAGE_LM_BASE + 25)
-#define TD5_TG_LM_WORSHIP_ROOF   (TD5_TG_PAGE_LM_BASE + 64)
-typedef char tg_lm_worship_pages_fit[(TD5_TG_PREFAB_PAGES == 163) ? 1 : -1];
+ * [round F FD feature 6] The pages are FIXED slots named in td5_trackgen_internal.h (TD5_TG_LMFIX_*);
+ * td5_tg_pages.c checks every build that each still holds the shipped page named there. */
+#define TD5_TG_LM_WORSHIP_WALL   TD5_TG_LMFIX_PAGE(TD5_TG_LMFIX_BRICK)
+#define TD5_TG_LM_WORSHIP_WALL2  TD5_TG_LMFIX_PAGE(TD5_TG_LMFIX_STONE_GABLE)
+#define TD5_TG_LM_WORSHIP_ROOF   TD5_TG_LMFIX_PAGE(TD5_TG_LMFIX_SLATE)
 /* One lancet-window page cell: 7 m across, 10 m up. A storey-count UV (3 m)
  * would squash a Gothic window to a slit, and the 110 m spires would carry 36
  * rows of them. */
@@ -4526,6 +4529,7 @@ int tg_building_verge_tree(const TG_NodeList *nl, int si, TG_Buf *blk)
 int tg_side_blocked(int si, double side)
 {
     if (tg_ra_island_side(si, side)) return 1;   /* [round F FD feature 4] a roundabout's island side */
+    if (tg_setpiece_side_reserved(si, side)) return 1;   /* [round F FD feature 6] a set piece stands here */
     if (side > 0.0 && (tg_div_span(si) || tg_div_span(si - 1) || tg_div_span(si + 1)))
         return 1;                                  /* [round F FD feature 5] the oncoming carriageway's side */
     return tg_branches_enabled() && side * (double)tg_fork_side_at(si) > 0.0
