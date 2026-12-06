@@ -2914,6 +2914,76 @@ int td5_physics_ai_wedge_dev_plant(int slot, int spans_ahead)
     }
     return pick;
 }
+
+/* [round F FD wrecks] DEV, the `fdw2-racer-wreck-push` self-test: put racer `slot` stopped on the first straight span
+ * at least `spans_ahead` ahead of car `anchor`, in the anchor's own sub-lane, nose along the road (spans_ahead < 0:
+ * -spans_ahead metres straight ahead of the anchor's nose, on its own line), and knock it out
+ * (health 0: a pushable wreck with TD5RE_WRECK_PUSHABLE). Returns the span or -1. */
+int td5_physics_wreck_dev_plant_racer(int slot, int anchor, int spans_ahead)
+{
+    const int on_line_m = spans_ahead < 0 ? -spans_ahead : 0;   /* < 0: metres ahead on the anchor's own line */
+    TD5_Actor *actor, *an;
+    const int n = td5_track_get_span_count(), ring = td5_track_get_ring_length();
+    int s, s0, pick = -1, fwd = 0, lane, lanes, wx, wy, wz;
+    if (!g_actor_table_base || slot < 0 || slot >= TD5_MAX_RACER_SLOTS || anchor < 0 || anchor >= TD5_MAX_TOTAL_ACTORS ||
+        n <= 0) return -1;
+    actor = (TD5_Actor *)(g_actor_table_base + (size_t)slot * TD5_ACTOR_STRIDE);
+    an    = (TD5_Actor *)(g_actor_table_base + (size_t)anchor * TD5_ACTOR_STRIDE);
+    s0 = (int)an->track_span_raw + (on_line_m ? 1 : spans_ahead);
+    for (s = s0; s < s0 + 200 && pick < 0; s++) {
+        int k, ok = 1, xa, za, xb, zb, xc, zc, h1, h2;
+        if (s - 2 < 0 || s + 3 >= n || (ring > 0 && s + 3 >= ring)) break;
+        for (k = -2; k <= 3 && ok; k++) ok = wedge_dev_center(s + k, &xa, &za);
+        if (!ok) continue;
+        if (on_line_m) { pick = s; break; }   /* the span is chosen below */
+        wedge_dev_center(s - 2, &xa, &za); wedge_dev_center(s, &xb, &zb); wedge_dev_center(s + 2, &xc, &zc);
+        h1 = AngleFromVector12(xb - xa, zb - za);
+        h2 = AngleFromVector12(xc - xb, zc - zb);
+        if (wedge_ang12(h2 - h1) > 0x30 || wedge_ang12(h2 - h1) < -0x30) continue;
+        pick = s; fwd = h2;
+    }
+    if (pick < 0) return -1;
+    lanes = td5_track_get_span_lane_count(pick);
+    lane = (int)an->track_sub_lane_index;
+    if (lane >= lanes) lane = lanes - 1;
+    if (lane < 0) lane = 0;
+    if (!td5_track_get_span_lane_world(pick, lane, &wx, &wy, &wz)) return -1;
+    if (on_line_m > 0) {
+        /* ON THE ANCHOR'S LINE: `on_line_m` metres straight ahead of the anchor's nose (its heading), on the span
+         * whose centre is nearest that point; the car points the anchor's way */
+        const int yaw = (int)((an->euler_accum.yaw >> 8) & 0xFFF);
+        const double r = (double)yaw * 6.283185307179586 / 4096.0, d = (double)on_line_m * 411.0;
+        const double tx = (double)an->world_pos.x / 256.0 + sin(r) * d, tz = (double)an->world_pos.z / 256.0 + cos(r) * d;
+        double best = 1e30;
+        int k;
+        for (k = (int)an->track_span_raw; k < (int)an->track_span_raw + 40 && k < n; k++) {
+            int cx, cy, cz;
+            double e;
+            if (!td5_track_get_span_center_world(k, &cx, &cy, &cz)) continue;
+            e = ((double)cx - tx) * ((double)cx - tx) + ((double)cz - tz) * ((double)cz - tz);
+            if (e < best) { best = e; pick = k; }
+        }
+        wx = (int)(tx * 256.0); wz = (int)(tz * 256.0);
+        fwd = yaw;
+    }
+    actor->track_span_raw         = (int16_t)pick;
+    actor->track_span_accumulated = (int16_t)pick;
+    actor->track_span_high_water  = (int16_t)pick;
+    actor->track_span_normalized  = (int16_t)pick;
+    actor->track_sub_lane_index   = (uint8_t)lane;
+    actor->world_pos.x = wx;
+    actor->world_pos.y = (int32_t)0xC0000000;   /* ground-snap sentinel */
+    actor->world_pos.z = wz;
+    actor->euler_accum.yaw = (int32_t)((fwd & 0xFFF) << 8);
+    td5_physics_reset_actor_state(actor);
+    actor->track_span_raw = (int16_t)pick;
+    td5_ai_cancel_recovery_script(slot);
+    actor->damage_health = 0;
+    actor->damage_magic  = TD5_DAMAGE_ACTOR_MAGIC;
+    TD5_LOG_I(LOG_TAG, "wreck DEV: racer slot %d knocked out on span %d lane %d/%d (fwd 0x%03X), %d spans ahead of slot %d",
+              slot, pick, lane, lanes, fwd & 0xFFF, pick - (int)an->track_span_raw, anchor);
+    return pick;
+}
 #endif
 
 /* Top of td5_physics_tick: the controls of a car that is reversing out / pulling away (see above). */

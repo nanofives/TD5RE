@@ -31,6 +31,13 @@ static const TD5_ChangelogLine k_changelog_lines[] = {
 
     { CL_SECTION, "LAST 7 DAYS" },
     { CL_BLANK,   "" },
+    { CL_DATE,    "December 6 (round F)" },
+    { CL_ITEM,    "Wrecks stay put and can be pushed. A wrecked" },
+    { CL_ITEM,    "  car (traffic, or a racer knocked out by CAR" },
+    { CL_ITEM,    "  DAMAGE) slides like a car with locked wheels" },
+    { CL_ITEM,    "  when you shove it. It no longer vanishes, and" },
+    { CL_ITEM,    "  traffic stuck behind one edges into it or round." },
+    { CL_BLANK,   "" },
     { CL_DATE,    "December 5 (round F)" },
     { CL_ITEM,    "AUTO TRACK: 3 to 8 set pieces per track, from" },
     { CL_ITEM,    "  Moscow, Kyoto, Munich, Edinburgh, Keswick and" },

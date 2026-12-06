@@ -293,10 +293,13 @@ int  td5_ai_traffic_police_block_place(int span, int lane, int32_t wx, int32_t w
 void td5_ai_traffic_police_block_release(int slot);
 void td5_ai_traffic_police_make_room(int n);
 int  td5_ai_traffic_police_recruit(int target, int min_spans);   /* [round H HH] a far car ahead becomes a cop */
+long td5_ai_traffic_wreck_creeps(void);   /* [round F FD wrecks] creep-into-a-wreck episodes this race */
+int  td5_ai_traffic_wreck_held(int slot);   /* [round F FD wrecks] ticks `slot` has been held behind a wreck */
 #ifndef TD5RE_RELEASE
 int  td5_ai_traffic_police_dev_plant_cop(int spans_ahead);   /* [round H HH] DEV: the `police` self-test */
 int  td5_ai_traffic_dev_plant_wreck(int spans_ahead);        /* [round Y YE] DEV: the `ye1-pass-wreck` self-test */
 int  td5_ai_traffic_dev_plant_wreck_at(int anchor, int spans_ahead);   /* [round Z ZB] DEV: zb2-wreck-retire */
+int  td5_ai_traffic_dev_pick_mover(int lo, int hi);   /* [round F FD wrecks] DEV: fdw1-wreck-push */
 void td5_ai_traffic_wreck_retire_stats(int *n, int *last_slot, int *last_age, int *last_near);   /* [round Z ZB] DEV */
 #endif
 /* [COP OVERHAUL 2026-06-29] Q8 (0x100 = 1.0) propulsion multiplier for a chasing
