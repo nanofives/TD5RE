@@ -412,6 +412,9 @@ int tg_roundabout_window(int si, int *first, int *len, int *side, int *plan)
 static long s_sc_rej[8];   /* 0 side/cap, 1 water, 2 steep, 3 street, 4 main road, 5 saving, 6 fold */
 static double s_sc_best_seen;   /* the best saving any geometrically valid window reached (log) */
 static double s_sc_last_arc, s_sc_last_ins, s_sc_last_cor;   /* the last evaluated window's lengths (log) */
+static const char *s_sc_last_why;   /* why the last evaluated window failed (log) */
+static int s_sc_last_k;             /* at which corridor node */
+static double s_sc_last_t;          /* the distance to the chord there */
 static int tg_shortcut_eval(const TG_NodeList *nl, int F, int L, int lanes, int br, double *lat_out, double *save_out,
                             int *side_out)
 {
@@ -427,6 +430,7 @@ static int tg_shortcut_eval(const TG_NodeList *nl, int F, int L, int lanes, int 
     double fs, mag[TD5_TG_BYPASS_MAXK], arc = 0.0, cor = 0.0, px0 = 0, pz0 = 0, ax0 = 0, az0 = 0;
     double ins = 0.0, ix0 = 0, iz0 = 0;   /* the INSIDE racing line: the main road's inner lane centre */
     int k, j;
+    s_sc_last_why = "window too long"; s_sc_last_k = -1; s_sc_last_t = 0.0;
     if (L + 1 >= TD5_TG_BYPASS_MAXK || B >= nl->count) return 0;
     {   /* which side the chord lies on, from the middle of the bend */
         const double cx = (na->x + nb->x) * 0.5 - nm->x, cz = (na->z + nb->z) * 0.5 - nm->z;
@@ -438,11 +442,12 @@ static int tg_shortcut_eval(const TG_NodeList *nl, int F, int L, int lanes, int 
         const double den = nx * dz - nz * dx;
         double t;
         if (k == 0 || k == L) { mag[k] = mouth; continue; }
-        if (fabs(den) < 1e-6) return 0;
+        if (fabs(den) < 1e-6) { s_sc_last_why = "normal parallel to the chord"; s_sc_last_k = k; return 0; }
         t = ((na->x - n->x) * dz - (na->z - n->z) * dx) / den;         /* distance along the normal to the chord */
         /* a small wiggle the other way (near a mouth) puts the chord just behind the node: hold the mouth there */
         if (t < 0.0 && t > -6000.0) t = 0.0;
-        if (t < 0.0 || t > cap) { s_sc_rej[0]++; return 0; }
+        if (t < 0.0 || t > cap) { s_sc_rej[0]++; s_sc_last_why = t < 0.0 ? "chord behind the road" : "chord past the lateral cap";
+                                  s_sc_last_k = k; s_sc_last_t = t; return 0; }
         mag[k] = t < mouth ? mouth : t;
     }
     for (k = 1; k <= L; k++)  if (mag[k] > mag[k - 1] + rate) mag[k] = mag[k - 1] + rate;
@@ -474,7 +479,7 @@ static int tg_shortcut_eval(const TG_NodeList *nl, int F, int L, int lanes, int 
             const TG_Node *n = &nl->v[A + k];
             const double px = n->x + n->tz * fs * mag[k], pz = n->z - n->tx * fs * mag[k];
             const double along = ((px - na->x) * dx + (pz - na->z) * dz) / dl;
-            if (k > 0 && along < prev + 300.0) { s_sc_rej[6]++; return 0; }
+            if (k > 0 && along < prev + 300.0) { s_sc_rej[6]++; s_sc_last_why = "fold"; s_sc_last_k = k; s_sc_last_t = mag[k]; return 0; }
             prev = along;
         }
     }
@@ -490,16 +495,18 @@ static int tg_shortcut_eval(const TG_NodeList *nl, int F, int L, int lanes, int 
         }
         ax0 = n->x; az0 = n->z; px0 = px; pz0 = pz; ix0 = ix; iz0 = iz;
         if (k < 4 || k > L - 4) continue;                              /* the mouths sit on the road by design */
-        if (tg_world_is_water(px, pz)) { s_sc_rej[1]++; return 0; }
-        if (tg_world_slope(px, pz) >= TG_WORLD_STEEP_SLOPE) { s_sc_rej[2]++; return 0; }
-        if (tg_world_occ_near(px, pz, halfb + TG_SC_MARGIN, TG_WO_STREET)) { s_sc_rej[3]++; return 0; }
+        s_sc_last_k = k; s_sc_last_t = mag[k];
+        if (tg_world_is_water(px, pz)) { s_sc_rej[1]++; s_sc_last_why = "water"; return 0; }
+        if (tg_world_slope(px, pz) >= TG_WORLD_STEEP_SLOPE) { s_sc_rej[2]++; s_sc_last_why = "steep"; return 0; }
+        if (tg_world_occ_near(px, pz, halfb + TG_SC_MARGIN, TG_WO_STREET)) { s_sc_rej[3]++; s_sc_last_why = "street"; return 0; }
         for (j = 0; j < nl->count - 1; j += 2) {                       /* the main road elsewhere */
             const double r = w * 0.5 + halfb + TG_SC_MARGIN;
             if (j >= A + k - 8 && j <= A + k + 8) continue;           /* the road beside this point, mouths included */
-            if ((nl->v[j].x - px) * (nl->v[j].x - px) + (nl->v[j].z - pz) * (nl->v[j].z - pz) < r * r) { s_sc_rej[4]++; return 0; }
+            if ((nl->v[j].x - px) * (nl->v[j].x - px) + (nl->v[j].z - pz) * (nl->v[j].z - pz) < r * r) { s_sc_rej[4]++; s_sc_last_why = "main road"; return 0; }
         }
     }
-    if (arc <= 1.0 || ins <= 1.0) return 0;
+    s_sc_last_why = "";
+    if (arc <= 1.0 || ins <= 1.0) { s_sc_last_why = "zero length"; return 0; }
     for (k = 0; k <= L; k++) lat_out[k] = fs * mag[k];
     /* [round F FD feature 3, orchestrator] the saving is measured against what a racer drives: the INSIDE line of
      * the main road, not its centreline (a corridor one road width inside a shallow bend saves 15% of the centreline
@@ -509,17 +516,651 @@ static int tg_shortcut_eval(const TG_NodeList *nl, int F, int L, int lanes, int 
     *side_out = fs > 0.0 ? 1 : -1;
     return 1;
 }
+/* [round F FD feature 3] MARKING of a shortcut's mouths (TD5RE_TG_SHORTCUT_MARK: 1 default, 0 hidden): no guardrail on
+ * the shortcut's side from the widening before F to F + 10 and from R - 10 to R + 2 (the rail gap a driver reads as
+ * "a road leaves here"), and a direction sign on that kerb 5 spans before the widening, its arrow toward the shortcut.
+ * 0 = neither: the rails and signs of any other road. */
+int tg_shortcut_mark(void)
+{
+    static int s_mark = -2;
+    if (s_mark == -2) s_mark = td5_env_int("TD5RE_TG_SHORTCUT_MARK", 1, 0, 1);
+    return s_mark;
+}
+int tg_shortcut_rail_gap(int si, double side)
+{
+    int f;
+    if (!tg_shortcut_mark()) return 0;
+    for (f = 0; f < s_fork_count; f++) {
+        const TG_Fork *fk = &s_forks[f];
+        if (fk->kind != TG_FORK_SHORTCUT || side * (double)fk->side <= 0.0) continue;
+        if ((si >= fk->F - TD5_TG_BRANCH_WIDEN - 2 && si <= fk->F + 10) || (si >= fk->R - 10 && si <= fk->R + 2)) return 1;
+    }
+    return 0;
+}
+/* the sign's spot: 5 spans before the widening, else 3, 6 .. 15 spans farther back (rank 0..5), when a side street's
+ * mouth takes the nearer spot (seeds 17 and 35: a street at spans 669..673); returns the side, 0 when si is no spot.
+ * *first_spot = the rank-0 span. */
+int tg_shortcut_sign_side(int si, int *rank, int *first_spot)
+{
+    int f, r;
+    if (!tg_shortcut_mark()) return 0;
+    for (f = 0; f < s_fork_count; f++) {
+        if (s_forks[f].kind != TG_FORK_SHORTCUT) continue;
+        for (r = 0; r < TG_SC_SIGN_SPOTS; r++)
+            if (si == s_forks[f].F - TD5_TG_BRANCH_WIDEN - 5 - TG_SC_SIGN_STEP * r) {
+                if (rank) *rank = r;
+                if (first_spot) *first_spot = s_forks[f].F - TD5_TG_BRANCH_WIDEN - 5;
+                return s_forks[f].side;
+            }
+    }
+    return 0;
+}
+/* [round F FD feature 3] the shortcut of a DELIBERATE DETOUR: a STRAIGHT corridor on the chord, its rows spaced
+ * evenly along it and carried by the corridor's own frame (s_ra_frame, as a roundabout's), not by laterals on the
+ * main nodes' normals. Across a detour's arc those normals converge on the arc's centre, which lies only a few
+ * thousand units past the chord, so laterals bunched the corridor's rows to ~240 units at the apex and the window
+ * failed the fold check (seed 99991, detour at 1374: 67 degrees, arc radius 26937, depth 22672). The detour leaves
+ * and rejoins its entry line on that line's heading (td5_tg_road.c), so the chord is tangent to the road at both
+ * mouths. Fills the row centres + tangents (s_sc_cx/cz/tx/tz), the equivalent laterals (|row - main node|, signed by
+ * side, for the code that asks a lateral), the saving and the side. Same checks as tg_shortcut_eval. */
+/* [round F FD feature 3] how much of a detour's chord may cross steep ground (%, TD5RE_TG_SHORTCUT_STEEP_PCT, default
+ * 20): the corridor's rows take the road's heights and the network conforms the ground to them, so a little steep
+ * ground is a cutting, not a cliff; any steep point refused 7 of 9 detours in a 7-seed test */
+int tg_shortcut_steep_pct(void)
+{
+    static int s_pct = -2;
+    if (s_pct == -2) s_pct = td5_env_int("TD5RE_TG_SHORTCUT_STEEP_PCT", 20, 0, 100);
+    return s_pct;
+}
+/* [round F FD feature 3] Does a disc (x, z, r) touch a shortcut's chord, its carriageway plus `pad`? The on-road guard
+ * asks it for scenery: every flank setback is measured along a MAIN node's normal against tg_carriageway_reach, and a
+ * chord crosses those normals at an angle, so a tree set back "past the corridor" can stand on the dirt (seed 99991:
+ * a tree line across corridor span 2200). No shortcut: 0, no work. */
+int tg_shortcut_chord_touch(double x, double z, double r, double pad)
+{
+    int f;
+    for (f = 0; f < s_fork_count; f++) {
+        const TG_RaFrame *fr = &s_ra_frame[f];
+        double ax, az, dx, dz, l2, t, hw;
+        if (s_forks[f].kind != TG_FORK_SHORTCUT || fr->n < 2) continue;
+        ax = fr->cx[0]; az = fr->cz[0]; dx = fr->cx[fr->n - 1] - ax; dz = fr->cz[fr->n - 1] - az;
+        l2 = dx * dx + dz * dz;
+        t = l2 > 0.0 ? ((x - ax) * dx + (z - az) * dz) / l2 : 0.0;
+        if (t < 0.0) t = 0.0;
+        if (t > 1.0) t = 1.0;
+        hw = 0.5 * (double)TD5_TG_LANE_WIDTH * (double)(s_forks[f].br_lanes > 0 ? s_forks[f].br_lanes : 1);
+        if (hypot(x - (ax + t * dx), z - (az + t * dz)) < hw + pad + r) return 1;
+    }
+    return 0;
+}
+int tg_shortcut_any(void)
+{
+    int f;
+    for (f = 0; f < s_fork_count; f++) if (s_forks[f].kind == TG_FORK_SHORTCUT && s_ra_frame[f].n >= 2) return 1;
+    return 0;
+}
+/* [round F FD feature 3] The point of fork fi's shortcut EDGE facing (x, z): (x, z) projected square onto the chord
+ * (clamped to its ends), then moved out from the chord's centre line toward (x, z) by `half` (the carriageway's half
+ * width less the gore underlap), never past (x, z) itself. The height is the corridor row's at that point (rows are
+ * evenly spaced along the chord and carry their main node's height). Returns 0 when fi has no chord. */
+int tg_shortcut_edge_toward(const TG_NodeList *nl, int fi, double x, double z, double half, double *ox, double *oy,
+                            double *oz)
+{
+    const TG_RaFrame *fr;
+    double ax, az, dx, dz, l2, t, fx, fz, nx, nz, d, rk;
+    int k0, k1;
+    if (fi < 0 || fi >= s_fork_count || s_forks[fi].kind != TG_FORK_SHORTCUT) return 0;
+    fr = &s_ra_frame[fi];
+    if (fr->n < 2) return 0;
+    ax = fr->cx[0]; az = fr->cz[0]; dx = fr->cx[fr->n - 1] - ax; dz = fr->cz[fr->n - 1] - az;
+    l2 = dx * dx + dz * dz;
+    if (!(l2 > 1.0)) return 0;
+    t = ((x - ax) * dx + (z - az) * dz) / l2;
+    if (t < 0.0) t = 0.0;
+    if (t > 1.0) t = 1.0;
+    fx = ax + t * dx; fz = az + t * dz;
+    nx = x - fx; nz = z - fz; d = hypot(nx, nz);
+    if (half < 0.0) half = 0.0;
+    if (d <= half || d < 1e-6) { *ox = x; *oz = z; }
+    else { *ox = fx + nx / d * half; *oz = fz + nz / d * half; }
+    rk = t * (double)(fr->n - 1);
+    k0 = (int)floor(rk); if (k0 > fr->n - 2) k0 = fr->n - 2; if (k0 < 0) k0 = 0;
+    k1 = k0 + 1;
+    {
+        const int m0 = s_forks[fi].F + 1 + k0, m1 = s_forks[fi].F + 1 + k1;
+        if (m0 < 0 || m1 >= nl->count) return 0;
+        *oy = nl->v[m0].y + fr->dy[k0] + (nl->v[m1].y + fr->dy[k1] - nl->v[m0].y - fr->dy[k0]) * (rk - (double)k0);
+    }
+    return 1;
+}
+/* [round F FD feature 3] Signed distance of (x, z) from fork fi's chord centre line (its sign says the side), 0 when
+ * fi has no chord. */
+double tg_shortcut_chord_side(int fi, double x, double z)
+{
+    const TG_RaFrame *fr;
+    double dx, dz, l;
+    if (fi < 0 || fi >= s_fork_count || s_forks[fi].kind != TG_FORK_SHORTCUT) return 0.0;
+    fr = &s_ra_frame[fi];
+    if (fr->n < 2) return 0.0;
+    dx = fr->cx[fr->n - 1] - fr->cx[0]; dz = fr->cz[fr->n - 1] - fr->cz[0]; l = hypot(dx, dz);
+    if (!(l > 1.0)) return 0.0;
+    return ((x - fr->cx[0]) * dz - (z - fr->cz[0]) * dx) / l;
+}
+/* [round F FD feature 3] The point of fork fi's shortcut edge on the side `sgn` of its chord (the sign
+ * tg_shortcut_chord_side gives that side) square to (x, z), clamped to the chord's ends, `half` from its centre line,
+ * with the corridor row's height there. Returns 0 when fi has no chord. */
+int tg_shortcut_edge_side(const TG_NodeList *nl, int fi, double x, double z, double half, double sgn, double *ox,
+                          double *oy, double *oz)
+{
+    const TG_RaFrame *fr;
+    double ax, az, dx, dz, l, t, rk;
+    int k0, k1;
+    if (fi < 0 || fi >= s_fork_count || s_forks[fi].kind != TG_FORK_SHORTCUT) return 0;
+    fr = &s_ra_frame[fi];
+    if (fr->n < 2) return 0;
+    ax = fr->cx[0]; az = fr->cz[0]; dx = fr->cx[fr->n - 1] - ax; dz = fr->cz[fr->n - 1] - az;
+    l = hypot(dx, dz);
+    if (!(l > 1.0)) return 0;
+    t = ((x - ax) * dx + (z - az) * dz) / (l * l);
+    if (t < 0.0) t = 0.0;
+    if (t > 1.0) t = 1.0;
+    if (half < 0.0) half = 0.0;
+    sgn = (sgn < 0.0) ? -1.0 : 1.0;
+    *ox = ax + t * dx + dz / l * half * sgn;
+    *oz = az + t * dz - dx / l * half * sgn;
+    rk = t * (double)(fr->n - 1);
+    k0 = (int)floor(rk); if (k0 > fr->n - 2) k0 = fr->n - 2; if (k0 < 0) k0 = 0;
+    k1 = k0 + 1;
+    {
+        const int m0 = s_forks[fi].F + 1 + k0, m1 = s_forks[fi].F + 1 + k1;
+        if (m0 < 0 || m1 >= nl->count) return 0;
+        *oy = nl->v[m0].y + fr->dy[k0] + (nl->v[m1].y + fr->dy[k1] - nl->v[m0].y - fr->dy[k0]) * (rk - (double)k0);
+    }
+    return 1;
+}
+/* ===================== [round F FD feature 3] ground under a shortcut's dirt =====================
+ * The ground emitters work in the MAIN road's frame. Inside a detour the terrain, the city ground, the skirt and the
+ * gore lay quads (some of them fans 15000 units long) straight across the chord, at heights that know nothing of it:
+ * seed 38 had TERRAIN 278 and CITY 559 units over the dirt, seed 3 the skirt 129. While a ground emitter runs, its
+ * writer (tg_write_quad_mesh) passes every quad through here. Each of its two triangles (0,1,2) and (0,2,3) that
+ * reaches a chord's band loses the part over the dirt's inner half (|lateral| < half/2 between the chord's ends), is
+ * split again at the dirt's edge (|lateral| = half), and every vertex inside the dirt's footprint is pressed under
+ * the row height there: 12 units at the cut, 3 at the edge. The strip under the edge and a bank strip past it (to
+ * half + TD5RE_TG_SHORTCUT_BANK, 1500) are sliced at every corridor row, so no piece spans more than one row
+ * interval, where the dirt is planar: a long sliver along the chord rose over a dirt that dips between its ends
+ * (seed 3, 109 units). The bank strip's outer line stays on the original plane, so it meets the untouched ground
+ * without a crack. So the ground runs under the dirt's edges and meets it from below, and nothing of it stands over
+ * the dirt. A wall-like triangle (steep) is pressed only where it is over the dirt (|lateral| <= half): on the bank
+ * and past it it is only cut.
+ * TD5RE_TG_SHORTCUT_GROUND_CLIP=0 = no cut (the bytes before). */
+static TG_SlotInt s_sc_clip_x[TG_ACCT_SLOTS];
+static long s_sc_clip_tris;   /* telemetry: triangles cut (main thread view; racy across workers, log only) */
+void tg_sc_clip_set(int on)
+{
+    s_sc_clip_x[tg_tslot()].v = on && tg_shortcut_any() && td5_env_int("TD5RE_TG_SHORTCUT_GROUND_CLIP", 1, 0, 1);
+}
+int tg_sc_clip_on(void) { return s_sc_clip_x[tg_tslot()].v; }
+
+typedef struct { double x, y, z, u, v; } TG_ScV;
+#define TG_SC_PMAX 16
+#define TG_SC_NPC 4096
+/* keep the part of polygon P (np) where a*x + b*z + c >= 0 (a < 0 keeps the other side through the caller's sign) */
+static int tg_sc_halfplane(const TG_ScV *P, int np, double a, double b, double c, TG_ScV *out)
+{
+    int i, no = 0;
+    for (i = 0; i < np && no < TG_SC_PMAX - 1; i++) {
+        const TG_ScV *p = &P[i], *q = &P[(i + 1) % np];
+        const double fp = a * p->x + b * p->z + c, fq = a * q->x + b * q->z + c;
+        if (fp >= 0.0) out[no++] = *p;
+        if ((fp >= 0.0) != (fq >= 0.0) && no < TG_SC_PMAX) {
+            /* canonical order: the same edge seen from either neighbour gives the same point (no crack) */
+            const int sw = (p->x > q->x) || (p->x == q->x && p->z > q->z);
+            const TG_ScV *e0 = sw ? q : p, *e1 = sw ? p : q;
+            const double f0 = sw ? fq : fp, f1 = sw ? fp : fq, t = f0 / (f0 - f1);
+            TG_ScV r;
+            r.x = e0->x + (e1->x - e0->x) * t; r.y = e0->y + (e1->y - e0->y) * t; r.z = e0->z + (e1->z - e0->z) * t;
+            r.u = e0->u + (e1->u - e0->u) * t; r.v = e0->v + (e1->v - e0->v) * t;
+            out[no++] = r;
+        }
+    }
+    return no >= 3 ? no : 0;
+}
+/* one chord's frame: start (ax, az), unit along (ux, uz), length l; lateral = (x-ax)*uz - (z-az)*ux */
+typedef struct { int fi; double ax, az, ux, uz, l, half, bank; } TG_ScBand;
+static double tg_sc_band_y(const TG_ScBand *bd, double t)
+{
+    const TG_RaFrame *fr = &s_ra_frame[bd->fi];
+    double rk = t * (double)(fr->n - 1);
+    int k0;
+    if (rk < 0.0) rk = 0.0;
+    if (rk > (double)(fr->n - 1)) rk = (double)(fr->n - 1);
+    k0 = (int)floor(rk); if (k0 > fr->n - 2) k0 = fr->n - 2; if (k0 < 0) k0 = 0;
+    return fr->ry[k0] + (fr->ry[k0 + 1] - fr->ry[k0]) * (rk - (double)k0);
+}
+static void tg_sc_press(const TG_ScBand *bd, TG_ScV *P, int np)
+{
+    int i;
+    for (i = 0; i < np; i++) {
+        const double dx = P[i].x - bd->ax, dz = P[i].z - bd->az;
+        const double t = (dx * bd->ux + dz * bd->uz) / bd->l, s = fabs(dx * bd->uz - dz * bd->ux);
+        if (t < -1e-6 || t > 1.0 + 1e-6 || s > bd->half + 0.5) continue;
+        {
+            const double cap = tg_sc_band_y(bd, t) - (s <= 0.5 * bd->half + 0.5 ? 12.0 : 3.0);
+            if (P[i].y > cap) P[i].y = cap;
+        }
+    }
+}
+/* Emit piece P sliced at every corridor row between the chord's ends (the parts before and after them whole), each
+ * slice pressed under the dirt unless the piece is a wall. */
+static void tg_sc_put(const TG_ScBand *bd, const TG_ScV *Q, int nq, int press, TG_ScV (*pc)[TG_SC_PMAX], int *pn,
+                      int *npc, int maxpc)
+{
+    if (nq < 3 || *npc >= maxpc) return;
+    memcpy(pc[*npc], Q, sizeof(TG_ScV) * (size_t)nq);
+    if (press) tg_sc_press(bd, pc[*npc], nq);
+    pn[*npc] = nq;
+    (*npc)++;
+}
+static void tg_sc_slice_emit(const TG_ScBand *bd, const TG_ScV *P, int np, int wall, TG_ScV (*pc)[TG_SC_PMAX], int *pn,
+                             int *npc, int maxpc)
+{
+    const int nr = s_ra_frame[bd->fi].n;
+    const double ta = bd->ux, tb = bd->uz, tc = -(bd->ax * bd->ux + bd->az * bd->uz);
+    double tmin = 1e30, tmax = -1e30;
+    TG_ScV M[TG_SC_PMAX], M2[TG_SC_PMAX], S1[TG_SC_PMAX], S2[TG_SC_PMAX];
+    int i, nm, k, k0, k1;
+    for (i = 0; i < np; i++) {
+        const double tv = (ta * P[i].x + tb * P[i].z + tc) / bd->l;
+        if (tv < tmin) tmin = tv;
+        if (tv > tmax) tmax = tv;
+    }
+    if (nr < 2 || tmax <= 0.0 || tmin >= 1.0) { tg_sc_put(bd, P, np, !wall, pc, pn, npc, maxpc); return; }
+    if (tmin < 0.0) tg_sc_put(bd, S1, tg_sc_halfplane(P, np, -ta, -tb, -tc, S1), 0, pc, pn, npc, maxpc);         /* t <= 0 */
+    if (tmax > 1.0) tg_sc_put(bd, S1, tg_sc_halfplane(P, np, ta, tb, tc - bd->l, S1), 0, pc, pn, npc, maxpc);    /* t >= 1 */
+    nm = tg_sc_halfplane(P, np, ta, tb, tc, M2);                                                                 /* t >= 0 */
+    if (!nm) return;
+    nm = tg_sc_halfplane(M2, nm, -ta, -tb, -tc + bd->l, M);                                                       /* t <= 1 */
+    if (!nm) return;
+    k0 = (int)floor((tmin < 0.0 ? 0.0 : tmin) * (double)(nr - 1));
+    k1 = (int)ceil((tmax > 1.0 ? 1.0 : tmax) * (double)(nr - 1));
+    if (k0 < 0) k0 = 0;
+    if (k1 > nr - 1) k1 = nr - 1;
+    for (k = k0; k < k1; k++) {
+        const double tl = (double)k / (double)(nr - 1) * bd->l, th = (double)(k + 1) / (double)(nr - 1) * bd->l;
+        const int n2 = tg_sc_halfplane(M, nm, ta, tb, tc - tl, S1);                                               /* t >= row k */
+        if (!n2) continue;
+        tg_sc_put(bd, S2, tg_sc_halfplane(S1, n2, -ta, -tb, -tc + th, S2), !wall, pc, pn, npc, maxpc);            /* t <= row k+1 */
+    }
+}
+/* cut one triangle against one band; appends the pieces (convex polygons) to pc/pn. Returns 0 = untouched. */
+static int tg_sc_cut_tri(const TG_ScBand *bd, const TG_ScV *T, TG_ScV (*pc)[TG_SC_PMAX], int *pn, int *npc, int maxpc)
+{
+    double smin = 1e30, smax = -1e30, tmin = 1e30, tmax = -1e30;
+    const double h0 = 0.5 * bd->half, h1 = bd->half, h2 = bd->half + bd->bank;
+    /* lateral s = a*x + b*z + c with a = uz, b = -ux; along t*l = ux*x + uz*z + d */
+    const double a = bd->uz, b = -bd->ux, c = -(bd->ax * bd->uz - bd->az * bd->ux);
+    const double ta = bd->ux, tb = bd->uz, tc = -(bd->ax * bd->ux + bd->az * bd->uz);
+    TG_ScV A[TG_SC_PMAX], B[TG_SC_PMAX], C[TG_SC_PMAX];
+    int i, na, nb, nc, wall;
+    for (i = 0; i < 3; i++) {
+        const double sv = a * T[i].x + b * T[i].z + c, tv = (ta * T[i].x + tb * T[i].z + tc) / bd->l;
+        if (sv < smin) smin = sv;
+        if (sv > smax) smax = sv;
+        if (tv < tmin) tmin = tv;
+        if (tv > tmax) tmax = tv;
+    }
+    if (smax < -h1 || smin > h1 || tmax < 0.0 || tmin > 1.0) return 0;
+    {   /* steep (a wall): cut only */
+        const double e1x = T[1].x - T[0].x, e1y = T[1].y - T[0].y, e1z = T[1].z - T[0].z;
+        const double e2x = T[2].x - T[0].x, e2y = T[2].y - T[0].y, e2z = T[2].z - T[0].z;
+        const double nx = e1y * e2z - e1z * e2y, ny = e1z * e2x - e1x * e2z, nz = e1x * e2y - e1y * e2x;
+        const double nl = sqrt(nx * nx + ny * ny + nz * nz);
+        wall = !(nl > 1e-9) || fabs(ny) < 0.3 * nl;
+    }
+#define TG_SC_EMIT(P_, n_) do { if ((n_) >= 3 && *npc < maxpc) { if (!wall) tg_sc_press(bd, (P_), (n_)); \
+        memcpy(pc[*npc], (P_), sizeof(TG_ScV) * (size_t)(n_)); pn[*npc] = (n_); (*npc)++; } } while (0)
+    for (i = 0; i < 2; i++) {   /* the two sides: s <= -h0 and s >= h0, split at |s| = h1 and h2 */
+        const double sg = i ? 1.0 : -1.0;
+        TG_ScV D[TG_SC_PMAX];
+        int nd;
+        na = tg_sc_halfplane(T, 3, sg * a, sg * b, sg * c - h0, A);                  /* sg*s >= h0 */
+        if (!na) continue;
+        nc = tg_sc_halfplane(A, na, -sg * a, -sg * b, -sg * c + h1, C);              /* h0 <= sg*s <= h1: under it */
+        /* over the dirt a steep face is pressed too: a skirt falling from a main road higher than the dirt hung
+         * over it, unpressed (seed 2017, +479 near the rejoin) */
+        if (nc) tg_sc_slice_emit(bd, C, nc, 0, pc, pn, npc, maxpc);
+        nb = tg_sc_halfplane(A, na, sg * a, sg * b, sg * c - h1, B);                 /* sg*s >= h1: past the edge */
+        if (!nb) continue;
+        nd = tg_sc_halfplane(B, nb, -sg * a, -sg * b, -sg * c + h2, D);              /* h1 <= sg*s <= h2: the bank */
+        if (nd) tg_sc_slice_emit(bd, D, nd, wall, pc, pn, npc, maxpc);
+        nd = tg_sc_halfplane(B, nb, sg * a, sg * b, sg * c - h2, D);                 /* past the bank: as it was */
+        if (nd && *npc < maxpc) { memcpy(pc[*npc], D, sizeof(TG_ScV) * (size_t)nd); pn[*npc] = nd; (*npc)++; }
+    }
+    /* the middle (|s| < h0) past the chord's two ends */
+    na = tg_sc_halfplane(T, 3, a, b, c + h0, A);                                      /* s >= -h0 */
+    if (na) {
+        nb = tg_sc_halfplane(A, na, -a, -b, -c + h0, B);                              /* s <= h0 */
+        if (nb) {
+            nc = tg_sc_halfplane(B, nb, -ta, -tb, -tc, C);                            /* t <= 0 */
+            TG_SC_EMIT(C, nc);
+            nc = tg_sc_halfplane(B, nb, ta, tb, tc - bd->l, C);                       /* t >= 1 */
+            TG_SC_EMIT(C, nc);
+        }
+    }
+#undef TG_SC_EMIT
+    return 1;
+}
+/* grow the 5-array vertex block X (cap each) so `need` more fit after `no`; returns 0 when out of memory */
+static int tg_sc_grow(double **X, int *cap, int no, int need)
+{
+    double *nx;
+    int nc, i;
+    if (no + need <= *cap) return 1;
+    nc = (*cap) * 2 + need + 64;
+    nx = (double *)malloc(sizeof(double) * (size_t)nc * 5);
+    if (!nx) return 0;
+    for (i = 0; i < 5; i++) memcpy(nx + (size_t)i * nc, *X + (size_t)i * (*cap), sizeof(double) * (size_t)no);
+    free(*X);
+    *X = nx; *cap = nc;
+    return 1;
+}
+int tg_sc_clip_quads(const double *px, const double *py, const double *pz, const double *uu, const double *vv, int n,
+                     const int *seg_page, const int *seg_nq, int nseg, double **opx, double **opy, double **opz,
+                     double **ouu, double **ovv, int *on, int **oseg_page, int **oseg_nq, int *onseg)
+{
+    TG_ScBand band[TD5_TG_BRANCH_MAX];
+    int nband = 0, f, q, s, qbase, cap, no = 0, touched = 0;
+    double *X = NULL, *Y = NULL, *Z = NULL, *U = NULL, *V = NULL;
+    int *SP = NULL, *SQ = NULL;
+    TG_ScV (*pcb)[TG_SC_PMAX] = NULL, (*pc[2])[TG_SC_PMAX];
+    int pn[2][TG_SC_NPC];
+    if (!tg_sc_clip_on() || n < 4 || (n & 3)) return 0;
+    for (f = 0; f < s_fork_count; f++) {
+        const TG_RaFrame *fr = &s_ra_frame[f];
+        double dx, dz, l;
+        if (s_forks[f].kind != TG_FORK_SHORTCUT || fr->n < 2 || !(fr->half > 0.0)) continue;
+        dx = fr->cx[fr->n - 1] - fr->cx[0]; dz = fr->cz[fr->n - 1] - fr->cz[0]; l = hypot(dx, dz);
+        if (!(l > 1.0)) continue;
+        band[nband].fi = f; band[nband].ax = fr->cx[0]; band[nband].az = fr->cz[0];
+        band[nband].ux = dx / l; band[nband].uz = dz / l; band[nband].l = l; band[nband].half = fr->half;
+        band[nband].bank = (double)td5_env_int("TD5RE_TG_SHORTCUT_BANK", 1500, 0, 20000);
+        nband++;
+    }
+    if (!nband) return 0;
+    {   /* cheap first pass: does any quad come near a band at all? */
+        int hit = 0;
+        for (q = 0; q < n / 4 && !hit; q++) {
+            int b;
+            for (b = 0; b < nband && !hit; b++) {
+                const TG_ScBand *bd = &band[b];
+                double smin = 1e30, smax = -1e30, tmin = 1e30, tmax = -1e30;
+                int i;
+                for (i = 0; i < 4; i++) {
+                    const double dx = px[q * 4 + i] - bd->ax, dz = pz[q * 4 + i] - bd->az;
+                    const double sv = dx * bd->uz - dz * bd->ux, tv = (dx * bd->ux + dz * bd->uz) / bd->l;
+                    if (sv < smin) smin = sv;
+                    if (sv > smax) smax = sv;
+                    if (tv < tmin) tmin = tv;
+                    if (tv > tmax) tmax = tv;
+                }
+                if (!(smax < -bd->half || smin > bd->half || tmax < 0.0 || tmin > 1.0)) hit = 1;
+            }
+        }
+        if (!hit) return 0;
+    }
+    cap = n * 4 + 64;
+    X = (double *)malloc(sizeof(double) * (size_t)cap * 5);
+    SP = (int *)malloc(sizeof(int) * (size_t)(nseg > 0 ? nseg : 1) * 2);
+    pcb = (TG_ScV (*)[TG_SC_PMAX])malloc(sizeof(TG_ScV) * TG_SC_PMAX * 2 * TG_SC_NPC);   /* per call: workers run this */
+    if (!X || !SP || !pcb) { free(X); free(SP); free(pcb); return 0; }
+    pc[0] = pcb; pc[1] = pcb + TG_SC_NPC;
+    Y = X + cap; Z = Y + cap; U = Z + cap; V = U + cap; SQ = SP + nseg;
+    qbase = 0;
+    for (s = 0; s < nseg; s++) {
+        int nq_out = 0;
+        SP[s] = seg_page[s];
+        for (q = qbase; q < qbase + seg_nq[s] && q < n / 4; q++) {
+            /* the pieces of this quad: start with its two triangles, cut by each band in turn */
+            int cur = 0, npc = 0, b, i, k, cut = 0;
+            for (i = 0; i < 2; i++) {
+                static const int tri[2][3] = { { 0, 1, 2 }, { 0, 2, 3 } };
+                for (k = 0; k < 3; k++) {
+                    const int vi = q * 4 + tri[i][k];
+                    pc[0][npc][k].x = px[vi]; pc[0][npc][k].y = py[vi]; pc[0][npc][k].z = pz[vi];
+                    pc[0][npc][k].u = uu[vi]; pc[0][npc][k].v = vv[vi];
+                }
+                pn[0][npc++] = 3;
+            }
+            for (b = 0; b < nband; b++) {
+                int nn = 0, p;
+                for (p = 0; p < npc; p++) {
+                    /* fan the piece into triangles and cut each (a piece is convex) */
+                    int t;
+                    for (t = 1; t + 1 < pn[cur][p]; t++) {
+                        TG_ScV T[3];
+                        T[0] = pc[cur][p][0]; T[1] = pc[cur][p][t]; T[2] = pc[cur][p][t + 1];
+                        if (tg_sc_cut_tri(&band[b], T, pc[cur ^ 1], pn[cur ^ 1], &nn, TG_SC_NPC)) cut = 1;
+                        else if (nn < TG_SC_NPC) { memcpy(pc[cur ^ 1][nn], T, sizeof T); pn[cur ^ 1][nn++] = 3; }
+                    }
+                }
+                cur ^= 1; npc = nn;
+            }
+            if (!cut) {   /* untouched: the quad as it was */
+                if (!tg_sc_grow(&X, &cap, no, 4)) break;
+                Y = X + cap; Z = Y + cap; U = Z + cap; V = U + cap;
+                for (k = 0; k < 4; k++) {
+                    const int vi = q * 4 + k;
+                    X[no] = px[vi]; Y[no] = py[vi]; Z[no] = pz[vi]; U[no] = uu[vi]; V[no] = vv[vi]; no++;
+                }
+                nq_out++;
+                continue;
+            }
+            touched = 1;
+            s_sc_clip_tris++;
+            for (i = 0; i < npc; i++) {
+                int t;
+                for (t = 1; t + 1 < pn[cur][i]; t++) {   /* a triangle as a quad with its last corner doubled */
+                    const TG_ScV *tv[4];
+                    if (!tg_sc_grow(&X, &cap, no, 4)) break;
+                    Y = X + cap; Z = Y + cap; U = Z + cap; V = U + cap;
+                    tv[0] = &pc[cur][i][0]; tv[1] = &pc[cur][i][t]; tv[2] = &pc[cur][i][t + 1]; tv[3] = tv[2];
+                    for (k = 0; k < 4; k++) { X[no] = tv[k]->x; Y[no] = tv[k]->y; Z[no] = tv[k]->z; U[no] = tv[k]->u; V[no] = tv[k]->v; no++; }
+                    nq_out++;
+                }
+            }
+        }
+        SQ[s] = nq_out;
+        qbase += seg_nq[s];
+    }
+    free(pcb);
+    if (!touched) { free(X); free(SP); return 0; }
+    if (no == 0) {   /* everything was over the dirt: one degenerate quad keeps the mesh (its offset is recorded) */
+        for (q = 0; q < 4; q++) { X[q] = px[0]; Y[q] = py[0] - 50.0; Z[q] = pz[0]; U[q] = uu[0]; V[q] = vv[0]; }
+        no = 4; SQ[0] = 1;
+        for (s = 1; s < nseg; s++) SQ[s] = 0;
+    }
+    {   /* drop empty commands */
+        int w = 0;
+        for (s = 0; s < nseg; s++) if (SQ[s] > 0) { SP[w] = SP[s]; SQ[w] = SQ[s]; w++; }
+        /* SQ and SP share a buffer; SQ starts at SP + nseg and w <= nseg, so the copies above never overlap wrongly */
+        *onseg = w;
+    }
+    *opx = X; *opy = Y; *opz = Z; *ouu = U; *ovv = V; *on = no; *oseg_page = SP; *oseg_nq = SQ;
+    return 1;
+}
+long tg_sc_clip_count(void) { return s_sc_clip_tris; }
+static double s_sc_cx[TD5_TG_BYPASS_MAXK], s_sc_cz[TD5_TG_BYPASS_MAXK], s_sc_tx[TD5_TG_BYPASS_MAXK], s_sc_tz[TD5_TG_BYPASS_MAXK];
+static int tg_shortcut_eval_chord(const TG_NodeList *nl, int F, int L, int lanes, int br, double *lat_out, double *save_out,
+                                  int *side_out)
+{
+    const int A = F + 1, B = F + 1 + L;
+    const TG_Node *na, *nb, *nm;
+    const double w = nl->v[F].width, fb = (double)br / (double)lanes;
+    const double mouth = w * (1.0 - fb) * 0.5, halfb = w * fb * 0.5;
+    const double cap = TD5_TG_R8_LAT_MAX - halfb - 1500.0;
+    const double io = w * 0.5 - 0.5 * (double)TD5_TG_SPAN_LENGTH;   /* inner lane centre, on the chord's side */
+    double fs, m0x, m0z, m1x, m1z, dx, dz, dl, ux, uz, arc = 0.0, ins = 0.0, ax0 = 0, az0 = 0, ix0 = 0, iz0 = 0;
+    int k, j, n_steep = 0;
+    s_sc_last_why = "window too long"; s_sc_last_k = -1; s_sc_last_t = 0.0;
+    if (L + 1 >= TD5_TG_BYPASS_MAXK || B >= nl->count || L < 8) return 0;
+    na = &nl->v[A]; nb = &nl->v[B]; nm = &nl->v[A + L / 2];
+    {   /* which side the chord lies on, from the middle of the bend */
+        const double cx = (na->x + nb->x) * 0.5 - nm->x, cz = (na->z + nb->z) * 0.5 - nm->z;
+        fs = (cx * nm->tz - cz * nm->tx) > 0.0 ? 1.0 : -1.0;
+    }
+    m0x = na->x + na->tz * fs * mouth; m0z = na->z - na->tx * fs * mouth;
+    m1x = nb->x + nb->tz * fs * mouth; m1z = nb->z - nb->tx * fs * mouth;
+    dx = m1x - m0x; dz = m1z - m0z; dl = hypot(dx, dz);
+    if (dl < 1500.0) { s_sc_last_why = "mouths too close"; return 0; }
+    ux = dx / dl; uz = dz / dl;
+    /* the road must run along the chord at both mouths (a detour does; 10 degrees of slack) */
+    if (na->tx * ux + na->tz * uz < 0.985 || nb->tx * ux + nb->tz * uz < 0.985) {
+        s_sc_last_why = "the road leaves the chord line at a mouth"; return 0;
+    }
+    for (k = 0; k <= L; k++) {
+        const TG_Node *n = &nl->v[A + k];
+        const double px = m0x + dx * (double)k / (double)L, pz = m0z + dz * (double)k / (double)L;
+        const double ix = n->x + n->tz * fs * io, iz = n->z - n->tx * fs * io;
+        const double lat = hypot(px - n->x, pz - n->z);
+        if (k > 0) { arc += hypot(n->x - ax0, n->z - az0); ins += hypot(ix - ix0, iz - iz0); }
+        ax0 = n->x; az0 = n->z; ix0 = ix; iz0 = iz;
+        s_sc_cx[k] = px; s_sc_cz[k] = pz; s_sc_tx[k] = ux; s_sc_tz[k] = uz;
+        lat_out[k] = fs * lat;
+        s_sc_last_k = k; s_sc_last_t = lat;
+        if (lat > cap) { s_sc_rej[0]++; s_sc_last_why = "chord past the lateral cap"; return 0; }
+        if (k < 4 || k > L - 4) continue;                              /* the mouths sit on the road by design */
+        if (tg_world_is_water(px, pz)) { s_sc_rej[1]++; s_sc_last_why = "water"; return 0; }
+        if (tg_world_slope(px, pz) >= TG_WORLD_STEEP_SLOPE &&
+            ++n_steep * 100 > tg_shortcut_steep_pct() * (L - 7)) { s_sc_rej[2]++; s_sc_last_why = "steep"; return 0; }
+        if (tg_world_occ_near(px, pz, halfb + TG_SC_MARGIN, TG_WO_STREET)) { s_sc_rej[3]++; s_sc_last_why = "street"; return 0; }
+        for (j = 0; j < nl->count - 1; j += 2) {                       /* the main road elsewhere */
+            const double r = w * 0.5 + halfb + TG_SC_MARGIN;
+            if (j >= A + k - 8 && j <= A + k + 8) continue;           /* the road beside this point, mouths included */
+            if ((nl->v[j].x - px) * (nl->v[j].x - px) + (nl->v[j].z - pz) * (nl->v[j].z - pz) < r * r) {
+                s_sc_rej[4]++; s_sc_last_why = "main road"; return 0;
+            }
+        }
+    }
+    /* the end rows take the main nodes' own tangents, so they meet the fork and rejoin rows exactly */
+    s_sc_tx[0] = na->tx; s_sc_tz[0] = na->tz; s_sc_tx[L] = nb->tx; s_sc_tz[L] = nb->tz;
+    s_sc_last_why = "";
+    if (arc <= 1.0 || ins <= 1.0) { s_sc_last_why = "zero length"; return 0; }
+    s_sc_last_arc = arc; s_sc_last_ins = ins; s_sc_last_cor = dl;
+    *save_out = 1.0 - dl / (td5_env_flag_on("TD5RE_TG_SHORTCUT_MEASURE") ? ins : arc);
+    *side_out = fs > 0.0 ? 1 : -1;
+    return 1;
+}
+/* [round F FD feature 3] The chord's row heights where it runs along the main road. Row k sits at k/L of the chord
+ * but takes main node F+1+k's height, and the rows are spaced along the short chord while the nodes run along the long
+ * arc. At a mouth the chord rides the main road's own straight, so on a grade the dirt sat under the main road there
+ * (seed 2007: 334 units at the rejoin, the main road and its skirt over the dirt). A row now takes the main road's
+ * height at its own point, in full where the dirt overlaps the main carriageway, fading to the node's height over
+ * TD5RE_TG_SHORTCUT_MOUTH_BLEND (4000) units past it. 0 = the node heights. */
+static void tg_shortcut_mouth_heights(const TG_NodeList *nl, int fi)
+{
+    TG_RaFrame *fr = &s_ra_frame[fi];
+    const TG_Fork *fk = &s_forks[fi];
+    const double blend = (double)td5_env_int("TD5RE_TG_SHORTCUT_MOUTH_BLEND", 4000, 0, 40000);
+    const int L = fr->n - 1, A = fk->F + 1;
+    const double halfb = nl->v[fk->F].width * fk->fb * 0.5;
+    int k, j, moved = 0;
+    double worst = 0.0;
+    fr->half = halfb;
+    for (k = 0; k <= L && A + k < nl->count; k++) fr->ry[k] = nl->v[A + k].y;
+    if (blend <= 0.0 || L < 2) return;
+    for (k = 0; k <= L; k++) {
+        const double px = fr->cx[k], pz = fr->cz[k];
+        const int j0 = (k <= L / 2) ? fk->F - 8 : A + L / 2, j1 = (k <= L / 2) ? A + L / 2 : fk->R + 8;
+        double bd = 1e30, bh = 0.0, bw = 0.0, wgt;
+        if (A + k >= nl->count) break;
+        for (j = j0; j < j1; j++) {
+            const TG_Node *a, *b;
+            double sx, sz, l2, t, d;
+            if (j < 0 || j + 1 >= nl->count) continue;
+            a = &nl->v[j]; b = &nl->v[j + 1];
+            sx = b->x - a->x; sz = b->z - a->z; l2 = sx * sx + sz * sz;
+            t = l2 > 1.0 ? ((px - a->x) * sx + (pz - a->z) * sz) / l2 : 0.0;
+            if (t < 0.0) t = 0.0;
+            if (t > 1.0) t = 1.0;
+            d = hypot(px - (a->x + t * sx), pz - (a->z + t * sz));
+            if (d < bd) { bd = d; bh = a->y + (b->y - a->y) * t; bw = a->width + (b->width - a->width) * t; }
+        }
+        if (bd >= 1e29) continue;
+        {
+            const double u = (bd - (0.5 * bw + halfb)) / blend;
+            wgt = u <= 0.0 ? 1.0 : (u >= 1.0 ? 0.0 : 1.0 - u * u * (3.0 - 2.0 * u));
+        }
+        if (wgt <= 0.0) continue;
+        fr->dy[k] = wgt * (bh - nl->v[A + k].y);
+        fr->ry[k] = nl->v[A + k].y + fr->dy[k];
+        if (fabs(fr->dy[k]) > fabs(worst)) worst = fr->dy[k];
+        if (fabs(fr->dy[k]) > 1.0) moved++;
+    }
+    TD5_LOG_I(LOG_TAG, "trackgen: [SHORTCUT] heights of F=%d: %d of %d rows follow the main road, largest change %.0f",
+              fk->F, moved, L + 1, worst);
+}
 static void tg_shortcut_place(const TG_NodeList *nl, int ring)
 {
     static double lat[TD5_TG_BYPASS_MAXK], best_lat[TD5_TG_BYPASS_MAXK];
     /* -1 = rolled per seed, 0..2 (the recommended pick); 0 = off (default until accepted); N = exactly N wanted */
-    int want = td5_env_int("TD5RE_TG_SHORTCUTS", 0, -1, 8);
+    int want = td5_env_int("TD5RE_TG_SHORTCUTS", -1, -1, 8);   /* [round F FD feature 3] on: rolled 0..2 */
     const double smin = td5_env_int("TD5RE_TG_SHORTCUT_SAVE_MIN", 15, 5, 90) / 100.0;   /* Mariano: 15% (2026-12-04) */
     const double smax = td5_env_int("TD5RE_TG_SHORTCUT_SAVE_MAX", 60, 10, 95) / 100.0;
     const int fin = tg_finish_span(ring);
     int made = 0, i, f, tried = 0;
     if (want < 0) want = (int)(tg_roll_hash_at(0x2205F003u, 0) % 3u);
     if (want <= 0) return;
+    {   /* [round F FD feature 3] DELIBERATE DETOURS first: the walk bent the main road out and back over each live
+         * window (td5_tg_road.c); the shortcut is that window's chord */
+        int d, nd = tg_detour_count();
+        for (d = 0; d < nd && made < want && s_fork_count < TD5_TG_BRANCH_MAX; d++) {
+            int first, L, dside, q, ok = 1, side, lanes, br, mainl;
+            double save = -0.01;
+            const char *why = "";
+            if (!tg_detour_get(d, &first, &L, &dside)) continue;
+            i = first - 1;
+            if (i < 1 || i + 1 + L + 24 >= fin || i + 1 + L + 2 >= nl->count) { why = "past the finish"; ok = 0; }
+            lanes = ok ? nl->v[i].lanes : 0;
+            if (ok) {
+                tg_fork_split_lanes(TG_FORK_SHORTCUT, lanes, &mainl, &br);
+                if (mainl < 1) { why = "too few lanes"; ok = 0; }
+            }
+            for (f = 0; f < s_fork_count && ok; f++)
+                if (i - TD5_TG_BRANCH_WIDEN - 14 <= s_forks[f].R + 12 && i + 1 + L + 14 >= s_forks[f].F - TD5_TG_BRANCH_WIDEN - 12) { why = "a fork"; ok = 0; }
+            for (q = i - TD5_TG_BRANCH_WIDEN - 2; ok && q <= i + 1 + L + 2; q++) {
+                if (nl->v[q].lanes != lanes) { why = "lane change"; ok = 0; }
+                else if (tg_struct_kind(q) != TG_ST_NONE) { why = "bridge/tunnel"; ok = 0; }
+            }
+            if (ok && !tg_shortcut_eval_chord(nl, i, L, lanes, br, lat, &save, &side)) { why = s_sc_last_why; ok = 0; }
+            if (ok && (save < smin || save > smax)) { why = "saving"; ok = 0; }
+            if (!ok) {
+                TD5_LOG_I(LOG_TAG, "trackgen: [SHORTCUT] detour %d (node %d, %d spans) has no shortcut: %s (corridor node %d, "
+                          "lateral %.0f, saving %.0f%%)", d, first, L, why, s_sc_last_k, s_sc_last_t, save * 100.0);
+                continue;
+            }
+            {
+                TG_Fork *fk = &s_forks[s_fork_count];
+                memset(fk, 0, sizeof *fk);
+                fk->F = i; fk->len = L; fk->R = i + 1 + L; fk->sep = 1.0;
+                fk->lanes = lanes; fk->kind = TG_FORK_SHORTCUT; fk->main_lanes = mainl; fk->br_lanes = br;
+                fk->fm = (double)mainl / (double)lanes; fk->fb = (double)br / (double)lanes;
+                fk->side = side; fk->clen = L;
+                for (f = 0; f <= L; f++) s_bypass_lat[s_fork_count][f] = lat[f];
+                {   /* the chord's rows ride their own frame (tg_fork_corr_node) */
+                    TG_RaFrame *fr = &s_ra_frame[s_fork_count];
+                    memset(fr, 0, sizeof *fr);
+                    for (f = 0; f <= L; f++) { fr->cx[f] = s_sc_cx[f]; fr->cz[f] = s_sc_cz[f]; fr->tx[f] = s_sc_tx[f]; fr->tz[f] = s_sc_tz[f]; }
+                    fr->n = L + 1;
+                }
+                tg_shortcut_mouth_heights(nl, s_fork_count);
+                TD5_LOG_I(LOG_TAG, "trackgen: [SHORTCUT] detour %d: F=%d L=%d R=%d side=%s saves %.0f%% (centreline %.0f, "
+                          "inside line %.0f, shortcut %.0f units; vs centreline %.0f%%) lanes %d -> main %d + shortcut %d",
+                          d, fk->F, L, fk->R, side > 0 ? "L" : "R", save * 100.0, s_sc_last_arc, s_sc_last_ins,
+                          s_sc_last_cor, (1.0 - s_sc_last_cor / s_sc_last_arc) * 100.0, lanes, mainl, br);
+                s_fork_count++; made++;
+            }
+        }
+    }
     for (i = TD5_TG_GRID_SPAN + 60; made < want && s_fork_count < TD5_TG_BRANCH_MAX && i < ring - 60; i += 10) {
         int L, best_L = -1, best_side = 0, lanes = nl->v[i].lanes, br, mainl;
         double best_save = 0.0, best_arc = 0.0, best_ins = 0.0, best_cor = 0.0;
@@ -553,6 +1194,7 @@ static void tg_shortcut_place(const TG_NodeList *nl, int ring)
             fk->fm = (double)mainl / (double)lanes; fk->fb = (double)br / (double)lanes;
             fk->side = best_side; fk->clen = best_L;
             for (f = 0; f <= best_L; f++) s_bypass_lat[s_fork_count][f] = best_lat[f];
+            s_ra_frame[s_fork_count].n = 0;   /* a bend shortcut rides laterals on the main nodes */
             TD5_LOG_I(LOG_TAG, "trackgen: [SHORTCUT] F=%d L=%d R=%d side=%s saves %.0f%% (centreline %.0f, inside line %.0f, "
                       "shortcut %.0f units; vs centreline %.0f%%, vs inside line %.0f%%) lanes %d -> main %d + shortcut %d",
                       fk->F, best_L, fk->R, best_side > 0 ? "L" : "R", best_save * 100.0, best_arc, best_ins, best_cor,
@@ -1053,7 +1695,8 @@ double tg_fork_br_shift(int fi, int k, double w)
 TG_RaFrame s_ra_frame[TD5_TG_BRANCH_MAX];
 static int tg_fork_framed(int fi, int k)
 {
-    return fi >= 0 && fi < s_fork_count && (s_forks[fi].kind == TG_FORK_ROUNDABOUT || s_forks[fi].kind == TG_FORK_DIVIDED) &&
+    return fi >= 0 && fi < s_fork_count && (s_forks[fi].kind == TG_FORK_ROUNDABOUT || s_forks[fi].kind == TG_FORK_DIVIDED ||
+                                            s_forks[fi].kind == TG_FORK_SHORTCUT) &&
            k >= 0 && k < s_ra_frame[fi].n;
 }
 const TG_Node *tg_fork_corr_node(int fi, int k, const TG_Node *main, TG_Node *tmp, double *shift)
@@ -1556,6 +2199,16 @@ int tg_r14_pave_face(void)
  * APPENDED corridor span, passed only so the element inventory brackets the
  * pavement at the corridor spans (>= ring) -- that is what proves, without a
  * frame, that scenery now reaches the branch. */
+/* [round F FD feature 3] A SHORTCUT is a dirt track across a field: no pavement and no paved verge on either side,
+ * only the grass the gore and the underlays lay (td5_tg_bridge.c). The verge band (sidewalk page) along its outer
+ * edge read as a paved strip down one side of the dirt (seed 99991 top view and driver's seat, orchestrator 2026-12-06).
+ * TD5RE_TG_SHORTCUT_PAVED=1 = the pavement and verge as before (A/B). */
+static int tg_shortcut_unpaved(int fi)
+{
+    return fi >= 0 && fi < s_fork_count && s_forks[fi].kind == TG_FORK_SHORTCUT
+           && !td5_env_flag_off("TD5RE_TG_SHORTCUT_PAVED");
+}
+
 static int br_sidewalk(const TG_NodeList *nl, int mb, int k, int L,
                        int fi, const TG_Biome *b,
                        TG_Buf *blk, size_t *moff, int *nmesh,
@@ -1593,6 +2246,7 @@ static int br_sidewalk(const TG_NodeList *nl, int mb, int k, int L,
     int n = 0;
 
     if (sw <= 0.0) return 1;
+    if (tg_shortcut_unpaved(fi)) return 1;   /* [round F FD feature 3] a dirt shortcut: grass both sides */
 
     /* Top slab: near-edge, near-outer, far-outer, far-edge -- the up-facing
      * winding tg_emit_gore uses (near-high-t, near-low-t, far-low-t, far-high-t;
@@ -1678,6 +2332,7 @@ int tg_emit_branch_verge(const TG_NodeList *nl, int mb, int k, int L,
     int n = 0;
 
     if (bw <= 0.0) return 1;
+    if (tg_shortcut_unpaved(fi)) return 1;   /* [round F FD feature 3] a dirt shortcut: grass both sides */
     /* [R6 items 9 & 5] The INNER edge sits at ROAD LEVEL (a->y / c->y), the outer
      * edge at +lift. The band used to sit ENTIRELY at +lift, which floated its
      * whole inner edge TD5_TG_VERGE_LIFT above the carriageway it abuts. On the

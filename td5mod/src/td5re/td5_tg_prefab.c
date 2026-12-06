@@ -918,7 +918,10 @@ static int sp_footprint_blocked(int pf, TG_PrefabPlace *p, int floating)
             const double wx = p->ox + p->ca * lx - p->sa * lz;
             const double wz = p->oz + p->sa * lx + p->ca * lz;
             const double y = tg_world_h(wx, wz);
-            if (tg_world_occ_near(wx, wz, 150.0, bits)) return 1;
+            /* the cell the sample lies IN as well: occ_near only reads cells whose centres lie within its radius, and
+             * a 150-unit radius on 1500-unit cells reads none for most samples (seed 36: B.petrol passed standing on
+             * the roundabout corridor of F=1214, its kerb inside the piece) */
+            if ((tg_world_occ(wx, wz) & bits) || tg_world_occ_near(wx, wz, 150.0, bits)) return 1;
             if (!floating) {                       /* not in the sea or a river, whatever the raster cached */
                 const TG_WorldClass wc = tg_world_class(wx, wz);
                 if (wc == TG_WC_SEA || wc == TG_WC_RIVER) return 1;

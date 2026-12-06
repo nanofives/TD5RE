@@ -1453,6 +1453,8 @@ int td5_ai_traffic_div_wait_count(void) { return s_div_wait_n; }
 static uint32_t s_last_offroad_frame[TD5_MAX_TOTAL_ACTORS];
 static int      s_trf_sd_init = 0;
 static int      s_trf_wreck_retired_n, s_trf_wreck_last_slot = -1, s_trf_wreck_last_age, s_trf_wreck_last_near;   /* [round Z ZB] per race */
+static uint16_t s_trf_wreck_held[TD5_MAX_TOTAL_ACTORS];   /* [round F FD wrecks] ticks held behind a wreck */
+static long     s_trf_wreck_creeps;                      /* [round F FD wrecks] DEV: creep episodes this race */
 static uint8_t  s_racer_pass_logged[TD5_MAX_TOTAL_ACTORS];     /* [round Y YE] pass-hold logged this manoeuvre */
 
 /* Per-race diagnostic counters — observe which behaviours actually trigger
@@ -1504,6 +1506,7 @@ void td5_traffic_smart_reset(void) {
     memset(s_last_offroad_frame, 0, sizeof(s_last_offroad_frame));   /* [integ round Z] */
     s_trf_sd_init = 0;
     s_trf_wreck_retired_n = 0; s_trf_wreck_last_slot = -1; s_trf_wreck_last_age = 0; s_trf_wreck_last_near = 0;
+    s_trf_wreck_creeps = 0; memset(s_trf_wreck_held, 0, sizeof(s_trf_wreck_held));   /* [round F FD wrecks] */
     memset(&s_smart_stat, 0, sizeof(s_smart_stat));
 }
 
@@ -2969,7 +2972,10 @@ static int trf_wreck_retire_enabled(void)
 {
     static int s = -1;
     if (s < 0) {
-        s = td5_env_flag_on("TD5RE_TRAFFIC_WRECK_RETIRE");
+        /* [round F FD wrecks] with PUSHABLE wrecks (default) a wreck stays on the road: no retire unless the knob
+         * asks for it by name (TD5RE_TRAFFIC_WRECK_RETIRE=1) */
+        s = td5_physics_wreck_pushable() ? td5_env_flag_off("TD5RE_TRAFFIC_WRECK_RETIRE")
+                                         : td5_env_flag_on("TD5RE_TRAFFIC_WRECK_RETIRE");
         TD5_LOG_I(LOG_TAG, "traffic_wreck_retire: TD5RE_TRAFFIC_WRECK_RETIRE=%d (min %d ticks on the road, out of every view)",
                   s, td5_env_int("TD5RE_TRAFFIC_WRECK_MIN_TICKS", 300, 0, 30000));
     }
@@ -4842,6 +4848,14 @@ static int trf_dyn_spawn_in_window(int slot, int anchor, int win_lo, int win_hi)
                         if (want_branch) continue;
                         bspan = -1;
                     }
+                    /* [round F FD feature 3] a SHORTCUT is one dirt lane the racers take at speed: a car placed on
+                     * it blocks the only lane (seed 99991: two racers hit a slow car at corridor span 2210 and the
+                     * rest queued behind it). TD5RE_TRAFFIC_SHORTCUT=1 puts traffic back on shortcuts. */
+                    if (bspan >= 0 && td5_track_span_shortcut(bspan) == 2 &&
+                        !td5_env_int("TD5RE_TRAFFIC_SHORTCUT", 0, 0, 1)) {
+                        if (want_branch) continue;
+                        bspan = -1;
+                    }
                     /* [round F FD feature 5] a divided stretch's oncoming carriageway: its traffic drives AT the
                      * racers who take it, so never place one with a racer within TD5RE_TRAFFIC_DIV_CLEAR spans
                      * (default 40) of this stretch of road -- no car spawned in a racer's face */
@@ -5692,6 +5706,7 @@ void td5_ai_traffic_dynamic_tick(void)
     if (td5_env_flag_on("TD5RE_TRAFFIC_CENSUS") &&
         (g_td5.simulation_tick_counter % (unsigned)s_census_every) == 0u) {
         int n_inact = 0, n_fin = 0, n_act = 0, n_fout = 0, n_stuck = 0, n_broken = 0;
+        int n_moving = 0;   /* [round F FD wrecks] live, not a wreck, |speed| >= RACER_STUCK_SPEED */
         /* [NEAR-PLAYER PROBE 2026-09-12] near-player perceived-density metrics */
         static int s_near_radius = -1;
         int p_span, near_cnt = 0, ahead_near = 0, nearest_ahd = -1;
@@ -5711,6 +5726,11 @@ void td5_ai_traffic_dynamic_tick(void)
             }
             if (s_traffic_stuck_frames[i] > 0)    n_stuck++;
             if (g_actor_broken_down[i])           n_broken++;
+            if ((s_trf_dyn_state[i] == TRF_DYN_ACTIVE || s_trf_dyn_state[i] == TRF_DYN_FADE_IN) && !g_actor_broken_down[i]) {
+                int32_t v = ACTOR_I32(actor_ptr(i), ACTOR_LONGITUDINAL_SPEED);
+                if (v < 0) v = -v;
+                if (v >= RACER_STUCK_SPEED) n_moving++;
+            }
         }
         /* The pool census above measures the TOTAL on-road count, which sits at the
          * cap the whole race. That is not what the player perceives: what they SEE
@@ -5773,13 +5793,13 @@ void td5_ai_traffic_dynamic_tick(void)
                   "stuck=%d broken=%d cap=%d cooldown=%d lead_span=%d "
                   "player_span=%d near(+-%d)=%d ahead=%d nearest_ahead=%d "
                   "tot_ahead=%d tot_behind=%d fwd[0-40]=%d [40-80]=%d [80-120]=%d "
-                  "[120+]=%d maxfar=%d n_far=%d",
+                  "[120+]=%d maxfar=%d n_far=%d moving=%d",
                   (unsigned)g_td5.simulation_tick_counter,
                   n_inact, n_fin, n_act, n_fout, n_stuck, n_broken,
                   trf_dyn_cap(), s_trf_dyn_cooldown,
                   ai_player_span_lead(),
                   p_span, s_near_radius, near_cnt, ahead_near, nearest_ahd,
-                  tot_ahead, tot_behind, b0, b1, b2, b3, maxfar, n_far);
+                  tot_ahead, tot_behind, b0, b1, b2, b3, maxfar, n_far, n_moving);
         /* [round Z ZB item 2] wrecks on the road: count, each wreck's span/lane/age, and AI racers held behind one
          * (stopped, 1..4 spans behind it on the main axis). Measurement only. */
         {
@@ -5970,6 +5990,46 @@ static void trf_brake_note(int slot, const char *actor, int why, const char *det
                   detail ? detail : "");
     }
 }
+
+/* [round F FD wrecks] see the call in td5_ai_update_traffic_route_plan. TD5RE_TRAFFIC_WRECK_CREEP: ticks held before the
+ * creep (default 60 = 2 s, 0 = never creep). The creep holds ~1.5 m/s (0x1400 longitudinal units). */
+#define TRF_WRECK_CREEP_SPEED 0x1400
+static int trf_wreck_creep(int slot, char *actor, int peer, int32_t span_diff_dir)
+{
+    static int after = -1;
+    int32_t v;
+    if (slot < 0 || slot >= TD5_MAX_TOTAL_ACTORS) return 0;
+    if (after < 0) after = td5_env_int("TD5RE_TRAFFIC_WRECK_CREEP", 60, 0, 3000);
+    if (after == 0 || !td5_physics_wreck_pushable() || g_cop_is_cop[slot] || g_actor_broken_down[slot] ||
+        peer == slot || !td5_physics_slot_is_wreck(peer) || span_diff_dir < 0 || span_diff_dir > 3) {
+        s_trf_wreck_held[slot] = 0;
+        return 0;
+    }
+    if (s_trf_wreck_held[slot] < 0xFFFF) s_trf_wreck_held[slot]++;
+    if (s_trf_wreck_held[slot] < (uint16_t)after) return 0;
+    if (s_trf_wreck_held[slot] == (uint16_t)after) {
+        s_trf_wreck_creeps++;
+        TD5_LOG_I(LOG_TAG, "traffic_wreck_creep: slot=%d span=%d lane=%d pushing wreck slot %d (%d spans ahead) after %d ticks",
+                  slot, (int)ACTOR_I16(actor, ACTOR_SPAN_RAW), (int)ACTOR_U8(actor, ACTOR_SUB_LANE_INDEX), peer,
+                  (int)span_diff_dir, after);
+    }
+    v = ACTOR_I32(actor, ACTOR_LONGITUDINAL_SPEED);
+    if (v < 0) v = -v;
+    ACTOR_U8(actor, ACTOR_BRAKE_FLAG) = 0;
+    /* 0xC0 (throttle 768/4096 per tick, ~0.4 g) beats the wreck's slide friction through the V2V mass ratio */
+    ACTOR_I16(actor, ACTOR_ENCOUNTER_STEER) = (int16_t)(v < TRF_WRECK_CREEP_SPEED ? 0xC0 : 0);
+    if (((s_trf_wreck_held[slot] - (uint16_t)after) % 30u) == 0u) {
+        char *w = actor_ptr(peer);
+        const double dx = (double)(ACTOR_I32(w, ACTOR_WORLD_POS_X) - ACTOR_I32(actor, ACTOR_WORLD_POS_X)) / 256.0;
+        const double dz = (double)(ACTOR_I32(w, ACTOR_WORLD_POS_Z) - ACTOR_I32(actor, ACTOR_WORLD_POS_Z)) / 256.0;
+        TD5_LOG_I(LOG_TAG, "traffic_wreck_creep: slot=%d held=%u v=%d wreck %d v=%d dist=%.0f span_diff=%d",
+                  slot, (unsigned)s_trf_wreck_held[slot], (int)v, peer, (int)ACTOR_I32(w, ACTOR_LONGITUDINAL_SPEED),
+                  sqrt(dx * dx + dz * dz), (int)span_diff_dir);
+    }
+    return 1;
+}
+long td5_ai_traffic_wreck_creeps(void) { return s_trf_wreck_creeps; }
+int  td5_ai_traffic_wreck_held(int slot) { return (slot >= 0 && slot < TD5_MAX_TOTAL_ACTORS) ? (int)s_trf_wreck_held[slot] : 0; }
 
 void td5_ai_update_traffic_route_plan(int slot) {
     /* [BRAKE REASON DIAG 2026-10-04] first gate that raises the brake this tick
@@ -6956,6 +7016,12 @@ void td5_ai_update_traffic_route_plan(int slot) {
             span_diff_dir = (int32_t)self_span - (int32_t)peer_span;
         }
 
+        /* [round F FD wrecks] PUSHABLE WRECKS: held behind a wreck in its own lane (nearest peer, 0..3 spans ahead)
+         * for TRF_WRECK_CREEP_AFTER ticks, a traffic car stops braking for it and creeps on at walking pace, so it
+         * pushes the wreck out of the way (td5_physics_wreck_slide). Until then the normal gates run (brake, or the
+         * smart lane change round it). Not cops: they keep their own chase logic. */
+        if (trf_wreck_creep(slot, actor, peer, span_diff_dir)) goto ttc_done;
+
         /* [round Y YA item 2] Exe gates before any peer brake (see
          * trf_ttc_gate_faithful). The port's forward components are the exe's negated
          * for polarity 1, so "self faster along its own direction" is self > peer in
@@ -7346,12 +7412,32 @@ void td5_ai_traffic_wreck_retire_stats(int *n, int *last_slot, int *last_age, in
     if (last_near) *last_near = s_trf_wreck_last_near;
 }
 
+/* [round F FD wrecks] DEV, `fdw1-wreck-push`: a live, moving, down-track traffic car (not a cop, not a wreck) between
+ * lo and hi spans ahead of slot 0 on the main road, -1 none. */
+int td5_ai_traffic_dev_pick_mover(int lo, int hi)
+{
+    const int ring = td5_track_get_ring_length();
+    const int sp0 = (int)(int16_t)ACTOR_I16(actor_ptr(0), ACTOR_SPAN_NORMALIZED);
+    int s, end = g_active_actor_count;
+    if (end > g_traffic_slot_base + TD5_MAX_TRAFFIC_SLOTS) end = g_traffic_slot_base + TD5_MAX_TRAFFIC_SLOTS;
+    if (end > TD5_MAX_TOTAL_ACTORS) end = TD5_MAX_TOTAL_ACTORS;
+    for (s = g_traffic_slot_base; s < end; s++) {
+        char *a = actor_ptr(s);
+        const int raw = (int)ACTOR_I16(a, ACTOR_SPAN_RAW), d = (int)(int16_t)ACTOR_I16(a, ACTOR_SPAN_NORMALIZED) - sp0;
+        if (s_trf_dyn_state[s] != TRF_DYN_ACTIVE || s_trf_dyn_alpha[s] < 255 || g_cop_is_cop[s] || g_actor_broken_down[s]) continue;
+        if (route_state(s)[RS_ROUTE_DIRECTION_POLARITY] != 0 || (ring > 0 && raw >= ring)) continue;
+        if (ACTOR_I32(a, ACTOR_LONGITUDINAL_SPEED) < 0x2000 || d < lo || d > hi) continue;
+        return s;
+    }
+    return -1;
+}
+
 /* [round Z ZB] the same plant ahead of racer `anchor` (zb2-wreck-retire plants it in front of an AI racer) */
 int td5_ai_traffic_dev_plant_wreck_at(int anchor, int spans_ahead)
 {
     const int ring = td5_track_get_ring_length(), nspan = td5_track_get_span_count();
     int lo = g_traffic_slot_base, hi = g_active_actor_count, pick = -1, sp, span, lanes, lane, pol;
-    char *pl = (anchor >= 0 && anchor < g_traffic_slot_base) ? actor_ptr(anchor) : NULL;
+    char *pl = (anchor >= 0 && anchor < TD5_MAX_TOTAL_ACTORS) ? actor_ptr(anchor) : NULL;   /* [round F FD] traffic too */
     if (!td5_ai_traffic_dynamic_active() || !pl || nspan <= 0) return -1;
     if (hi > lo + TD5_MAX_TRAFFIC_SLOTS) hi = lo + TD5_MAX_TRAFFIC_SLOTS;
     if (hi > TD5_MAX_TOTAL_ACTORS) hi = TD5_MAX_TOTAL_ACTORS;

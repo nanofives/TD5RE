@@ -367,6 +367,65 @@ static int32_t g_slot_race_points[TD5_MAX_RACER_SLOTS];
  * traffic) slots. */
 int16_t g_wreck_push_ticks[TD5_MAX_TOTAL_ACTORS];
 
+/* [round F FD wrecks] PUSHABLE WRECKS (td5_physics_wreck_pushable, td5_physics_collision.c). One step of a wreck's
+ * motion: a body with locked wheels. Its horizontal speed falls by TD5RE_WRECK_FRICTION (24.8 world units per tick
+ * per tick, default 1100 = ~0.6 g, gravity is 1900) towards 0, its yaw spin by 1/6 a tick, roll/pitch spin is
+ * dropped. A V2V contact adds speed (the impulse resolver), this takes it away: a car that keeps pressing moves it,
+ * one that lets go leaves it a few feet on. Integer only, the wreck flag is replicated: netplay-deterministic. */
+static int32_t s_wreck_org_x[TD5_MAX_TOTAL_ACTORS], s_wreck_org_z[TD5_MAX_TOTAL_ACTORS];
+static int32_t s_wreck_max_d[TD5_MAX_TOTAL_ACTORS], s_wreck_slide_n[TD5_MAX_TOTAL_ACTORS];
+static uint8_t s_wreck_seen[TD5_MAX_TOTAL_ACTORS];
+
+void td5_physics_wreck_reset_stats(void)
+{
+    memset(s_wreck_seen, 0, sizeof(s_wreck_seen));
+    memset(s_wreck_max_d, 0, sizeof(s_wreck_max_d));
+    memset(s_wreck_slide_n, 0, sizeof(s_wreck_slide_n));
+}
+
+void td5_physics_wreck_push_stats(int slot, int *push_ticks, int *max_dist)
+{
+    const int ok = slot >= 0 && slot < TD5_MAX_TOTAL_ACTORS;
+    if (push_ticks) *push_ticks = ok ? (int)s_wreck_slide_n[slot] : 0;
+    if (max_dist) *max_dist = ok ? (int)s_wreck_max_d[slot] : 0;
+}
+
+static void td5_physics_wreck_slide(TD5_Actor *actor)
+{
+    static int32_t fr = -1;
+    const int si = (int)actor->slot_index;
+    int64_t vx = actor->linear_velocity_x, vz = actor->linear_velocity_z, v2;
+    if (fr < 0) fr = td5_env_int("TD5RE_WRECK_FRICTION", 1100, 0, 8000);
+    v2 = vx * vx + vz * vz;
+    if (v2 > 0) {
+        const double v = sqrt((double)v2);
+        if (v <= (double)fr) { vx = 0; vz = 0; }
+        else { const double k = (v - (double)fr) / v; vx = (int64_t)((double)vx * k); vz = (int64_t)((double)vz * k); }
+        if (si >= 0 && si < TD5_MAX_TOTAL_ACTORS) s_wreck_slide_n[si]++;
+    }
+    actor->linear_velocity_x = (int32_t)vx;
+    actor->linear_velocity_z = (int32_t)vz;
+    actor->angular_velocity_yaw -= actor->angular_velocity_yaw / 6;
+    actor->angular_velocity_roll  = 0;
+    actor->angular_velocity_pitch = 0;
+    if (si >= 0 && si < TD5_MAX_TOTAL_ACTORS) {
+        if (!s_wreck_seen[si]) {
+            s_wreck_seen[si] = 1; s_wreck_max_d[si] = 0; s_wreck_slide_n[si] = 0;
+            s_wreck_org_x[si] = actor->world_pos.x; s_wreck_org_z[si] = actor->world_pos.z;
+        } else {
+            const double dx = (double)(actor->world_pos.x - s_wreck_org_x[si]) / 256.0;
+            const double dz = (double)(actor->world_pos.z - s_wreck_org_z[si]) / 256.0;
+            const int32_t d = (int32_t)sqrt(dx * dx + dz * dz);
+            if (d > s_wreck_max_d[si]) s_wreck_max_d[si] = d;
+        }
+    }
+}
+/* a slot that is no longer a wreck (recycled, repaired) starts a fresh record next time */
+static void td5_physics_wreck_forget(int si)
+{
+    if (si >= 0 && si < TD5_MAX_TOTAL_ACTORS) s_wreck_seen[si] = 0;
+}
+
 
 /* [P1-B SPLIT step 4, 2026-07-02] The suspension/wheel-contact/pose cluster
  * (damped suspension force, wheel travel, suspension response, traffic edge
@@ -1058,6 +1117,7 @@ static int64_t td5_isqrt64(int64_t x)
 void td5_physics_reset_metrics(void)
 {
     memset(g_race_metrics, 0, sizeof(g_race_metrics));
+    td5_physics_wreck_reset_stats();   /* [round F FD wrecks] per-race wreck slide records */
 }
 
 const TD5_RaceMetrics *td5_physics_get_metrics(int slot)
@@ -1492,13 +1552,20 @@ void td5_physics_update_vehicle_actor(TD5_Actor *actor)
              * a later ram can't nudge it back into motion. The td6-prop / pushable
              * passes below still run (harmless when parked). Knob
              * TD5RE_COPCHASE_ARREST_FREEZE=0 disables the arrest case. */
+            if (dmg_knocked_out && td5_physics_wreck_pushable()) {
+                /* [round F FD wrecks] a knocked-out racer is a pushable wreck: no driver input, locked wheels */
+                td5_physics_wreck_slide(actor);
+                actor->linear_velocity_y = 0;
+            } else {
             actor->linear_velocity_x = 0;
             actor->linear_velocity_y = 0;
             actor->linear_velocity_z = 0;
             actor->angular_velocity_roll  = 0;
             actor->angular_velocity_pitch = 0;
             actor->angular_velocity_yaw   = 0;
+            }
         } else {
+        td5_physics_wreck_forget((int)actor->slot_index);
         /* Select effective grip: min of grip_reduction and race_position.
          * Listing 0x00406823-683D: AL=[+0x380]; CL=[+0x383]; if (CL < AL) AL=CL;
          * MOV [+0x380], AL.  Original WRITES the clamped result back to
@@ -3993,6 +4060,18 @@ void td5_physics_update_traffic(TD5_Actor *actor)
      * ram left it inside its free-slide window (g_wreck_push_ticks), during which
      * it coasts so the player can shove it aside (issue #2). Knob TD5RE_WRECK_IMMOBILE. */
     int wreck_no_throttle = 0;
+    if (td5_physics_wreck_pushable() && td5_ai_actor_is_broken_down(actor->slot_index)) {
+        /* [round F FD wrecks] a pushable wreck: no drive, no tyre forces, a locked-wheel slide (see wreck_slide) */
+        int32_t yaw12w = (int32_t)(FP_TRUNC(actor->euler_accum.yaw)) & 0xFFF;
+        td5_physics_wreck_slide(actor);
+        actor->world_pos.x += actor->linear_velocity_x;
+        actor->world_pos.z += actor->linear_velocity_z;
+        actor->euler_accum.yaw += actor->angular_velocity_yaw;
+        actor->longitudinal_speed = (int32_t)(((int64_t)cos_fixed12(yaw12w) * actor->linear_velocity_z +
+                                               (int64_t)sin_fixed12(yaw12w) * actor->linear_velocity_x) / 4096);
+        return;
+    }
+    td5_physics_wreck_forget((int)actor->slot_index);
     if (wreck_immobile_enabled() &&
         td5_ai_actor_is_broken_down(actor->slot_index)) {
         int si = (int)actor->slot_index;

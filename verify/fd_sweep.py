@@ -8,6 +8,7 @@ Afterwards the level files (STRIP.DAT, NETWORK.JSON, MODELS.DAT, MESHTAG.BIN, GE
 race.log / engine.log and the selftest report are copied to <out>/<tag>_<seed>/, and the
 generator's own audits are run on them:
   re/tools/tg_strip_audit.py STRIP.DAT, re/tools/tg_network_audit.py NETWORK.JSON,
+  verify/sc_dirt_audit.py (nothing above a shortcut's dirt),
   plus counts of the race.log audit lines (on-road guard rejects, over-water rejects,
   R14COAST straddles, YF water audit) and the fork lines (side L/R).
 One summary row per seed goes to <out>/<tag>_summary.tsv and stdout as "[N/M] seed STATUS".
@@ -89,24 +90,27 @@ def run_seed(root: str, seed: str, out: str, extra: dict, a, idx: int, total: in
     else:
         env["TD5RE_SELFTEST_ROWS"] = a.rows
     env.update(extra)
-    logd = os.path.join(root, "log")
+    rr = a.runroot or root   # where the exe runs (its log/ and level090); the audits always run from root
+    logd = os.path.join(rr, "log")
     os.makedirs(logd, exist_ok=True)
     for f in ("race.log", "engine.log", "frontend.log", "selftest_report.csv", "selftest_report.md", "tickhash.csv"):
         p = os.path.join(logd, f)
         if os.path.exists(p):
             os.remove(p)
-    lvl = os.path.join(root, "re", "assets", "levels", "level090")
+    lvl = os.path.join(rr, "re", "assets", "levels", "level090")
+    if os.path.islink(lvl) or (hasattr(os.path, "isjunction") and os.path.isjunction(lvl)):
+        raise SystemExit("level090 under %s is a link: refusing to delete through it" % rr)
     if os.path.isdir(lvl):
         shutil.rmtree(lvl)
-    exe = os.path.join(root, a.exe)
+    exe = os.path.join(rr, a.exe)
     if a.mode == "gen":
         args = [exe, "--AutoRace=1", "--SkipIntro=1", "--DefaultTrack=60", "--VSync=0",
-                "--RaceTraceMaxSimTicks=%d" % a.ticks] + GFX + MUTE
+                "--RaceTraceMaxSimTicks=%d" % a.ticks, "--TutorialOverlay=0"] + GFX + MUTE
     else:
         args = [exe, "--SelfTest=1", "--Windowed=1"] + MUTE
     args += a.arg
     t0 = time.time()
-    p = subprocess.Popen(args, cwd=root, env=env)
+    p = subprocess.Popen(args, cwd=rr, env=env)
     for _ in range(20):
         time.sleep(0.5)
         send_to_back(p.pid)
@@ -142,6 +146,13 @@ def run_seed(root: str, seed: str, out: str, extra: dict, a, idx: int, total: in
         "coast": (re.findall(r"R14COAST: (\d+) meshes straddle", race) or ["0"])[-1],
         "mesh_cap": count(race, r"(?i)mesh.*(cap|clamp).*256|256.*mesh"),
         "eng_left": count(race, r"corridor on the LEFT"),
+        # [round F FD feature 3] shortcuts: detours planned / cancelled, shortcuts built (their savings), refused
+        "detours": count(race, r"\[DETOUR\] \d+ planned"),
+        "detour_cancel": count(race, r"\[DETOUR\] \d+ at node \d+ dropped|\[DETOUR\] \d+: no window"),
+        "sc": count(race, r"\[SHORTCUT\] (detour \d+: )?F=\d+"),
+        "sc_save": " ".join(re.findall(r"\[SHORTCUT\] (?:detour \d+: )?F=\d+ L=\d+ R=\d+ side=\w saves (\d+)%", race)),
+        "sc_refused": " | ".join(re.findall(r"\[SHORTCUT\] detour \d+ \(node \d+, \d+ spans\) has no shortcut: (.*)", race)),
+        "sc_signs": count(race, r"\[SHORTCUT\] sign at span"),
     }
     sd = os.path.join(dst, "STRIP.DAT")
     nj = os.path.join(dst, "NETWORK.JSON")
@@ -171,6 +182,16 @@ def run_seed(root: str, seed: str, out: str, extra: dict, a, idx: int, total: in
         out = subprocess.run([sys.executable, os.path.join(root, "verify", "sp_footprint_audit.py"), dst, lg],
                              capture_output=True, text=True)
         row["sp_fail"] = len(re.findall(r"^FAIL", out.stdout, re.M))
+    # [round F FD feature 3] nothing above a shortcut's dirt (verify/sc_dirt_audit.py: any non-dirt triangle more
+    # than 8 units over a dirt point is a FAIL line)
+    row["dirt"] = 0
+    row["dirt_note"] = ""
+    if os.path.exists(md) and os.path.exists(os.path.join(dst, "MESHTAG.BIN")) and row["sc"]:
+        out = subprocess.run([sys.executable, os.path.join(root, "verify", "sc_dirt_audit.py"), dst],
+                             capture_output=True, text=True)
+        fails = re.findall(r"^FAIL (.*)$", out.stdout, re.M)
+        row["dirt"] = len(fails)
+        row["dirt_note"] = " | ".join(fails)[:400]
     if a.mode == "race":
         rep = os.path.join(dst, "selftest_report.csv")
         verdicts = []
@@ -188,15 +209,16 @@ def run_seed(root: str, seed: str, out: str, extra: dict, a, idx: int, total: in
                         open(thp, encoding="utf-8", errors="replace").read(), re.M) if os.path.exists(thp) else []
         row["tick_hash"] = " ".join("%s:%s@%s" % (r, f, t) for r, t, f in th) if th else "-"
     ok = (row["strip_audit"] == 0 and row["net_audit"] == 0 and row["ra_island"] == 0 and row["sp_fail"] == 0
-          and rc in (0, "0"))
+          and row["dirt"] == 0 and rc in (0, "0"))
     if a.mode == "race":
         ok = ok and "FAIL" not in row.get("rows", "") and row.get("rows") != "NO-REPORT"
     row["status"] = "PASS" if ok else "FAIL"
     print("[%d/%d] seed %s %s (rc=%s %ds forks=%d left=%d guard=%d water=%d net=%s strip=%s raisl=%s sp=%d spfail=%d "
-          "spgap=%s %s %s)" % (
+          "spgap=%s det=%d/%d sc=%d save=%s signs=%d dirt=%d %s %s)" % (
         idx, total, seed, row["status"], rc, dt, row["forks"], row["left"], row["guard_rej"],
         row["water_rej"], row["net_audit"], row["strip_audit"], row["ra_island"], row["sp_n"], row["sp_fail"],
-        row["sp_mingap"], row.get("rows", ""),
+        row["sp_mingap"], row["detours"], row["detour_cancel"], row["sc"], row["sc_save"] or "-", row["sc_signs"],
+        row["dirt"], row.get("rows", ""),
         row.get("tick_hash", "")), flush=True)
     return row
 
@@ -212,6 +234,7 @@ def main() -> int:
     ap.add_argument("--timeout", type=int, default=900)
     ap.add_argument("--ticks", type=int, default=30)
     ap.add_argument("--exe", default="td5re.exe")
+    ap.add_argument("--runroot", default="", help="run the exe in this folder (its own log/ and level090), not the tree")
     ap.add_argument("--arg", action="append", default=[], help="extra CLI arg for the exe (repeatable)")
     a = ap.parse_args()
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))

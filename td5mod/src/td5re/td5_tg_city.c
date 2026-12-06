@@ -536,7 +536,30 @@ int tg_write_prefab_mesh(TG_Buf *blk, const float *v, const unsigned int *light,
     return !blk->oom;
 }
 
+static int tg_write_quad_mesh_raw(TG_Buf *blk, const double *px, const double *py,
+                              const double *pz, const double *uu, const double *vv,
+                              int n, const int *seg_page, const int *seg_nq,
+                              int nseg);
+/* [round F FD feature 3] A ground emitter's quads lose what lies over a shortcut's dirt (tg_sc_clip_quads, set
+ * around the ground emitters with tg_sc_clip_set); everything else is written as it was. */
 int tg_write_quad_mesh(TG_Buf *blk, const double *px, const double *py,
+                              const double *pz, const double *uu, const double *vv,
+                              int n, const int *seg_page, const int *seg_nq,
+                              int nseg)
+{
+    if (tg_sc_clip_on()) {
+        double *cx, *cy, *cz, *cu, *cv;
+        int cn, *cp, *cq, cs, r;
+        if (tg_sc_clip_quads(px, py, pz, uu, vv, n, seg_page, seg_nq, nseg, &cx, &cy, &cz, &cu, &cv, &cn, &cp, &cq, &cs)) {
+            r = tg_write_quad_mesh_raw(blk, cx, cy, cz, cu, cv, cn, cp, cq, cs);
+            free(cx); free(cp);
+            return r;
+        }
+    }
+    return tg_write_quad_mesh_raw(blk, px, py, pz, uu, vv, n, seg_page, seg_nq, nseg);
+}
+
+static int tg_write_quad_mesh_raw(TG_Buf *blk, const double *px, const double *py,
                               const double *pz, const double *uu, const double *vv,
                               int n, const int *seg_page, const int *seg_nq,
                               int nseg)

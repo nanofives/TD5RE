@@ -307,6 +307,7 @@ int tg_emit_guardrail(const TG_NodeList *nl, int si, TG_Buf *blk,
         const double s  = side ? -1.0 : 1.0;
         const double ex = side ? nrx : nlx, ey = side ? nry : nly;
         if (tg_ra_island_side(si, s)) continue;   /* [round F FD feature 4] a ring's island side: the island kerb */
+        if (tg_shortcut_rail_gap(si, s)) continue;   /* [round F FD feature 3] a shortcut's mouth opens on this side */
         const double ez = side ? nrz : nlz;
         const double gx = side ? frx : flx, gy = side ? fry : fly;
         const double gz = side ? frz : flz;
@@ -1052,16 +1053,12 @@ static int tg_r11_sign_turn_for(int si, int nspans)
 /* One direction sign at span si: a fixed panel facing back down the road, on a
  * modelled post. Appends 0, or 2 meshes (post then panel) and records both
  * offsets. Returns 0 only on a buffer failure. */
+static int tg_emit_panel_sign(const TG_NodeList *nl, int si, int side_i, int page_side, int shortcut,
+                              TG_Buf *blk, size_t *moff, int *nmesh, int maxmesh);
 int tg_emit_r11_sign(const TG_NodeList *nl, int si, int nspans,
                             TG_Buf *blk, size_t *moff, int *nmesh, int maxmesh)
 {
-    const TG_Node *n = &nl->v[si];
-    const TG_Biome *b;
-    double px[8], py[8], pz[8], uu[8], vv[8];
-    double lx, lz, cx, cz, base_y, gap, sw;
-    double hw = TD5_TG_R11_SIGN_W * 0.5;
-    double y0, y1, ptop;
-    int turn, side_i, page, seg_page, seg_nq;
+    int turn, side_i;
 
     if (!tg_r11_signs_enabled())          return 1;
     if (si <= TD5_TG_GRID_SPAN)           return 1;  /* keep the start grid clear */
@@ -1071,17 +1068,59 @@ int tg_emit_r11_sign(const TG_NodeList *nl, int si, int nspans,
     if (tg_up_clear_span(si))             return 1;  /* overpass deck flies here */
     if (*nmesh + 2 > maxmesh)             return 1;  /* budget, not an error     */
 
+    /* [round F FD feature 3] the sign of a SHORTCUT mouth takes this span instead (tg_shortcut_sign_side). A farther
+     * spot is used only when every nearer one is a side street's mouth or a blocked side (pure queries, so the choice
+     * does not depend on the order the spans are emitted in). */
+    {
+        int rank = 0, first = 0, r;
+        side_i = tg_shortcut_sign_side(si, &rank, &first);
+        if (side_i) {
+            const double hw = TD5_TG_R11_SIGN_W * 0.5;
+            for (r = 0; r < rank; r++) {
+                const int q = first - TG_SC_SIGN_STEP * r;
+                if (!tg_side_blocked(q, (double)side_i) &&
+                    !tg_xstreet_occupies(nl, q, (double)side_i, TD5_TG_R11_SIGN_GAP - hw)) return 1;   /* a nearer spot */
+            }
+            return tg_emit_panel_sign(nl, si, side_i, -side_i, 1, blk, moff, nmesh, maxmesh);
+        }
+    }
+
     turn = tg_r11_sign_turn_for(si, nspans);
     if (!turn) return 1;
 
     /* s_turn_side IS the outside of the bend, which is both where the sign
      * belongs and which way the road goes. */
     side_i = turn;
-    if (tg_side_blocked(si, (double)side_i)) { s_r11_sign_skip_side++; return 1; }
+    return tg_emit_panel_sign(nl, si, side_i, side_i, 0, blk, moff, nmesh, maxmesh);
+}
+
+/* The post + panel of a direction sign on side side_i of span si. page_side picks the arrow (the R11 rule: < 0 the
+ * LEFT arrow page). shortcut = 1 for a shortcut mouth's sign (its own census line, same pages). */
+static int tg_emit_panel_sign(const TG_NodeList *nl, int si, int side_i, int page_side, int shortcut,
+                              TG_Buf *blk, size_t *moff, int *nmesh, int maxmesh)
+{
+    const TG_Node *n = &nl->v[si];
+    const TG_Biome *b;
+    double px[8], py[8], pz[8], uu[8], vv[8];
+    double lx, lz, cx, cz, base_y, gap, sw;
+    double hw = TD5_TG_R11_SIGN_W * 0.5;
+    double y0, y1, ptop;
+    int page, seg_page, seg_nq;
+
+    (void)maxmesh;   /* the wrapper checked the budget */
+    if (tg_side_blocked(si, (double)side_i)) {
+        s_r11_sign_skip_side++;
+        if (shortcut) TD5_LOG_I(LOG_TAG, "trackgen: [SHORTCUT] sign span %d skipped: side blocked", si);
+        return 1;
+    }
 
     /* The lamp head is the one other thing at panel height in this band, and the
      * inventory for si is complete by the time this emitter runs. */
-    if (TG_ACCT_MASK_TEST(si, TG_ACCT_LAMP)) { s_r11_sign_skip_lamp++; return 1; }
+    if (TG_ACCT_MASK_TEST(si, TG_ACCT_LAMP)) {
+        s_r11_sign_skip_lamp++;
+        if (shortcut) TD5_LOG_I(LOG_TAG, "trackgen: [SHORTCUT] sign span %d skipped: a lamp", si);
+        return 1;
+    }
 
     /* No footway at a side-street mouth to stand on, so nothing is placed rather
      * than a sign being shoved down the street -- the R10 furniture rule. */
@@ -1090,6 +1129,7 @@ int tg_emit_r11_sign(const TG_NodeList *nl, int si, int nspans,
         tg_xstreet_audit(nl, si, (double)side_i,
                          TD5_TG_R11_SIGN_GAP - hw, "direction-sign", 0);
         s_r11_sign_skip_street++;
+        if (shortcut) TD5_LOG_I(LOG_TAG, "trackgen: [SHORTCUT] sign span %d skipped: a side street", si);
         return 1;
     }
     tg_xstreet_audit(nl, si, (double)side_i, TD5_TG_R11_SIGN_GAP - hw,
@@ -1174,9 +1214,9 @@ int tg_emit_r11_sign(const TG_NodeList *nl, int si, int nspans,
      * CULL_NONE, so the back face draws too and the sign never vanishes when
      * seen from behind; this is the same conclusion the start/finish gantry
      * reached when it went double-sided instead of camera-facing. */
-    page = (side_i < 0) ? TD5_TG_PAGE_R11_SIGN_LEFT
-                        : TD5_TG_PAGE_R11_SIGN_RIGHT;
-    if (side_i < 0) s_r11_sign_left++; else s_r11_sign_right++;
+    page = (page_side < 0) ? TD5_TG_PAGE_R11_SIGN_LEFT
+                           : TD5_TG_PAGE_R11_SIGN_RIGHT;
+    if (page_side < 0) s_r11_sign_left++; else s_r11_sign_right++;
 
     px[0] = cx - lx * hw; py[0] = y0; pz[0] = cz - lz * hw;
     uu[0] = 0.0; vv[0] = 1.0;
@@ -1194,11 +1234,14 @@ int tg_emit_r11_sign(const TG_NodeList *nl, int si, int nspans,
 
     tg_acct_n(TG_ACCT_R11_SIGNS, si, 1);
     s_r11_signs++;
-    if (td5_env_flag_off("TD5RE_R11_SIGNS_REPORT"))
+    if (shortcut)
+        TD5_LOG_I(LOG_TAG, "trackgen: [SHORTCUT] sign at span %d on the %s kerb, %s arrow, gap=%.0f", si,
+                  side_i > 0 ? "left" : "right", page_side < 0 ? "LEFT" : "RIGHT", gap);
+    else if (td5_env_flag_off("TD5RE_R11_SIGNS_REPORT"))
         TD5_LOG_I(LOG_TAG, "trackgen: [R11 SIGNS] span %4d %-5s %-8s bend at "
                   "%4d gap=%.0f base=%.0f biome=%s",
                   si, side_i > 0 ? "left" : "right",
-                  side_i < 0 ? "LEFT" : "RIGHT", si + TD5_TG_R11_SIGN_LEAD,
+                  page_side < 0 ? "LEFT" : "RIGHT", si + TD5_TG_R11_SIGN_LEAD,
                   gap, base_y, b->name);
     return 1;
 }

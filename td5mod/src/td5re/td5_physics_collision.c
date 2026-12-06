@@ -1003,6 +1003,37 @@ int wreck_immobile_enabled(void)
     return s;
 }
 
+/* [round F FD wrecks] PUSHABLE WRECKS (Mariano 2026-12-06, "Pushable"). A wrecked car that cannot move stays where
+ * it is as a physical object that any car (racer or traffic) can push out of the way. No fade, no respawn.
+ *   - a traffic wreck is no longer ANCHORED between rams (the 45-tick free-slide window): it is always a sliding
+ *     body with locked wheels (td5_physics_wreck_slide), so a car pressing on it at walking pace moves it;
+ *   - a knocked-out RACER (CAR DAMAGE) is no longer FROZEN: same sliding body, no driver input, and the same
+ *     lighter V2V mass as a traffic wreck (wreck_mass_pct);
+ *   - traffic held behind a wreck creeps into it after 2 s (td5_ai_traffic.c, trf_wreck_creep);
+ *   - the round Z ZB out-of-view retire (arm 0x100) is off: the wreck stays. The far-distance recycle stays.
+ * TD5RE_WRECK_PUSHABLE=0: the old anchor / freeze / retire. Battle mode keeps its intangible wrecks. */
+int td5_physics_wreck_pushable(void)
+{
+    static int s = -1;
+    if (s < 0) {
+        s = td5_env_flag_on("TD5RE_WRECK_PUSHABLE");
+        TD5_LOG_I(LOG_TAG, "wreck_pushable: TD5RE_WRECK_PUSHABLE=%d (friction %d)", s,
+                  td5_env_int("TD5RE_WRECK_FRICTION", 1100, 0, 8000));
+    }
+    return s;
+}
+
+/* 1 = this slot is a wreck for the push rules: a broken-down traffic car, or (pushable) a knocked-out racer */
+int td5_physics_slot_is_wreck(int slot)
+{
+    TD5_Actor *a;
+    if (slot < 0 || slot >= TD5_MAX_TOTAL_ACTORS) return 0;
+    if (slot >= g_traffic_slot_base) return td5_ai_actor_is_broken_down(slot);
+    if (!td5_physics_wreck_pushable()) return 0;
+    a = (TD5_Actor *)(g_actor_table_base + (size_t)slot * TD5_ACTOR_STRIDE);
+    return g_actor_table_base && td5_damage_actor_knocked_out(a);
+}
+
 /* [#2 LIGHT WRECK 2026-06-21] Make a broken-down car easy to shove out of the
  * way: scale its V2V mass term (+0x88, which behaves as an INVERSE mass here —
  * a bigger value = lighter / more mobile, so the wreck gains MORE velocity from
@@ -1894,13 +1925,15 @@ static void apply_collision_response(TD5_Actor *penetrator, TD5_Actor *target,
          * broken) gets the lighter-traffic boost instead. Racers (slot <
          * g_traffic_slot_base) are never scaled — byte-faithful. */
         if (A->slot_index >= 0) {
-            if (wp != 100 && td5_ai_actor_is_broken_down((int)A->slot_index))
+            if (wp != 100 && (td5_ai_actor_is_broken_down((int)A->slot_index) ||
+                              td5_physics_slot_is_wreck((int)A->slot_index)))   /* [round F FD] racer wreck too */
                 mass_A = (mass_A * wp) / 100;
             else if (tp != 100 && (int)A->slot_index >= g_traffic_slot_base)
                 mass_A = (mass_A * tp) / 100;
         }
         if (B->slot_index >= 0) {
-            if (wp != 100 && td5_ai_actor_is_broken_down((int)B->slot_index))
+            if (wp != 100 && (td5_ai_actor_is_broken_down((int)B->slot_index) ||
+                              td5_physics_slot_is_wreck((int)B->slot_index)))   /* [round F FD] racer wreck too */
                 mass_B = (mass_B * wp) / 100;
             else if (tp != 100 && (int)B->slot_index >= g_traffic_slot_base)
                 mass_B = (mass_B * tp) / 100;

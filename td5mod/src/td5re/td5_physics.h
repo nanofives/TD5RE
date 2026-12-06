@@ -139,6 +139,7 @@ void td5_physics_ai_wedge_stats(int *attempts, int *freed, int *resets, int *fre
 int  td5_physics_ai_wedge_phase(int slot);       /* 0 idle, 1 reversing, 2 forward, 3 watching */
 #ifndef TD5RE_RELEASE
 int  td5_physics_ai_wedge_dev_plant(int slot, int spans_ahead);   /* [round Z ZB] DEV: zb1-wedge-reverse */
+int  td5_physics_wreck_dev_plant_racer(int slot, int anchor, int spans_ahead);   /* [round F FD wrecks] DEV */
 #endif
 /* [TRAFFIC BATTLE ANTI-REVERSE] Snap a human who reversed past their furthest point
  * back onto the track there (battle mode only). Deterministic; called per sim tick. */
@@ -323,5 +324,14 @@ void td5_physics_world_shift(int32_t sx, int32_t sz);
  * skip (TD5RE_PHYS_SKIP_PARKED, default 1). The slot that gave racer `slot` its slipstream this tick, -1 none. */
 int td5_physics_slot_hidden(int slot);
 int td5_physics_draft_source(int slot);
+
+/* [round F FD wrecks] PUSHABLE WRECKS (TD5RE_WRECK_PUSHABLE, default 1; see td5_physics_collision.c). slot_is_wreck:
+ * a broken-down traffic car, or (pushable) a knocked-out racer. wreck_push_stats: DEV, the pushes since race start
+ * (ticks a wreck slid with a car touching it) and the max distance (world units) slot `slot` slid from where it
+ * became a wreck. */
+int  td5_physics_wreck_pushable(void);
+int  td5_physics_slot_is_wreck(int slot);
+void td5_physics_wreck_push_stats(int slot, int *push_ticks, int *max_dist);
+void td5_physics_wreck_reset_stats(void);
 
 #endif /* TD5_PHYSICS_H */

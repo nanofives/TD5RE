@@ -661,6 +661,11 @@ int  tg_setpiece_side_reserved(int si, double side);   /* a set piece stands bes
 int  tg_setpiece_covers(double x, double z, double margin);   /* (x,z) within a placed set piece's footprint + margin */
 int  tg_setpiece_core_hit(double x, double y, double z);      /* inside a standing set piece's core volume */
 int  tg_arch_span(void);                /* [round F FD feature 6] the road-through arch's span, -1 none (td5_tg_road.c) */
+/* [round F FD feature 3] the walk's DETOUR windows (td5_tg_road.c): count planned, detour d's first node / span count /
+ * side (0 = none or dropped), and whether node si lies in a live window (margin m spans either side) */
+int  tg_detour_count(void);
+int  tg_detour_get(int d, int *first, int *len, int *side);
+int  tg_span_in_detour(int si, int m);
 int  tg_arch_lanes(void);
 int  tg_arch_narrowed_from(void);
 int  tg_arch_built(void);               /* the placer accepted the site (td5_tg_prefab.c) */
@@ -1606,11 +1611,35 @@ typedef struct {   /* [round F FD feature 4] a ROUNDABOUT corridor's own per-row
     int n;
     double cx[TD5_TG_BYPASS_MAXK], cz[TD5_TG_BYPASS_MAXK], tx[TD5_TG_BYPASS_MAXK], tz[TD5_TG_BYPASS_MAXK];
     double dy[TD5_TG_BYPASS_MAXK];   /* [round F FD feature 5] row height above the main node (split level), 0 else */
+    double ry[TD5_TG_BYPASS_MAXK];   /* [round F FD feature 3] a SHORTCUT row's surface height (main node + dy) */
+    double half;                     /* [round F FD feature 3] a SHORTCUT's dirt half-width */
     double arm_len[3];   /* side arms: built length (0 = none), set by the network (tg_net_roundabout_arms) */
 } TG_RaFrame;
 int tg_ra_arm_plan(int fi, int a, int *k, int *corr_half);
 int tg_ra_island(const TG_NodeList *nl, int fi, double *ox, double *oz, double *r);   /* island centre + radius */
 void tg_ra_log_outline(const TG_NodeList *nl, int fi);   /* the island's inner edges, row by row, for the audit */
+int tg_shortcut_steep_pct(void);               /* [round F FD feature 3] TD5RE_TG_SHORTCUT_STEEP_PCT */
+int tg_shortcut_mark(void);                    /* [round F FD feature 3] TD5RE_TG_SHORTCUT_MARK */
+int tg_shortcut_rail_gap(int si, double side); /* no guardrail here: a shortcut mouth opens on this side */
+int tg_shortcut_chord_touch(double x, double z, double r, double pad);   /* [round F FD feature 3] */
+int tg_shortcut_any(void);
+/* [round F FD feature 3] Ground under the dirt: while set on this thread, tg_write_quad_mesh cuts every quad out of
+ * each shortcut's dirt and tucks the cut edges under it (tg_sc_clip_quads). Set around the ground emitters only. */
+void tg_sc_clip_set(int on);
+long tg_sc_clip_count(void);
+int  tg_sc_clip_on(void);
+int  tg_sc_clip_quads(const double *px, const double *py, const double *pz, const double *uu, const double *vv, int n,
+                      const int *seg_page, const int *seg_nq, int nseg, double **opx, double **opy, double **opz,
+                      double **ouu, double **ovv, int *on, int **oseg_page, int **oseg_nq, int *onseg);
+int tg_shortcut_edge_toward(const TG_NodeList *nl, int fi, double x, double z, double half, double *ox, double *oy,
+                            double *oz);   /* [round F FD feature 3] the gore's chord-side edge */
+double tg_shortcut_chord_side(int fi, double x, double z);   /* [round F FD feature 3] signed, from the chord */
+int tg_shortcut_edge_side(const TG_NodeList *nl, int fi, double x, double z, double half, double sgn, double *ox,
+                          double *oy, double *oz);   /* [round F FD feature 3] the chord's edge on one side */
+extern long s_guard_sc_rejects;   /* td5_tg_guard.c */
+#define TG_SC_SIGN_SPOTS 6
+#define TG_SC_SIGN_STEP 3
+int tg_shortcut_sign_side(int si, int *rank, int *first_spot);   /* a shortcut sign spot: its side, 0 none */
 int tg_ra_island_side(int si, double side);   /* main span si of a roundabout, side facing its island */
 int tg_ra_arm_at(int si, double side);        /* a built arm leaves main span si on that side */
 int tg_ra_corr_arm_at(int fi, int k);         /* a built arm leaves corridor row k */
@@ -4344,6 +4373,8 @@ int tg_flora_plant(const TG_NodeList *nl, int si, const TG_Biome *b, double side
 #define TD5_TG_GORE_OVERLAP 240.0    /* underlap into each carriageway */
 int tg_fork_gore_page(int fork_index);
 int tg_emit_gore(const TG_NodeList *nl, int si, double shift_n, double shift_f, double half_n, double half_f, int ground_page, TG_Buf *blk, int side, int flush);
+int tg_emit_shortcut_underlay(const TG_NodeList *nl, int si, int ground_page, TG_Buf *blk, int *wrote);   /* [round F FD feature 3] */
+int tg_emit_shortcut_mouth_underlay(const TG_NodeList *nl, int si, int ground_page, TG_Buf *blk, int *wrote);
 extern long s_r14_outer_faces;
 int tg_r14_pave_face(void);
 int tg_emit_branch_sidewalk(const TG_NodeList *nl, int mb, int k, int L, int fi, const TG_Biome *b, TG_Buf *blk, size_t *moff, int *nmesh, int acct_si);

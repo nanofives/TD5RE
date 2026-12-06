@@ -6584,6 +6584,16 @@ static void td5_ai_smart_branch(int slot) {
                     else if (s_fmode == 3) take = 0;
                 }
 #endif
+                /* [round F FD feature 3] A SHORTCUT fork (the strip's 'SCUT' trailer): TD5RE_AI_SHORTCUT 0 = the AI never
+                 * takes one, 1 (default) = the fork roll above decides as at any fork, 2 = every AI car takes it. Same RNG
+                 * step whatever the mode, so the stream of later forks does not move. */
+                if (td5_track_span_shortcut(s) == 1) {
+                    static int s_sc_mode = -2;
+                    if (s_sc_mode == -2) s_sc_mode = td5_env_int("TD5RE_AI_SHORTCUT", 1, 0, 2);
+                    if (s_sc_mode == 0) take = 0;
+                    else if (s_sc_mode == 2) take = 1;
+                    TD5_LOG_I(LOG_TAG, "ai_shortcut_commit: slot=%d fork=%d take=%d mode=%d", slot, s, take, s_sc_mode);
+                }
                 if (slot >= 0 && slot < TD5_MAX_TOTAL_ACTORS) {
                     g_smart_branch_commit_span[slot] = (int16_t)s;
                     g_smart_branch_commit_take[slot] = (int8_t)take;
