@@ -1110,6 +1110,11 @@ def cmd_pool(root, out, levels, hdr_path, man_path, per_level=24, pick=POOL_PICK
             prefabs.append(pf)
             took += 1
         print("  level%03d: %d of %d candidate(s) into the pool" % (lv, took, len(found)), flush=True)
+    if pick is not None:                       # [round F FD feature 6] the generator-built pieces, last
+        from tg_built_pieces import built_pieces
+        built = built_pieces()
+        prefabs.extend(built)
+        print("  built: %d piece(s): %s" % (len(built), " ".join(p["name"] for p in built)), flush=True)
     return _write_prefabs(prefabs, 23, hdr_path, man_path)
 
 

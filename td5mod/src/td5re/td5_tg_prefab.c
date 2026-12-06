@@ -706,6 +706,14 @@ static const struct { const char *name; unsigned areas; float lift_m; } k_sp_met
     { "L10.lm05", SP_FIELDS | SP_COAST, 0.0f },                            /* dome                      */
     { "L16.lm02", SP_FIELDS | SP_COAST | SP_ORIENTAL, 0.0f },              /* Edinburgh: monument       */
     { "L17.lm13", SP_FIELDS | SP_COAST, 0.0f },                            /* Blue Ridge: white house   */
+    /* GENERATOR-BUILT (re/tools/tg_built_pieces.py, Keswick pages): the country, the coast, the mountains */
+    { "B.lighthouse", SP_COAST, 0.0f },
+    { "B.windmill",   SP_FIELDS, 0.0f },
+    { "B.watertower", SP_FIELDS | SP_COAST, 0.0f },
+    { "B.barn",       SP_FIELDS | SP_ALPINE, 0.0f },
+    { "B.chapel",     SP_FIELDS | SP_ALPINE | SP_COAST, 0.0f },
+    { "B.cottage",    SP_FIELDS | SP_ALPINE | SP_COAST, 0.0f },
+    { "B.petrol",     SP_FIELDS | SP_ALPINE | SP_COAST, 0.0f },
 };
 
 static int sp_meta(int pf, unsigned *areas, double *lift)

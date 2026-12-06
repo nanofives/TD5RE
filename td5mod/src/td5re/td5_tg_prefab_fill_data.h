@@ -123,6 +123,13 @@ static const unsigned short k_pffill[][2] = {
     { 68, 0 },   /* L10.lm05 */
     { 68, 0 },   /* L16.lm02 */
     { 68, 0 },   /* L17.lm13 */
+    { 68, 0 },   /* B.lighthouse */
+    { 68, 0 },   /* B.windmill */
+    { 68, 0 },   /* B.watertower */
+    { 68, 0 },   /* B.barn */
+    { 68, 0 },   /* B.chapel */
+    { 68, 0 },   /* B.cottage */
+    { 68, 0 },   /* B.petrol */
 };
 
 /* [feature 3] may the piece stand ALONE in a free-roam park (re/tools/tg_prefab_fill.py standalone): depth
@@ -159,6 +166,13 @@ static const unsigned char k_pfcity_ok[] = {
     1,   /* L10.lm05: depth 16.0 m, no floating part */
     1,   /* L16.lm02: depth 13.6 m, no floating part */
     1,   /* L17.lm13: depth 11.8 m, no floating part */
+    0,   /* B.lighthouse: facade sheet: 6.0 m deep */
+    1,   /* B.windmill: depth 11.0 m, no floating part */
+    0,   /* B.watertower: facade sheet: 7.6 m deep */
+    1,   /* B.barn: depth 9.0 m, no floating part */
+    1,   /* B.chapel: depth 8.0 m, no floating part */
+    0,   /* B.cottage: facade sheet: 7.7 m deep */
+    0,   /* B.petrol: floating part 77 m2 at 4.8 m */
 };
 
 /* [feature 3] the piece's GROUND LEVEL, local y (ground_level: the height of its biggest horizontal plate
@@ -195,6 +209,13 @@ static const float k_pfcity_ground[] = {
     0.0f,   /* L10.lm05 */
     0.0f,   /* L16.lm02 */
     0.0f,   /* L17.lm13 */
+    0.0f,   /* B.lighthouse */
+    0.0f,   /* B.windmill */
+    0.0f,   /* B.watertower */
+    0.0f,   /* B.barn */
+    0.0f,   /* B.chapel */
+    0.0f,   /* B.cottage */
+    0.0f,   /* B.petrol */
 };
 
 #endif

@@ -21,6 +21,10 @@
  *   L23.lm16: open component 15x15m h19m walls=2 roof=0 -> 3 closing quad(s) on page_local 135
  *   L23.lm22: open component 12x23m h22m walls=2 roof=0 -> 5 closing quad(s) on page_local 70
  *   L6.lm08: open component 16x7m h17m walls=2 roof=0 -> 3 closing quad(s) on page_local 178
+ *   B.windmill: open component 6x0m h6m walls=1 roof=1 -> 2 closing quad(s) on page_local 164
+ *   B.windmill: open component 6x0m h6m walls=1 roof=1 -> 2 closing quad(s) on page_local 164
+ *   B.windmill: open component 6x0m h6m walls=1 roof=1 -> 2 closing quad(s) on page_local 164
+ *   B.windmill: open component 6x0m h6m walls=1 roof=1 -> 2 closing quad(s) on page_local 164
  */
 #ifndef TD5_TG_PREFAB_CLOSE_DATA_H
 #define TD5_TG_PREFAB_CLOSE_DATA_H
@@ -57,6 +61,14 @@ static const TG_PrefabCloseQuad k_pfclose_quads[] = {
     { 178, { 2531.2f,0.0f,-1308.6f,0.00000f,0.00000f, 2531.2f,0.0f,1652.3f,1.00000f,0.00000f, 2531.2f,6898.4f,1652.3f,1.00000f,1.00000f, 2531.2f,6898.4f,-1308.6f,0.00000f,1.00000f } },
     { 178, { -4070.3f,0.0f,-1308.6f,0.00000f,0.00000f, 2531.2f,0.0f,-1308.6f,1.00000f,0.00000f, 2531.2f,6898.4f,-1308.6f,1.00000f,1.00000f, -4070.3f,6898.4f,-1308.6f,0.00000f,1.00000f } },
     { 178, { -4070.3f,6898.4f,-1308.6f,0.00000f,0.00000f, 2531.2f,6898.4f,-1308.6f,1.00000f,0.00000f, 2531.2f,6898.4f,1652.3f,1.00000f,1.00000f, -4070.3f,6898.4f,1652.3f,0.00000f,1.00000f } },
+    { 164, { 58.1f,4579.1f,-2111.8f,0.00000f,0.00000f, 58.1f,4579.1f,-2050.1f,1.00000f,0.00000f, 58.1f,7223.8f,-2050.1f,1.00000f,1.00000f, 58.1f,7223.8f,-2111.8f,0.00000f,1.00000f } },
+    { 164, { 2702.8f,4579.1f,-2111.8f,0.00000f,0.00000f, 2702.8f,4579.1f,-2050.1f,1.00000f,0.00000f, 2702.8f,7223.8f,-2050.1f,1.00000f,1.00000f, 2702.8f,7223.8f,-2111.8f,0.00000f,1.00000f } },
+    { 164, { -2702.8f,4579.1f,-2111.8f,0.00000f,0.00000f, -2702.8f,4579.1f,-2050.1f,1.00000f,0.00000f, -2702.8f,7223.8f,-2050.1f,1.00000f,1.00000f, -2702.8f,7223.8f,-2111.8f,0.00000f,1.00000f } },
+    { 164, { -58.1f,4579.1f,-2111.8f,0.00000f,0.00000f, -58.1f,4579.1f,-2050.1f,1.00000f,0.00000f, -58.1f,7223.8f,-2050.1f,1.00000f,1.00000f, -58.1f,7223.8f,-2111.8f,0.00000f,1.00000f } },
+    { 164, { -2702.8f,1818.2f,-2111.8f,0.00000f,0.00000f, -2702.8f,1818.2f,-2050.1f,1.00000f,0.00000f, -2702.8f,4462.9f,-2050.1f,1.00000f,1.00000f, -2702.8f,4462.9f,-2111.8f,0.00000f,1.00000f } },
+    { 164, { -58.1f,1818.2f,-2111.8f,0.00000f,0.00000f, -58.1f,1818.2f,-2050.1f,1.00000f,0.00000f, -58.1f,4462.9f,-2050.1f,1.00000f,1.00000f, -58.1f,4462.9f,-2111.8f,0.00000f,1.00000f } },
+    { 164, { 58.1f,1818.2f,-2111.8f,0.00000f,0.00000f, 58.1f,1818.2f,-2050.1f,1.00000f,0.00000f, 58.1f,4462.9f,-2050.1f,1.00000f,1.00000f, 58.1f,4462.9f,-2111.8f,0.00000f,1.00000f } },
+    { 164, { 2702.8f,1818.2f,-2111.8f,0.00000f,0.00000f, 2702.8f,1818.2f,-2050.1f,1.00000f,0.00000f, 2702.8f,4462.9f,-2050.1f,1.00000f,1.00000f, 2702.8f,4462.9f,-2111.8f,0.00000f,1.00000f } },
 };
 
 /* first,count into k_pfclose_quads[], indexed by prefab. */
@@ -92,6 +104,13 @@ static const unsigned short k_pfclose[][2] = {
     { 26, 0 },   /* L10.lm05 */
     { 26, 0 },   /* L16.lm02 */
     { 26, 0 },   /* L17.lm13 */
+    { 26, 0 },   /* B.lighthouse */
+    { 26, 8 },   /* B.windmill */
+    { 34, 0 },   /* B.watertower */
+    { 34, 0 },   /* B.barn */
+    { 34, 0 },   /* B.chapel */
+    { 34, 0 },   /* B.cottage */
+    { 34, 0 },   /* B.petrol */
 };
 
 /* 1 = this prefab's open part cannot be closed soundly from its own
@@ -129,8 +148,15 @@ static const unsigned char k_pfclose_exclude[] = {
     0,   /* L10.lm05 */
     0,   /* L16.lm02 */
     0,   /* L17.lm13 */
+    0,   /* B.lighthouse */
+    0,   /* B.windmill */
+    0,   /* B.watertower */
+    0,   /* B.barn */
+    0,   /* B.chapel */
+    0,   /* B.cottage */
+    0,   /* B.petrol */
 };
 
-#define TD5_TG_PREFAB_CLOSE_QUADS 26
+#define TD5_TG_PREFAB_CLOSE_QUADS 34
 
 #endif /* TD5_TG_PREFAB_CLOSE_DATA_H */
