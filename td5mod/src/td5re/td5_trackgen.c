@@ -4275,6 +4275,8 @@ static int tg_scenery_entry(int e)
                 {
                     size_t k0 = meshes.len;
                     if (!TG_SUB(TG_SUB_TRACK, tg_emit_fb_track(&hook))) { ok = 0; break; }
+                    /* [round F FD feature 6] the road-through arch: across the road like the gantry */
+                    if (!tg_arch_emit(nl, si, &meshes, moff, &nmesh, TG_MAX_MESHES_PER_ENTRY)) { ok = 0; break; }
                     tg_guard_mark(k0, meshes.len, TG_GK_GANTRY, si);
                 }
             }

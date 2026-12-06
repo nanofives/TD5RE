@@ -886,6 +886,7 @@ static double sp_measured_gap(const TG_NodeList *nl, int nspans, int at, int pf,
     }
     return best;
 }
+static int s_arch_ok;           /* [round F FD feature 6] the arch section below */
 #define SP_END_CLEAR 24       /* spans kept free at the start and the end of the lap (grid, gantry, run-off) */
 
 /* Does this new placement (the LAST entry) come within 15 m of a piece already placed? (seed 1001: the dome and
@@ -927,6 +928,8 @@ static int sp_footprint_blocked(int pf, TG_PrefabPlace *p, int floating)
     return 0;
 }
 
+static void tg_arch_check(const TG_NodeList *nl, int nspans);
+
 void tg_setpieces_place(const TG_NodeList *nl, int nspans)
 {
     enum { SP_RUNS_MAX = 96 };
@@ -947,6 +950,7 @@ void tg_setpieces_place(const TG_NodeList *nl, int nspans)
         if (b - a + 1 >= SP_RUN_MIN) { ra[nr] = a; rb[nr] = b; nr++; }
         si = b + 1;
     }
+    tg_arch_check(nl, nspans);                     /* the road-through arch first: its verges are reserved */
     want = knob > 0 ? knob : 3 + (int)(tg_roll_hash_at(SP_SALT, 0) % 6u);
     for (k = 0; k < want && nr > 0; k++) {
         const unsigned h = tg_roll_hash_at(SP_SALT + 1u, k);
@@ -994,6 +998,7 @@ void tg_setpieces_place(const TG_NodeList *nl, int nspans)
                     }
             }
             if (at < SP_END_CLEAR || at > nspans - 1 - SP_END_CLEAR) continue;   /* the start / finish area */
+            if (s_arch_ok && at > tg_arch_span() - 12 && at < tg_arch_span() + 12) continue;   /* the arch's own stretch */
             {   /* MEASURED setback: the piece's nearest vertex to the road edge. A long piece on a bend, or one whose
                  * footprint is not aligned the way half-depth assumes, comes nearer than `clr`; push it out by the
                  * shortfall (twice at most) so the gap logged is the gap there is (seed 1001: dome, Munich house) */
@@ -1046,4 +1051,77 @@ void tg_setpieces_place(const TG_NodeList *nl, int nspans)
     TD5_LOG_I(LOG_TAG, "[SETPIECE] rolled %d (knob %d), admitted %d, left out for pages %d, no site %d, "
               "pages %d/%d", rolled, knob, admitted, for_pages, no_site, tg_lmslot_used() - fixed,
               TD5_TG_LM_PAGES - TD5_TG_LMFIX_N);
+}
+
+/* ============================================================================
+ * SECTION: the ROAD-THROUGH ARCH ([round F FD feature 6])
+ * ========================================================================== */
+/* The walk kept a narrowed straight for it (td5_tg_road.c tg_arch_span). Here, after the network, the site is
+ * checked once more (no fork or divided corridor, roundabout, bridge or tunnel within 8 spans, not in the start /
+ * finish area); then the verges either side are reserved (facades, trees, props keep off) and the scenery entry
+ * of that span emits it: two stone piers just outside the strip edges -- the strip walls are the solid walls the
+ * cars pass between -- a lintel with 6.6 m of headroom and a cornice, marked GANTRY like the start gantry (it is
+ * authored across the road). */
+int tg_arch_built(void) { return s_slot_custom && s_arch_ok; }
+int td5_trackgen_arch_span(void) { return tg_arch_built() ? tg_arch_span() : -1; }
+
+static void tg_arch_check(const TG_NodeList *nl, int nspans)
+{
+    const int s = tg_arch_span();
+    int q, why = 0;
+    s_arch_ok = 0;
+    if (s < 0) return;
+    if (s < SP_END_CLEAR || s > nspans - 1 - SP_END_CLEAR) why = 1;
+    for (q = s - 8; !why && q <= s + 8; q++) {
+        if (q < 0 || q >= nspans) { why = 1; break; }
+        if (tg_span_in_bridge_run(q) || tg_span_in_tunnel(q) || tg_underpass_span(q) >= 0) why = 2;   /* -1 = none */
+        else if (tg_span_in_fork_run(q)) why = 3;
+        else if (tg_div_span(q)) why = 4;
+    }
+    (void)nl;
+    if (why) {
+        TD5_LOG_I(LOG_TAG, "[SETPIECE] arch at span %d refused (%s)", s,
+                  why == 1 ? "start / finish area" : why == 2 ? "bridge or tunnel" : why == 3 ? "fork or roundabout"
+                  : "divided stretch");
+        return;
+    }
+    s_arch_ok = 1;
+    if (s_sp_res_n + 2 <= TG_PREFAB_MAX) {
+        s_sp_res[s_sp_res_n].a = s - 4; s_sp_res[s_sp_res_n].b = s + 4; s_sp_res[s_sp_res_n].side = 1; s_sp_res_n++;
+        s_sp_res[s_sp_res_n].a = s - 4; s_sp_res[s_sp_res_n].b = s + 4; s_sp_res[s_sp_res_n].side = -1; s_sp_res_n++;
+    }
+    TD5_LOG_I(LOG_TAG, "[SETPIECE] arch at span %d: %d lane(s) through the opening (narrowed from %d)", s,
+              tg_arch_lanes(), tg_arch_narrowed_from());
+}
+
+int tg_arch_emit(const TG_NodeList *nl, int si, TG_Buf *meshes, size_t *moff, int *nmesh, int maxmesh)
+{
+    double lx, ly, lz, rx, ry, rz, fx, fz, len, cx, cy, cz, hw, ux, uz;
+    const double post_hx = 350.0, post_hz = 600.0, post_h = 3700.0, gap = 600.0;
+    int k;
+    if (!tg_arch_built() || si != tg_arch_span() || si + 1 >= nl->count) return 1;
+    if (*nmesh + 5 >= maxmesh) return 1;
+    tg_road_edge(nl, si, 0.5, 0.0, 1.0, &lx, &ly, &lz, &rx, &ry, &rz);
+    fx = nl->v[si + 1].x - nl->v[si].x; fz = nl->v[si + 1].z - nl->v[si].z;
+    len = sqrt(fx * fx + fz * fz);
+    if (len < 1e-6) return 1;
+    fx /= len; fz /= len;
+    cx = (lx + rx) * 0.5; cz = (lz + rz) * 0.5; cy = (ly + ry) * 0.5;
+    hw = 0.5 * sqrt((lx - rx) * (lx - rx) + (lz - rz) * (lz - rz));
+    ux = fz; uz = -fx;                                     /* the box frame's "right" */
+    for (k = -1; k <= 1; k += 2) {                         /* the two piers */
+        const double o = (double)k * (hw + gap + post_hx);
+        moff[(*nmesh)++] = meshes->len;
+        if (!tg_emit_box_mesh(meshes, cx + ux * o, cy - 200.0 + post_h * 0.5, cz + uz * o, post_hx, post_h * 0.5,
+                              post_hz, fx, fz, TD5_TG_PAGE_R4_PIER, 1200.0, 0xFFFFFFFFu)) return 0;
+    }
+    moff[(*nmesh)++] = meshes->len;                        /* lintel */
+    if (!tg_emit_box_mesh(meshes, cx, cy - 200.0 + post_h - 400.0, cz, hw + gap + 2.0 * post_hx, 400.0, post_hz + 100.0,
+                          fx, fz, TD5_TG_PAGE_R4_PIER, 1200.0, 0xFFFFFFFFu)) return 0;
+    moff[(*nmesh)++] = meshes->len;                        /* cornice */
+    if (!tg_emit_box_mesh(meshes, cx, cy - 200.0 + post_h + 150.0, cz, hw + gap + 2.0 * post_hx + 250.0, 150.0,
+                          post_hz + 250.0, fx, fz, TD5_TG_PAGE_R4_PIER, 1200.0, 0xFFFFFFFFu)) return 0;
+    TD5_LOG_I(LOG_TAG, "[SETPIECE] arch emitted at span %d: opening %.1f m, headroom %.1f m", si,
+              2.0 * (hw + gap) / SP_UPM, (post_h - 200.0 - 800.0) / SP_UPM);
+    return 1;
 }

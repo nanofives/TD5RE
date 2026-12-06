@@ -660,6 +660,10 @@ int  tg_setpieces_knob(void);           /* TD5RE_TG_SETPIECES: 0 old table, -1 r
 int  tg_setpiece_side_reserved(int si, double side);   /* a set piece stands beside span si on that side */
 int  tg_setpiece_covers(double x, double z, double margin);   /* (x,z) within a placed set piece's footprint + margin */
 int  tg_setpiece_core_hit(double x, double y, double z);      /* inside a standing set piece's core volume */
+int  tg_arch_span(void);                /* [round F FD feature 6] the road-through arch's span, -1 none (td5_tg_road.c) */
+int  tg_arch_lanes(void);
+int  tg_arch_narrowed_from(void);
+int  tg_arch_built(void);               /* the placer accepted the site (td5_tg_prefab.c) */
 /* Literal for the same reason tg_r11_sign_pages_fit uses one: k_lm_pf_count is
  * a `static const int`, which C does not accept in a constant expression. */
 typedef char tg_lm_pages_fit[(TD5_TG_PREFAB_PAGES >= TD5_TG_LM_PAGES) ? 1 : -1];   /* [round F FD feature 6] pool >= slots */
@@ -3069,6 +3073,7 @@ int  tg_prefab_place(const TG_NodeList *nl, int nspans, int si, int pf,
                      int side, double clearance);
 /* [round F FD feature 6] the auto track's set pieces (TD5RE_TG_SETPIECES != 0): custom page map + placement */
 void tg_setpieces_place(const TG_NodeList *nl, int nspans);
+int  tg_arch_emit(const TG_NodeList *nl, int si, TG_Buf *meshes, size_t *moff, int *nmesh, int maxmesh);
 int  tg_prefab_emit_span(int si, TG_Buf *meshes, size_t *moff, int *nmesh,
                          int entry);
 double      tg_prefab_half_depth(int pf);
