@@ -3549,6 +3549,8 @@ static void st_reset_scenario_fields(void)
     g_td5.ini.spectate_screens  = s_base.spectate;
     g_td5.ini.player_is_ai      = s_base.player_is_ai;
     g_td5.ini.auto_throttle     = s_base.auto_throttle;
+    g_td5.ini.car_damage_toughness = 3;                 /* [round F FD wrecks] fdw2-4 lift it to 1: back to the suite's OFF */
+    g_td5.ini.car_damage_bar       = 1;
     st_drive_disarm();                                  /* [R1026 K] human-drive row knobs */
     st_roam_disarm();                                   /* [roam F2-D] drop an armed / running roam session */
     td5_police_test_disarm();                           /* [round H HH] */
@@ -5348,6 +5350,10 @@ void td5_selftest_boot(void)
     g_td5.ini.collisions           = 1;
     g_td5.ini.car_damage_toughness = 3;
     g_td5.ini.car_damage_deform    = 2;
+    /* [round F FD wrecks] the HUD bar + knockout sub-toggle. It was read from td5re.ini, so the
+     * fdw2-4 rows (which lift toughness to 1) only knocked out a planted wreck where the ini had
+     * CarDamageBar=1: a fresh worktree's ini with 0 failed all three. Inert while toughness = 3. */
+    g_td5.ini.car_damage_bar       = 1;
     g_td5.ini.auto_race      = 0;      /* the director owns race launches */
     g_td5.ini.player_is_ai   = 0;
     g_td5.ini.race_trace_enabled = 0;  /* no CSV trace; the suite has its own report */
