@@ -4066,8 +4066,14 @@ int tg_emit_shortcut_underlay(const TG_NodeList *nl, int si, int ground_page, TG
             int out0, out1, k;
             tg_road_edge(nl, si, f0, lat, 0.0, &ox0, &oy0, &oz0, &rx, &ry, &rz);
             tg_road_edge(nl, si, f1, lat, 0.0, &ox1, &oy1, &oz1, &rx, &ry, &rz);
-            out0 = tg_shortcut_chord_side(fi, ox0, oz0) * rside < 0.0;
-            out1 = tg_shortcut_chord_side(fi, ox1, oz1) * rside < 0.0;
+            /* OUT = the skirt's start lies past the dirt's far EDGE (+300), not merely across the chord's centre line.
+             * Near the end of the arc the main normals cross the chord at a shallow angle: at main spans 1393..1395
+             * of seed 99991 reach + 1500 landed 250..840 across the centre line, still on the dirt, about 10000
+             * units along the chord from the inner edge. The quads became long diagonal slivers across the dirt and
+             * stood up to 76 units through it (a thin green line inside its edge at corridor span 2200). There the
+             * skirt starts on the arc side of the chord (under the dirt and the gore) and leaves nothing to fill. */
+            out0 = -tg_shortcut_chord_side(fi, ox0, oz0) * (rside > 0.0 ? 1.0 : -1.0) > h0 + ov + 300.0;
+            out1 = -tg_shortcut_chord_side(fi, ox1, oz1) * (rside > 0.0 ? 1.0 : -1.0) > h1 + ov + 300.0;
             if (!out0 && !out1) continue;
             /* the inner edge: the main road's CENTRE squared onto the chord's far edge, continuous from span to span
              * (squaring the outer point instead left a slit at each span seam, where the reach steps) */
