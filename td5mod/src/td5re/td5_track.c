@@ -209,6 +209,47 @@ static size_t ra_parse(const uint8_t *blob, size_t size, size_t pos)
     return p;
 }
 int td5_track_ra_ring_count(void) { return s_ra_ring_n; }
+/* [round F FD feature 3] SHORTCUTS (auto track): u32 'SCUT' (0x54554353), u32 n, then per shortcut u32 F, R, c0, c1:
+ * the fork span, the rejoin span and the corridor's spans. Read by the AI's fork roll (TD5RE_AI_SHORTCUT). Absent = none. */
+static int s_sc_F[16], s_sc_R[16], s_sc_c0[16], s_sc_c1[16], s_sc_n = 0;
+static size_t sc_parse(const uint8_t *blob, size_t size, size_t pos)
+{
+    uint32_t magic, n, i, w[4];
+    s_sc_n = 0;
+    if (!blob || pos + 8 > size) return pos;
+    memcpy(&magic, blob + pos, 4);
+    if (magic != 0x54554353u) return pos;
+    memcpy(&n, blob + pos + 4, 4);
+    if (n == 0 || n > 16u || pos + 8 + (size_t)n * 16u > size) return pos;
+    for (i = 0; i < n; i++) {
+        memcpy(w, blob + pos + 8 + (size_t)i * 16u, 16u);
+        if ((int)w[0] < 0 || (int)w[1] >= s_span_count || (int)w[3] >= s_span_count || w[2] > w[3]) continue;
+        s_sc_F[s_sc_n] = (int)w[0]; s_sc_R[s_sc_n] = (int)w[1]; s_sc_c0[s_sc_n] = (int)w[2]; s_sc_c1[s_sc_n] = (int)w[3];
+        s_sc_n++;
+    }
+    TD5_LOG_I(LOG_TAG, "shortcuts: %d read from the strip trailer", s_sc_n);
+    return pos + 8 + (size_t)n * 16u;
+}
+/* 1 when `span` is the fork span (F) or the rejoin span (R) of a shortcut, 2 when it is one of its corridor spans. */
+int td5_track_span_shortcut(int span)
+{
+    int i;
+    for (i = 0; i < s_sc_n; i++) {
+        if (span == s_sc_F[i] || span == s_sc_R[i]) return 1;
+        if (span >= s_sc_c0[i] && span <= s_sc_c1[i]) return 2;
+    }
+    return 0;
+}
+int td5_track_shortcut_count(void) { return s_sc_n; }
+int td5_track_shortcut_get(int i, int *F, int *R, int *c0, int *c1)
+{
+    if (i < 0 || i >= s_sc_n) return 0;
+    if (F) *F = s_sc_F[i];
+    if (R) *R = s_sc_R[i];
+    if (c0) *c0 = s_sc_c0[i];
+    if (c1) *c1 = s_sc_c1[i];
+    return 1;
+}
 /* [round F FD feature 5] DIVIDED stretches (auto track): u32 'LDIR' (0x5249444C), u32 n, then per run u32 lo, hi, dir:
  * the race carriageway's main spans (dir 0: every lane runs forward) and the oncoming carriageway's corridor spans
  * (dir 1: every lane runs oncoming), and the full-width road on each side of a stretch (dir 2 + n: sub-lanes 0..n-1
@@ -4854,6 +4895,7 @@ int td5_track_load_strip(const void *data, size_t size)
     sl_free();
     s_ra_arm_n = 0; s_ra_ring_n = 0;   /* [round F FD feature 4] */
     s_ld_n = 0;                         /* [round F FD feature 5] */
+    s_sc_n = 0;                         /* [round F FD feature 3] */
     mg_free();
     td5_camera_bind_track_geometry(NULL, NULL);
     free_display_lists();
@@ -4975,6 +5017,7 @@ int td5_track_load_strip(const void *data, size_t size)
     if (s_jump_entries && s_jump_entry_count > 0 && g_active_td6_level == 0) {
         /* [R1018 L] the side-link trailer (block loops) sits in front of the corridor map */
         size_t tpos = (size_t)vertex_offset + (size_t)s_secondary_count * 6u;
+        tpos = sc_parse(s_strip_blob, size, tpos);      /* [round F FD feature 3] shortcuts, first */
         tpos = ld_parse(s_strip_blob, size, tpos);      /* [round F FD feature 5] divided stretches, first */
         tpos = ra_parse(s_strip_blob, size, tpos);      /* [round F FD feature 4] roundabout arms */
         tpos = mg_parse(s_strip_blob, size, tpos);      /* [R1023 D] median gaps come first */

@@ -661,6 +661,11 @@ int  tg_setpiece_side_reserved(int si, double side);   /* a set piece stands bes
 int  tg_setpiece_covers(double x, double z, double margin);   /* (x,z) within a placed set piece's footprint + margin */
 int  tg_setpiece_core_hit(double x, double y, double z);      /* inside a standing set piece's core volume */
 int  tg_arch_span(void);                /* [round F FD feature 6] the road-through arch's span, -1 none (td5_tg_road.c) */
+/* [round F FD feature 3] the walk's DETOUR windows (td5_tg_road.c): count planned, detour d's first node / span count /
+ * side (0 = none or dropped), and whether node si lies in a live window (margin m spans either side) */
+int  tg_detour_count(void);
+int  tg_detour_get(int d, int *first, int *len, int *side);
+int  tg_span_in_detour(int si, int m);
 int  tg_arch_lanes(void);
 int  tg_arch_narrowed_from(void);
 int  tg_arch_built(void);               /* the placer accepted the site (td5_tg_prefab.c) */
@@ -1611,6 +1616,15 @@ typedef struct {   /* [round F FD feature 4] a ROUNDABOUT corridor's own per-row
 int tg_ra_arm_plan(int fi, int a, int *k, int *corr_half);
 int tg_ra_island(const TG_NodeList *nl, int fi, double *ox, double *oz, double *r);   /* island centre + radius */
 void tg_ra_log_outline(const TG_NodeList *nl, int fi);   /* the island's inner edges, row by row, for the audit */
+int tg_shortcut_steep_pct(void);               /* [round F FD feature 3] TD5RE_TG_SHORTCUT_STEEP_PCT */
+int tg_shortcut_mark(void);                    /* [round F FD feature 3] TD5RE_TG_SHORTCUT_MARK */
+int tg_shortcut_rail_gap(int si, double side); /* no guardrail here: a shortcut mouth opens on this side */
+int tg_shortcut_chord_touch(double x, double z, double r, double pad);   /* [round F FD feature 3] */
+int tg_shortcut_any(void);
+extern long s_guard_sc_rejects;   /* td5_tg_guard.c */
+#define TG_SC_SIGN_SPOTS 6
+#define TG_SC_SIGN_STEP 3
+int tg_shortcut_sign_side(int si, int *rank, int *first_spot);   /* a shortcut sign spot: its side, 0 none */
 int tg_ra_island_side(int si, double side);   /* main span si of a roundabout, side facing its island */
 int tg_ra_arm_at(int si, double side);        /* a built arm leaves main span si on that side */
 int tg_ra_corr_arm_at(int fi, int k);         /* a built arm leaves corridor row k */

@@ -1336,6 +1336,13 @@ static const RaceScenario k_races[] = {
     { .name="fd6-arch-race",               .track=60, .car=-1, .game_type=0, .player_is_ai=1,
       .traffic=4, .opponents=-1, .difficulty=0, .checkpoint_timers=0, .car_damage=0,
       .lane_assist=0, .auto_gearbox=1, .mp_mode=-1, .natural_finish=1, .depth=ST_DEPTH_RUN_FINISH, .u_check=506 },
+    /* [round F FD feature 3] SHORTCUTS on the auto track (seed 99991 unless TD5RE_AUTOTRACK_SEED is set; builds fresh,
+     * the shipped defaults: deliberate detours, AI by the fork roll): full AI field + traffic to the real finish. PASS =
+     * a shortcut was built, every racer finished, at least one racer drove a shortcut, and where racers took both ways
+     * the shortcut ones reached the rejoin in fewer ticks on average (st_fd3_tick / st_fd3_verdict). */
+    { .name="fd3-shortcut-race",           .track=60, .car=-1, .game_type=0, .player_is_ai=1,
+      .traffic=4, .opponents=-1, .difficulty=0, .checkpoint_timers=0, .car_damage=0,
+      .lane_assist=0, .auto_gearbox=1, .mp_mode=-1, .natural_finish=1, .depth=ST_DEPTH_RUN_FINISH, .u_check=507 },
     { .name="fd2-forks-moscow",            .track=0,  .car=-1, .game_type=0, .player_is_ai=1,
       .traffic=0, .opponents=-1, .difficulty=0, .checkpoint_timers=0, .car_damage=0,
       .lane_assist=0, .auto_gearbox=1, .mp_mode=-1, .natural_finish=1, .depth=ST_DEPTH_RUN_FINISH, .u_check=503 },
@@ -1849,6 +1856,44 @@ static void st_fd5_tick(void)
         }
     }
 }
+/* [round F FD feature 3] per shortcut and racer: the tick it passed the fork span, whether it drove the shortcut,
+ * the tick it reached the rejoin */
+#define FD3_MAX 8
+static int s_fd3_tf[FD3_MAX][TD5_MAX_RACER_SLOTS], s_fd3_tr[FD3_MAX][TD5_MAX_RACER_SLOTS];
+static unsigned char s_fd3_took[FD3_MAX][TD5_MAX_RACER_SLOTS];
+static unsigned s_fd3_by_us;   /* knobs fd3-shortcut-race set itself (bits) */
+static void st_fd3_reset(void)
+{
+    int i, s;
+    for (i = 0; i < FD3_MAX; i++)
+        for (s = 0; s < TD5_MAX_RACER_SLOTS; s++) { s_fd3_tf[i][s] = -1; s_fd3_tr[i][s] = -1; s_fd3_took[i][s] = 0; }
+}
+static void st_fd3_tick(int rel)
+{
+    int s, i, nr = td5_game_get_racer_count();
+    const int n = td5_track_shortcut_count();
+    if (nr > TD5_MAX_RACER_SLOTS) nr = TD5_MAX_RACER_SLOTS;
+    for (s = 0; s < nr; s++) {
+        const TD5_Actor *a = td5_game_get_actor(s);
+        int raw;
+        if (!a) continue;
+        raw = (int)a->track_span_raw;
+        for (i = 0; i < n && i < FD3_MAX; i++) {
+            int F, R, c0, c1;
+            if (!td5_track_shortcut_get(i, &F, &R, &c0, &c1)) continue;
+            if (s_fd3_tf[i][s] < 0 && raw >= F - 1 && raw <= F + 3) s_fd3_tf[i][s] = rel;
+            if (s_fd3_tf[i][s] >= 0 && raw >= c0 && raw <= c1) s_fd3_took[i][s] = 1;
+#ifndef TD5RE_RELEASE
+            if (raw >= c0 && raw <= c1 && (rel % 15) == 0 && td5_env_flag_off("TD5RE_FD3_TRACE"))
+                TD5_LOG_I(LOG_TAG, "fd3trace: rel=%d slot=%d span=%d sub=%d v=%d x=%d z=%d y=%d steer=%d yaw=%d",
+                          rel, s, raw, (int)a->track_sub_lane_index, (int)(a->longitudinal_speed >> 8),
+                          (int)(a->world_pos.x >> 8), (int)(a->world_pos.z >> 8), (int)(a->world_pos.y >> 8),
+                          (int)a->steering_command, (int)(((a->euler_accum.yaw) >> 8) & 0xFFF));
+#endif
+            if (s_fd3_tf[i][s] >= 0 && s_fd3_tr[i][s] < 0 && raw >= R && raw <= R + 6) s_fd3_tr[i][s] = rel;
+        }
+    }
+}
 /* [round F FD feature 4] per roundabout: which racers drove the main half (bit s) and the corridor half */
 static unsigned s_fd4_main[32], s_fd4_corr[32];
 static void st_fd4_tick(void)
@@ -1985,6 +2030,30 @@ static void st_fd1_reset(void)
     s_fd1_fla[0] = s_fd1_fla[1] = s_fd1_fla[2] = s_fd1_fla[3] = 0;
     s_fd1_start_cls = -1; s_fd1_p0_acc0 = s_fd1_p0_acc = 0;
     s_fd1_p0_rj_lo = 99; s_fd1_p0_rj_hi = -1;
+}
+static int st_fd3_verdict(char *un, size_t cap)
+{
+    const int n = td5_track_shortcut_count();
+    int i, s, took = 0, stayed = 0, gain_ok = 1, compared = 0;
+    char per[200];
+    size_t o = 0;
+    per[0] = 0;
+    for (i = 0; i < n && i < FD3_MAX; i++) {
+        long tc = 0, tm = 0; int nc = 0, nm = 0;
+        for (s = 0; s < TD5_MAX_RACER_SLOTS; s++) {
+            if (s_fd3_tf[i][s] < 0 || s_fd3_tr[i][s] < 0) continue;
+            if (s_fd3_took[i][s]) { tc += s_fd3_tr[i][s] - s_fd3_tf[i][s]; nc++; }
+            else                  { tm += s_fd3_tr[i][s] - s_fd3_tf[i][s]; nm++; }
+        }
+        took += nc; stayed += nm;
+        if (nc > 0 && nm > 0) { compared++; if (tc * nm >= tm * nc) gain_ok = 0; }
+        if (o < sizeof per - 48)
+            o += (size_t)snprintf(per + o, sizeof per - o, "%s#%d %d took %ld t, %d stayed %ld t", i ? "; " : "", i,
+                                  nc, nc ? tc / nc : -1L, nm, nm ? tm / nm : -1L);
+    }
+    snprintf(un, cap, "shortcuts %d; finished %d/%d stalls %d; racers on a shortcut %d, on the main road %d (%s); "
+             "compared %d", n, s_fd1_finished, s_fd1_racers, s_fd1_stall_left + s_fd1_stall_other, took, stayed, per, compared);
+    return n <= 0 || s_fd1_racers <= 0 || s_fd1_finished < s_fd1_racers || took <= 0 || !gain_ok;
 }
 static int st_fd4_verdict(char *un, size_t cap)
 {
@@ -3459,6 +3528,9 @@ static void st_reset_scenario_fields(void)
     if (s_fd6_by_us & 4u) _putenv("TD5RE_TG_ARCH=");
     if (s_fd6_by_us & 8u) _putenv("TD5RE_AUTOTRACK_REUSE=");
     s_fd6_by_us = 0;
+    if (s_fd3_by_us & 1u) _putenv("TD5RE_AUTOTRACK_SEED=");                           /* [round F FD feature 3] */
+    if (s_fd3_by_us & 2u) _putenv("TD5RE_AUTOTRACK_REUSE=");
+    s_fd3_by_us = 0;
     if (s_zc_mix_by_us) { _putenv("TD5RE_AI_BRANCH_RNG_MIX="); s_zc_mix_by_us = 0; }
     if (s_fd1_grid_by_us) { _putenv("TD5RE_GRID_MAIN_LANE="); s_fd1_grid_by_us = 0; }
     td5_chaos_commit_config(NULL);
@@ -4355,6 +4427,12 @@ static void st_apply_scenario(const RaceScenario *sc)
         if (!getenv("TD5RE_TG_SETPIECES")) { _putenv("TD5RE_TG_SETPIECES=-1"); s_fd6_by_us |= 2u; }
         if (!getenv("TD5RE_TG_ARCH")) { _putenv("TD5RE_TG_ARCH=1"); s_fd6_by_us |= 4u; }
         if (!getenv("TD5RE_AUTOTRACK_REUSE")) { _putenv("TD5RE_AUTOTRACK_REUSE=0"); s_fd6_by_us |= 8u; }   /* the arch span is the build's */
+        _putenv("TD5RE_RACE_WAIT_ALL_AI=1");
+    }
+    if (sc->u_check == 507) {   /* [round F FD feature 3] */
+        st_fd3_reset();
+        if (!getenv("TD5RE_AUTOTRACK_SEED")) { _putenv("TD5RE_AUTOTRACK_SEED=99991"); s_fd3_by_us |= 1u; }
+        if (!getenv("TD5RE_AUTOTRACK_REUSE")) { _putenv("TD5RE_AUTOTRACK_REUSE=0"); s_fd3_by_us |= 2u; }
         _putenv("TD5RE_RACE_WAIT_ALL_AI=1");
     }
     if (sc->u_check == 505) {   /* [round F FD feature 5] */
@@ -5980,8 +6058,9 @@ static void st_sim_sample(const RaceScenario *sc, int tick)
         if (sc->u_check == 411 || sc->u_check == 412)                   /* [round Z ZA] */
             st_za_tick(tick - s_race_start_tick);
         if (sc->u_check == 501 || sc->u_check == 502 || sc->u_check == 503 || sc->u_check == 504 ||
-            sc->u_check == 505 || sc->u_check == 506)   /* [round F FD] */
+            sc->u_check == 505 || sc->u_check == 506 || sc->u_check == 507)   /* [round F FD] */
             st_fd1_tick(tick - s_race_start_tick);
+        if (sc->u_check == 507) st_fd3_tick(tick - s_race_start_tick);   /* [round F FD feature 3] */
         if (sc->u_check == 506) st_fd6_tick();   /* [round F FD feature 6] */
         if (sc->u_check == 504) st_fd4_tick();   /* [round F FD feature 4] */
         if (sc->u_check == 505) st_fd5_tick();   /* [round F FD feature 5] */
@@ -6554,6 +6633,9 @@ static void st_tick_races(uint32_t now)
                                nu < s_fd1_racers;
                         break;
                     }
+                    case 507:   /* [round F FD feature 3] shortcuts: taken, and quicker */
+                        fail = st_fd3_verdict(un, sizeof un);
+                        break;
                     case 504:   /* [round F FD feature 4] roundabouts: both halves, arm traffic */
                         fail = st_fd4_verdict(un, sizeof un);
                         break;

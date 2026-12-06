@@ -4848,6 +4848,14 @@ static int trf_dyn_spawn_in_window(int slot, int anchor, int win_lo, int win_hi)
                         if (want_branch) continue;
                         bspan = -1;
                     }
+                    /* [round F FD feature 3] a SHORTCUT is one dirt lane the racers take at speed: a car placed on
+                     * it blocks the only lane (seed 99991: two racers hit a slow car at corridor span 2210 and the
+                     * rest queued behind it). TD5RE_TRAFFIC_SHORTCUT=1 puts traffic back on shortcuts. */
+                    if (bspan >= 0 && td5_track_span_shortcut(bspan) == 2 &&
+                        !td5_env_int("TD5RE_TRAFFIC_SHORTCUT", 0, 0, 1)) {
+                        if (want_branch) continue;
+                        bspan = -1;
+                    }
                     /* [round F FD feature 5] a divided stretch's oncoming carriageway: its traffic drives AT the
                      * racers who take it, so never place one with a racer within TD5RE_TRAFFIC_DIV_CLEAR spans
                      * (default 40) of this stretch of road -- no car spawned in a racer's face */

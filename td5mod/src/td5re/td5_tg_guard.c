@@ -1945,6 +1945,37 @@ static void tg_pair_arbitrate(const unsigned char *b, size_t buflen,
     }
 }
 
+/* [round F FD feature 3] does this mesh stand on a shortcut's chord? A billboard is its disc about the origin, any
+ * other mesh its vertices (world units). The chord's carriageway plus TG_SC_GUARD_PAD (its verge). */
+#define TG_SC_GUARD_PAD 1200.0
+long s_guard_sc_rejects;
+static int tg_guard_mesh_on_shortcut(const unsigned char *b, size_t off, size_t mlen)
+{
+    const int    tag    = (int)tg_rd_u16(b + off + 0x02);
+    const unsigned int vtxcnt = tg_rd_u32(b + off + 0x08);
+    const unsigned int vtxoff = tg_rd_u32(b + off + 0x30);
+    unsigned int vi;
+    if (tag) {
+        const double ox = (double)tg_rd_f32(b + off + 0x1C) / 256.0;
+        const double oz = (double)tg_rd_f32(b + off + 0x24) / 256.0;
+        double half = 0.0;
+        for (vi = 0; vi < vtxcnt; vi++) {
+            const unsigned char *vp = b + off + vtxoff + (size_t)vi * TD5_TG_VTX_SIZE;
+            double lx;
+            if ((size_t)(vp + 12 - b) > off + mlen) break;
+            lx = fabs((double)tg_rd_f32(vp));
+            if (lx > half) half = lx;
+        }
+        return tg_shortcut_chord_touch(ox, oz, half, TG_SC_GUARD_PAD);
+    }
+    for (vi = 0; vi < vtxcnt; vi++) {
+        const unsigned char *vp = b + off + vtxoff + (size_t)vi * TD5_TG_VTX_SIZE;
+        if ((size_t)(vp + 12 - b) > off + mlen) break;
+        if (tg_shortcut_chord_touch((double)tg_rd_f32(vp), (double)tg_rd_f32(vp + 8), 0.0, TG_SC_GUARD_PAD)) return 1;
+    }
+    return 0;
+}
+
 int tg_guard_validate_entry(const TG_NodeList *nl, int ring, int s0,
                                    int ns, TG_Buf *meshes, size_t *moff,
                                    int *pnmesh)
@@ -2060,6 +2091,14 @@ int tg_guard_validate_entry(const TG_NodeList *nl, int ring, int s0,
                       tg_guard_mesh_on_road_cls(nl, ring, b, off, mlen,
                                                 win_lo, win_hi, cls,
                                                 &depth, &si));
+            /* [round F FD feature 3] scenery standing on a SHORTCUT's chord: the lateral test above reads the chord
+             * as a band along each main node's normal, which it is not (td5_tg_branch.c tg_shortcut_chord_touch).
+             * TD5RE_TG_SHORTCUT_GUARD=0 = no such check. */
+            if (!onroad && !exempt && (cls == TG_GKC_SCENERY || cls == TG_GKC_FURNITURE) && tg_shortcut_any() &&
+                td5_env_int("TD5RE_TG_SHORTCUT_GUARD", 1, 0, 1) && tg_guard_mesh_on_shortcut(b, off, mlen)) {
+                onroad = 1; si = s0; depth = 0.0;
+                s_guard_sc_rejects++;
+            }
             s_tg_zone_us[TG_ZONE_GUARD_ROAD] += td5_plat_time_us() - s_tg_guard_t0;
             s_tg_zone_n[TG_ZONE_GUARD_ROAD]++;
             if (onroad && kind == TG_GK_SKIRT) {    /* [ROUND 1029 V] confirm per quad, drop those only */

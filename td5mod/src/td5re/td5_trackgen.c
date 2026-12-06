@@ -2872,6 +2872,24 @@ int tg_emit_strip(const TG_NodeList *nl, TG_Buf *out, int *out_spans)
                       out->len, (unsigned)(vtx_off + vtx_count * 6));
             ok = 0;
         }
+        /* [round F FD feature 3] SHORTCUTS for the runtime (td5_track.c sc_parse): u32 'SCUT', u32 n, then per shortcut
+         * u32 F, R, corridor first, corridor last. Read by the AI (TD5RE_AI_SHORTCUT: never / by the fork roll /
+         * always). Only written when a shortcut was built, so every other build keeps its bytes. First in the chain. */
+        if (ok) {
+            int j, ns = 0;
+            for (j = 0; j < s_fork_count; j++) if (s_forks[j].kind == TG_FORK_SHORTCUT) ns++;
+            if (ns > 0) {
+                tg_put_u32(out, 0x54554353u);
+                tg_put_u32(out, (unsigned int)ns);
+                for (j = 0; j < s_fork_count; j++) {
+                    if (s_forks[j].kind != TG_FORK_SHORTCUT) continue;
+                    tg_put_u32(out, (unsigned int)s_forks[j].F);
+                    tg_put_u32(out, (unsigned int)s_forks[j].R);
+                    tg_put_u32(out, (unsigned int)s_forks[j].cbase);
+                    tg_put_u32(out, (unsigned int)(s_forks[j].cbase + tg_fork_clen(j) - 1));
+                }
+            }
+        }
         /* [round F FD feature 5] DIVIDED stretches for the runtime (td5_track.c ld_parse): u32 'LDIR', u32 n, then per
          * run u32 lo, hi, dir (0 every lane forward, 1 every lane oncoming).
          * Only written when a stretch was built, so every other build keeps its bytes. First in the trailer chain. */
@@ -3740,6 +3758,7 @@ static int tg_scenery_begin(const TG_NodeList *nl, int nspans, int lanes)
     tg_meshtag_reset(nentries);   /* [PICK] per-(entry,slot) kind sidecar */
 
     s_guard_rejects = 0;   /* [R7 GUARD] per-build tally, reported below */
+    s_guard_sc_rejects = 0;   /* [round F FD feature 3] of those, on a shortcut's chord */
     s_guard_row_frames = 0;
     s_guard_residual = 0;
     s_guard_ex_scope_hits = 0;
@@ -4003,6 +4022,10 @@ static int tg_scenery_entry(int e)
                         /* [round F FD feature 4] a roundabout corridor's flank scenery would be placed off the MAIN
                          * node's frame, i.e. inside the island: the island carries its own dressing */
                         if (s_forks[fi].kind == TG_FORK_ROUNDABOUT) continue;
+                        /* [round F FD feature 3] a SHORTCUT's chord crosses the inside of its detour, so flank scenery
+                         * set out from the main node's frame lands ON the dirt road (seed 99991: a tree line across
+                         * corridor span 2200). The chord keeps the open ground the detour already has. */
+                        if (s_forks[fi].kind == TG_FORK_SHORTCUT) continue;
                         /* [round F FD feature 5] a divided stretch's corridor is the oncoming carriageway: the main
                          * node's flank set would stand in the median, but its own tree line and buildings stand past
                          * its outer edge, where the road's left side would have had them without the stretch.
@@ -4112,10 +4135,18 @@ static int tg_scenery_entry(int e)
                             if (tg_span_in_tunnel(si) &&
                                 td5_env_flag_on("TD5RE_R8_BORE_MEDIAN"))
                                 gore_page = TD5_TG_PAGE_R8_BRIDGE + 0;
-                            if (!tg_emit_gore(nl, si, sh0, sh1, gw0, gw1,
+                            /* [round F FD feature 3] a SHORTCUT's corridor is not beside the road here (its chord rides
+                             * its own frame), so the gore floor runs to the corridor's OUTER edge, where the ground
+                             * skirt starts: to its inner edge it left a corridor-wide strip of no ground along the
+                             * old bow line (seed 99991: two pale crescents inside the detour). */
+                            const int sc_gore = s_forks[fi].kind == TG_FORK_SHORTCUT;
+                            if (!tg_emit_gore(nl, si, sh0, sh1, sc_gore ? -gw0 : gw0, sc_gore ? -gw1 : gw1,
                                               gore_page, &meshes, tg_fork_side(fi),
                                               0))
                                 ok = 0;
+                            /* ...and it is ground the chord crosses, so the guard judges it as ground (legal under
+                             * a road), not as scenery standing on the shortcut */
+                            if (sc_gore) tg_guard_mark(moff[nmesh - 1], meshes.len, TG_GK_TERRAIN, si);
                             if (tg_span_in_tunnel(si))
                                 tg_acct(TG_ACCT_R8_BRIDGE, si);
                         }
@@ -4591,6 +4622,9 @@ static int tg_scenery_end(TG_Buf *out)
              * of scenery meshes that WOULD have stood in the road, dropped (or,
              * in report-only mode, logged) by the post-emit backstop. "clean"
              * means the whole strip validated against the carriageway. */
+            if (s_guard_sc_rejects)
+                TD5_LOG_I(LOG_TAG, "trackgen: [SHORTCUT] guard: %ld scenery mesh(es) stood on a shortcut's chord, dropped",
+                          s_guard_sc_rejects);
             if (!tg_guard_enabled())
                 TD5_LOG_I(LOG_TAG, "on-road guard: DISABLED (TD5RE_R7_GUARD=0)");
             else if (s_guard_rejects)

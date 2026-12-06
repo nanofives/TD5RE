@@ -631,6 +631,7 @@ static double tg_road_cost(const TG_NodeList *nl, int s0, int s1)
         /* A fork window forbids structures, so ground that would need one
          * there becomes a giant cut or fill: price it as such. */
         if (tg_span_in_fork_run(s) && d > 1500.0) c += (d - 1500.0) / 250.0;
+        if (tg_span_in_detour(s, 2) && (k != TG_ST_NONE || d > 1500.0)) c += 6.0 + (d > 1500.0 ? (d - 1500.0) / 250.0 : 0.0);   /* [round F FD feature 3] a shortcut needs no structure there */
         if (s_rn[i].wet) c += 1.0;
         /* [round F FD item C] water under a PLANNED fork window gets a deck now (tg_road_classify), and a deck in the
          * fork proper skips the fork (tg_fork_place): steer the window onto dry ground when a candidate can (seed
@@ -692,6 +693,11 @@ static void tg_walk_save(const TG_NodeList *nl, TG_WalkSave *s, double x, double
     s->struct_n = s_struct_n; s->struct_fin = s_struct_fin; s->rn_n = s_rn_n;
 }
 
+typedef struct TG_Detour_s { int first, len, side, nt, narc, cancelled, slides, last_ok; double ang; } TG_Detour;   /* [round F FD feature 3] the detour plan (below) */
+static int tg_detour_at(int si);
+static int tg_detour_gate(TG_Detour *d, double x0, double z0, double hd, double span_len);
+static double tg_detour_phi(const TG_Detour *d, int j);
+static TG_Detour *tg_detour_ptr(int d);
 /* Push one candidate section. Returns 0 if it self-overlaps. Leaves the walk
  * state in the caller's variables (rolled back by the caller on reject). */
 static int tg_walk_push_section(const TD5_TrackGenSpec *spec, TG_NodeList *nl,
@@ -767,6 +773,17 @@ static int tg_walk_push_section(const TD5_TrackGenSpec *spec, TG_NodeList *nl,
                 heading = hd + (double)rsd * tg_roundabout_heading(rpi, j, rl);
             }
         }
+        {   /* [round F FD feature 3] DETOUR: inside a planned detour window the main road follows the detour profile
+             * off its entry heading (the two nodes at the window's first node), whatever the section rolled */
+            TG_Detour *dt = tg_detour_ptr(tg_detour_at(nl->count));
+            if (dt && dt->first >= 1 && dt->first < nl->count) {
+                const TG_Node *da = &nl->v[dt->first - 1], *db = &nl->v[dt->first];
+                const double hd = atan2(db->x - da->x, db->z - da->z);
+                /* at the window's first span: is the shortcut's ground there? else the window slides on */
+                if (nl->count - dt->first == 1 && !tg_detour_gate(dt, db->x, db->z, hd, span_len)) dt = NULL;
+                if (dt) heading = hd + (double)dt->side * tg_detour_phi(dt, nl->count - dt->first);
+            }
+        }
         x += sin(heading) * span_len;
         z += cos(heading) * span_len;
         lanes_here = lane_vary ? p->sec_lanes : spec->lanes;
@@ -818,6 +835,197 @@ static int tg_arch_wanted(int want_nodes, int *at_out)
     return 1;
 }
 
+/* [round F FD feature 3] DELIBERATE DETOURS (Mariano 2026-12-06: "Deliberate detours", a shortcut saves >= 15%).
+ * The walk plans up to TG_DT_MAX detour windows per seed (TD5RE_TG_SHORTCUTS: -1 rolled 0..2, the recommended count;
+ * 0 off; N exactly N), one per equal share of the lap at a hashed point, slid forward until it is clear of every
+ * planned fork window (+-30), the grid and the finish. Inside a window the main road ignores the rolled section and
+ * follows a fixed heading profile off its entry heading, like the roundabout bow: S0 straight spans, a tight turn OUT
+ * by A, one long sweeping arc back across by 2A, a tight turn back to the entry heading, S0 straight spans. The
+ * profile is antisymmetric, so the road leaves the window on its entry line and heading. The arc's radius is kept
+ * above the bulge depth, so the normals on the chord side never cross before the chord (no fold), and the depth is
+ * kept under the corridor lateral cap. tg_shortcut_place (td5_tg_branch.c) then lays the shortcut across the chord.
+ * A window the walk cannot follow (boxed in: TG_DT_CANCEL_AT rejected attempts on it) is dropped and the road there
+ * is an ordinary one. Knobs: TD5RE_TG_DETOUR_ANGLE_MIN/_MAX (degrees, 60/75), TD5RE_TG_DETOUR_TIGHT_R (units, 9000),
+ * TD5RE_TG_DETOUR_DEPTH (units, max bulge depth, 23000). Stateless in the seed; the cancel flags reset per walk. */
+#define TG_DT_MAX 4
+#define TG_DT_S0 4
+#define TG_DT_CANCEL_AT 10
+static TG_Detour s_dt[TG_DT_MAX];
+static int s_dt_n;
+static TG_Detour *tg_detour_ptr(int d) { return (d >= 0 && d < s_dt_n) ? &s_dt[d] : NULL; }
+
+/* heading offset of span j (1..len) of detour d, radians, before the side sign */
+static double tg_detour_phi(const TG_Detour *d, int j)
+{
+    const int s0 = TG_DT_S0, nt = d->nt, na = d->narc;
+    if (j <= s0 || j > s0 + 2 * nt + na) return 0.0;
+    j -= s0;
+    if (j <= nt) return d->ang * ((double)j - 0.5) / (double)nt;
+    j -= nt;
+    if (j <= na) return d->ang - 2.0 * d->ang * ((double)j - 0.5) / (double)na;
+    j -= na;
+    return -d->ang + d->ang * ((double)j - 0.5) / (double)nt;
+}
+
+/* the bulge depth of a profile (max |lateral| off the entry line), units */
+static double tg_detour_depth(const TG_Detour *d, double span_len)
+{
+    double lat = 0.0, mx = 0.0;
+    int j;
+    for (j = 1; j <= d->len; j++) {
+        lat += sin(tg_detour_phi(d, j)) * span_len;
+        if (fabs(lat) > mx) mx = fabs(lat);
+    }
+    return mx;
+}
+
+/* the largest distance between a profile node and the chord row beside it (rows evenly spaced on the chord, as
+ * tg_shortcut_eval_chord lays them), units: what the corridor lateral cap has to hold */
+static double tg_detour_maxlat(const TG_Detour *d, double span_len)
+{
+    static double us[TD5_TG_BYPASS_MAXK], vs[TD5_TG_BYPASS_MAXK];
+    double u = 0.0, v = 0.0, mx = 0.0;
+    int j;
+    if (d->len + 1 >= TD5_TG_BYPASS_MAXK) return 1e30;
+    us[0] = vs[0] = 0.0;
+    for (j = 1; j <= d->len; j++) {
+        u += cos(tg_detour_phi(d, j)) * span_len; v += sin(tg_detour_phi(d, j)) * span_len;
+        us[j] = u; vs[j] = v;
+    }
+    for (j = 0; j <= d->len; j++) {
+        const double h = hypot(us[j] - us[d->len] * (double)j / (double)d->len, vs[j]);
+        if (h > mx) mx = h;
+    }
+    return mx;
+}
+
+/* [round F FD feature 3] the walk reaches detour d's first span at (x0, z0) on heading hd: the shortcut will run
+ * straight on along that line and the road will bulge to d->side. Water or steep ground on the chord (or water under
+ * the bulge) would refuse the shortcut later (tg_shortcut_eval_chord), so the window slides 10 spans on instead, up
+ * to TG_DT_SLIDE_MAX times while it stays clear of the fork runs and the other detours; past that it is dropped.
+ * Returns 1 when the detour starts here. */
+#define TG_DT_SLIDE_MAX 30
+static int tg_detour_gate(TG_Detour *d, double x0, double z0, double hd, double span_len)
+{
+    const double sx = sin(hd), sz = cos(hd);
+    double chord = 0.0, s, u = 0.0, v = 0.0;
+    const char *why = NULL;
+    const int steep_pct = tg_shortcut_steep_pct();
+    int j, k, n_s = 0, n_steep = 0;
+    for (j = 1; j <= d->len; j++) chord += cos(tg_detour_phi(d, j)) * span_len;
+    for (s = 4.0 * span_len; s <= chord - 4.0 * span_len && !why; s += span_len * 0.5) {
+        const double px = x0 + sx * s, pz = z0 + sz * s;
+        n_s++;
+        if (tg_world_is_water(px, pz)) why = "water on the chord";
+        else if (tg_world_slope(px, pz) >= TG_WORLD_STEEP_SLOPE) n_steep++;
+    }
+    if (!why && n_steep * 100 > steep_pct * (n_s > 0 ? n_s : 1)) why = "steep ground on the chord";
+    for (j = 1; j <= d->len && !why; j++) {   /* the bulge: no deck or bore in a detour */
+        const double ph = hd + (double)d->side * tg_detour_phi(d, j);
+        u += sin(ph) * span_len; v += cos(ph) * span_len;
+        if (tg_world_is_water(x0 + u, z0 + v)) why = "water under the bulge";
+    }
+    if (!why) return 1;
+    /* slide on in steps of 10 spans, over any fork run in the way, while the slide budget and the lap last */
+    for (k = d->first + 10; d->slides < TG_DT_SLIDE_MAX && k + d->len + 60 <= d->last_ok; k += 10) {
+        int q, e, clear = 1;
+        d->slides++;
+        for (q = k - 30; q <= k + d->len + 30 && clear; q++) if (tg_span_in_fork_run(q)) clear = 0;
+        for (e = 0; e < s_dt_n && clear; e++)
+            if (&s_dt[e] != d && !s_dt[e].cancelled && k - 30 <= s_dt[e].first + s_dt[e].len && k + d->len + 30 >= s_dt[e].first) clear = 0;
+        if (!clear) continue;
+        TD5_LOG_I(LOG_TAG, "trackgen: [DETOUR] %d slides from node %d to %d: %s", (int)(d - s_dt), d->first, k, why);
+        d->first = k;
+        return 0;
+    }
+    d->cancelled = 1;
+    TD5_LOG_I(LOG_TAG, "trackgen: [DETOUR] %d at node %d dropped: %s, no room to slide on", (int)(d - s_dt), d->first, why);
+    return 0;
+}
+
+int tg_detour_count(void) { return s_dt_n; }
+/* detour d: its first node, span count, side; 0 when it does not exist or was dropped by the walk */
+int tg_detour_get(int d, int *first, int *len, int *side)
+{
+    if (d < 0 || d >= s_dt_n || s_dt[d].cancelled) return 0;
+    if (first) *first = s_dt[d].first;
+    if (len) *len = s_dt[d].len;
+    if (side) *side = s_dt[d].side;
+    return 1;
+}
+/* 1 when node/span si lies in a live detour window (margin m spans either side) */
+int tg_span_in_detour(int si, int m)
+{
+    int d;
+    for (d = 0; d < s_dt_n; d++)
+        if (!s_dt[d].cancelled && si >= s_dt[d].first - m && si <= s_dt[d].first + s_dt[d].len + m) return 1;
+    return 0;
+}
+static int tg_detour_at(int si)
+{
+    int d;
+    for (d = 0; d < s_dt_n; d++)
+        if (!s_dt[d].cancelled && si > s_dt[d].first && si <= s_dt[d].first + s_dt[d].len) return d;
+    return -1;
+}
+
+static void tg_detour_plan(int want_nodes, double span_len)
+{
+    int want = td5_env_int("TD5RE_TG_SHORTCUTS", -1, -1, 8), d;
+    const int amin = td5_env_int("TD5RE_TG_DETOUR_ANGLE_MIN", 60, 20, 85);
+    const int amax = td5_env_int("TD5RE_TG_DETOUR_ANGLE_MAX", 75, 20, 85);
+    const double rt = (double)td5_env_int("TD5RE_TG_DETOUR_TIGHT_R", 9000, 3000, 60000);
+    /* the corridor's largest lateral off the road (tg_detour_maxlat), before the mouth offset: under the corridor cap */
+    /* 19500: the mouth offset of a 7-lane road (4500) still fits the cap (seed 2, detour at 901: 25873 with 21349) */
+    const double dmax = (double)td5_env_int("TD5RE_TG_DETOUR_DEPTH", 19500, 6000, 26000);
+    s_dt_n = 0;
+    memset(s_dt, 0, sizeof s_dt);
+    if (td5_geo_loaded()) return;
+    if (want < 0) want = (int)(tg_roll_hash_at(0x2205F003u, 0) % 3u);
+    if (want > TG_DT_MAX) want = TG_DT_MAX;
+    for (d = 0; d < want; d++) {
+        TG_Detour t;
+        const int lo = TD5_TG_GRID_SPAN + 80, hi = want_nodes - 140;
+        const double share = (double)(hi - lo) / (double)want;
+        int at, tries, k, clear = 0;
+        memset(&t, 0, sizeof t);
+        t.ang = (double)(amin + (int)(tg_roll_hash_at(0x2205F010u, d) % (unsigned)(amax >= amin ? amax - amin + 1 : 1)))
+              * TD5_TG_PI / 180.0;
+        t.side = (tg_roll_hash_at(0x2205F011u, d) & 1u) ? 1 : -1;
+        t.nt = (int)ceil(t.ang / (span_len / rt));
+        /* the longest arc whose shortcut stays under the lateral cap (rows evenly spaced on the chord, own frame:
+         * no radius rule, the normals no longer matter) */
+        for (t.narc = 80; t.narc >= 20; t.narc -= 2) {
+            t.len = 2 * TG_DT_S0 + 2 * t.nt + t.narc;
+            if (tg_detour_maxlat(&t, span_len) <= dmax) break;
+        }
+        if (t.narc < 20) continue;
+        t.len = 2 * TG_DT_S0 + 2 * t.nt + t.narc;
+        if (hi - lo < t.len + 40 || share < (double)t.len + 40.0) break;
+        at = lo + (int)(share * (double)d) + (int)((tg_roll_hash_at(0x2205F012u, d) % 1000u) / 1000.0 *
+                                                   (share - (double)t.len - 30.0));
+        /* from the rolled point in this detour's share on, then round from the start of the lap */
+        for (tries = 0; tries < (hi - lo) / 10 + 2 && !clear; tries++, at += 10) {
+            if (at + t.len + 60 > hi + 60) at = lo;
+            clear = 1;
+            for (k = at - 30; k <= at + t.len + 30 && clear; k++) if (tg_span_in_fork_run(k)) clear = 0;
+            for (k = 0; k < s_dt_n && clear; k++)
+                if (at - 30 <= s_dt[k].first + s_dt[k].len && at + t.len + 30 >= s_dt[k].first) clear = 0;
+        }
+        if (!clear) {
+            TD5_LOG_I(LOG_TAG, "trackgen: [DETOUR] %d: no window clear of the forks", d);
+            continue;
+        }
+        t.first = at - 10;
+        t.last_ok = hi + 60;
+        s_dt[s_dt_n++] = t;
+        TD5_LOG_I(LOG_TAG, "trackgen: [DETOUR] %d planned at node %d, %d spans (turn %d deg, tight %d spans, arc %d "
+                  "spans radius %.0f), side %+d, depth %.0f, shortcut lateral up to %.0f", d, t.first, t.len,
+                  (int)(t.ang * 180.0 / TD5_TG_PI + 0.5), t.nt, t.narc, span_len * (double)t.narc / (2.0 * t.ang), t.side,
+                  tg_detour_depth(&t, span_len), tg_detour_maxlat(&t, span_len));
+    }
+}
+
 int tg_build_centerline(const TD5_TrackGenSpec *spec, TG_NodeList *nl,
                         int section_tally[TD5_TG_SECTION_COUNT])
 {
@@ -850,6 +1058,7 @@ int tg_build_centerline(const TD5_TrackGenSpec *spec, TG_NodeList *nl,
 
     s_arch_span = -1; s_arch_lanes = 0; s_arch_from = 0;
     if (!tg_world_ready()) tg_world_build(spec->seed, spec->target_spans);
+    tg_detour_plan(want_nodes, span_len);   /* [round F FD feature 3] (after the world: tg_roll_hash_at, forks) */
     s_spec = spec;
     s_max_grade = spec->max_grade_x1000 / 1000.0;
     if (s_max_grade <= 0.0) s_max_grade = 0.12;
@@ -971,7 +1180,7 @@ int tg_build_centerline(const TD5_TrackGenSpec *spec, TG_NodeList *nl,
                 && ((cur_lanes >= 3 && cur_lanes <= 4) || seam > (int)(0.85 * want_nodes))) {   /* something to narrow */
                 int q2, clear = 1;
                 for (q2 = seam - 20; q2 <= seam + p.len_spans + 20 && clear; q2++)
-                    if (q2 >= 0 && tg_span_in_fork_run(q2)) clear = 0;
+                    if (q2 >= 0 && (tg_span_in_fork_run(q2) || tg_span_in_detour(q2, 0))) clear = 0;
                 if (clear) {
                     arch_this = 1;
                     want = cur_lanes - 2 >= 2 ? cur_lanes - 2 : (cur_lanes > 2 ? 2 : cur_lanes);
@@ -1005,6 +1214,7 @@ int tg_build_centerline(const TD5_TrackGenSpec *spec, TG_NodeList *nl,
                 }
                 for (q = seam - 2; ok_here && q <= seam + 2; q++)
                     if (tg_span_in_fork_run(q) || tg_struct_kind(q) != TG_ST_NONE) ok_here = 0;
+                if (ok_here && tg_span_in_detour(seam, TD5_TG_BRANCH_WIDEN + 6)) ok_here = 0;   /* [round F FD feature 3] one lane count over a detour */
                 if (ok_here) {
                     int nb = cur_base;
                     if (side == 2)       nb += (want > cur_lanes) ? -1 : 1;
@@ -1135,6 +1345,14 @@ int tg_build_centerline(const TD5_TrackGenSpec *spec, TG_NodeList *nl,
             cur_lanes = save_lanes; cur_base = save_base;
             if (any_cap && !any_overlap) rejected_cap++; else rejected_overlap++;
             attempts++;
+            if (attempts >= TG_DT_CANCEL_AT) {   /* [round F FD feature 3] a detour the walk cannot follow is dropped */
+                const int dd = tg_detour_at(sv.count) >= 0 ? tg_detour_at(sv.count) : tg_detour_at(sv.count + 30);
+                if (dd >= 0) {
+                    s_dt[dd].cancelled = 1;
+                    TD5_LOG_W(LOG_TAG, "trackgen: [DETOUR] %d at node %d dropped: boxed in at node %d after %d attempts",
+                              dd, s_dt[dd].first, sv.count - 1, attempts);
+                }
+            }
             if (attempts >= 40) {
                 TD5_LOG_W(LOG_TAG, "trackgen: boxed in after %d spans; ending "
                           "track early (no continuation found: %d overlap, %d "

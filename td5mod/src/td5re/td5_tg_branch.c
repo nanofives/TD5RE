@@ -412,6 +412,9 @@ int tg_roundabout_window(int si, int *first, int *len, int *side, int *plan)
 static long s_sc_rej[8];   /* 0 side/cap, 1 water, 2 steep, 3 street, 4 main road, 5 saving, 6 fold */
 static double s_sc_best_seen;   /* the best saving any geometrically valid window reached (log) */
 static double s_sc_last_arc, s_sc_last_ins, s_sc_last_cor;   /* the last evaluated window's lengths (log) */
+static const char *s_sc_last_why;   /* why the last evaluated window failed (log) */
+static int s_sc_last_k;             /* at which corridor node */
+static double s_sc_last_t;          /* the distance to the chord there */
 static int tg_shortcut_eval(const TG_NodeList *nl, int F, int L, int lanes, int br, double *lat_out, double *save_out,
                             int *side_out)
 {
@@ -427,6 +430,7 @@ static int tg_shortcut_eval(const TG_NodeList *nl, int F, int L, int lanes, int 
     double fs, mag[TD5_TG_BYPASS_MAXK], arc = 0.0, cor = 0.0, px0 = 0, pz0 = 0, ax0 = 0, az0 = 0;
     double ins = 0.0, ix0 = 0, iz0 = 0;   /* the INSIDE racing line: the main road's inner lane centre */
     int k, j;
+    s_sc_last_why = "window too long"; s_sc_last_k = -1; s_sc_last_t = 0.0;
     if (L + 1 >= TD5_TG_BYPASS_MAXK || B >= nl->count) return 0;
     {   /* which side the chord lies on, from the middle of the bend */
         const double cx = (na->x + nb->x) * 0.5 - nm->x, cz = (na->z + nb->z) * 0.5 - nm->z;
@@ -438,11 +442,12 @@ static int tg_shortcut_eval(const TG_NodeList *nl, int F, int L, int lanes, int 
         const double den = nx * dz - nz * dx;
         double t;
         if (k == 0 || k == L) { mag[k] = mouth; continue; }
-        if (fabs(den) < 1e-6) return 0;
+        if (fabs(den) < 1e-6) { s_sc_last_why = "normal parallel to the chord"; s_sc_last_k = k; return 0; }
         t = ((na->x - n->x) * dz - (na->z - n->z) * dx) / den;         /* distance along the normal to the chord */
         /* a small wiggle the other way (near a mouth) puts the chord just behind the node: hold the mouth there */
         if (t < 0.0 && t > -6000.0) t = 0.0;
-        if (t < 0.0 || t > cap) { s_sc_rej[0]++; return 0; }
+        if (t < 0.0 || t > cap) { s_sc_rej[0]++; s_sc_last_why = t < 0.0 ? "chord behind the road" : "chord past the lateral cap";
+                                  s_sc_last_k = k; s_sc_last_t = t; return 0; }
         mag[k] = t < mouth ? mouth : t;
     }
     for (k = 1; k <= L; k++)  if (mag[k] > mag[k - 1] + rate) mag[k] = mag[k - 1] + rate;
@@ -474,7 +479,7 @@ static int tg_shortcut_eval(const TG_NodeList *nl, int F, int L, int lanes, int 
             const TG_Node *n = &nl->v[A + k];
             const double px = n->x + n->tz * fs * mag[k], pz = n->z - n->tx * fs * mag[k];
             const double along = ((px - na->x) * dx + (pz - na->z) * dz) / dl;
-            if (k > 0 && along < prev + 300.0) { s_sc_rej[6]++; return 0; }
+            if (k > 0 && along < prev + 300.0) { s_sc_rej[6]++; s_sc_last_why = "fold"; s_sc_last_k = k; s_sc_last_t = mag[k]; return 0; }
             prev = along;
         }
     }
@@ -490,16 +495,18 @@ static int tg_shortcut_eval(const TG_NodeList *nl, int F, int L, int lanes, int 
         }
         ax0 = n->x; az0 = n->z; px0 = px; pz0 = pz; ix0 = ix; iz0 = iz;
         if (k < 4 || k > L - 4) continue;                              /* the mouths sit on the road by design */
-        if (tg_world_is_water(px, pz)) { s_sc_rej[1]++; return 0; }
-        if (tg_world_slope(px, pz) >= TG_WORLD_STEEP_SLOPE) { s_sc_rej[2]++; return 0; }
-        if (tg_world_occ_near(px, pz, halfb + TG_SC_MARGIN, TG_WO_STREET)) { s_sc_rej[3]++; return 0; }
+        s_sc_last_k = k; s_sc_last_t = mag[k];
+        if (tg_world_is_water(px, pz)) { s_sc_rej[1]++; s_sc_last_why = "water"; return 0; }
+        if (tg_world_slope(px, pz) >= TG_WORLD_STEEP_SLOPE) { s_sc_rej[2]++; s_sc_last_why = "steep"; return 0; }
+        if (tg_world_occ_near(px, pz, halfb + TG_SC_MARGIN, TG_WO_STREET)) { s_sc_rej[3]++; s_sc_last_why = "street"; return 0; }
         for (j = 0; j < nl->count - 1; j += 2) {                       /* the main road elsewhere */
             const double r = w * 0.5 + halfb + TG_SC_MARGIN;
             if (j >= A + k - 8 && j <= A + k + 8) continue;           /* the road beside this point, mouths included */
-            if ((nl->v[j].x - px) * (nl->v[j].x - px) + (nl->v[j].z - pz) * (nl->v[j].z - pz) < r * r) { s_sc_rej[4]++; return 0; }
+            if ((nl->v[j].x - px) * (nl->v[j].x - px) + (nl->v[j].z - pz) * (nl->v[j].z - pz) < r * r) { s_sc_rej[4]++; s_sc_last_why = "main road"; return 0; }
         }
     }
-    if (arc <= 1.0 || ins <= 1.0) return 0;
+    s_sc_last_why = "";
+    if (arc <= 1.0 || ins <= 1.0) { s_sc_last_why = "zero length"; return 0; }
     for (k = 0; k <= L; k++) lat_out[k] = fs * mag[k];
     /* [round F FD feature 3, orchestrator] the saving is measured against what a racer drives: the INSIDE line of
      * the main road, not its centreline (a corridor one road width inside a shallow bend saves 15% of the centreline
@@ -509,17 +516,211 @@ static int tg_shortcut_eval(const TG_NodeList *nl, int F, int L, int lanes, int 
     *side_out = fs > 0.0 ? 1 : -1;
     return 1;
 }
+/* [round F FD feature 3] MARKING of a shortcut's mouths (TD5RE_TG_SHORTCUT_MARK: 1 default, 0 hidden): no guardrail on
+ * the shortcut's side from the widening before F to F + 10 and from R - 10 to R + 2 (the rail gap a driver reads as
+ * "a road leaves here"), and a direction sign on that kerb 5 spans before the widening, its arrow toward the shortcut.
+ * 0 = neither: the rails and signs of any other road. */
+int tg_shortcut_mark(void)
+{
+    static int s_mark = -2;
+    if (s_mark == -2) s_mark = td5_env_int("TD5RE_TG_SHORTCUT_MARK", 1, 0, 1);
+    return s_mark;
+}
+int tg_shortcut_rail_gap(int si, double side)
+{
+    int f;
+    if (!tg_shortcut_mark()) return 0;
+    for (f = 0; f < s_fork_count; f++) {
+        const TG_Fork *fk = &s_forks[f];
+        if (fk->kind != TG_FORK_SHORTCUT || side * (double)fk->side <= 0.0) continue;
+        if ((si >= fk->F - TD5_TG_BRANCH_WIDEN - 2 && si <= fk->F + 10) || (si >= fk->R - 10 && si <= fk->R + 2)) return 1;
+    }
+    return 0;
+}
+/* the sign's spot: 5 spans before the widening, else 3, 6 .. 15 spans farther back (rank 0..5), when a side street's
+ * mouth takes the nearer spot (seeds 17 and 35: a street at spans 669..673); returns the side, 0 when si is no spot.
+ * *first_spot = the rank-0 span. */
+int tg_shortcut_sign_side(int si, int *rank, int *first_spot)
+{
+    int f, r;
+    if (!tg_shortcut_mark()) return 0;
+    for (f = 0; f < s_fork_count; f++) {
+        if (s_forks[f].kind != TG_FORK_SHORTCUT) continue;
+        for (r = 0; r < TG_SC_SIGN_SPOTS; r++)
+            if (si == s_forks[f].F - TD5_TG_BRANCH_WIDEN - 5 - TG_SC_SIGN_STEP * r) {
+                if (rank) *rank = r;
+                if (first_spot) *first_spot = s_forks[f].F - TD5_TG_BRANCH_WIDEN - 5;
+                return s_forks[f].side;
+            }
+    }
+    return 0;
+}
+/* [round F FD feature 3] the shortcut of a DELIBERATE DETOUR: a STRAIGHT corridor on the chord, its rows spaced
+ * evenly along it and carried by the corridor's own frame (s_ra_frame, as a roundabout's), not by laterals on the
+ * main nodes' normals. Across a detour's arc those normals converge on the arc's centre, which lies only a few
+ * thousand units past the chord, so laterals bunched the corridor's rows to ~240 units at the apex and the window
+ * failed the fold check (seed 99991, detour at 1374: 67 degrees, arc radius 26937, depth 22672). The detour leaves
+ * and rejoins its entry line on that line's heading (td5_tg_road.c), so the chord is tangent to the road at both
+ * mouths. Fills the row centres + tangents (s_sc_cx/cz/tx/tz), the equivalent laterals (|row - main node|, signed by
+ * side, for the code that asks a lateral), the saving and the side. Same checks as tg_shortcut_eval. */
+/* [round F FD feature 3] how much of a detour's chord may cross steep ground (%, TD5RE_TG_SHORTCUT_STEEP_PCT, default
+ * 20): the corridor's rows take the road's heights and the network conforms the ground to them, so a little steep
+ * ground is a cutting, not a cliff; any steep point refused 7 of 9 detours in a 7-seed test */
+int tg_shortcut_steep_pct(void)
+{
+    static int s_pct = -2;
+    if (s_pct == -2) s_pct = td5_env_int("TD5RE_TG_SHORTCUT_STEEP_PCT", 20, 0, 100);
+    return s_pct;
+}
+/* [round F FD feature 3] Does a disc (x, z, r) touch a shortcut's chord, its carriageway plus `pad`? The on-road guard
+ * asks it for scenery: every flank setback is measured along a MAIN node's normal against tg_carriageway_reach, and a
+ * chord crosses those normals at an angle, so a tree set back "past the corridor" can stand on the dirt (seed 99991:
+ * a tree line across corridor span 2200). No shortcut: 0, no work. */
+int tg_shortcut_chord_touch(double x, double z, double r, double pad)
+{
+    int f;
+    for (f = 0; f < s_fork_count; f++) {
+        const TG_RaFrame *fr = &s_ra_frame[f];
+        double ax, az, dx, dz, l2, t, hw;
+        if (s_forks[f].kind != TG_FORK_SHORTCUT || fr->n < 2) continue;
+        ax = fr->cx[0]; az = fr->cz[0]; dx = fr->cx[fr->n - 1] - ax; dz = fr->cz[fr->n - 1] - az;
+        l2 = dx * dx + dz * dz;
+        t = l2 > 0.0 ? ((x - ax) * dx + (z - az) * dz) / l2 : 0.0;
+        if (t < 0.0) t = 0.0;
+        if (t > 1.0) t = 1.0;
+        hw = 0.5 * (double)TD5_TG_LANE_WIDTH * (double)(s_forks[f].br_lanes > 0 ? s_forks[f].br_lanes : 1);
+        if (hypot(x - (ax + t * dx), z - (az + t * dz)) < hw + pad + r) return 1;
+    }
+    return 0;
+}
+int tg_shortcut_any(void)
+{
+    int f;
+    for (f = 0; f < s_fork_count; f++) if (s_forks[f].kind == TG_FORK_SHORTCUT && s_ra_frame[f].n >= 2) return 1;
+    return 0;
+}
+static double s_sc_cx[TD5_TG_BYPASS_MAXK], s_sc_cz[TD5_TG_BYPASS_MAXK], s_sc_tx[TD5_TG_BYPASS_MAXK], s_sc_tz[TD5_TG_BYPASS_MAXK];
+static int tg_shortcut_eval_chord(const TG_NodeList *nl, int F, int L, int lanes, int br, double *lat_out, double *save_out,
+                                  int *side_out)
+{
+    const int A = F + 1, B = F + 1 + L;
+    const TG_Node *na, *nb, *nm;
+    const double w = nl->v[F].width, fb = (double)br / (double)lanes;
+    const double mouth = w * (1.0 - fb) * 0.5, halfb = w * fb * 0.5;
+    const double cap = TD5_TG_R8_LAT_MAX - halfb - 1500.0;
+    const double io = w * 0.5 - 0.5 * (double)TD5_TG_SPAN_LENGTH;   /* inner lane centre, on the chord's side */
+    double fs, m0x, m0z, m1x, m1z, dx, dz, dl, ux, uz, arc = 0.0, ins = 0.0, ax0 = 0, az0 = 0, ix0 = 0, iz0 = 0;
+    int k, j, n_steep = 0;
+    s_sc_last_why = "window too long"; s_sc_last_k = -1; s_sc_last_t = 0.0;
+    if (L + 1 >= TD5_TG_BYPASS_MAXK || B >= nl->count || L < 8) return 0;
+    na = &nl->v[A]; nb = &nl->v[B]; nm = &nl->v[A + L / 2];
+    {   /* which side the chord lies on, from the middle of the bend */
+        const double cx = (na->x + nb->x) * 0.5 - nm->x, cz = (na->z + nb->z) * 0.5 - nm->z;
+        fs = (cx * nm->tz - cz * nm->tx) > 0.0 ? 1.0 : -1.0;
+    }
+    m0x = na->x + na->tz * fs * mouth; m0z = na->z - na->tx * fs * mouth;
+    m1x = nb->x + nb->tz * fs * mouth; m1z = nb->z - nb->tx * fs * mouth;
+    dx = m1x - m0x; dz = m1z - m0z; dl = hypot(dx, dz);
+    if (dl < 1500.0) { s_sc_last_why = "mouths too close"; return 0; }
+    ux = dx / dl; uz = dz / dl;
+    /* the road must run along the chord at both mouths (a detour does; 10 degrees of slack) */
+    if (na->tx * ux + na->tz * uz < 0.985 || nb->tx * ux + nb->tz * uz < 0.985) {
+        s_sc_last_why = "the road leaves the chord line at a mouth"; return 0;
+    }
+    for (k = 0; k <= L; k++) {
+        const TG_Node *n = &nl->v[A + k];
+        const double px = m0x + dx * (double)k / (double)L, pz = m0z + dz * (double)k / (double)L;
+        const double ix = n->x + n->tz * fs * io, iz = n->z - n->tx * fs * io;
+        const double lat = hypot(px - n->x, pz - n->z);
+        if (k > 0) { arc += hypot(n->x - ax0, n->z - az0); ins += hypot(ix - ix0, iz - iz0); }
+        ax0 = n->x; az0 = n->z; ix0 = ix; iz0 = iz;
+        s_sc_cx[k] = px; s_sc_cz[k] = pz; s_sc_tx[k] = ux; s_sc_tz[k] = uz;
+        lat_out[k] = fs * lat;
+        s_sc_last_k = k; s_sc_last_t = lat;
+        if (lat > cap) { s_sc_rej[0]++; s_sc_last_why = "chord past the lateral cap"; return 0; }
+        if (k < 4 || k > L - 4) continue;                              /* the mouths sit on the road by design */
+        if (tg_world_is_water(px, pz)) { s_sc_rej[1]++; s_sc_last_why = "water"; return 0; }
+        if (tg_world_slope(px, pz) >= TG_WORLD_STEEP_SLOPE &&
+            ++n_steep * 100 > tg_shortcut_steep_pct() * (L - 7)) { s_sc_rej[2]++; s_sc_last_why = "steep"; return 0; }
+        if (tg_world_occ_near(px, pz, halfb + TG_SC_MARGIN, TG_WO_STREET)) { s_sc_rej[3]++; s_sc_last_why = "street"; return 0; }
+        for (j = 0; j < nl->count - 1; j += 2) {                       /* the main road elsewhere */
+            const double r = w * 0.5 + halfb + TG_SC_MARGIN;
+            if (j >= A + k - 8 && j <= A + k + 8) continue;           /* the road beside this point, mouths included */
+            if ((nl->v[j].x - px) * (nl->v[j].x - px) + (nl->v[j].z - pz) * (nl->v[j].z - pz) < r * r) {
+                s_sc_rej[4]++; s_sc_last_why = "main road"; return 0;
+            }
+        }
+    }
+    /* the end rows take the main nodes' own tangents, so they meet the fork and rejoin rows exactly */
+    s_sc_tx[0] = na->tx; s_sc_tz[0] = na->tz; s_sc_tx[L] = nb->tx; s_sc_tz[L] = nb->tz;
+    s_sc_last_why = "";
+    if (arc <= 1.0 || ins <= 1.0) { s_sc_last_why = "zero length"; return 0; }
+    s_sc_last_arc = arc; s_sc_last_ins = ins; s_sc_last_cor = dl;
+    *save_out = 1.0 - dl / (td5_env_flag_on("TD5RE_TG_SHORTCUT_MEASURE") ? ins : arc);
+    *side_out = fs > 0.0 ? 1 : -1;
+    return 1;
+}
 static void tg_shortcut_place(const TG_NodeList *nl, int ring)
 {
     static double lat[TD5_TG_BYPASS_MAXK], best_lat[TD5_TG_BYPASS_MAXK];
     /* -1 = rolled per seed, 0..2 (the recommended pick); 0 = off (default until accepted); N = exactly N wanted */
-    int want = td5_env_int("TD5RE_TG_SHORTCUTS", 0, -1, 8);
+    int want = td5_env_int("TD5RE_TG_SHORTCUTS", -1, -1, 8);   /* [round F FD feature 3] on: rolled 0..2 */
     const double smin = td5_env_int("TD5RE_TG_SHORTCUT_SAVE_MIN", 15, 5, 90) / 100.0;   /* Mariano: 15% (2026-12-04) */
     const double smax = td5_env_int("TD5RE_TG_SHORTCUT_SAVE_MAX", 60, 10, 95) / 100.0;
     const int fin = tg_finish_span(ring);
     int made = 0, i, f, tried = 0;
     if (want < 0) want = (int)(tg_roll_hash_at(0x2205F003u, 0) % 3u);
     if (want <= 0) return;
+    {   /* [round F FD feature 3] DELIBERATE DETOURS first: the walk bent the main road out and back over each live
+         * window (td5_tg_road.c); the shortcut is that window's chord */
+        int d, nd = tg_detour_count();
+        for (d = 0; d < nd && made < want && s_fork_count < TD5_TG_BRANCH_MAX; d++) {
+            int first, L, dside, q, ok = 1, side, lanes, br, mainl;
+            double save = -0.01;
+            const char *why = "";
+            if (!tg_detour_get(d, &first, &L, &dside)) continue;
+            i = first - 1;
+            if (i < 1 || i + 1 + L + 24 >= fin || i + 1 + L + 2 >= nl->count) { why = "past the finish"; ok = 0; }
+            lanes = ok ? nl->v[i].lanes : 0;
+            if (ok) {
+                tg_fork_split_lanes(TG_FORK_SHORTCUT, lanes, &mainl, &br);
+                if (mainl < 1) { why = "too few lanes"; ok = 0; }
+            }
+            for (f = 0; f < s_fork_count && ok; f++)
+                if (i - TD5_TG_BRANCH_WIDEN - 14 <= s_forks[f].R + 12 && i + 1 + L + 14 >= s_forks[f].F - TD5_TG_BRANCH_WIDEN - 12) { why = "a fork"; ok = 0; }
+            for (q = i - TD5_TG_BRANCH_WIDEN - 2; ok && q <= i + 1 + L + 2; q++) {
+                if (nl->v[q].lanes != lanes) { why = "lane change"; ok = 0; }
+                else if (tg_struct_kind(q) != TG_ST_NONE) { why = "bridge/tunnel"; ok = 0; }
+            }
+            if (ok && !tg_shortcut_eval_chord(nl, i, L, lanes, br, lat, &save, &side)) { why = s_sc_last_why; ok = 0; }
+            if (ok && (save < smin || save > smax)) { why = "saving"; ok = 0; }
+            if (!ok) {
+                TD5_LOG_I(LOG_TAG, "trackgen: [SHORTCUT] detour %d (node %d, %d spans) has no shortcut: %s (corridor node %d, "
+                          "lateral %.0f, saving %.0f%%)", d, first, L, why, s_sc_last_k, s_sc_last_t, save * 100.0);
+                continue;
+            }
+            {
+                TG_Fork *fk = &s_forks[s_fork_count];
+                memset(fk, 0, sizeof *fk);
+                fk->F = i; fk->len = L; fk->R = i + 1 + L; fk->sep = 1.0;
+                fk->lanes = lanes; fk->kind = TG_FORK_SHORTCUT; fk->main_lanes = mainl; fk->br_lanes = br;
+                fk->fm = (double)mainl / (double)lanes; fk->fb = (double)br / (double)lanes;
+                fk->side = side; fk->clen = L;
+                for (f = 0; f <= L; f++) s_bypass_lat[s_fork_count][f] = lat[f];
+                {   /* the chord's rows ride their own frame (tg_fork_corr_node) */
+                    TG_RaFrame *fr = &s_ra_frame[s_fork_count];
+                    memset(fr, 0, sizeof *fr);
+                    for (f = 0; f <= L; f++) { fr->cx[f] = s_sc_cx[f]; fr->cz[f] = s_sc_cz[f]; fr->tx[f] = s_sc_tx[f]; fr->tz[f] = s_sc_tz[f]; }
+                    fr->n = L + 1;
+                }
+                TD5_LOG_I(LOG_TAG, "trackgen: [SHORTCUT] detour %d: F=%d L=%d R=%d side=%s saves %.0f%% (centreline %.0f, "
+                          "inside line %.0f, shortcut %.0f units; vs centreline %.0f%%) lanes %d -> main %d + shortcut %d",
+                          d, fk->F, L, fk->R, side > 0 ? "L" : "R", save * 100.0, s_sc_last_arc, s_sc_last_ins,
+                          s_sc_last_cor, (1.0 - s_sc_last_cor / s_sc_last_arc) * 100.0, lanes, mainl, br);
+                s_fork_count++; made++;
+            }
+        }
+    }
     for (i = TD5_TG_GRID_SPAN + 60; made < want && s_fork_count < TD5_TG_BRANCH_MAX && i < ring - 60; i += 10) {
         int L, best_L = -1, best_side = 0, lanes = nl->v[i].lanes, br, mainl;
         double best_save = 0.0, best_arc = 0.0, best_ins = 0.0, best_cor = 0.0;
@@ -553,6 +754,7 @@ static void tg_shortcut_place(const TG_NodeList *nl, int ring)
             fk->fm = (double)mainl / (double)lanes; fk->fb = (double)br / (double)lanes;
             fk->side = best_side; fk->clen = best_L;
             for (f = 0; f <= best_L; f++) s_bypass_lat[s_fork_count][f] = best_lat[f];
+            s_ra_frame[s_fork_count].n = 0;   /* a bend shortcut rides laterals on the main nodes */
             TD5_LOG_I(LOG_TAG, "trackgen: [SHORTCUT] F=%d L=%d R=%d side=%s saves %.0f%% (centreline %.0f, inside line %.0f, "
                       "shortcut %.0f units; vs centreline %.0f%%, vs inside line %.0f%%) lanes %d -> main %d + shortcut %d",
                       fk->F, best_L, fk->R, best_side > 0 ? "L" : "R", best_save * 100.0, best_arc, best_ins, best_cor,
@@ -1053,7 +1255,8 @@ double tg_fork_br_shift(int fi, int k, double w)
 TG_RaFrame s_ra_frame[TD5_TG_BRANCH_MAX];
 static int tg_fork_framed(int fi, int k)
 {
-    return fi >= 0 && fi < s_fork_count && (s_forks[fi].kind == TG_FORK_ROUNDABOUT || s_forks[fi].kind == TG_FORK_DIVIDED) &&
+    return fi >= 0 && fi < s_fork_count && (s_forks[fi].kind == TG_FORK_ROUNDABOUT || s_forks[fi].kind == TG_FORK_DIVIDED ||
+                                            s_forks[fi].kind == TG_FORK_SHORTCUT) &&
            k >= 0 && k < s_ra_frame[fi].n;
 }
 const TG_Node *tg_fork_corr_node(int fi, int k, const TG_Node *main, TG_Node *tmp, double *shift)

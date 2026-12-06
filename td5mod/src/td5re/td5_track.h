@@ -210,6 +210,9 @@ uint32_t         td5_track_dev_gap_drive_bits(const TD5_Actor *a);   /* DEV: TD5
 uint32_t         td5_track_dev_median_drive_bits(const TD5_Actor *a); /* [1030 E] DEV: TD5RE_MEDIAN_DRIVE, steer into a median */
 #endif
 int              td5_track_loop_side(int span);      /* [1019 V] 1 = the loop departing at span D leaves on the LEFT */
+int              td5_track_span_shortcut(int span); /* [round F FD feature 3] 1 fork/rejoin span of a shortcut, 2 its corridor, 0 not */
+int              td5_track_shortcut_count(void);
+int              td5_track_shortcut_get(int i, int *F, int *R, int *c0, int *c1);
 int              td5_track_fork_is_left(int span);   /* [1019 V] 1 = the fork span's corridor is on the LEFT */
 int              td5_track_corridor_side(int span);   /* [round F FD] 1 LEFT / 2 RIGHT fork corridor span, 0 other */
 void             td5_track_fork_lane_audit(unsigned out[4]);   /* [round F FD] predictive fork lane continuity */
