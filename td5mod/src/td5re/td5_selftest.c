@@ -1036,6 +1036,13 @@ static const RaceScenario k_races[] = {
     { .name="fdw3-traffic-pushes-racer",   .track=0,  .car=-1, .game_type=0, .player_is_ai=0,
       .traffic=4, .opponents=1, .difficulty=0, .checkpoint_timers=0, .car_damage=1,
       .lane_assist=0, .auto_gearbox=1, .mp_mode=-1, .depth=ST_DEPTH_RUN_100S, .u_check=603 },
+    /* fdw4-racer-wreck-circuit: fdw2 on a CIRCUIT (Maui) run to the real finish with two AI opponents. Slot 1 is
+     * knocked out 10 m ahead of slot 0 on lap 1 and stays a wreck on the loop for lap 2 (2 laps, LAPS menu). PASS = slot
+     * 0 finishes at the line, the wreck stays knocked out, never crosses the line and stays on the road; the note says
+     * how each car's race ended (the race closes when slot 0 finishes, so the others are classed then). */
+    { .name="fdw4-racer-wreck-circuit",    .track=6,  .car=-1, .game_type=0, .player_is_ai=1,
+      .traffic=0, .opponents=2, .difficulty=0, .checkpoint_timers=0, .car_damage=1,
+      .lane_assist=0, .auto_gearbox=1, .mp_mode=-1, .natural_finish=1, .depth=ST_DEPTH_RUN_FINISH, .laps_menu=2, .u_check=604 },
     { .name="ye1-pass-wreck",              .track=0,  .car=-1, .game_type=0, .player_is_ai=1,
       .traffic=1, .opponents=0, .difficulty=0, .checkpoint_timers=0, .car_damage=0,
       .lane_assist=0, .auto_gearbox=1, .mp_mode=-1, .depth=ST_DEPTH_RUN_20S, .u_check=202 },
@@ -1506,14 +1513,30 @@ static int st_ye1_verdict(char *un, size_t cap)
 static void st_inv_forget_slot(int slot);   /* a placement, not a jump */
 static int s_fdw_wreck, s_fdw_pusher, s_fdw_plant_rel, s_fdw_wspan, s_fdw_pass_rel, s_fdw_retired0, s_fdw_end_span, s_fdw_creep_rel, s_fdw_mx_creep, s_fdw_pass_after_creep;
 static long s_fdw_creeps0;
+static int s_fdw_fin_rel[3], s_fdw_fin_line[3], s_fdw_fin_place[3], s_fdw_fin_lap[3];
+/* per tick after the plant: the wreck's distance inside each wall (min, final) and its height over the road surface
+   (min, max, final), with the pusher's height as the reference of a car on its wheels */
+static int s_fdw_dlmin, s_fdw_drmin, s_fdw_dlend, s_fdw_drend, s_fdw_gmin, s_fdw_gmax, s_fdw_gend, s_fdw_pgmin, s_fdw_pgmax, s_fdw_nsamp, s_fdw_rails_ok;
 static void st_fdw_reset(void)
 {
     s_fdw_wreck = -1; s_fdw_pusher = -1; s_fdw_plant_rel = -1; s_fdw_wspan = -1; s_fdw_pass_rel = -1;
     s_fdw_retired0 = 0; s_fdw_creeps0 = 0; s_fdw_end_span = -1; s_fdw_creep_rel = -1; s_fdw_mx_creep = 0;
     s_fdw_pass_after_creep = 0;
+    s_fdw_dlmin = s_fdw_drmin = 1 << 30; s_fdw_dlend = s_fdw_drend = 0; s_fdw_gmin = 1 << 30; s_fdw_gmax = -(1 << 30);
+    s_fdw_gend = 0; s_fdw_pgmin = 1 << 30; s_fdw_pgmax = -(1 << 30); s_fdw_nsamp = 0; s_fdw_rails_ok = 0;
+    for (int i = 0; i < 3; i++) { s_fdw_fin_rel[i] = -1; s_fdw_fin_line[i] = 0; s_fdw_fin_place[i] = 0; s_fdw_fin_lap[i] = 0; }
 }
 static void st_fdw_tick(int u, int rel)
 {
+    const int racer_row = u == 602 || u == 604;   /* a knocked-out racer ahead of AI slot 0, no traffic */
+    if (u == 604)   /* every racer's end of race: tick, at the line or not, place, lap */
+        for (int sl = 0; sl < 3; sl++)
+            if (s_fdw_fin_rel[sl] < 0 && td5_game_slot_is_finished(sl)) {
+                s_fdw_fin_rel[sl] = rel; s_fdw_fin_line[sl] = td5_game_slot_finished_at_line(sl);
+                s_fdw_fin_place[sl] = td5_game_slot_finish_place(sl); s_fdw_fin_lap[sl] = td5_game_get_player_lap(sl);
+                TD5_LOG_I(LOG_TAG, "fdw4: slot %d finished rel=%d at_line=%d place %d lap %d", sl, rel,
+                          s_fdw_fin_line[sl], s_fdw_fin_place[sl], s_fdw_fin_lap[sl]);
+            }
     if (s_fdw_wreck < 0) {
         if (rel < (u == 601 ? 60 : 90) || s_fdw_plant_rel >= 0) return;
         if (u == 601 || u == 603) {
@@ -1550,7 +1573,28 @@ static void st_fdw_tick(int u, int rel)
         if (!w || !p) return;
         td5_physics_wreck_push_stats(s_fdw_wreck, &pd, &mx);
         s_fdw_end_span = (int)(int16_t)w->track_span_normalized;
-        if (u != 602 && s_fdw_creep_rel < 0) {
+        {   /* the wreck on the road: walls (signed, + = inside) and height over the surface, world units */
+            const int raw = (int)w->track_span_raw;
+            int dl = 0, dr = 0;
+            const int g = (int)((w->world_pos.y - td5_track_compute_contact_height_bestlane(raw, w->world_pos.x, w->world_pos.z, NULL)) / 256);
+            const int pg = (int)((p->world_pos.y - td5_track_compute_contact_height_bestlane((int)p->track_span_raw, p->world_pos.x, p->world_pos.z, NULL)) / 256);
+            if (td5_track_rail_dists(raw, w->world_pos.x, w->world_pos.z, &dl, &dr)) {
+                s_fdw_rails_ok++;
+                if (dl < s_fdw_dlmin) s_fdw_dlmin = dl;
+                if (dr < s_fdw_drmin) s_fdw_drmin = dr;
+                s_fdw_dlend = dl; s_fdw_drend = dr;
+            }
+            if (g < s_fdw_gmin) s_fdw_gmin = g;
+            if (g > s_fdw_gmax) s_fdw_gmax = g;
+            s_fdw_gend = g;
+            if (pg < s_fdw_pgmin) s_fdw_pgmin = pg;
+            if (pg > s_fdw_pgmax) s_fdw_pgmax = pg;
+            s_fdw_nsamp++;
+            if ((rel % 30) == 0)
+                TD5_LOG_I(LOG_TAG, "fdw: rel=%d wreck raw span %d walls L %d R %d, height over road %d (pusher %d)",
+                          rel, raw, dl, dr, g, pg);
+        }
+        if (!racer_row && s_fdw_creep_rel < 0) {
             /* the PUSHER is the first traffic car that creeps into this wreck (held behind it 60 ticks) */
             int i;
             for (i = 6; i < TD5_MAX_TOTAL_ACTORS && s_fdw_creep_rel < 0; i++) {
@@ -1562,11 +1606,11 @@ static void st_fdw_tick(int u, int rel)
                 TD5_LOG_I(LOG_TAG, "fdw: slot %d starts to creep into the wreck at rel=%d (wreck slid %d u so far)", i, rel, mx);
             }
         }
-        if (u != 602 && s_fdw_creep_rel >= 0 && s_fdw_pass_rel < 0 && !td5_ai_traffic_dynamic_parked(s_fdw_pusher) &&
+        if (!racer_row && s_fdw_creep_rel >= 0 && s_fdw_pass_rel < 0 && !td5_ai_traffic_dynamic_parked(s_fdw_pusher) &&
             (int)(int16_t)p->track_span_normalized > s_fdw_end_span + 12) {
             s_fdw_pass_rel = -2;   /* recycled / teleported, not a pass */
         }
-        if (s_fdw_pass_rel == -1 && (u == 602 || s_fdw_creep_rel >= 0) &&
+        if (s_fdw_pass_rel == -1 && (racer_row || s_fdw_creep_rel >= 0) &&
             (int)(int16_t)p->track_span_normalized >= s_fdw_end_span + 2) {
             s_fdw_pass_rel = rel;
             s_fdw_pass_after_creep = s_fdw_creep_rel >= 0;
@@ -1600,23 +1644,46 @@ static int st_fdw_verdict(int u, char *un, size_t cap)
 {
     int pd = 0, mx = 0, n = 0, l = -1, a = 0, nr = 0;
     const long creeps = td5_ai_traffic_wreck_creeps() - s_fdw_creeps0;
+    int n0 = 0, ret;
     td5_physics_wreck_push_stats(s_fdw_wreck, &pd, &mx);
     if (u == 601 || u == 603) {
         const int ko_ok = u == 601 || td5_damage_slot_knocked_out(1);
         td5_ai_traffic_wreck_retire_stats(&n, &l, &a, &nr);
-        snprintf(un, cap, "wreck slot %d%s planted rel=%d span %d ahead of traffic %d; creeps %ld, wreck slid %d u (%d ticks), "
+        n0 = snprintf(un, cap, "wreck slot %d%s planted rel=%d span %d ahead of traffic %d; creeps %ld, wreck slid %d u (%d ticks), "
                  "ends span %d; pusher creeps at rel %d (wreck slid %d u after), past at rel %d; wreck-arm retires %d",
                  s_fdw_wreck, u == 603 ? (ko_ok ? " (racer, ko)" : " (racer, NOT ko)") : "", s_fdw_plant_rel,
                  s_fdw_wspan, s_fdw_pusher, creeps, mx, pd, s_fdw_end_span, s_fdw_creep_rel, mx - s_fdw_mx_creep, s_fdw_pass_rel, n - s_fdw_retired0);
         if (u == 603)   /* traffic shoved the knocked-out racer (a ram or a creep) and it is still a wreck */
-            return s_fdw_wreck < 0 || !ko_ok || mx < 600;
-        return s_fdw_wreck < 0 || creeps < 1 || s_fdw_creep_rel < 0 || n != s_fdw_retired0 || !ko_ok ||
-               (mx - s_fdw_mx_creep < 600 && !s_fdw_pass_after_creep);
+            ret = s_fdw_wreck < 0 || !ko_ok || mx < 600;
+        else
+            ret = s_fdw_wreck < 0 || creeps < 1 || s_fdw_creep_rel < 0 || n != s_fdw_retired0 || !ko_ok ||
+                  (mx - s_fdw_mx_creep < 600 && !s_fdw_pass_after_creep);
+    } else if (u == 604) {
+        static const char *const nm[3] = { "slot 0", "slot 1 (wreck)", "slot 2" };
+        int k;
+        n0 = snprintf(un, cap, "circuit (type %d, %d laps): slot 1 knocked out rel=%d span %d (ko=%d), slid %d u (%d ticks), "
+                      "ends span %d", (int)g_td5.track_type, (int)g_td5.circuit_lap_count, s_fdw_plant_rel, s_fdw_wspan,
+                      td5_damage_slot_knocked_out(1), mx, pd, s_fdw_end_span);
+        for (k = 0; k < 3 && n0 > 0 && (size_t)n0 < cap; k++)
+            n0 += snprintf(un + n0, cap - (size_t)n0, "; %s %s rel %d place %d pos %d lap %d", nm[k],
+                           s_fdw_fin_rel[k] < 0 ? "never finished" : (s_fdw_fin_line[k] ? "finished at the line" : "classed at the race end, not at the line"),
+                           s_fdw_fin_rel[k], s_fdw_fin_place[k], td5_game_get_finish_position(k) + 1, s_fdw_fin_rel[k] < 0 ? td5_game_get_player_lap(k) : s_fdw_fin_lap[k]);
+        ret = s_fdw_wreck < 0 || !td5_damage_slot_knocked_out(1) || !s_fdw_fin_line[0] || s_fdw_fin_line[1];
+    } else {
+        n0 = snprintf(un, cap, "racer slot 1 knocked out rel=%d span %d (ko=%d); slid %d u (%d ticks), ends span %d; slot 0 past "
+                 "it at rel %d (%d ticks after)", s_fdw_plant_rel, s_fdw_wspan, td5_damage_slot_knocked_out(1), mx, pd,
+                 s_fdw_end_span, s_fdw_pass_rel, s_fdw_pass_rel >= 0 ? s_fdw_pass_rel - s_fdw_plant_rel : -1);
+        ret = s_fdw_wreck < 0 || mx < 600 || !td5_damage_slot_knocked_out(1) || s_fdw_pass_rel < 0;
     }
-    snprintf(un, cap, "racer slot 1 knocked out rel=%d span %d (ko=%d); slid %d u (%d ticks), ends span %d; slot 0 past "
-             "it at rel %d (%d ticks after)", s_fdw_plant_rel, s_fdw_wspan, td5_damage_slot_knocked_out(1), mx, pd,
-             s_fdw_end_span, s_fdw_pass_rel, s_fdw_pass_rel >= 0 ? s_fdw_pass_rel - s_fdw_plant_rel : -1);
-    return s_fdw_wreck < 0 || mx < 600 || !td5_damage_slot_knocked_out(1) || s_fdw_pass_rel < 0;
+    /* ON THE ROAD: inside both walls the whole time and its height over the surface within the pusher's own range
+       (+-150 u), i.e. on its wheels on the road, never sunk into it or lifted off it */
+    if (n0 > 0 && (size_t)n0 < cap)
+        snprintf(un + n0, cap - (size_t)n0, "; after the pushes (%d samples): walls min L %d R %d, final L %d R %d; "
+                 "height over road min %d max %d final %d (pusher %d..%d)", s_fdw_nsamp, s_fdw_dlmin, s_fdw_drmin,
+                 s_fdw_dlend, s_fdw_drend, s_fdw_gmin, s_fdw_gmax, s_fdw_gend, s_fdw_pgmin, s_fdw_pgmax);
+    if (s_fdw_nsamp < 1 || s_fdw_rails_ok < 1 || s_fdw_dlmin < 0 || s_fdw_drmin < 0 ||
+        s_fdw_gmin < s_fdw_pgmin - 150 || s_fdw_gmax > s_fdw_pgmax + 150) ret = 1;
+    return ret;
 }
 
 /* [round Z ZB item 1] zb1-wedge-reverse: plant a wedge, see whether the car reverses out without the reset */
@@ -4351,7 +4418,7 @@ static void st_apply_scenario(const RaceScenario *sc)
     /* auto_throttle stays ON (boot pin, the synthetic slot-0 driver); rows omit
      * it so applying per-row would zero it. */
     s_inv_parked_slot = -1;
-    if (sc->u_check == 602 || sc->u_check == 603) g_td5.ini.car_damage_toughness = 1;   /* [round F FD wrecks] the suite pins it OFF (= no damage) */
+    if (sc->u_check >= 602 && sc->u_check <= 604) g_td5.ini.car_damage_toughness = 1;   /* [round F FD wrecks] the suite pins it OFF (= no damage) */
     if (sc->u_check == 403 || sc->u_check == 601 || sc->u_check == 603) {   /* 601: [round F FD wrecks] */   /* [round Z ZB] zb2-wreck-retire: slot 0 parked on the grid */
         g_td5.ini.auto_throttle = 0;
         s_inv_parked_slot = 0;
@@ -6052,7 +6119,7 @@ static void st_sim_sample(const RaceScenario *sc, int tick)
         if (sc->u_check == 202) st_ye1_tick(tick - s_race_start_tick);  /* [round Y YE] */
         if (sc->u_check == 401) st_zb1_tick(tick - s_race_start_tick);  /* [round Z ZB] */
         if (sc->u_check == 403) st_zb2_tick(tick - s_race_start_tick);  /* [round Z ZB] */
-        if (sc->u_check >= 601 && sc->u_check <= 603) st_fdw_tick(sc->u_check, tick - s_race_start_tick);   /* [round F FD wrecks] */
+        if (sc->u_check >= 601 && sc->u_check <= 604) st_fdw_tick(sc->u_check, tick - s_race_start_tick);   /* [round F FD wrecks] */
         if (sc->u_check >= 301 && sc->u_check <= 304)                   /* [integ round Y] yh rows */
             st_yh_tick(sc->u_check, tick - s_race_start_tick);
         if (sc->u_check == 411 || sc->u_check == 412)                   /* [round Z ZA] */
@@ -6514,7 +6581,7 @@ static void st_tick_races(uint32_t now)
                     snprintf(note, sizeof note, "%.119s", wn);
                 }
                 if (sc->u_check && status < ST_FAIL) {
-                    char un[220];
+                    char un[512];
                     int fail = 0;
                     un[0] = 0;
                     if (!s_u_cap) { fail = 1; snprintf(un, sizeof un, "race never ran a tick"); }
@@ -6581,7 +6648,7 @@ static void st_tick_races(uint32_t now)
                                  s_u_track, pool, prof, rec, ccnt, cs0, traf, rpool, s_u_max_traffic);
                         break;
                     }
-                    case 601: case 602: case 603:  /* [round F FD wrecks] pushable wrecks */
+                    case 601: case 602: case 603: case 604:  /* [round F FD wrecks] pushable wrecks */
                         fail = st_fdw_verdict(sc->u_check, un, sizeof un);
                         break;
                     case 403: case 404:  /* [round Z ZB] item 2: traffic wrecks retire */

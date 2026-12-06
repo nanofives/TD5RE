@@ -5706,6 +5706,7 @@ void td5_ai_traffic_dynamic_tick(void)
     if (td5_env_flag_on("TD5RE_TRAFFIC_CENSUS") &&
         (g_td5.simulation_tick_counter % (unsigned)s_census_every) == 0u) {
         int n_inact = 0, n_fin = 0, n_act = 0, n_fout = 0, n_stuck = 0, n_broken = 0;
+        int n_moving = 0;   /* [round F FD wrecks] live, not a wreck, |speed| >= RACER_STUCK_SPEED */
         /* [NEAR-PLAYER PROBE 2026-09-12] near-player perceived-density metrics */
         static int s_near_radius = -1;
         int p_span, near_cnt = 0, ahead_near = 0, nearest_ahd = -1;
@@ -5725,6 +5726,11 @@ void td5_ai_traffic_dynamic_tick(void)
             }
             if (s_traffic_stuck_frames[i] > 0)    n_stuck++;
             if (g_actor_broken_down[i])           n_broken++;
+            if ((s_trf_dyn_state[i] == TRF_DYN_ACTIVE || s_trf_dyn_state[i] == TRF_DYN_FADE_IN) && !g_actor_broken_down[i]) {
+                int32_t v = ACTOR_I32(actor_ptr(i), ACTOR_LONGITUDINAL_SPEED);
+                if (v < 0) v = -v;
+                if (v >= RACER_STUCK_SPEED) n_moving++;
+            }
         }
         /* The pool census above measures the TOTAL on-road count, which sits at the
          * cap the whole race. That is not what the player perceives: what they SEE
@@ -5787,13 +5793,13 @@ void td5_ai_traffic_dynamic_tick(void)
                   "stuck=%d broken=%d cap=%d cooldown=%d lead_span=%d "
                   "player_span=%d near(+-%d)=%d ahead=%d nearest_ahead=%d "
                   "tot_ahead=%d tot_behind=%d fwd[0-40]=%d [40-80]=%d [80-120]=%d "
-                  "[120+]=%d maxfar=%d n_far=%d",
+                  "[120+]=%d maxfar=%d n_far=%d moving=%d",
                   (unsigned)g_td5.simulation_tick_counter,
                   n_inact, n_fin, n_act, n_fout, n_stuck, n_broken,
                   trf_dyn_cap(), s_trf_dyn_cooldown,
                   ai_player_span_lead(),
                   p_span, s_near_radius, near_cnt, ahead_near, nearest_ahd,
-                  tot_ahead, tot_behind, b0, b1, b2, b3, maxfar, n_far);
+                  tot_ahead, tot_behind, b0, b1, b2, b3, maxfar, n_far, n_moving);
         /* [round Z ZB item 2] wrecks on the road: count, each wreck's span/lane/age, and AI racers held behind one
          * (stopped, 1..4 spans behind it on the main axis). Measurement only. */
         {
