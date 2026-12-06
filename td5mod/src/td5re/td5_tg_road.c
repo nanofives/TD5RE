@@ -968,7 +968,7 @@ int tg_build_centerline(const TD5_TrackGenSpec *spec, TG_NodeList *nl,
              * spans; every draw above has been made, so only this section's lane count changes */
             if (arch_on && s_arch_span < 0 && seam >= arch_at && p.sec == TD5_TG_STRAIGHT && p.len_spans >= 12
                 && !pre_fork && tg_fork_window_ahead(seam, p.len_spans + 40) < 0
-                && (cur_lanes <= 4 || seam > (int)(0.85 * want_nodes))) {
+                && ((cur_lanes >= 3 && cur_lanes <= 4) || seam > (int)(0.85 * want_nodes))) {   /* something to narrow */
                 int q2, clear = 1;
                 for (q2 = seam - 20; q2 <= seam + p.len_spans + 20 && clear; q2++)
                     if (q2 >= 0 && tg_span_in_fork_run(q2)) clear = 0;

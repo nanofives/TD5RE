@@ -777,7 +777,7 @@ int tg_prefab_in_identity(int pf)
     return 1;
 }
 
-int tg_setpieces_knob(void) { return td5_env_int("TD5RE_TG_SETPIECES", 0, -1, 16); }
+int tg_setpieces_knob(void) { return td5_env_int("TD5RE_TG_SETPIECES", -1, -1, 16); }   /* default ON (rolled 3..8) since round F FD */
 
 /* The spans and side each placed set piece stands beside: facades, trees and props stay off them
  * (tg_side_blocked), so a lifted house is not swallowed by a generated street wall (round F FD feature 6 frames,
@@ -954,7 +954,7 @@ void tg_setpieces_place(const TG_NodeList *nl, int nspans)
     want = knob > 0 ? knob : 3 + (int)(tg_roll_hash_at(SP_SALT, 0) % 6u);
     for (k = 0; k < want && nr > 0; k++) {
         const unsigned h = tg_roll_hash_at(SP_SALT + 1u, k);
-        int cand[TD5_TG_PREFAB_N], nc = 0, r = 0, t, pf, tries, placed = 0;
+        int cand[TD5_TG_PREFAB_N], nc = 0, r = 0, t, pf, tries, placed = 0, mr[3], nm = 0;
         rolled++;
         for (t = 0; t < nr && nc == 0; t++) {
             unsigned mask;
@@ -973,10 +973,23 @@ void tg_setpieces_place(const TG_NodeList *nl, int nspans)
         if (nc == 0) { no_site++; continue; }
         pf = cand[(h >> 8) % (unsigned)nc];
         used[pf] = 1;
-        for (tries = 0; tries < 6 && !placed; tries++) {
-            const unsigned h2 = tg_roll_hash_at(SP_SALT + 2u, k * 8 + tries);
-            const int len = rb[r] - ra[r] + 1;
-            const int at = ra[r] + (int)(h2 % (unsigned)len);
+        {   /* the runs this piece may stand in, starting with the one it was picked for: 8 sites in each of up to
+             * 3 (round F FD feature 6 sweep: 90 of 230 rolled pieces found no site in their first run alone) */
+            unsigned areas1; double lift1;
+            int t3;
+            nm = 0;
+            sp_meta(pf, &areas1, &lift1);
+            for (t3 = 0; t3 < nr && nm < 3; t3++) {
+                const int q3 = (r + t3) % nr;
+                if (areas1 & (1u << tg_biome_cell_index(ra[q3]))) mr[nm++] = q3;
+            }
+            if (nm == 0) mr[nm++] = r;
+        }
+        for (tries = 0; tries < 8 * nm && !placed; tries++) {
+            const unsigned h2 = tg_roll_hash_at(SP_SALT + 2u, k * 32 + tries);
+            const int rr = mr[tries / 8];
+            const int len = rb[rr] - ra[rr] + 1;
+            const int at = ra[rr] + (int)(h2 % (unsigned)len);
             const int side = (h2 & 0x10000u) ? 1 : -1;
             /* the setback clears every carriageway on that side over the spans the piece runs along (a fork, the
              * oncoming carriageway of a divided stretch, a roundabout half): the same authority the scenery uses */
@@ -1041,7 +1054,7 @@ void tg_setpieces_place(const TG_NodeList *nl, int nspans)
                 placed = 1;
                 admitted++;
                 TD5_LOG_I(LOG_TAG, "[SETPIECE] %s at span %d side %c (%s run %d-%d) gap %.1f m%s", k_tg_prefabs[pf].name,
-                          at, side > 0 ? 'L' : 'R', k_biomes[tg_biome_cell_index(ra[r])].name, ra[r], rb[r],
+                          at, side > 0 ? 'L' : 'R', k_biomes[tg_biome_cell_index(ra[rr])].name, ra[rr], rb[rr],
                           clr / SP_UPM, lift > 0.0 ? " floating" : "");
             }
         }

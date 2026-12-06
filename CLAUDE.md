@@ -152,7 +152,14 @@ includers, no new compiler warnings per -W class.
   **A fresh worktree is NOT a variable**: the same exe and seed give the same
   bytes in the main tree and in fresh worktrees; only a knob that changes
   generation moves them. Synthetic level090 reference (seed 99991): MODELS
-  sha256 `BE77E2E9…`, md5 `12DE9935…`, STRIP `BE8DA5BF…`, TEXTURES `0D516215…`
+  sha256 `D6F239DD…`, md5 `AFCB27E0…`, STRIP `BE8DA5BF…`, TEXTURES `EFB15200…`
+  (round F FD feature 6, 2026-12-05: SET PIECES, default rolled 3..8 per seed,
+  `TD5RE_TG_SETPIECES` (0 = the old Moscow-only table); the pool mixes level023's pieces,
+  7 lifted from other shipped tracks and 7 generator-built ones (`re/tools/tg_built_pieces.py`),
+  in per-seed landmark page SLOTS; plus at most one road-through ARCH, `TD5RE_TG_ARCH`
+  (-1 rolled at `TD5RE_TG_ARCH_PCT` 60, 0 off, 1 forced; 99991 rolls none, STRIP unchanged).
+  With `TD5RE_TG_SETPIECES=0` it is the prefab-roof bytes: MODELS sha256 `BE77E2E9…`, md5
+  `12DE9935…`, TEXTURES `0D516215…`; every older value below also needs it at 0)
   (round F FD prefab roofs, 2026-12-05: `re/tools/td5_assetlib.py` attach_raised keeps
   a landmark's raised non-flat "ground"-role parts as structure, so L23.lm11's roof cone
   and parts of lm01/lm02/lm03/lm14 come back; 163 landmark pages, was 161. This is a data

@@ -84,3 +84,22 @@ slot map. A piece whose page has no slot is never written (it was not admitted).
 4. The THROUGH piece, AI row through it.
 5. Evidence: open-geometry audit per lifted piece, on-road guard, 40-seed sweep with all audits, frames per
    area + the arch from the driver's seat, READY, full suite.
+
+## What is built (2026-12-05)
+
+- M1 2ffd2062: page slots + `TD5_TG_LMFIX_*` (one table, checked every build); identity map for free roam and
+  geo (La Plata HOST TEXTURES.DAT identical, Museo frames identical).
+- M2: pool = 24 level023 pieces (8 placeable) + 7 lifted (`POOL_PICK` in td5_geomlib.py: Keswick balloons x2,
+  Kyoto house, Munich tower house, dome, Edinburgh monument, Blue Ridge house), picked by eye from 282 that pass the
+  open-geometry audit (most of the rest are fragments). Per-piece `POOL_DROP` removes parts of another object.
+  Placement after the street network: area rule (lifted / built pieces out of town and forest), footprint clear of
+  streets, corridors and water, slope <= 2 m (stands on the lowest point), 15 m apart, not in the first / last 24
+  spans, 8 m MEASURED from the strip edge for lifted / built pieces (Moscow pieces keep the town setback), pages
+  admitted all or nothing. Facades, trees and props keep off a piece's spans; the guard drops any scenery mesh
+  inside a standing piece (`verify/sp_footprint_audit.py` checks it; fd_sweep columns sp / spfail / spgap).
+- M3 a41086d1: 7 generator-built pieces (`re/tools/tg_built_pieces.py`, Keswick pages): lighthouse, windmill,
+  water tower, barn, chapel, cottage, petrol station; 13 pages for all seven.
+- M4 d2136276: the road-through arch (see td5_tg_road.c / td5_tg_prefab.c); row `fd6-arch-race`.
+- Default ON: `TD5RE_TG_SETPIECES=-1`, `TD5RE_TG_ARCH=-1` (60 %). 40 seeds 2001-2040: 40/40 PASS, 209 of 230
+  rolled pieces placed, 0 left out for pages, max 71/156 pages, 0 footprint fails, lifted / built min gap 7.8 m,
+  11 arches (mostly 3-4 -> 2 lanes).
