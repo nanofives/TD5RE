@@ -1959,6 +1959,22 @@ void tg_apply_elevation(const TD5_TrackGenSpec *spec, TG_NodeList *nl)
             if (allowed < 0.0) allowed = 0.0;
             if (hrun > allowed * (double)len / TD5_TG_PI) hrun = allowed * (double)len / TD5_TG_PI;
             if (hrun > TD5_TG_BRIDGE_HEIGHT) hrun = TD5_TG_BRIDGE_HEIGHT;
+            /* The hump is sampled at span midpoints, so the deck's first node and its last one carry a little of it
+             * (e0 of hrun) that the span onto the deck and the span off it never budgeted for: on top of a span
+             * already at the 0.20 hard cap it went over (seed 2007, round F FD: span 489, 304 units for 300). Keep
+             * both within the hard cap, minus a unit for NETWORK.JSON's rounding. Only a seed that broke the cap
+             * changes. */
+            if (hrun > 0.0 && s >= 1) {
+                const double e0 = 0.5 * (1.0 - cos(TD5_TG_PI / (double)len));
+                const double lim = TG_ROAD_GRADE_ABSMAX * span_len - 1.0;
+                const double din = nl->v[s].y - nl->v[s - 1].y;   /* onto the deck: the hump raises node s  */
+                const double dout = nl->v[e + 1].y - nl->v[e].y;  /* off the deck: the hump raises node e   */
+                if (e0 > 0.0) {
+                    if (din + hrun * e0 > lim) hrun = (lim - din) / e0;
+                    if (-(dout - hrun * e0) > lim) hrun = (dout + lim) / e0;
+                    if (hrun < 0.0) hrun = 0.0;
+                }
+            }
             if (hrun > 0.0)
                 for (q = s; q <= e; q++) {
                     const double t = ((double)(q - s) + 0.5) / (double)len;

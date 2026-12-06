@@ -3925,8 +3925,32 @@ int tg_emit_gore(const TG_NodeList *nl, int si,
             px[nv]=x; py[nv]=y-drop; pz[nv]=z; uu[nv]=0.0; vv[nv]=(double)si+f1; nv++;
         }
     }
+    /* [round F FD feature 3] A SHORTCUT's corridor is a straight road on the chord, carried by its own frame
+     * (s_ra_frame), not by a lateral on the main node's normal. Laid on those normals the gore crossed the arc's centre
+     * of curvature, its quads folded and were culled, and a corridor-wide crescent of no ground showed inside the
+     * detour from above (seed 99991, corridor spans ~2190..2201). So each road-side vertex gets a rung SQUARE to the
+     * chord, ending on the chord's edge facing it (tg_shortcut_edge_toward). The main road never turns more than the
+     * detour angle (<= 75 degrees) off the chord, so it runs forward along the chord all the way and the rungs neither
+     * cross it nor fold. (Rungs to the corridor row of the same index crossed the last tight turn at the rejoin and
+     * the guard dropped them.) TD5RE_TG_SHORTCUT_GORE_CHORD=0
+     * = the gore on the main normals (A/B). */
+    if (fi >= 0 && s_forks[fi].kind == TG_FORK_SHORTCUT && td5_env_flag_on("TD5RE_TG_SHORTCUT_GORE_CHORD")) {
+        const int nq = nv / 4;
+        int q;
+        for (q = 0; q < nq; q++) {
+            const double f0 = (double)q / (double)nq, f1 = (double)(q + 1) / (double)nq;
+            const double h0 = fabs(half_n) + (fabs(half_f) - fabs(half_n)) * f0 - ov;
+            const double h1 = fabs(half_n) + (fabs(half_f) - fabs(half_n)) * f1 - ov;
+            double x, y, z;
+            if (tg_shortcut_edge_toward(nl, fi, px[q * 4 + 0], pz[q * 4 + 0], h0, &x, &y, &z)) {
+                px[q * 4 + 1] = x; py[q * 4 + 1] = y - drop; pz[q * 4 + 1] = z;
+            }
+            if (tg_shortcut_edge_toward(nl, fi, px[q * 4 + 3], pz[q * 4 + 3], h1, &x, &y, &z)) {
+                px[q * 4 + 2] = x; py[q * 4 + 2] = y - drop; pz[q * 4 + 2] = z;
+            }
+        }
+    }
     if (fs > 0.0) tg_quads_mirror(px, py, pz, uu, vv, nv);
-
     for (i = 0; i < nv; i++) { cx += px[i]; cy += py[i]; cz += pz[i]; }
     cx /= nv; cy /= nv; cz /= nv;
     for (i = 0; i < nv; i++) {
@@ -3961,4 +3985,158 @@ int tg_emit_gore(const TG_NodeList *nl, int si,
         tg_put_f32(blk, 0.0); tg_put_f32(blk, 0.0);
     }
     return !blk->oom;
+}
+
+/* [round F FD feature 3] One flat ground mesh of `nv` de-indexed quad vertices on `page` (the gore's layout). */
+static int tg_put_ground_quads(TG_Buf *blk, const double *px, const double *py, const double *pz, const double *uu,
+                               const double *vv, int nv, int ground_page, int *wrote)
+{
+    double cx = 0, cy = 0, cz = 0, radius = 0;
+    int i;
+    if (nv == 0) return 1;
+    for (i = 0; i < nv; i++) { cx += px[i]; cy += py[i]; cz += pz[i]; }
+    cx /= nv; cy /= nv; cz /= nv;
+    for (i = 0; i < nv; i++) {
+        const double dx = px[i] - cx, dy = py[i] - cy, dz = pz[i] - cz, d = sqrt(dx * dx + dy * dy + dz * dz);
+        if (d > radius) radius = d;
+    }
+    if (!(radius > 0.0)) radius = 1.0;
+    tg_put_u16(blk, 259);
+    tg_put_u16(blk, 0);
+    tg_put_u32(blk, 1);
+    tg_put_u32(blk, (unsigned)nv);
+    tg_put_f32(blk, radius);
+    tg_put_f32(blk, cx); tg_put_f32(blk, cy); tg_put_f32(blk, cz);
+    tg_put_f32(blk, 0.0); tg_put_f32(blk, 0.0); tg_put_f32(blk, 0.0);
+    tg_put_u32(blk, 0);
+    tg_put_u32(blk, TD5_TG_MESH_DISK_SIZE);
+    tg_put_u32(blk, TD5_TG_MESH_DISK_SIZE + TD5_TG_CMD_SIZE);
+    tg_put_u32(blk, 0);
+    tg_put_u16(blk, 0);
+    tg_put_u16(blk, (unsigned)ground_page);
+    tg_put_u32(blk, 0);
+    tg_put_u16(blk, 0);
+    tg_put_u16(blk, (unsigned)(nv / 4));   /* quad_count */
+    tg_put_u32(blk, 0);
+    for (i = 0; i < nv; i++) {
+        tg_put_f32(blk, px[i]); tg_put_f32(blk, py[i]); tg_put_f32(blk, pz[i]);
+        tg_put_f32(blk, 0.0); tg_put_f32(blk, 0.0); tg_put_f32(blk, 0.0);
+        tg_put_u32(blk, 0xFFFFFFFFu);
+        tg_put_f32(blk, uu[i]); tg_put_f32(blk, vv[i]);
+        tg_put_f32(blk, 0.0); tg_put_f32(blk, 0.0);
+    }
+    *wrote = 1;
+    return !blk->oom;
+}
+
+/* [round F FD feature 3] A SHORTCUT's corridor rides the chord, but the main road's ground skirt starts at the
+ * corridor's OLD outer edge (tg_carriageway_reach: a lateral on the main node's normal, the larger of the span's two
+ * ends, and pulled out further in places), which near a mouth lies beyond the chord's outer edge: a thin strip of no
+ * ground showed between the dirt road's kerb and the grass just past the fork (seed 99991, corridor spans
+ * ~2180..2190, from 12000 high). Where the skirt's start lies on the FAR side of the chord, an UNDERLAY of the ground
+ * page runs from the chord's outer edge to 1500 past that start, 12 units below the skirt, so the skirt wins wherever
+ * it lies. Its own mesh (one page per mesh). Quads face up (xz signed area negative, the visible gore's own sign).
+ * Returns 1 with nothing written when there is nothing to fill. TD5RE_TG_SHORTCUT_GORE_CHORD=0 = none. */
+int tg_emit_shortcut_underlay(const TG_NodeList *nl, int si, int ground_page, TG_Buf *blk, int *wrote)
+{
+    const int fi = tg_fork_of_main(si);
+    double px[TD5_TG_ROAD_SUBDIV * 4], py[TD5_TG_ROAD_SUBDIV * 4], pz[TD5_TG_ROAD_SUBDIV * 4];
+    double uu[TD5_TG_ROAD_SUBDIV * 4], vv[TD5_TG_ROAD_SUBDIV * 4];
+    int nv = 0;
+    *wrote = 0;
+    if (fi < 0 || s_forks[fi].kind != TG_FORK_SHORTCUT || !td5_env_flag_on("TD5RE_TG_SHORTCUT_GORE_CHORD")) return 1;
+    {
+        const double fs = (tg_fork_side(fi) > 0) ? 1.0 : -1.0;
+        const double drop = TD5_TG_GROUND_DROP + 12.0, ov = TD5_TG_GORE_OVERLAP;
+        const int ns = TD5_TG_ROAD_SUBDIV, j = si - s_forks[fi].F - 1;
+        /* the main road's side of the chord, read at the middle of the arc (near a mouth the road's centre sits on
+         * the chord and its sign means nothing) */
+        const TG_Node *mid = &nl->v[s_forks[fi].F + 1 + s_forks[fi].len / 2];
+        const double rside = tg_shortcut_chord_side(fi, mid->x, mid->z);
+        const double reach = tg_carriageway_reach(nl, si, fs);   /* where the skirt starts, the whole span */
+        const double hn = nl->v[si].width * tg_fork_br_wscale(fi, j) * 0.5 - ov;
+        const double hf = nl->v[si + 1].width * tg_fork_br_wscale(fi, j + 1) * 0.5 - ov;
+        const double lat = fs * (reach + 1500.0);
+        int q;
+        for (q = 0; q < ns; q++) {
+            const double f0 = (double)q / (double)ns, f1 = (double)(q + 1) / (double)ns;
+            const double h0 = hn + (hf - hn) * f0, h1 = hn + (hf - hn) * f1;
+            double ox0, oy0, oz0, ox1, oy1, oz1, rx, ry, rz, ex0, ey0, ez0, ex1, ey1, ez1, qx[4], qy[4], qz[4], cr;
+            double mx0, my0, mz0, mx1, my1, mz1;
+            int out0, out1, k;
+            tg_road_edge(nl, si, f0, lat, 0.0, &ox0, &oy0, &oz0, &rx, &ry, &rz);
+            tg_road_edge(nl, si, f1, lat, 0.0, &ox1, &oy1, &oz1, &rx, &ry, &rz);
+            out0 = tg_shortcut_chord_side(fi, ox0, oz0) * rside < 0.0;
+            out1 = tg_shortcut_chord_side(fi, ox1, oz1) * rside < 0.0;
+            if (!out0 && !out1) continue;
+            /* the inner edge: the main road's CENTRE squared onto the chord's far edge, continuous from span to span
+             * (squaring the outer point instead left a slit at each span seam, where the reach steps) */
+            tg_road_edge(nl, si, f0, 0.0, 0.0, &mx0, &my0, &mz0, &rx, &ry, &rz);
+            tg_road_edge(nl, si, f1, 0.0, 0.0, &mx1, &my1, &mz1, &rx, &ry, &rz);
+            if (!out0 || !tg_shortcut_edge_side(nl, fi, mx0, mz0, h0, -rside, &ex0, &ey0, &ez0)) { ex0 = ox0; ey0 = oy0; ez0 = oz0; }
+            if (!out1 || !tg_shortcut_edge_side(nl, fi, mx1, mz1, h1, -rside, &ex1, &ey1, &ez1)) { ex1 = ox1; ey1 = oy1; ez1 = oz1; }
+            qx[0] = ox0; qy[0] = oy0; qz[0] = oz0;  qx[1] = ex0; qy[1] = ey0; qz[1] = ez0;
+            qx[2] = ex1; qy[2] = ey1; qz[2] = ez1;  qx[3] = ox1; qy[3] = oy1; qz[3] = oz1;
+            cr = (qx[1] - qx[0]) * (qz[2] - qz[0]) - (qz[1] - qz[0]) * (qx[2] - qx[0])
+               + (qx[2] - qx[0]) * (qz[3] - qz[0]) - (qz[2] - qz[0]) * (qx[3] - qx[0]);
+            if (cr > 0.0) {   /* reverse: 0 3 2 1 */
+                double t;
+                t = qx[1]; qx[1] = qx[3]; qx[3] = t; t = qy[1]; qy[1] = qy[3]; qy[3] = t; t = qz[1]; qz[1] = qz[3]; qz[3] = t;
+            }
+            for (k = 0; k < 4; k++) {
+                px[nv] = qx[k]; py[nv] = qy[k] - drop; pz[nv] = qz[k];
+                uu[nv] = (k == 1 || k == 2) ? 1.0 : 0.0; vv[nv] = (double)si + ((k >= 2) ? f1 : f0);
+                nv++;
+            }
+        }
+    }
+    return tg_put_ground_quads(blk, px, py, pz, uu, vv, nv, ground_page, wrote);
+}
+
+/* [round F FD feature 3] ...and at a shortcut's MOUTHS: tg_carriageway_reach keeps the corridor's reach one span past
+ * each mouth (F - 1, F, R, R + 1), so the skirt there starts that far out while the only road is the main one, and a
+ * strip of no ground lay between the main road's kerb and the grass at both mouths (seed 99991, from 8000 high). An
+ * underlay of the ground page from the main road's edge to 1500 past the reach, 12 units below the skirt. */
+int tg_emit_shortcut_mouth_underlay(const TG_NodeList *nl, int si, int ground_page, TG_Buf *blk, int *wrote)
+{
+    double px[TD5_TG_ROAD_SUBDIV * 4], py[TD5_TG_ROAD_SUBDIV * 4], pz[TD5_TG_ROAD_SUBDIV * 4];
+    double uu[TD5_TG_ROAD_SUBDIV * 4], vv[TD5_TG_ROAD_SUBDIV * 4];
+    int f, nv = 0;
+    *wrote = 0;
+    if (!td5_env_flag_on("TD5RE_TG_SHORTCUT_GORE_CHORD") || si < 0 || si + 1 >= nl->count) return 1;
+    for (f = 0; f < s_fork_count; f++) {
+        const int F = s_forks[f].F, R = s_forks[f].F + s_forks[f].len + 1;
+        if (s_forks[f].kind != TG_FORK_SHORTCUT) continue;
+        if (!((si >= F - 1 && si <= F) || (si >= R && si <= R + 1))) continue;
+        {
+            const double fs = (tg_fork_side(f) > 0) ? 1.0 : -1.0;
+            const double reach = tg_carriageway_reach(nl, si, fs);
+            const double inner = fs * (tg_road_half_width(nl, si) - TD5_TG_GORE_OVERLAP), outer = fs * (reach + 1500.0);
+            const int ns = TD5_TG_ROAD_SUBDIV;
+            int q;
+            for (q = 0; q < ns; q++) {
+                const double f0 = (double)q / (double)ns, f1 = (double)(q + 1) / (double)ns;
+                double qx[4], qy[4], qz[4], rx, ry, rz, cr;
+                int k;
+                tg_road_edge(nl, si, f0, outer, 0.0, &qx[0], &qy[0], &qz[0], &rx, &ry, &rz);
+                tg_road_edge(nl, si, f0, inner, 0.0, &qx[1], &qy[1], &qz[1], &rx, &ry, &rz);
+                tg_road_edge(nl, si, f1, inner, 0.0, &qx[2], &qy[2], &qz[2], &rx, &ry, &rz);
+                tg_road_edge(nl, si, f1, outer, 0.0, &qx[3], &qy[3], &qz[3], &rx, &ry, &rz);
+                cr = (qx[1] - qx[0]) * (qz[2] - qz[0]) - (qz[1] - qz[0]) * (qx[2] - qx[0])
+                   + (qx[2] - qx[0]) * (qz[3] - qz[0]) - (qz[2] - qz[0]) * (qx[3] - qx[0]);
+                if (cr > 0.0) {
+                    double t;
+                    t = qx[1]; qx[1] = qx[3]; qx[3] = t; t = qy[1]; qy[1] = qy[3]; qy[3] = t; t = qz[1]; qz[1] = qz[3]; qz[3] = t;
+                }
+                for (k = 0; k < 4; k++) {
+                    px[nv] = qx[k]; py[nv] = qy[k] - (TD5_TG_GROUND_DROP + 12.0); pz[nv] = qz[k];
+                    uu[nv] = (k == 1 || k == 2) ? 1.0 : 0.0; vv[nv] = (double)si + ((k >= 2) ? f1 : f0);
+                    nv++;
+                }
+            }
+        }
+        break;
+    }
+    if (nv == 0) return 1;
+    return tg_put_ground_quads(blk, px, py, pz, uu, vv, nv, ground_page, wrote);
 }

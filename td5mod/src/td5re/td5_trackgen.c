@@ -4058,6 +4058,16 @@ static int tg_scenery_entry(int e)
             }
             /* [R7 GUARD] the ground skirt underlaps the road by design. */
             tg_guard_mark(moff[nmesh - 1], meshes.len, TG_GK_SKIRT, si);
+            if (branch_active && nmesh + 2 < TG_MAX_MESHES_PER_ENTRY) {   /* [round F FD feature 3] a shortcut's mouths */
+                int wrote = 0;
+                const size_t u0 = meshes.len;
+                moff[nmesh++] = meshes.len;
+                if (!tg_emit_shortcut_mouth_underlay(nl, si, k_biomes[tg_biome_for_span(si)].ground_page, &meshes, &wrote)) {
+                    ok = 0; break;
+                }
+                if (!wrote) nmesh--;
+                else tg_guard_mark(u0, meshes.len, TG_GK_ISLAND, si);
+            }
             /* [round F FD feature 5] a divided stretch: the oncoming carriageway, median, wall, dressing */
             if (si < s_ring_len && !tg_div_emit_span(nl, si, &meshes, moff, &nmesh, TG_MAX_MESHES_PER_ENTRY)) { ok = 0; break; }
             {
@@ -4144,9 +4154,27 @@ static int tg_scenery_entry(int e)
                                               gore_page, &meshes, tg_fork_side(fi),
                                               0))
                                 ok = 0;
-                            /* ...and it is ground the chord crosses, so the guard judges it as ground (legal under
-                             * a road), not as scenery standing on the shortcut */
-                            if (sc_gore) tg_guard_mark(moff[nmesh - 1], meshes.len, TG_GK_TERRAIN, si);
+                            /* ...and it is ground between the road edge and the chord, so the guard must not judge
+                             * it as scenery standing on the shortcut. With the chord gore (default) it is laid square
+                             * to the chord, between the two carriageways by construction, like a roundabout's island
+                             * (exempt everywhere): judged vertex by vertex in the nearest MAIN node's frame, its chord
+                             * end near the rejoin read as standing on the last tight turn (up to 75 degrees off the
+                             * chord) and spans 1410..1418 of seed 99991 were dropped, a hole inside the bow. With
+                             * TD5RE_TG_SHORTCUT_GORE_CHORD=0 it stays ground (legal under a road). */
+                            if (sc_gore)
+                                tg_guard_mark(moff[nmesh - 1], meshes.len,
+                                              td5_env_flag_on("TD5RE_TG_SHORTCUT_GORE_CHORD") ? TG_GK_ISLAND : TG_GK_TERRAIN, si);
+                            /* ...and the ground the main road's skirt leaves bare past the chord's outer edge */
+                            if (ok && sc_gore && nmesh + 2 < TG_MAX_MESHES_PER_ENTRY) {
+                                int wrote = 0;
+                                const size_t u0 = meshes.len;
+                                moff[nmesh++] = meshes.len;
+                                if (!tg_emit_shortcut_underlay(nl, si, k_biomes[tg_biome_for_span(si)].ground_page,
+                                                               &meshes, &wrote))
+                                    ok = 0;
+                                if (!wrote) nmesh--;
+                                else tg_guard_mark(u0, meshes.len, TG_GK_ISLAND, si);
+                            }
                             if (tg_span_in_tunnel(si))
                                 tg_acct(TG_ACCT_R8_BRIDGE, si);
                         }

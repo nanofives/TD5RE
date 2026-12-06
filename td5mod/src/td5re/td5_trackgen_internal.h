@@ -1621,6 +1621,11 @@ int tg_shortcut_mark(void);                    /* [round F FD feature 3] TD5RE_T
 int tg_shortcut_rail_gap(int si, double side); /* no guardrail here: a shortcut mouth opens on this side */
 int tg_shortcut_chord_touch(double x, double z, double r, double pad);   /* [round F FD feature 3] */
 int tg_shortcut_any(void);
+int tg_shortcut_edge_toward(const TG_NodeList *nl, int fi, double x, double z, double half, double *ox, double *oy,
+                            double *oz);   /* [round F FD feature 3] the gore's chord-side edge */
+double tg_shortcut_chord_side(int fi, double x, double z);   /* [round F FD feature 3] signed, from the chord */
+int tg_shortcut_edge_side(const TG_NodeList *nl, int fi, double x, double z, double half, double sgn, double *ox,
+                          double *oy, double *oz);   /* [round F FD feature 3] the chord's edge on one side */
 extern long s_guard_sc_rejects;   /* td5_tg_guard.c */
 #define TG_SC_SIGN_SPOTS 6
 #define TG_SC_SIGN_STEP 3
@@ -4358,6 +4363,8 @@ int tg_flora_plant(const TG_NodeList *nl, int si, const TG_Biome *b, double side
 #define TD5_TG_GORE_OVERLAP 240.0    /* underlap into each carriageway */
 int tg_fork_gore_page(int fork_index);
 int tg_emit_gore(const TG_NodeList *nl, int si, double shift_n, double shift_f, double half_n, double half_f, int ground_page, TG_Buf *blk, int side, int flush);
+int tg_emit_shortcut_underlay(const TG_NodeList *nl, int si, int ground_page, TG_Buf *blk, int *wrote);   /* [round F FD feature 3] */
+int tg_emit_shortcut_mouth_underlay(const TG_NodeList *nl, int si, int ground_page, TG_Buf *blk, int *wrote);
 extern long s_r14_outer_faces;
 int tg_r14_pave_face(void);
 int tg_emit_branch_sidewalk(const TG_NodeList *nl, int mb, int k, int L, int fi, const TG_Biome *b, TG_Buf *blk, size_t *moff, int *nmesh, int acct_si);

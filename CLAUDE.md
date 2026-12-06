@@ -152,13 +152,20 @@ includers, no new compiler warnings per -W class.
   **A fresh worktree is NOT a variable**: the same exe and seed give the same
   bytes in the main tree and in fresh worktrees; only a knob that changes
   generation moves them. Synthetic level090 reference (seed 99991): MODELS
-  sha256 `2EF920CC…`, md5 `4E0D01A1…`, STRIP `49533D7F…`, TEXTURES `EFB15200…`
+  sha256 `6A8044CC…`, md5 `FF4D28F1…`, STRIP `49533D7F…`, TEXTURES `EFB15200…`
+  (round F FD feature 3 fixes, 2026-12-06: a shortcut's gore is laid square to the chord and
+  two ground underlays fill the bow past the chord and the mouths, `TD5RE_TG_SHORTCUT_GORE_CHORD`
+  default 1; with it at 0 MODELS sha256 `28ABF37A…`, md5 `A3DF36C2…`. Same day, no knob: a
+  set piece's footprint test also reads the occupancy cell each sample lies IN (the 150-unit
+  `tg_world_occ_near` read no cell for most samples; seed 36's petrol stood on a roundabout
+  corridor, and 99991's L23.lm03 / lm01 / lm10 stood on street cells and now stand elsewhere).
+  The bytes before both: MODELS `2EF920CC…`, md5 `4E0D01A1…`)
   (round F FD feature 3, 2026-12-06: SHORTCUTS, default rolled 0..2 per seed,
   `TD5RE_TG_SHORTCUTS`; the walk bends the road out in a deliberate detour and a one-lane
   dirt road runs straight across its chord; 99991 gets one, fork 1372, rejoin 1429,
-  corridor spans 2176..2231, saving 18%. With `TD5RE_TG_SHORTCUTS=0` it is the set-piece
-  bytes: MODELS sha256 `7E51728B…`, md5 `DECAAAAA…`, STRIP `BE8DA5BF…`; every older value
-  below also needs it at 0)
+  corridor spans 2176..2231, saving 18%. With `TD5RE_TG_SHORTCUTS=0` MODELS sha256
+  `111C2BAD…`, md5 `9664B0B6…`, STRIP `BE8DA5BF…` (before the set-piece cell fix: the
+  set-piece bytes `7E51728B…`, md5 `DECAAAAA…`); every older value below also needs it at 0)
   (round F FD feature 6, 2026-12-05: SET PIECES, default rolled 3..8 per seed,
   `TD5RE_TG_SETPIECES` (0 = the old Moscow-only table); the pool mixes level023's pieces,
   7 lifted from other shipped tracks and 7 generator-built ones (`re/tools/tg_built_pieces.py`),

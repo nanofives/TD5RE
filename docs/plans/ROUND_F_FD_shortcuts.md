@@ -59,8 +59,35 @@ So the walk makes the bend on purpose and the shortcut is its chord.
   mesh within the chord's carriageway + 1200 of the real chord line (`tg_shortcut_chord_touch`,
   `TD5RE_TG_SHORTCUT_GUARD`, the build log prints the count); the fork gore runs to the corridor's OUTER edge (where
   the ground skirt starts) and is marked as ground, which closed two corridor-wide crescents of no ground along the
-  old bow line. A 36000-high top view still shows a pale crescent near the rejoin; from the ground the same area is
-  grass (render-walk cull of a far span at that height, not a hole).
+  old bow line.
+- **The pale crescent (fixed 2026-12-06).** A 36000-high top view still showed a pale crescent inside the bow, about
+  one lane wide, over corridor rows ~2190..2201 of seed 99991. It held the same world position from 12000 and 24000
+  high, so it was missing ground, not a render cull. Three causes, three fixes, all under
+  `TD5RE_TG_SHORTCUT_GORE_CHORD` (1, default; 0 = the bytes before):
+  1. The gore's sub-quads ran row k of the main road to row k of the corridor. Near the rejoin those rows cross the
+     last tight turn, folded past the arc's centre, and the on-road guard dropped spans 1410..1418. Now each
+     sub-quad's branch-side corners are the chord edge point square to the chord from its road-side corners
+     (`tg_shortcut_edge_toward`), so no quad folds, and the gore is marked ISLAND (exempt everywhere, like a
+     roundabout's island) instead of TERRAIN, which had overridden the road exemption.
+  2. Past the chord, the main road's ground skirt starts at `tg_carriageway_reach`, which on fork spans is the
+     corridor's lateral, not where the chord is. A pale band ran between them near the fork. A ground UNDERLAY
+     (`tg_emit_shortcut_underlay`, ground page, 12 units under the skirt) now runs from the chord's far edge to the
+     reach + 1500.
+  3. At the two mouths (spans F-1, F, R, R+1) slivers of no ground showed between the road edge and the skirt:
+     `tg_emit_shortcut_mouth_underlay` lays the same underlay there.
+  Frames over the spot from 2000 (straight down), 6000, 12000, 24000 and 36000: grass everywhere, no mesh of either
+  kind rejected by the guard.
+- **Seed 2007 grade (fixed 2026-12-06).** The 80-seed sweep (1..40, 2001..2040) failed the network audit's 0.20 grade
+  cap on seed 2007 only: span 489 rose 304 units for 300. The detour changes the walk, and the walk put a 36-span bridge
+  (489..524) there. The bridge's clearance hump (`tg_apply_elevation`, td5_tg_road.c) is sampled at span midpoints, so
+  the deck's first and last nodes carry a little of it that the spans onto and off the deck never budgeted for. The hump
+  is now bounded so both stay within the hard cap (minus one unit for NETWORK.JSON's rounding). No knob: only a seed that
+  broke the cap changes; 99991 keeps its bytes.
+- **Set pieces (round F FD feature 6, fixed 2026-12-06).** Seed 36's petrol station stood on the roundabout corridor of
+  F=1214, its kerb inside the piece. The footprint test asked `tg_world_occ_near` with a 150-unit radius, which reads only
+  cells whose centres lie that close, and on 1500-unit cells most samples read none. It now also reads the cell each
+  sample lies in. Seed 36 leaves the petrol out (no clean site); 99991's L23.lm03, lm01 and lm10 stood on street cells
+  and now stand elsewhere. No knob.
 - **Traffic** (`TD5RE_TRAFFIC_SHORTCUT` 0, default): no traffic car is placed on a shortcut corridor. With traffic
   on it (the first fd3 run, seed 99991) a slow car sat in the one dirt lane: two racers hit it at corridor span
   2210 and stalled for hundreds of ticks, the rest queued behind it, and the takers averaged 1837 ticks to the

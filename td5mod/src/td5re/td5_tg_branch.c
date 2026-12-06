@@ -599,6 +599,85 @@ int tg_shortcut_any(void)
     for (f = 0; f < s_fork_count; f++) if (s_forks[f].kind == TG_FORK_SHORTCUT && s_ra_frame[f].n >= 2) return 1;
     return 0;
 }
+/* [round F FD feature 3] The point of fork fi's shortcut EDGE facing (x, z): (x, z) projected square onto the chord
+ * (clamped to its ends), then moved out from the chord's centre line toward (x, z) by `half` (the carriageway's half
+ * width less the gore underlap), never past (x, z) itself. The height is the corridor row's at that point (rows are
+ * evenly spaced along the chord and carry their main node's height). Returns 0 when fi has no chord. */
+int tg_shortcut_edge_toward(const TG_NodeList *nl, int fi, double x, double z, double half, double *ox, double *oy,
+                            double *oz)
+{
+    const TG_RaFrame *fr;
+    double ax, az, dx, dz, l2, t, fx, fz, nx, nz, d, rk;
+    int k0, k1;
+    if (fi < 0 || fi >= s_fork_count || s_forks[fi].kind != TG_FORK_SHORTCUT) return 0;
+    fr = &s_ra_frame[fi];
+    if (fr->n < 2) return 0;
+    ax = fr->cx[0]; az = fr->cz[0]; dx = fr->cx[fr->n - 1] - ax; dz = fr->cz[fr->n - 1] - az;
+    l2 = dx * dx + dz * dz;
+    if (!(l2 > 1.0)) return 0;
+    t = ((x - ax) * dx + (z - az) * dz) / l2;
+    if (t < 0.0) t = 0.0;
+    if (t > 1.0) t = 1.0;
+    fx = ax + t * dx; fz = az + t * dz;
+    nx = x - fx; nz = z - fz; d = hypot(nx, nz);
+    if (half < 0.0) half = 0.0;
+    if (d <= half || d < 1e-6) { *ox = x; *oz = z; }
+    else { *ox = fx + nx / d * half; *oz = fz + nz / d * half; }
+    rk = t * (double)(fr->n - 1);
+    k0 = (int)floor(rk); if (k0 > fr->n - 2) k0 = fr->n - 2; if (k0 < 0) k0 = 0;
+    k1 = k0 + 1;
+    {
+        const int m0 = s_forks[fi].F + 1 + k0, m1 = s_forks[fi].F + 1 + k1;
+        if (m0 < 0 || m1 >= nl->count) return 0;
+        *oy = nl->v[m0].y + fr->dy[k0] + (nl->v[m1].y + fr->dy[k1] - nl->v[m0].y - fr->dy[k0]) * (rk - (double)k0);
+    }
+    return 1;
+}
+/* [round F FD feature 3] Signed distance of (x, z) from fork fi's chord centre line (its sign says the side), 0 when
+ * fi has no chord. */
+double tg_shortcut_chord_side(int fi, double x, double z)
+{
+    const TG_RaFrame *fr;
+    double dx, dz, l;
+    if (fi < 0 || fi >= s_fork_count || s_forks[fi].kind != TG_FORK_SHORTCUT) return 0.0;
+    fr = &s_ra_frame[fi];
+    if (fr->n < 2) return 0.0;
+    dx = fr->cx[fr->n - 1] - fr->cx[0]; dz = fr->cz[fr->n - 1] - fr->cz[0]; l = hypot(dx, dz);
+    if (!(l > 1.0)) return 0.0;
+    return ((x - fr->cx[0]) * dz - (z - fr->cz[0]) * dx) / l;
+}
+/* [round F FD feature 3] The point of fork fi's shortcut edge on the side `sgn` of its chord (the sign
+ * tg_shortcut_chord_side gives that side) square to (x, z), clamped to the chord's ends, `half` from its centre line,
+ * with the corridor row's height there. Returns 0 when fi has no chord. */
+int tg_shortcut_edge_side(const TG_NodeList *nl, int fi, double x, double z, double half, double sgn, double *ox,
+                          double *oy, double *oz)
+{
+    const TG_RaFrame *fr;
+    double ax, az, dx, dz, l, t, rk;
+    int k0, k1;
+    if (fi < 0 || fi >= s_fork_count || s_forks[fi].kind != TG_FORK_SHORTCUT) return 0;
+    fr = &s_ra_frame[fi];
+    if (fr->n < 2) return 0;
+    ax = fr->cx[0]; az = fr->cz[0]; dx = fr->cx[fr->n - 1] - ax; dz = fr->cz[fr->n - 1] - az;
+    l = hypot(dx, dz);
+    if (!(l > 1.0)) return 0;
+    t = ((x - ax) * dx + (z - az) * dz) / (l * l);
+    if (t < 0.0) t = 0.0;
+    if (t > 1.0) t = 1.0;
+    if (half < 0.0) half = 0.0;
+    sgn = (sgn < 0.0) ? -1.0 : 1.0;
+    *ox = ax + t * dx + dz / l * half * sgn;
+    *oz = az + t * dz - dx / l * half * sgn;
+    rk = t * (double)(fr->n - 1);
+    k0 = (int)floor(rk); if (k0 > fr->n - 2) k0 = fr->n - 2; if (k0 < 0) k0 = 0;
+    k1 = k0 + 1;
+    {
+        const int m0 = s_forks[fi].F + 1 + k0, m1 = s_forks[fi].F + 1 + k1;
+        if (m0 < 0 || m1 >= nl->count) return 0;
+        *oy = nl->v[m0].y + fr->dy[k0] + (nl->v[m1].y + fr->dy[k1] - nl->v[m0].y - fr->dy[k0]) * (rk - (double)k0);
+    }
+    return 1;
+}
 static double s_sc_cx[TD5_TG_BYPASS_MAXK], s_sc_cz[TD5_TG_BYPASS_MAXK], s_sc_tx[TD5_TG_BYPASS_MAXK], s_sc_tz[TD5_TG_BYPASS_MAXK];
 static int tg_shortcut_eval_chord(const TG_NodeList *nl, int F, int L, int lanes, int br, double *lat_out, double *save_out,
                                   int *side_out)
