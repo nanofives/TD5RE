@@ -91,6 +91,33 @@ So the walk makes the bend on purpose and the shortcut is its chord.
   cells whose centres lie that close, and on 1500-unit cells most samples read none. It now also reads the cell each
   sample lies in. Seed 36 leaves the petrol out (no clean site); 99991's L23.lm03, lm01 and lm10 stood on street cells
   and now stand elsewhere. No knob.
+- **Nothing above the dirt (2026-12-06, round-FD-greenline).** From the driver's seat, green ground and kerbs stood
+  over the dirt on seeds 38, 3, 36 and 2007. The chord's rows took their height from the corridor nodes, but every
+  ground emitter (terrain, skirt, gore, underlays, city blocks) knows only the main road and the world heightfield, so
+  near the mouths, where the dirt meets the main road's height, the ground stood up to 559 units above it.
+  `verify/sc_dirt_audit.py <levelDir> [--tol 8]` measures it: it samples each shortcut's dirt triangles on a grid and
+  FAILs per (fork, mesh kind) when any other triangle covers a sample more than 8 units above it. A TUNNEL, GANTRY or
+  DECK part 1200 or more above the dirt (`--clear`) is a roof a car drives under: a NOTE line, not a FAIL (seed 24's
+  STAGE gantry at its rejoin spans the dirt 2598 up, its leg stands 37 units beside the dirt). `verify/fd_sweep.py`
+  runs it on every seed (`dirt=` column, a seed with a FAIL fails). Before the fix every seed with a shortcut but
+  99991 failed it. Four fixes:
+  1. **Mouth heights** (`tg_shortcut_mouth_heights`, td5_tg_branch.c): each row of the chord within the main road's
+     half-width + the dirt's half-width of the nearest main segment takes that segment's height, then blends back to
+     its own over `TD5RE_TG_SHORTCUT_MOUTH_BLEND` (4000 units, 0 = off). The rows' heights (`ry`) and the dirt's
+     half-width (`half`) live in the fork's frame, and the corridor conform (td5_tg_network.c) follows them.
+  2. **Ground clip** (`tg_sc_clip_quads`, td5_tg_branch.c, `TD5RE_TG_SHORTCUT_GROUND_CLIP` 1, 0 = off): every quad
+     the terrain, skirt, gore, mouth and chord underlays and city emitters write goes through `tg_write_quad_mesh`,
+     which now cuts it against each shortcut's band. Inside the inner half of the dirt the ground is dropped; across
+     the outer half and a bank of `TD5RE_TG_SHORTCUT_BANK` (1500) past the edge it is sliced at every chord row and
+     pressed to the row's height less 12 (under the dirt) or 3 (on the bank). Steep faces are pressed only over the
+     dirt itself (a skirt falling from a main road 479 above the dirt hung over it, seed 2017); on the bank they are
+     only cut. The
+     gore's and the ground quads' own serializers now use the same writer.
+  3. **No divider on a shortcut** (`TD5RE_TG_SHORTCUT_DIVIDER` 0): the avenue divider box (ROAD kind, kerbed, 230 high)
+     was built at seed 2007's mouths across the dirt. 1 puts it back.
+  4. **Bridge rails at a mouth** (td5_tg_bridge.c): on the shortcut's side of a deck inside a shortcut's fork, the
+     parapet and kerb stand at the main road's own edge (shift + scaled width), not at the corridor's reach, which
+     put them over the dirt (seed 36, span 1324, +422).
 - **Traffic** (`TD5RE_TRAFFIC_SHORTCUT` 0, default): no traffic car is placed on a shortcut corridor. With traffic
   on it (the first fd3 run, seed 99991) a slow car sat in the one dirt lane: two racers hit it at corridor span
   2210 and stalled for hundreds of ticks, the rest queued behind it, and the takers averaged 1837 ticks to the

@@ -2897,7 +2897,11 @@ void tg_network_build(const TG_NodeList *nl, int nspans_main)
                 double cx, cz;
                 tg_fork_corr_centre(f, k, n, &cx, &cz);
                 tg_world_occ_disc(cx, cz, w * 0.5 + 600.0, TG_WO_DRIVABLE);
-                tg_world_conform_seg(n->x, n->z, n->y, cx, cz, n->y, w * 0.5 + TD5_TG_ROAD_BED_VERGE, 3500.0);
+                /* [round F FD feature 3] a shortcut row near a mouth takes the main road's height there (fr->dy,
+                 * tg_shortcut_mouth_heights), so the ground is laid to it */
+                tg_world_conform_seg(n->x, n->z, n->y, cx, cz,
+                                     n->y + ((fk->kind == TG_FORK_SHORTCUT && k < s_ra_frame[f].n) ? s_ra_frame[f].dy[k] : 0.0),
+                                     w * 0.5 + TD5_TG_ROAD_BED_VERGE, 3500.0);
                 continue;
             }
             tg_world_occ_disc(n->x + n->tz * lat, n->z - n->tx * lat, w * 0.5 + 600.0, TG_WO_DRIVABLE);

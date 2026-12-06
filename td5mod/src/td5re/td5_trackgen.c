@@ -3333,7 +3333,9 @@ static int tg_side_terrain_one(TG_SideJob *j, int si)
     hook.maxmesh = TG_SIDE_MAX_MESH;
 
     snap = s_guard_ex_n(slot);
+    tg_sc_clip_set(1);   /* [round F FD feature 3] on this worker's thread */
     r->ok = tg_emit_fb_terrain(&hook);
+    tg_sc_clip_set(0);
 
     if (nm > TG_SIDE_MAX_MESH || (s_guard_ex_n(slot) - snap) > TG_SIDE_MAX_MESH) {
         TG_ATOMIC_ADD_LONG(&j->overflow, 1L);   /* would truncate -- refuse */
@@ -4054,7 +4056,11 @@ static int tg_scenery_entry(int e)
             moff[nmesh++] = meshes.len;
             {
                 double wsd = tg_water_side(si);
-                if (!TG_SUB(TG_SUB_GROUND, tg_emit_ground(nl, si, &meshes, wsd))) { ok = 0; break; }
+                int gok;
+                tg_sc_clip_set(1);   /* [round F FD feature 3] no ground over a shortcut's dirt */
+                gok = TG_SUB(TG_SUB_GROUND, tg_emit_ground(nl, si, &meshes, wsd));
+                tg_sc_clip_set(0);
+                if (!gok) { ok = 0; break; }
             }
             /* [R7 GUARD] the ground skirt underlaps the road by design. */
             tg_guard_mark(moff[nmesh - 1], meshes.len, TG_GK_SKIRT, si);
@@ -4062,9 +4068,11 @@ static int tg_scenery_entry(int e)
                 int wrote = 0;
                 const size_t u0 = meshes.len;
                 moff[nmesh++] = meshes.len;
-                if (!tg_emit_shortcut_mouth_underlay(nl, si, k_biomes[tg_biome_for_span(si)].ground_page, &meshes, &wrote)) {
-                    ok = 0; break;
-                }
+                int uok;
+                tg_sc_clip_set(1);
+                uok = tg_emit_shortcut_mouth_underlay(nl, si, k_biomes[tg_biome_for_span(si)].ground_page, &meshes, &wrote);
+                tg_sc_clip_set(0);
+                if (!uok) { ok = 0; break; }
                 if (!wrote) nmesh--;
                 else tg_guard_mark(u0, meshes.len, TG_GK_ISLAND, si);
             }
@@ -4150,10 +4158,12 @@ static int tg_scenery_entry(int e)
                              * skirt starts: to its inner edge it left a corridor-wide strip of no ground along the
                              * old bow line (seed 99991: two pale crescents inside the detour). */
                             const int sc_gore = s_forks[fi].kind == TG_FORK_SHORTCUT;
+                            tg_sc_clip_set(sc_gore);
                             if (!tg_emit_gore(nl, si, sh0, sh1, sc_gore ? -gw0 : gw0, sc_gore ? -gw1 : gw1,
                                               gore_page, &meshes, tg_fork_side(fi),
                                               0))
                                 ok = 0;
+                            tg_sc_clip_set(0);
                             /* ...and it is ground between the road edge and the chord, so the guard must not judge
                              * it as scenery standing on the shortcut. With the chord gore (default) it is laid square
                              * to the chord, between the two carriageways by construction, like a roundabout's island
@@ -4169,9 +4179,11 @@ static int tg_scenery_entry(int e)
                                 int wrote = 0;
                                 const size_t u0 = meshes.len;
                                 moff[nmesh++] = meshes.len;
+                                tg_sc_clip_set(1);
                                 if (!tg_emit_shortcut_underlay(nl, si, k_biomes[tg_biome_for_span(si)].ground_page,
                                                                &meshes, &wrote))
                                     ok = 0;
+                                tg_sc_clip_set(0);
                                 if (!wrote) nmesh--;
                                 else tg_guard_mark(u0, meshes.len, TG_GK_ISLAND, si);
                             }
@@ -4200,7 +4212,11 @@ static int tg_scenery_entry(int e)
                         if (ok && (tg_fork_is_avenue(fi)
                                    || tg_r11_median_rise()) &&
                             tg_median_bridge_uniform(nl, si, br_lanes) &&
-                            td5_env_flag_on("TD5RE_AUTOTRACK_AVENUE_DIVIDER"))
+                            td5_env_flag_on("TD5RE_AUTOTRACK_AVENUE_DIVIDER") &&
+                            /* [round F FD feature 3] a SHORTCUT has no gore beside the road: its dirt rides its own
+                             * frame, and at a mouth this island stood 230 high on the dirt (seed 2007). 1 = back. */
+                            (s_forks[fi].kind != TG_FORK_SHORTCUT ||
+                             td5_env_int("TD5RE_TG_SHORTCUT_DIVIDER", 0, 0, 1)))
                             if (!tg_emit_avenue_divider(nl, si, fi, sh0, sh1,
                                                         gw0, gw1, br_lanes,
                                                         &meshes, moff, &nmesh))
@@ -4275,7 +4291,13 @@ static int tg_scenery_entry(int e)
                      * kind, and zero of them road/deck/gantry/tunnel" a number
                      * in the log rather than a claim. */
                     size_t g0 = meshes.len;
-                    if (!TG_SUB(TG_SUB_CITY, tg_emit_fb_city(&hook)))    { ok = 0; break; }
+                    {
+                        int cok;
+                        tg_sc_clip_set(1);
+                        cok = TG_SUB(TG_SUB_CITY, tg_emit_fb_city(&hook));
+                        tg_sc_clip_set(0);
+                        if (!cok) { ok = 0; break; }
+                    }
                     tg_guard_mark(g0, meshes.len, TG_GK_CITY, si);
                     g0 = meshes.len;
                     if (!TG_SUB(TG_SUB_BLOCK, tg_emit_fb_block(&hook)))   { ok = 0; break; }
@@ -4317,8 +4339,12 @@ static int tg_scenery_entry(int e)
                                                            TG_MAX_MESHES_PER_ENTRY))) {
                             ok = 0; break;
                         }
-                    } else if (!TG_SUB(TG_SUB_TERRAIN, tg_emit_fb_terrain(&hook))) {
-                        ok = 0; break;
+                    } else {
+                        int tok;
+                        tg_sc_clip_set(1);
+                        tok = TG_SUB(TG_SUB_TERRAIN, tg_emit_fb_terrain(&hook));
+                        tg_sc_clip_set(0);
+                        if (!tok) { ok = 0; break; }
                     }
                     tg_guard_mark(g0, meshes.len, TG_GK_TERRAIN, si);
                     /* [R9 INFRA] street furniture. Marked TG_GK_PROP, which is

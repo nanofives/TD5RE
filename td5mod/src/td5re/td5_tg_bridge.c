@@ -2961,6 +2961,17 @@ int tg_emit_bridge_rails(const TG_NodeList *nl, int si,
             road0 = 0.0;                     /* the main half's island edge is the road's centre line */
             road1 = 0.0;
         }
+        {   /* [round F FD feature 3] a SHORTCUT's dirt is on its chord, not on this deck: the reach on its side is the
+             * corridor's lateral, so a crest deck inside the window put its kerb and parapet out on the dirt (seed 36,
+             * span 1324, 422 units over it). On that side the deck ends at the main carriageway's own edge.
+             * TD5RE_TG_SHORTCUT_GROUND_CLIP=0 = the reach, as before. */
+            const int fi = tg_fork_of_main(si);
+            if (fi >= 0 && s_forks[fi].kind == TG_FORK_SHORTCUT && s_ra_frame[fi].n >= 2 &&
+                side == (double)tg_fork_side(fi) && td5_env_int("TD5RE_TG_SHORTCUT_GROUND_CLIP", 1, 0, 1)) {
+                road0 = side * tg_fork_main_shift(fi, n0->width) + n0->width * tg_fork_main_wscale(fi) * 0.5;
+                road1 = side * tg_fork_main_shift(fi, n1->width) + n1->width * tg_fork_main_wscale(fi) * 0.5;
+            }
+        }
         half0 = road0 + TD5_TG_BRIDGE_RAIL_OUT;
         half1 = road1 + TD5_TG_BRIDGE_RAIL_OUT;
         x0 = n0->x + n0->tz * side * half0;
@@ -3865,8 +3876,7 @@ int tg_emit_gore(const TG_NodeList *nl, int si,
     double px[TD5_TG_ROAD_SUBDIV * 4], py[TD5_TG_ROAD_SUBDIV * 4];
     double pz[TD5_TG_ROAD_SUBDIV * 4], uu[TD5_TG_ROAD_SUBDIV * 4];
     double vv[TD5_TG_ROAD_SUBDIV * 4];
-    double cx = 0, cy = 0, cz = 0, radius = 0;
-    int i, nv = 0;
+    int nv = 0;
 
     /* [R11 CROSS item 8] INSTRUMENT: the gore floor is THE median surface, and
      * it is laid at road level minus the drop on every fork. Log its width, its
@@ -3951,38 +3961,9 @@ int tg_emit_gore(const TG_NodeList *nl, int si,
         }
     }
     if (fs > 0.0) tg_quads_mirror(px, py, pz, uu, vv, nv);
-    for (i = 0; i < nv; i++) { cx += px[i]; cy += py[i]; cz += pz[i]; }
-    cx /= nv; cy /= nv; cz /= nv;
-    for (i = 0; i < nv; i++) {
-        double dx=px[i]-cx, dy=py[i]-cy, dz=pz[i]-cz;
-        double d = sqrt(dx*dx+dy*dy+dz*dz);
-        if (d > radius) radius = d;
-    }
-    if (!(radius > 0.0)) radius = 1.0;
-
-    tg_put_u16(blk, 259);
-    tg_put_u16(blk, 0);
-    tg_put_u32(blk, 1);
-    tg_put_u32(blk, (unsigned)nv);
-    tg_put_f32(blk, radius);
-    tg_put_f32(blk, cx); tg_put_f32(blk, cy); tg_put_f32(blk, cz);
-    tg_put_f32(blk, 0.0); tg_put_f32(blk, 0.0); tg_put_f32(blk, 0.0);
-    tg_put_u32(blk, 0);
-    tg_put_u32(blk, TD5_TG_MESH_DISK_SIZE);
-    tg_put_u32(blk, TD5_TG_MESH_DISK_SIZE + TD5_TG_CMD_SIZE);
-    tg_put_u32(blk, 0);
-    tg_put_u16(blk, 0);
-    tg_put_u16(blk, (unsigned)ground_page);
-    tg_put_u32(blk, 0);
-    tg_put_u16(blk, 0);
-    tg_put_u16(blk, (unsigned)(nv / 4));   /* quad_count */
-    tg_put_u32(blk, 0);
-    for (i = 0; i < nv; i++) {
-        tg_put_f32(blk, px[i]); tg_put_f32(blk, py[i]); tg_put_f32(blk, pz[i]);
-        tg_put_f32(blk, 0.0); tg_put_f32(blk, 0.0); tg_put_f32(blk, 0.0);
-        tg_put_u32(blk, 0xFFFFFFFFu);
-        tg_put_f32(blk, uu[i]); tg_put_f32(blk, vv[i]);
-        tg_put_f32(blk, 0.0); tg_put_f32(blk, 0.0);
+    {   /* [round F FD feature 3] through the shared writer, so the shortcut ground clip applies (same bytes off) */
+        const int sp = ground_page, sq = nv / 4;
+        if (!tg_write_quad_mesh(blk, px, py, pz, uu, vv, nv, &sp, &sq, 1)) return 0;
     }
     return !blk->oom;
 }
@@ -3991,39 +3972,10 @@ int tg_emit_gore(const TG_NodeList *nl, int si,
 static int tg_put_ground_quads(TG_Buf *blk, const double *px, const double *py, const double *pz, const double *uu,
                                const double *vv, int nv, int ground_page, int *wrote)
 {
-    double cx = 0, cy = 0, cz = 0, radius = 0;
-    int i;
     if (nv == 0) return 1;
-    for (i = 0; i < nv; i++) { cx += px[i]; cy += py[i]; cz += pz[i]; }
-    cx /= nv; cy /= nv; cz /= nv;
-    for (i = 0; i < nv; i++) {
-        const double dx = px[i] - cx, dy = py[i] - cy, dz = pz[i] - cz, d = sqrt(dx * dx + dy * dy + dz * dz);
-        if (d > radius) radius = d;
-    }
-    if (!(radius > 0.0)) radius = 1.0;
-    tg_put_u16(blk, 259);
-    tg_put_u16(blk, 0);
-    tg_put_u32(blk, 1);
-    tg_put_u32(blk, (unsigned)nv);
-    tg_put_f32(blk, radius);
-    tg_put_f32(blk, cx); tg_put_f32(blk, cy); tg_put_f32(blk, cz);
-    tg_put_f32(blk, 0.0); tg_put_f32(blk, 0.0); tg_put_f32(blk, 0.0);
-    tg_put_u32(blk, 0);
-    tg_put_u32(blk, TD5_TG_MESH_DISK_SIZE);
-    tg_put_u32(blk, TD5_TG_MESH_DISK_SIZE + TD5_TG_CMD_SIZE);
-    tg_put_u32(blk, 0);
-    tg_put_u16(blk, 0);
-    tg_put_u16(blk, (unsigned)ground_page);
-    tg_put_u32(blk, 0);
-    tg_put_u16(blk, 0);
-    tg_put_u16(blk, (unsigned)(nv / 4));   /* quad_count */
-    tg_put_u32(blk, 0);
-    for (i = 0; i < nv; i++) {
-        tg_put_f32(blk, px[i]); tg_put_f32(blk, py[i]); tg_put_f32(blk, pz[i]);
-        tg_put_f32(blk, 0.0); tg_put_f32(blk, 0.0); tg_put_f32(blk, 0.0);
-        tg_put_u32(blk, 0xFFFFFFFFu);
-        tg_put_f32(blk, uu[i]); tg_put_f32(blk, vv[i]);
-        tg_put_f32(blk, 0.0); tg_put_f32(blk, 0.0);
+    {   /* [round F FD feature 3] through the shared writer, so the shortcut ground clip applies (same bytes off) */
+        const int sp = ground_page, sq = nv / 4;
+        if (!tg_write_quad_mesh(blk, px, py, pz, uu, vv, nv, &sp, &sq, 1)) return 0;
     }
     *wrote = 1;
     return !blk->oom;

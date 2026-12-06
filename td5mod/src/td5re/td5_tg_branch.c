@@ -678,6 +678,317 @@ int tg_shortcut_edge_side(const TG_NodeList *nl, int fi, double x, double z, dou
     }
     return 1;
 }
+/* ===================== [round F FD feature 3] ground under a shortcut's dirt =====================
+ * The ground emitters work in the MAIN road's frame. Inside a detour the terrain, the city ground, the skirt and the
+ * gore lay quads (some of them fans 15000 units long) straight across the chord, at heights that know nothing of it:
+ * seed 38 had TERRAIN 278 and CITY 559 units over the dirt, seed 3 the skirt 129. While a ground emitter runs, its
+ * writer (tg_write_quad_mesh) passes every quad through here. Each of its two triangles (0,1,2) and (0,2,3) that
+ * reaches a chord's band loses the part over the dirt's inner half (|lateral| < half/2 between the chord's ends), is
+ * split again at the dirt's edge (|lateral| = half), and every vertex inside the dirt's footprint is pressed under
+ * the row height there: 12 units at the cut, 3 at the edge. The strip under the edge and a bank strip past it (to
+ * half + TD5RE_TG_SHORTCUT_BANK, 1500) are sliced at every corridor row, so no piece spans more than one row
+ * interval, where the dirt is planar: a long sliver along the chord rose over a dirt that dips between its ends
+ * (seed 3, 109 units). The bank strip's outer line stays on the original plane, so it meets the untouched ground
+ * without a crack. So the ground runs under the dirt's edges and meets it from below, and nothing of it stands over
+ * the dirt. A wall-like triangle (steep) is pressed only where it is over the dirt (|lateral| <= half): on the bank
+ * and past it it is only cut.
+ * TD5RE_TG_SHORTCUT_GROUND_CLIP=0 = no cut (the bytes before). */
+static TG_SlotInt s_sc_clip_x[TG_ACCT_SLOTS];
+static long s_sc_clip_tris;   /* telemetry: triangles cut (main thread view; racy across workers, log only) */
+void tg_sc_clip_set(int on)
+{
+    s_sc_clip_x[tg_tslot()].v = on && tg_shortcut_any() && td5_env_int("TD5RE_TG_SHORTCUT_GROUND_CLIP", 1, 0, 1);
+}
+int tg_sc_clip_on(void) { return s_sc_clip_x[tg_tslot()].v; }
+
+typedef struct { double x, y, z, u, v; } TG_ScV;
+#define TG_SC_PMAX 16
+#define TG_SC_NPC 4096
+/* keep the part of polygon P (np) where a*x + b*z + c >= 0 (a < 0 keeps the other side through the caller's sign) */
+static int tg_sc_halfplane(const TG_ScV *P, int np, double a, double b, double c, TG_ScV *out)
+{
+    int i, no = 0;
+    for (i = 0; i < np && no < TG_SC_PMAX - 1; i++) {
+        const TG_ScV *p = &P[i], *q = &P[(i + 1) % np];
+        const double fp = a * p->x + b * p->z + c, fq = a * q->x + b * q->z + c;
+        if (fp >= 0.0) out[no++] = *p;
+        if ((fp >= 0.0) != (fq >= 0.0) && no < TG_SC_PMAX) {
+            /* canonical order: the same edge seen from either neighbour gives the same point (no crack) */
+            const int sw = (p->x > q->x) || (p->x == q->x && p->z > q->z);
+            const TG_ScV *e0 = sw ? q : p, *e1 = sw ? p : q;
+            const double f0 = sw ? fq : fp, f1 = sw ? fp : fq, t = f0 / (f0 - f1);
+            TG_ScV r;
+            r.x = e0->x + (e1->x - e0->x) * t; r.y = e0->y + (e1->y - e0->y) * t; r.z = e0->z + (e1->z - e0->z) * t;
+            r.u = e0->u + (e1->u - e0->u) * t; r.v = e0->v + (e1->v - e0->v) * t;
+            out[no++] = r;
+        }
+    }
+    return no >= 3 ? no : 0;
+}
+/* one chord's frame: start (ax, az), unit along (ux, uz), length l; lateral = (x-ax)*uz - (z-az)*ux */
+typedef struct { int fi; double ax, az, ux, uz, l, half, bank; } TG_ScBand;
+static double tg_sc_band_y(const TG_ScBand *bd, double t)
+{
+    const TG_RaFrame *fr = &s_ra_frame[bd->fi];
+    double rk = t * (double)(fr->n - 1);
+    int k0;
+    if (rk < 0.0) rk = 0.0;
+    if (rk > (double)(fr->n - 1)) rk = (double)(fr->n - 1);
+    k0 = (int)floor(rk); if (k0 > fr->n - 2) k0 = fr->n - 2; if (k0 < 0) k0 = 0;
+    return fr->ry[k0] + (fr->ry[k0 + 1] - fr->ry[k0]) * (rk - (double)k0);
+}
+static void tg_sc_press(const TG_ScBand *bd, TG_ScV *P, int np)
+{
+    int i;
+    for (i = 0; i < np; i++) {
+        const double dx = P[i].x - bd->ax, dz = P[i].z - bd->az;
+        const double t = (dx * bd->ux + dz * bd->uz) / bd->l, s = fabs(dx * bd->uz - dz * bd->ux);
+        if (t < -1e-6 || t > 1.0 + 1e-6 || s > bd->half + 0.5) continue;
+        {
+            const double cap = tg_sc_band_y(bd, t) - (s <= 0.5 * bd->half + 0.5 ? 12.0 : 3.0);
+            if (P[i].y > cap) P[i].y = cap;
+        }
+    }
+}
+/* Emit piece P sliced at every corridor row between the chord's ends (the parts before and after them whole), each
+ * slice pressed under the dirt unless the piece is a wall. */
+static void tg_sc_put(const TG_ScBand *bd, const TG_ScV *Q, int nq, int press, TG_ScV (*pc)[TG_SC_PMAX], int *pn,
+                      int *npc, int maxpc)
+{
+    if (nq < 3 || *npc >= maxpc) return;
+    memcpy(pc[*npc], Q, sizeof(TG_ScV) * (size_t)nq);
+    if (press) tg_sc_press(bd, pc[*npc], nq);
+    pn[*npc] = nq;
+    (*npc)++;
+}
+static void tg_sc_slice_emit(const TG_ScBand *bd, const TG_ScV *P, int np, int wall, TG_ScV (*pc)[TG_SC_PMAX], int *pn,
+                             int *npc, int maxpc)
+{
+    const int nr = s_ra_frame[bd->fi].n;
+    const double ta = bd->ux, tb = bd->uz, tc = -(bd->ax * bd->ux + bd->az * bd->uz);
+    double tmin = 1e30, tmax = -1e30;
+    TG_ScV M[TG_SC_PMAX], M2[TG_SC_PMAX], S1[TG_SC_PMAX], S2[TG_SC_PMAX];
+    int i, nm, k, k0, k1;
+    for (i = 0; i < np; i++) {
+        const double tv = (ta * P[i].x + tb * P[i].z + tc) / bd->l;
+        if (tv < tmin) tmin = tv;
+        if (tv > tmax) tmax = tv;
+    }
+    if (nr < 2 || tmax <= 0.0 || tmin >= 1.0) { tg_sc_put(bd, P, np, !wall, pc, pn, npc, maxpc); return; }
+    if (tmin < 0.0) tg_sc_put(bd, S1, tg_sc_halfplane(P, np, -ta, -tb, -tc, S1), 0, pc, pn, npc, maxpc);         /* t <= 0 */
+    if (tmax > 1.0) tg_sc_put(bd, S1, tg_sc_halfplane(P, np, ta, tb, tc - bd->l, S1), 0, pc, pn, npc, maxpc);    /* t >= 1 */
+    nm = tg_sc_halfplane(P, np, ta, tb, tc, M2);                                                                 /* t >= 0 */
+    if (!nm) return;
+    nm = tg_sc_halfplane(M2, nm, -ta, -tb, -tc + bd->l, M);                                                       /* t <= 1 */
+    if (!nm) return;
+    k0 = (int)floor((tmin < 0.0 ? 0.0 : tmin) * (double)(nr - 1));
+    k1 = (int)ceil((tmax > 1.0 ? 1.0 : tmax) * (double)(nr - 1));
+    if (k0 < 0) k0 = 0;
+    if (k1 > nr - 1) k1 = nr - 1;
+    for (k = k0; k < k1; k++) {
+        const double tl = (double)k / (double)(nr - 1) * bd->l, th = (double)(k + 1) / (double)(nr - 1) * bd->l;
+        const int n2 = tg_sc_halfplane(M, nm, ta, tb, tc - tl, S1);                                               /* t >= row k */
+        if (!n2) continue;
+        tg_sc_put(bd, S2, tg_sc_halfplane(S1, n2, -ta, -tb, -tc + th, S2), !wall, pc, pn, npc, maxpc);            /* t <= row k+1 */
+    }
+}
+/* cut one triangle against one band; appends the pieces (convex polygons) to pc/pn. Returns 0 = untouched. */
+static int tg_sc_cut_tri(const TG_ScBand *bd, const TG_ScV *T, TG_ScV (*pc)[TG_SC_PMAX], int *pn, int *npc, int maxpc)
+{
+    double smin = 1e30, smax = -1e30, tmin = 1e30, tmax = -1e30;
+    const double h0 = 0.5 * bd->half, h1 = bd->half, h2 = bd->half + bd->bank;
+    /* lateral s = a*x + b*z + c with a = uz, b = -ux; along t*l = ux*x + uz*z + d */
+    const double a = bd->uz, b = -bd->ux, c = -(bd->ax * bd->uz - bd->az * bd->ux);
+    const double ta = bd->ux, tb = bd->uz, tc = -(bd->ax * bd->ux + bd->az * bd->uz);
+    TG_ScV A[TG_SC_PMAX], B[TG_SC_PMAX], C[TG_SC_PMAX];
+    int i, na, nb, nc, wall;
+    for (i = 0; i < 3; i++) {
+        const double sv = a * T[i].x + b * T[i].z + c, tv = (ta * T[i].x + tb * T[i].z + tc) / bd->l;
+        if (sv < smin) smin = sv;
+        if (sv > smax) smax = sv;
+        if (tv < tmin) tmin = tv;
+        if (tv > tmax) tmax = tv;
+    }
+    if (smax < -h1 || smin > h1 || tmax < 0.0 || tmin > 1.0) return 0;
+    {   /* steep (a wall): cut only */
+        const double e1x = T[1].x - T[0].x, e1y = T[1].y - T[0].y, e1z = T[1].z - T[0].z;
+        const double e2x = T[2].x - T[0].x, e2y = T[2].y - T[0].y, e2z = T[2].z - T[0].z;
+        const double nx = e1y * e2z - e1z * e2y, ny = e1z * e2x - e1x * e2z, nz = e1x * e2y - e1y * e2x;
+        const double nl = sqrt(nx * nx + ny * ny + nz * nz);
+        wall = !(nl > 1e-9) || fabs(ny) < 0.3 * nl;
+    }
+#define TG_SC_EMIT(P_, n_) do { if ((n_) >= 3 && *npc < maxpc) { if (!wall) tg_sc_press(bd, (P_), (n_)); \
+        memcpy(pc[*npc], (P_), sizeof(TG_ScV) * (size_t)(n_)); pn[*npc] = (n_); (*npc)++; } } while (0)
+    for (i = 0; i < 2; i++) {   /* the two sides: s <= -h0 and s >= h0, split at |s| = h1 and h2 */
+        const double sg = i ? 1.0 : -1.0;
+        TG_ScV D[TG_SC_PMAX];
+        int nd;
+        na = tg_sc_halfplane(T, 3, sg * a, sg * b, sg * c - h0, A);                  /* sg*s >= h0 */
+        if (!na) continue;
+        nc = tg_sc_halfplane(A, na, -sg * a, -sg * b, -sg * c + h1, C);              /* h0 <= sg*s <= h1: under it */
+        /* over the dirt a steep face is pressed too: a skirt falling from a main road higher than the dirt hung
+         * over it, unpressed (seed 2017, +479 near the rejoin) */
+        if (nc) tg_sc_slice_emit(bd, C, nc, 0, pc, pn, npc, maxpc);
+        nb = tg_sc_halfplane(A, na, sg * a, sg * b, sg * c - h1, B);                 /* sg*s >= h1: past the edge */
+        if (!nb) continue;
+        nd = tg_sc_halfplane(B, nb, -sg * a, -sg * b, -sg * c + h2, D);              /* h1 <= sg*s <= h2: the bank */
+        if (nd) tg_sc_slice_emit(bd, D, nd, wall, pc, pn, npc, maxpc);
+        nd = tg_sc_halfplane(B, nb, sg * a, sg * b, sg * c - h2, D);                 /* past the bank: as it was */
+        if (nd && *npc < maxpc) { memcpy(pc[*npc], D, sizeof(TG_ScV) * (size_t)nd); pn[*npc] = nd; (*npc)++; }
+    }
+    /* the middle (|s| < h0) past the chord's two ends */
+    na = tg_sc_halfplane(T, 3, a, b, c + h0, A);                                      /* s >= -h0 */
+    if (na) {
+        nb = tg_sc_halfplane(A, na, -a, -b, -c + h0, B);                              /* s <= h0 */
+        if (nb) {
+            nc = tg_sc_halfplane(B, nb, -ta, -tb, -tc, C);                            /* t <= 0 */
+            TG_SC_EMIT(C, nc);
+            nc = tg_sc_halfplane(B, nb, ta, tb, tc - bd->l, C);                       /* t >= 1 */
+            TG_SC_EMIT(C, nc);
+        }
+    }
+#undef TG_SC_EMIT
+    return 1;
+}
+/* grow the 5-array vertex block X (cap each) so `need` more fit after `no`; returns 0 when out of memory */
+static int tg_sc_grow(double **X, int *cap, int no, int need)
+{
+    double *nx;
+    int nc, i;
+    if (no + need <= *cap) return 1;
+    nc = (*cap) * 2 + need + 64;
+    nx = (double *)malloc(sizeof(double) * (size_t)nc * 5);
+    if (!nx) return 0;
+    for (i = 0; i < 5; i++) memcpy(nx + (size_t)i * nc, *X + (size_t)i * (*cap), sizeof(double) * (size_t)no);
+    free(*X);
+    *X = nx; *cap = nc;
+    return 1;
+}
+int tg_sc_clip_quads(const double *px, const double *py, const double *pz, const double *uu, const double *vv, int n,
+                     const int *seg_page, const int *seg_nq, int nseg, double **opx, double **opy, double **opz,
+                     double **ouu, double **ovv, int *on, int **oseg_page, int **oseg_nq, int *onseg)
+{
+    TG_ScBand band[TD5_TG_BRANCH_MAX];
+    int nband = 0, f, q, s, qbase, cap, no = 0, touched = 0;
+    double *X = NULL, *Y = NULL, *Z = NULL, *U = NULL, *V = NULL;
+    int *SP = NULL, *SQ = NULL;
+    TG_ScV (*pcb)[TG_SC_PMAX] = NULL, (*pc[2])[TG_SC_PMAX];
+    int pn[2][TG_SC_NPC];
+    if (!tg_sc_clip_on() || n < 4 || (n & 3)) return 0;
+    for (f = 0; f < s_fork_count; f++) {
+        const TG_RaFrame *fr = &s_ra_frame[f];
+        double dx, dz, l;
+        if (s_forks[f].kind != TG_FORK_SHORTCUT || fr->n < 2 || !(fr->half > 0.0)) continue;
+        dx = fr->cx[fr->n - 1] - fr->cx[0]; dz = fr->cz[fr->n - 1] - fr->cz[0]; l = hypot(dx, dz);
+        if (!(l > 1.0)) continue;
+        band[nband].fi = f; band[nband].ax = fr->cx[0]; band[nband].az = fr->cz[0];
+        band[nband].ux = dx / l; band[nband].uz = dz / l; band[nband].l = l; band[nband].half = fr->half;
+        band[nband].bank = (double)td5_env_int("TD5RE_TG_SHORTCUT_BANK", 1500, 0, 20000);
+        nband++;
+    }
+    if (!nband) return 0;
+    {   /* cheap first pass: does any quad come near a band at all? */
+        int hit = 0;
+        for (q = 0; q < n / 4 && !hit; q++) {
+            int b;
+            for (b = 0; b < nband && !hit; b++) {
+                const TG_ScBand *bd = &band[b];
+                double smin = 1e30, smax = -1e30, tmin = 1e30, tmax = -1e30;
+                int i;
+                for (i = 0; i < 4; i++) {
+                    const double dx = px[q * 4 + i] - bd->ax, dz = pz[q * 4 + i] - bd->az;
+                    const double sv = dx * bd->uz - dz * bd->ux, tv = (dx * bd->ux + dz * bd->uz) / bd->l;
+                    if (sv < smin) smin = sv;
+                    if (sv > smax) smax = sv;
+                    if (tv < tmin) tmin = tv;
+                    if (tv > tmax) tmax = tv;
+                }
+                if (!(smax < -bd->half || smin > bd->half || tmax < 0.0 || tmin > 1.0)) hit = 1;
+            }
+        }
+        if (!hit) return 0;
+    }
+    cap = n * 4 + 64;
+    X = (double *)malloc(sizeof(double) * (size_t)cap * 5);
+    SP = (int *)malloc(sizeof(int) * (size_t)(nseg > 0 ? nseg : 1) * 2);
+    pcb = (TG_ScV (*)[TG_SC_PMAX])malloc(sizeof(TG_ScV) * TG_SC_PMAX * 2 * TG_SC_NPC);   /* per call: workers run this */
+    if (!X || !SP || !pcb) { free(X); free(SP); free(pcb); return 0; }
+    pc[0] = pcb; pc[1] = pcb + TG_SC_NPC;
+    Y = X + cap; Z = Y + cap; U = Z + cap; V = U + cap; SQ = SP + nseg;
+    qbase = 0;
+    for (s = 0; s < nseg; s++) {
+        int nq_out = 0;
+        SP[s] = seg_page[s];
+        for (q = qbase; q < qbase + seg_nq[s] && q < n / 4; q++) {
+            /* the pieces of this quad: start with its two triangles, cut by each band in turn */
+            int cur = 0, npc = 0, b, i, k, cut = 0;
+            for (i = 0; i < 2; i++) {
+                static const int tri[2][3] = { { 0, 1, 2 }, { 0, 2, 3 } };
+                for (k = 0; k < 3; k++) {
+                    const int vi = q * 4 + tri[i][k];
+                    pc[0][npc][k].x = px[vi]; pc[0][npc][k].y = py[vi]; pc[0][npc][k].z = pz[vi];
+                    pc[0][npc][k].u = uu[vi]; pc[0][npc][k].v = vv[vi];
+                }
+                pn[0][npc++] = 3;
+            }
+            for (b = 0; b < nband; b++) {
+                int nn = 0, p;
+                for (p = 0; p < npc; p++) {
+                    /* fan the piece into triangles and cut each (a piece is convex) */
+                    int t;
+                    for (t = 1; t + 1 < pn[cur][p]; t++) {
+                        TG_ScV T[3];
+                        T[0] = pc[cur][p][0]; T[1] = pc[cur][p][t]; T[2] = pc[cur][p][t + 1];
+                        if (tg_sc_cut_tri(&band[b], T, pc[cur ^ 1], pn[cur ^ 1], &nn, TG_SC_NPC)) cut = 1;
+                        else if (nn < TG_SC_NPC) { memcpy(pc[cur ^ 1][nn], T, sizeof T); pn[cur ^ 1][nn++] = 3; }
+                    }
+                }
+                cur ^= 1; npc = nn;
+            }
+            if (!cut) {   /* untouched: the quad as it was */
+                if (!tg_sc_grow(&X, &cap, no, 4)) break;
+                Y = X + cap; Z = Y + cap; U = Z + cap; V = U + cap;
+                for (k = 0; k < 4; k++) {
+                    const int vi = q * 4 + k;
+                    X[no] = px[vi]; Y[no] = py[vi]; Z[no] = pz[vi]; U[no] = uu[vi]; V[no] = vv[vi]; no++;
+                }
+                nq_out++;
+                continue;
+            }
+            touched = 1;
+            s_sc_clip_tris++;
+            for (i = 0; i < npc; i++) {
+                int t;
+                for (t = 1; t + 1 < pn[cur][i]; t++) {   /* a triangle as a quad with its last corner doubled */
+                    const TG_ScV *tv[4];
+                    if (!tg_sc_grow(&X, &cap, no, 4)) break;
+                    Y = X + cap; Z = Y + cap; U = Z + cap; V = U + cap;
+                    tv[0] = &pc[cur][i][0]; tv[1] = &pc[cur][i][t]; tv[2] = &pc[cur][i][t + 1]; tv[3] = tv[2];
+                    for (k = 0; k < 4; k++) { X[no] = tv[k]->x; Y[no] = tv[k]->y; Z[no] = tv[k]->z; U[no] = tv[k]->u; V[no] = tv[k]->v; no++; }
+                    nq_out++;
+                }
+            }
+        }
+        SQ[s] = nq_out;
+        qbase += seg_nq[s];
+    }
+    free(pcb);
+    if (!touched) { free(X); free(SP); return 0; }
+    if (no == 0) {   /* everything was over the dirt: one degenerate quad keeps the mesh (its offset is recorded) */
+        for (q = 0; q < 4; q++) { X[q] = px[0]; Y[q] = py[0] - 50.0; Z[q] = pz[0]; U[q] = uu[0]; V[q] = vv[0]; }
+        no = 4; SQ[0] = 1;
+        for (s = 1; s < nseg; s++) SQ[s] = 0;
+    }
+    {   /* drop empty commands */
+        int w = 0;
+        for (s = 0; s < nseg; s++) if (SQ[s] > 0) { SP[w] = SP[s]; SQ[w] = SQ[s]; w++; }
+        /* SQ and SP share a buffer; SQ starts at SP + nseg and w <= nseg, so the copies above never overlap wrongly */
+        *onseg = w;
+    }
+    *opx = X; *opy = Y; *opz = Z; *ouu = U; *ovv = V; *on = no; *oseg_page = SP; *oseg_nq = SQ;
+    return 1;
+}
+long tg_sc_clip_count(void) { return s_sc_clip_tris; }
 static double s_sc_cx[TD5_TG_BYPASS_MAXK], s_sc_cz[TD5_TG_BYPASS_MAXK], s_sc_tx[TD5_TG_BYPASS_MAXK], s_sc_tz[TD5_TG_BYPASS_MAXK];
 static int tg_shortcut_eval_chord(const TG_NodeList *nl, int F, int L, int lanes, int br, double *lat_out, double *save_out,
                                   int *side_out)
@@ -739,6 +1050,55 @@ static int tg_shortcut_eval_chord(const TG_NodeList *nl, int F, int L, int lanes
     *side_out = fs > 0.0 ? 1 : -1;
     return 1;
 }
+/* [round F FD feature 3] The chord's row heights where it runs along the main road. Row k sits at k/L of the chord
+ * but takes main node F+1+k's height, and the rows are spaced along the short chord while the nodes run along the long
+ * arc. At a mouth the chord rides the main road's own straight, so on a grade the dirt sat under the main road there
+ * (seed 2007: 334 units at the rejoin, the main road and its skirt over the dirt). A row now takes the main road's
+ * height at its own point, in full where the dirt overlaps the main carriageway, fading to the node's height over
+ * TD5RE_TG_SHORTCUT_MOUTH_BLEND (4000) units past it. 0 = the node heights. */
+static void tg_shortcut_mouth_heights(const TG_NodeList *nl, int fi)
+{
+    TG_RaFrame *fr = &s_ra_frame[fi];
+    const TG_Fork *fk = &s_forks[fi];
+    const double blend = (double)td5_env_int("TD5RE_TG_SHORTCUT_MOUTH_BLEND", 4000, 0, 40000);
+    const int L = fr->n - 1, A = fk->F + 1;
+    const double halfb = nl->v[fk->F].width * fk->fb * 0.5;
+    int k, j, moved = 0;
+    double worst = 0.0;
+    fr->half = halfb;
+    for (k = 0; k <= L && A + k < nl->count; k++) fr->ry[k] = nl->v[A + k].y;
+    if (blend <= 0.0 || L < 2) return;
+    for (k = 0; k <= L; k++) {
+        const double px = fr->cx[k], pz = fr->cz[k];
+        const int j0 = (k <= L / 2) ? fk->F - 8 : A + L / 2, j1 = (k <= L / 2) ? A + L / 2 : fk->R + 8;
+        double bd = 1e30, bh = 0.0, bw = 0.0, wgt;
+        if (A + k >= nl->count) break;
+        for (j = j0; j < j1; j++) {
+            const TG_Node *a, *b;
+            double sx, sz, l2, t, d;
+            if (j < 0 || j + 1 >= nl->count) continue;
+            a = &nl->v[j]; b = &nl->v[j + 1];
+            sx = b->x - a->x; sz = b->z - a->z; l2 = sx * sx + sz * sz;
+            t = l2 > 1.0 ? ((px - a->x) * sx + (pz - a->z) * sz) / l2 : 0.0;
+            if (t < 0.0) t = 0.0;
+            if (t > 1.0) t = 1.0;
+            d = hypot(px - (a->x + t * sx), pz - (a->z + t * sz));
+            if (d < bd) { bd = d; bh = a->y + (b->y - a->y) * t; bw = a->width + (b->width - a->width) * t; }
+        }
+        if (bd >= 1e29) continue;
+        {
+            const double u = (bd - (0.5 * bw + halfb)) / blend;
+            wgt = u <= 0.0 ? 1.0 : (u >= 1.0 ? 0.0 : 1.0 - u * u * (3.0 - 2.0 * u));
+        }
+        if (wgt <= 0.0) continue;
+        fr->dy[k] = wgt * (bh - nl->v[A + k].y);
+        fr->ry[k] = nl->v[A + k].y + fr->dy[k];
+        if (fabs(fr->dy[k]) > fabs(worst)) worst = fr->dy[k];
+        if (fabs(fr->dy[k]) > 1.0) moved++;
+    }
+    TD5_LOG_I(LOG_TAG, "trackgen: [SHORTCUT] heights of F=%d: %d of %d rows follow the main road, largest change %.0f",
+              fk->F, moved, L + 1, worst);
+}
 static void tg_shortcut_place(const TG_NodeList *nl, int ring)
 {
     static double lat[TD5_TG_BYPASS_MAXK], best_lat[TD5_TG_BYPASS_MAXK];
@@ -792,6 +1152,7 @@ static void tg_shortcut_place(const TG_NodeList *nl, int ring)
                     for (f = 0; f <= L; f++) { fr->cx[f] = s_sc_cx[f]; fr->cz[f] = s_sc_cz[f]; fr->tx[f] = s_sc_tx[f]; fr->tz[f] = s_sc_tz[f]; }
                     fr->n = L + 1;
                 }
+                tg_shortcut_mouth_heights(nl, s_fork_count);
                 TD5_LOG_I(LOG_TAG, "trackgen: [SHORTCUT] detour %d: F=%d L=%d R=%d side=%s saves %.0f%% (centreline %.0f, "
                           "inside line %.0f, shortcut %.0f units; vs centreline %.0f%%) lanes %d -> main %d + shortcut %d",
                           d, fk->F, L, fk->R, side > 0 ? "L" : "R", save * 100.0, s_sc_last_arc, s_sc_last_ins,

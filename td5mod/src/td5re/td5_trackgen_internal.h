@@ -1611,6 +1611,8 @@ typedef struct {   /* [round F FD feature 4] a ROUNDABOUT corridor's own per-row
     int n;
     double cx[TD5_TG_BYPASS_MAXK], cz[TD5_TG_BYPASS_MAXK], tx[TD5_TG_BYPASS_MAXK], tz[TD5_TG_BYPASS_MAXK];
     double dy[TD5_TG_BYPASS_MAXK];   /* [round F FD feature 5] row height above the main node (split level), 0 else */
+    double ry[TD5_TG_BYPASS_MAXK];   /* [round F FD feature 3] a SHORTCUT row's surface height (main node + dy) */
+    double half;                     /* [round F FD feature 3] a SHORTCUT's dirt half-width */
     double arm_len[3];   /* side arms: built length (0 = none), set by the network (tg_net_roundabout_arms) */
 } TG_RaFrame;
 int tg_ra_arm_plan(int fi, int a, int *k, int *corr_half);
@@ -1621,6 +1623,14 @@ int tg_shortcut_mark(void);                    /* [round F FD feature 3] TD5RE_T
 int tg_shortcut_rail_gap(int si, double side); /* no guardrail here: a shortcut mouth opens on this side */
 int tg_shortcut_chord_touch(double x, double z, double r, double pad);   /* [round F FD feature 3] */
 int tg_shortcut_any(void);
+/* [round F FD feature 3] Ground under the dirt: while set on this thread, tg_write_quad_mesh cuts every quad out of
+ * each shortcut's dirt and tucks the cut edges under it (tg_sc_clip_quads). Set around the ground emitters only. */
+void tg_sc_clip_set(int on);
+long tg_sc_clip_count(void);
+int  tg_sc_clip_on(void);
+int  tg_sc_clip_quads(const double *px, const double *py, const double *pz, const double *uu, const double *vv, int n,
+                      const int *seg_page, const int *seg_nq, int nseg, double **opx, double **opy, double **opz,
+                      double **ouu, double **ovv, int *on, int **oseg_page, int **oseg_nq, int *onseg);
 int tg_shortcut_edge_toward(const TG_NodeList *nl, int fi, double x, double z, double half, double *ox, double *oy,
                             double *oz);   /* [round F FD feature 3] the gore's chord-side edge */
 double tg_shortcut_chord_side(int fi, double x, double z);   /* [round F FD feature 3] signed, from the chord */

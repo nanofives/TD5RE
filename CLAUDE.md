@@ -152,7 +152,12 @@ includers, no new compiler warnings per -W class.
   **A fresh worktree is NOT a variable**: the same exe and seed give the same
   bytes in the main tree and in fresh worktrees; only a knob that changes
   generation moves them. Synthetic level090 reference (seed 99991): MODELS
-  sha256 `B5FC37ED…`, md5 `AA24D908…`, STRIP `49533D7F…`, TEXTURES `EFB15200…`
+  sha256 `90019A49…`, md5 `5F5806E8…`, STRIP `396AD966…`, TEXTURES `EFB15200…`
+  (round F FD greenline, 2026-12-06: nothing above a shortcut's dirt, checked by
+  `verify/sc_dirt_audit.py`; the chord's rows near a mouth take the main road's height,
+  `TD5RE_TG_SHORTCUT_MOUTH_BLEND` 4000, and every ground quad near the dirt is cut and pressed
+  under it, `TD5RE_TG_SHORTCUT_GROUND_CLIP` 1. With both at 0 it is the bytes before: MODELS
+  `B5FC37ED…`, md5 `AA24D908…`, STRIP `49533D7F…`; every older value below also needs both at 0)
   (round F FD, 2026-12-06: a shortcut's ground underlay is laid only where the skirt starts past the dirt's far
   edge; no knob, the bytes before were MODELS `173D2596…`, md5 `CC86BE34…`)
   (round F FD, 2026-12-06: a dirt shortcut has no pavement and no paved verge, grass both sides;
