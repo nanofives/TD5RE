@@ -152,7 +152,7 @@ includers, no new compiler warnings per -W class.
   **A fresh worktree is NOT a variable**: the same exe and seed give the same
   bytes in the main tree and in fresh worktrees; only a knob that changes
   generation moves them. Synthetic level090 reference (seed 99991): MODELS
-  sha256 `D6F239DD…`, md5 `AFCB27E0…`, STRIP `BE8DA5BF…`, TEXTURES `EFB15200…`
+  sha256 `7E51728B…`, md5 `DECAAAAA…`, STRIP `BE8DA5BF…`, TEXTURES `EFB15200…`
   (round F FD feature 6, 2026-12-05: SET PIECES, default rolled 3..8 per seed,
   `TD5RE_TG_SETPIECES` (0 = the old Moscow-only table); the pool mixes level023's pieces,
   7 lifted from other shipped tracks and 7 generator-built ones (`re/tools/tg_built_pieces.py`),

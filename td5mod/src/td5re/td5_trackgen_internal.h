@@ -3073,6 +3073,7 @@ int  tg_prefab_place(const TG_NodeList *nl, int nspans, int si, int pf,
                      int side, double clearance);
 /* [round F FD feature 6] the auto track's set pieces (TD5RE_TG_SETPIECES != 0): custom page map + placement */
 void tg_setpieces_place(const TG_NodeList *nl, int nspans);
+int  tg_r9_point_under_water(const TG_NodeList *nl, double x, double z, double y);   /* td5_tg_guard.c */
 int  tg_arch_emit(const TG_NodeList *nl, int si, TG_Buf *meshes, size_t *moff, int *nmesh, int maxmesh);
 int  tg_prefab_emit_span(int si, TG_Buf *meshes, size_t *moff, int *nmesh,
                          int entry);

@@ -1023,6 +1023,73 @@ static int tg_r13_wet_point(const TG_Node *n0, double len, double inner,
     return (lat > inner && lat < outer);
 }
 
+/* [round F FD feature 6] Is (x, z) inside a bridge's water rectangle whose surface stands above y? A set piece's
+ * footprint asks it at placement time: a bridge's flat side water plane can reach over low dry land and would
+ * drown a building standing there (seed 2039: a lighthouse under a plane at y 161 over ground at -3400). Same
+ * table and point test as the over-water audit. */
+static int sp_in_tri(double x, double z, double ax, double az, double bx, double bz, double cx, double cz)
+{
+    const double d1 = (x - bx) * (az - bz) - (ax - bx) * (z - bz);
+    const double d2 = (x - cx) * (bz - cz) - (bx - cx) * (z - cz);
+    const double d3 = (x - ax) * (cz - az) - (cx - ax) * (z - az);
+    const int neg = (d1 < 0.0) || (d2 < 0.0) || (d3 < 0.0), pos = (d1 > 0.0) || (d2 > 0.0) || (d3 > 0.0);
+    return !(neg && pos);
+}
+
+int tg_r9_point_under_water(const TG_NodeList *nl, double x, double z, double y)
+{
+    int w;
+    if (!nl) return 0;
+    if (tg_r9_water_table_stale(nl)) tg_r9_water_table_build(nl);
+    for (w = 0; w < s_r9_wet_count; w++) {
+        const int s = s_r9_wet_span[w];
+        const TG_Node *n0, *n1;
+        double ax, az;
+        if (s < 0 || s + 1 >= nl->count) continue;
+        if (y >= s_r9_wet_surf[w]) continue;
+        n0 = &nl->v[s]; n1 = &nl->v[s + 1];
+        ax = n1->x - n0->x; az = n1->z - n0->z;
+        if (tg_r13_wet_point(n0, sqrt(ax * ax + az * az), s_r9_wet_in[w], s_r9_wet_out[w], s_r9_wet_side[w], x, z))
+            return 1;
+    }
+    /* CONSERVATIVE, whatever the exact quads: every span that draws water -- a bridge's river (tg_bridge_water_here,
+     * reach tg_r11_wet_reach) or the sea / side water beside the road (tg_road_wet_any, reach WATER_EXTENT past
+     * the shore) -- and whose surface stands above y, refuses any point within that reach of its node. A planned
+     * piece on low land near water is refused; one on a rise above the water stands (seed 2039: a lighthouse at
+     * -3400 under a plane at 161, the Edinburgh column at 2894 under a plane at 8527). */
+    {
+        int s2;
+        for (s2 = 0; s2 + 1 < nl->count; s2++) {
+            const TG_Node *n0 = &nl->v[s2];
+            double surf, reach, dd;
+            if (tg_bridge_water_here(nl, s2)) {
+                surf = tg_bridge_water_surf_y(nl, s2);
+                reach = tg_r11_wet_reach(nl, s2);
+            } else if (!tg_span_in_bridge_run(s2) && tg_road_wet_any(s2)) {
+                const double dl = tg_road_shore_d(s2, 1), dr = tg_road_shore_d(s2, 0);
+                const double yl = dl < 1e8 ? tg_road_shore_y(s2, 1) : -1e30, yr = dr < 1e8 ? tg_road_shore_y(s2, 0) : -1e30;
+                surf = yl > yr ? yl : yr;
+                reach = (double)TD5_TG_WATER_EXTENT + n0->width * 0.5 + ((dl < 1e8 && dl > dr) || dr >= 1e8 ? dl : dr);
+            } else continue;
+            if (y >= surf) continue;
+            dd = (x - n0->x) * (x - n0->x) + (z - n0->z) * (z - n0->z);
+            if (dd < reach * reach) return 1;
+        }
+    }
+    /* the side planes AS EMITTED reach wider than the rectangles (the 2039 plane spans 380 m): every quad */
+    for (w = 0; s_r9_wet_plane && w < s_r9_wet_count && w < s_r9_wet_plane_cap; w++) {
+        const TG_WaterPlane *wp = &s_r9_wet_plane[w];
+        int q;
+        for (q = 0; q < wp->nq; q++) {
+            const double *px = &wp->px[q * 4], *pz = &wp->pz[q * 4];
+            if (y >= wp->py[q * 4]) continue;
+            if (sp_in_tri(x, z, px[0], pz[0], px[1], pz[1], px[2], pz[2]) ||
+                sp_in_tri(x, z, px[0], pz[0], px[2], pz[2], px[3], pz[3])) return 1;
+        }
+    }
+    return 0;
+}
+
 /* [R13 FACES item 6] Does this mesh actually PUT GEOMETRY over the water?
  *
  * The audit used to answer that with the four corners of the mesh's axis-aligned

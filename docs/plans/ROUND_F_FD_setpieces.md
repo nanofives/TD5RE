@@ -103,3 +103,9 @@ slot map. A piece whose page has no slot is never written (it was not admitted).
 - Default ON: `TD5RE_TG_SETPIECES=-1`, `TD5RE_TG_ARCH=-1` (60 %). 40 seeds 2001-2040: 40/40 PASS, 209 of 230
   rolled pieces placed, 0 left out for pages, max 71/156 pages, 0 footprint fails, lifted / built min gap 7.8 m,
   11 arches (mostly 3-4 -> 2 lanes).
+- Water rule (after the frame review): a standing piece is refused where its ground lies under a drawn water
+  surface: a sea or river class at a footprint sample, below sea level, or within the reach of a span that draws
+  water (a bridge's river, sea / side water) whose surface stands above its ground. The previous build drowned 5
+  pieces over 40 seeds (2039: a lighthouse under a bridge's plane, the Edinburgh column under another);
+  `verify/sp_footprint_audit.py` now fails a drowned piece. Pieces try up to 6 runs of their area. 40 seeds:
+  40/40 PASS, 183 of 230 placed (9 seeds under 3: no dry clear site in their areas), max 67/156 pages.

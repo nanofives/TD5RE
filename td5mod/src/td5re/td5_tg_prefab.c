@@ -903,6 +903,7 @@ static int sp_overlaps_placed(int pf, const TG_PrefabPlace *p)
     }
     return 0;
 }
+static const TG_NodeList *s_sp_nl;     /* the build's node list, for the water-rectangle test below */
 static int sp_footprint_blocked(int pf, TG_PrefabPlace *p, int floating)
 {
     const double hx = k_tg_prefabs[pf].fx * 0.5, hz = k_tg_prefabs[pf].fz * 0.5;
@@ -918,11 +919,19 @@ static int sp_footprint_blocked(int pf, TG_PrefabPlace *p, int floating)
             const double wz = p->oz + p->sa * lx + p->ca * lz;
             const double y = tg_world_h(wx, wz);
             if (tg_world_occ_near(wx, wz, 150.0, bits)) return 1;
+            if (!floating) {                       /* not in the sea or a river, whatever the raster cached */
+                const TG_WorldClass wc = tg_world_class(wx, wz);
+                if (wc == TG_WC_SEA || wc == TG_WC_RIVER) return 1;
+                if (tg_r9_point_under_water(s_sp_nl, wx, wz, y + 100.0)) return 1;   /* under a bridge's water plane */
+            }
             if (y < ylo) ylo = y;
             if (y > yhi) yhi = y;
         }
     if (!floating) {
         if (yhi - ylo > slope) return 1;
+        /* the ground under it stands clear of the sea plane (seed 2039: a lighthouse inside a sea plane drawn over
+         * low land beside the coast) */
+        if (ylo < tg_world_sea_y() + 200.0) return 1;
         p->oy = ylo;
     }
     return 0;
@@ -941,6 +950,7 @@ void tg_setpieces_place(const TG_NodeList *nl, int nspans)
     tg_prefab_reset();
     tg_lmslot_begin();
     s_sp_res_n = 0;
+    s_sp_nl = nl;
     memset(used, 0, sizeof used);
     if (!nl || nspans <= 0) return;
     for (si = 0; si < nspans && nr < SP_RUNS_MAX; ) {
@@ -954,7 +964,7 @@ void tg_setpieces_place(const TG_NodeList *nl, int nspans)
     want = knob > 0 ? knob : 3 + (int)(tg_roll_hash_at(SP_SALT, 0) % 6u);
     for (k = 0; k < want && nr > 0; k++) {
         const unsigned h = tg_roll_hash_at(SP_SALT + 1u, k);
-        int cand[TD5_TG_PREFAB_N], nc = 0, r = 0, t, pf, tries, placed = 0, mr[3], nm = 0;
+        int cand[TD5_TG_PREFAB_N], nc = 0, r = 0, t, pf, tries, placed = 0, mr[6], nm = 0;
         rolled++;
         for (t = 0; t < nr && nc == 0; t++) {
             unsigned mask;
@@ -974,12 +984,12 @@ void tg_setpieces_place(const TG_NodeList *nl, int nspans)
         pf = cand[(h >> 8) % (unsigned)nc];
         used[pf] = 1;
         {   /* the runs this piece may stand in, starting with the one it was picked for: 8 sites in each of up to
-             * 3 (round F FD feature 6 sweep: 90 of 230 rolled pieces found no site in their first run alone) */
+             * 6 (round F FD feature 6 sweep: 90 of 230 rolled pieces found no site in their first run alone) */
             unsigned areas1; double lift1;
             int t3;
             nm = 0;
             sp_meta(pf, &areas1, &lift1);
-            for (t3 = 0; t3 < nr && nm < 3; t3++) {
+            for (t3 = 0; t3 < nr && nm < 6; t3++) {
                 const int q3 = (r + t3) % nr;
                 if (areas1 & (1u << tg_biome_cell_index(ra[q3]))) mr[nm++] = q3;
             }
