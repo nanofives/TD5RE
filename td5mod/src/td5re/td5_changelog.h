@@ -40,6 +40,8 @@ static const TD5_ChangelogLine k_changelog_lines[] = {
     { CL_ITEM,    "AUTO TRACK: no bare ground inside a shortcut's" },
     { CL_ITEM,    "  bend or at its mouths (the pale crescent seen" },
     { CL_ITEM,    "  from above is grass now)." },
+    { CL_ITEM,    "AUTO TRACK: no paved strip along a shortcut," },
+    { CL_ITEM,    "  grass on both sides of the dirt." },
     { CL_ITEM,    "AUTO TRACK: set pieces no longer stand on a" },
     { CL_ITEM,    "  street or a fork road beside the track." },
     { CL_ITEM,    "Wrecks stay put and can be pushed. A wrecked" },

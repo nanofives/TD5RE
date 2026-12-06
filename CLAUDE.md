@@ -152,7 +152,10 @@ includers, no new compiler warnings per -W class.
   **A fresh worktree is NOT a variable**: the same exe and seed give the same
   bytes in the main tree and in fresh worktrees; only a knob that changes
   generation moves them. Synthetic level090 reference (seed 99991): MODELS
-  sha256 `6A8044CC…`, md5 `FF4D28F1…`, STRIP `49533D7F…`, TEXTURES `EFB15200…`
+  sha256 `173D2596…`, md5 `CC86BE34…`, STRIP `49533D7F…`, TEXTURES `EFB15200…`
+  (round F FD, 2026-12-06: a dirt shortcut has no pavement and no paved verge, grass both sides;
+  `TD5RE_TG_SHORTCUT_PAVED=1` gives the bytes before: MODELS `6A8044CC…`, md5 `FF4D28F1…`;
+  every older value below also needs it at 1)
   (round F FD feature 3 fixes, 2026-12-06: a shortcut's gore is laid square to the chord and
   two ground underlays fill the bow past the chord and the mouths, `TD5RE_TG_SHORTCUT_GORE_CHORD`
   default 1; with it at 0 MODELS sha256 `28ABF37A…`, md5 `A3DF36C2…`. Same day, no knob: a

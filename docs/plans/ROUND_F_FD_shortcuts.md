@@ -46,6 +46,9 @@ So the walk makes the bend on purpose and the shortcut is its chord.
   The natural-bend search (old method, laterals) then fills any count left over.
 - **Surface / width**: `TD5RE_TG_SHORTCUT_SURFACE` 1 = dirt (default), 0 = the main road's.
   `TD5RE_TG_SHORTCUT_LANES` 1.
+  No pavement and no paved verge on either side (2026-12-06): the corridor's verge band (`tg_emit_branch_verge`,
+  sidewalk page) read as a paved strip down the outer side of the dirt. Grass both sides, from the gore and the
+  underlays. `TD5RE_TG_SHORTCUT_PAVED=1` puts the pavement and verge back.
 - **Marking** (`TD5RE_TG_SHORTCUT_MARK` 1, default): no guardrail on the shortcut's side from the widening before F
   to F + 10, and from R - 10 to R + 2. A direction sign stands on that kerb 5 spans before the widening, with its
   arrow toward the shortcut (the R11 sign pages). 0 = neither.

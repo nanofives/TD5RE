@@ -1838,6 +1838,16 @@ int tg_r14_pave_face(void)
  * APPENDED corridor span, passed only so the element inventory brackets the
  * pavement at the corridor spans (>= ring) -- that is what proves, without a
  * frame, that scenery now reaches the branch. */
+/* [round F FD feature 3] A SHORTCUT is a dirt track across a field: no pavement and no paved verge on either side,
+ * only the grass the gore and the underlays lay (td5_tg_bridge.c). The verge band (sidewalk page) along its outer
+ * edge read as a paved strip down one side of the dirt (seed 99991 top view and driver's seat, orchestrator 2026-12-06).
+ * TD5RE_TG_SHORTCUT_PAVED=1 = the pavement and verge as before (A/B). */
+static int tg_shortcut_unpaved(int fi)
+{
+    return fi >= 0 && fi < s_fork_count && s_forks[fi].kind == TG_FORK_SHORTCUT
+           && !td5_env_flag_off("TD5RE_TG_SHORTCUT_PAVED");
+}
+
 static int br_sidewalk(const TG_NodeList *nl, int mb, int k, int L,
                        int fi, const TG_Biome *b,
                        TG_Buf *blk, size_t *moff, int *nmesh,
@@ -1875,6 +1885,7 @@ static int br_sidewalk(const TG_NodeList *nl, int mb, int k, int L,
     int n = 0;
 
     if (sw <= 0.0) return 1;
+    if (tg_shortcut_unpaved(fi)) return 1;   /* [round F FD feature 3] a dirt shortcut: grass both sides */
 
     /* Top slab: near-edge, near-outer, far-outer, far-edge -- the up-facing
      * winding tg_emit_gore uses (near-high-t, near-low-t, far-low-t, far-high-t;
@@ -1960,6 +1971,7 @@ int tg_emit_branch_verge(const TG_NodeList *nl, int mb, int k, int L,
     int n = 0;
 
     if (bw <= 0.0) return 1;
+    if (tg_shortcut_unpaved(fi)) return 1;   /* [round F FD feature 3] a dirt shortcut: grass both sides */
     /* [R6 items 9 & 5] The INNER edge sits at ROAD LEVEL (a->y / c->y), the outer
      * edge at +lift. The band used to sit ENTIRELY at +lift, which floated its
      * whole inner edge TD5_TG_VERGE_LIFT above the carriageway it abuts. On the
