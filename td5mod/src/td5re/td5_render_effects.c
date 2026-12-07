@@ -1358,6 +1358,16 @@ static void shadow_size_report(const TD5_Actor *actor, int raycast)
 }
 #endif
 
+/* [round G GD item 3] car blob / quad draw counters (one per car per pane per frame), read by the gd3 rows */
+static unsigned s_blob_skipped_rt, s_blob_drawn_rt, s_blob_drawn_low;
+void td5_render_car_blob_stats(int reset, unsigned *skipped_rt, unsigned *drawn_rt, unsigned *drawn_low)
+{
+    if (reset) s_blob_skipped_rt = s_blob_drawn_rt = s_blob_drawn_low = 0;
+    if (skipped_rt) *skipped_rt = s_blob_skipped_rt;
+    if (drawn_rt)   *drawn_rt   = s_blob_drawn_rt;
+    if (drawn_low)  *drawn_low  = s_blob_drawn_low;
+}
+
 /* Dispatcher (keeps the name the per-view shadow pre-pass calls): the new
  * conforming raycast mesh by default, the legacy textured quad when the A/B
  * env knob TD5RE_SHADOW_RAYCAST=0 is set. */
@@ -1381,8 +1391,14 @@ void render_vehicle_shadow_quad(const TD5_Actor *actor)
      * without a second knob. Default 2 = conforming (today's look). */
     if (g_td5.ini.car_shadows == 0)
         return;
-    if (td5_rt_active() && td5_rt_car_cast_shadow())
+    /* [round G GD item 3] the ray tracer shadows the cars this frame (free roam with RT on, or
+     * TD5RE_RT_CAR_CAST=1): no blob / quad, the two are never drawn together. */
+    if (td5_rt_car_shadow_traced()) {
+        s_blob_skipped_rt++;
         return;
+    }
+    if (td5_rt_active()) s_blob_drawn_rt++;
+    else                 s_blob_drawn_low++;
 #ifndef TD5RE_RELEASE
     shadow_size_report(actor, shadow_raycast_enabled());
 #endif

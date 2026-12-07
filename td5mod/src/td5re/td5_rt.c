@@ -92,6 +92,40 @@ int td5_rt_car_cast_shadow(void)
     return s_on;
 }
 
+/* [round G GD item 3] see td5_rt.h. Mariano 2026-12-06: in FREE ROAM the ground shadows are ray traced when RT
+ * is on, the old ones only when RT is off, never both. The race tracks keep the blob (TD5RE_RT_CAR_CAST). */
+int td5_light2_active(void);
+int td5_light2_sun_shadows(void);
+static int rt_roam_car_shadow_knob(void)
+{
+    static int v = -1;
+    if (v < 0) {
+        v = td5_env_int("TD5RE_ROAM_RT_CAR_SHADOW", 1, 0, 1);
+        TD5_LOG_I("rt", "free roam car shadows with RT on: %s (TD5RE_ROAM_RT_CAR_SHADOW=%d)",
+                  v ? "ray traced, no blob" : "soft blob (as before)", v);
+    }
+    return v;
+}
+int td5_rt_car_shadow_traced(void)
+{
+    int on = td5_rt_active() && td5_light2_active() && td5_light2_sun_shadows() &&
+             (td5_rt_car_cast_shadow() || (td5_roam_active() && rt_roam_car_shadow_knob()));
+    static int s_last = -1;
+    if (on != s_last) {   /* transitions only: this is read per car per pane */
+        s_last = on;
+        TD5_LOG_I("rt", "car ground shadows: %s (rt=%d roam=%d)", on ? "RAY TRACED (blob off)" : "blob / quad",
+                  td5_rt_active(), td5_roam_active());
+    }
+    return on;
+}
+static unsigned s_cs_cast_frames, s_cs_roam_frames;
+void td5_rt_car_shadow_stats(int reset, unsigned *cast_frames, unsigned *roam_frames)
+{
+    if (reset) { s_cs_cast_frames = 0; s_cs_roam_frames = 0; }
+    if (cast_frames) *cast_frames = s_cs_cast_frames;
+    if (roam_frames) *roam_frames = s_cs_roam_frames;
+}
+
 int td5_rt_quality_high(void)
 {
     return rt_quality_seed();
@@ -1513,6 +1547,9 @@ static void rt_build_tlas(void)
     }
 
     total = td5_game_get_total_actor_count();
+    const int cars_cast = td5_rt_car_shadow_traced();   /* [round G GD item 3] same answer as the blob gate */
+    if (td5_roam_active()) s_cs_roam_frames++;
+    if (cars_cast) s_cs_cast_frames++;
     for (slot = 0; slot < total; slot++) {
         TD5_Actor *actor = td5_game_get_actor(slot);
         TD5_MeshHeader *mesh;
@@ -1564,7 +1601,7 @@ static void rt_build_tlas(void)
          * wheels, works in the dark). Reflection/GI/primary rays trace 0xFF, so
          * 0xFE still lets cars reflect + occlude GI. TD5RE_RT_CAR_CAST=1 -> 0
          * (wrapper remaps 0 -> 0xFF) restores the old body-BLAS sun-shadow cast. */
-        td5_plat_rt_scene_instance(h, m, td5_rt_car_cast_shadow() ? 0u : 0xFEu);
+        td5_plat_rt_scene_instance(h, m, cars_cast ? 0u : 0xFEu);   /* [round G GD item 3] */
         if (diag_this)
             rt_diag("  INSTANCE slot=%d h=%d world/256=(%.0f,%.0f,%.0f) rot0=%.3f rot4=%.3f rot8=%.3f",
                     slot, h, (float)actor->world_pos.x*RT_INV256, (float)actor->world_pos.y*RT_INV256, (float)actor->world_pos.z*RT_INV256,

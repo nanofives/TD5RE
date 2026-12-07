@@ -26,6 +26,16 @@ int td5_rt_active(void);
  * body BLAS casts the sun shadow, blob dropped). Env TD5RE_RT_CAR_CAST. */
 int td5_rt_car_cast_shadow(void);
 
+/* [round G GD item 3] 1 = THIS frame the cars' ground shadows are ray traced (the car BLAS is fed
+ * as a sun-shadow caster) and the old blob / quad must NOT be drawn; 0 = the blob / quad draws and
+ * the cars do not cast. 1 when RT is active, the sun-shadow pass runs (light2 SUN SHADOWS on) and
+ * either free roam is active (TD5RE_ROAM_RT_CAR_SHADOW, default 1) or TD5RE_RT_CAR_CAST=1.
+ * The TLAS car mask and the blob gate both read this, so the two never draw together. */
+int td5_rt_car_shadow_traced(void);
+/* [round G GD item 3] DEV counters since the last reset: frames whose TLAS fed the cars as casters, and
+ * TLAS frames in roam (RT active). reset=1 clears first. */
+void td5_rt_car_shadow_stats(int reset, unsigned *cast_frames, unsigned *roam_frames);
+
 /* Set the requested quality (0 = LOW, 1 = HIGH). Menu/INI drive this (Phase 4);
  * until then it is env-seeded (TD5RE_RT). Ignored upward when RT unavailable. */
 void td5_rt_set_quality(int high);

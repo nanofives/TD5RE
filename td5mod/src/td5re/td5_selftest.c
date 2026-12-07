@@ -364,7 +364,12 @@ typedef struct {
      *                     measured and every car's 50%-dark shadow is at most 1.10 x the car mesh's length and
      *                     1.25 x its width (the original's sprite: 1.00 x 1.24), on an overcast sky.
      *                     TD5RE_SHADOW_CONTACT_SPREAD=175 = the control (1.43 x 1.57: FAIL).
-     *   5 gd4-shadow-quad : the same with CAR SHADOWS = the legacy quad (control 175: 1.74 x 2.16, FAIL). */
+     *   5 gd4-shadow-quad : the same with CAR SHADOWS = the legacy quad (control 175: 1.74 x 2.16, FAIL).
+     *   3 gd3-roam-rt-shadow  : free roam at LIGHTING HIGH, SUN SHADOWS on, the traffic tour for 15 s
+     *                     (TD5RE_SELFTEST_GD3_SECS). PASS = RT ran, every TLAS frame fed the cars as sun-shadow
+     *                     casters, and not one car blob / quad was drawn while RT was on (some were skipped).
+     *                     TD5RE_ROAM_RT_CAR_SHADOW=0 = the control (blobs drawn under RT, cars not casting: FAIL).
+     *   2 gd3-roam-low-shadow : the same at LIGHTING LOW. PASS = blobs drawn, none under RT, no car cast. */
     int gd_check;
     /* [round Z ZF 2026-12-02] (0 = none):
      *   601 zf1-td6-timer-off         : Rome, RACE OPTIONS CHECKPOINT TIMERS OFF, full AI field, 20 s. PASS = the
@@ -790,6 +795,15 @@ static const RaceScenario k_races[] = {
     { .name="gd4-shadow-quad", .track=1,  .car=-1, .game_type=0, .player_is_ai=1, .traffic=1, .opponents=3,
       .difficulty=0, .checkpoint_timers=0, .car_damage=0, .lane_assist=0, .auto_gearbox=1, .mp_mode=-1,
       .depth=ST_DEPTH_RUN_5S, .gd_check=5 },
+    /* [round G GD item 3] free-roam car ground shadows: ray traced with RT on, the blob only with RT off */
+    { .name="gd3-roam-rt-shadow",    .track=0,  .car=-1, .game_type=0, .player_is_ai=0,
+      .traffic=0, .opponents=0, .difficulty=0, .checkpoint_timers=0,
+      .car_damage=0, .lane_assist=0, .auto_gearbox=1,
+      .mp_mode=-1, .rt=1, .ff=1, .roam=11, .depth=ST_DEPTH_ROAM_SOAK, .gd_check=3 },
+    { .name="gd3-roam-low-shadow",   .track=0,  .car=-1, .game_type=0, .player_is_ai=0,
+      .traffic=0, .opponents=0, .difficulty=0, .checkpoint_timers=0,
+      .car_damage=0, .lane_assist=0, .auto_gearbox=1,
+      .mp_mode=-1, .ff=1, .roam=11, .depth=ST_DEPTH_ROAM_SOAK, .gd_check=2 },
     { .name="fc3-pool-1", .track=0,  .car=-1, .game_type=0, .player_is_ai=1, .traffic=0, .opponents=1, .difficulty=0,
       .checkpoint_timers=0, .car_damage=0, .lane_assist=0, .auto_gearbox=1, .mp_mode=-1, .rt=1, .ff=1,
       .depth=ST_DEPTH_RUN_5S, .fc_check=3 },
@@ -2851,11 +2865,12 @@ static void st_fc_arm(const RaceScenario *sc)
 }
 
 /* [round G GD] gd rows (RaceScenario.gd_check) */
-static int s_gd_armed, s_gd_saved[2];   /* car_shadows, legacy_shadows of the suite, put back at reset */
+static int s_gd_armed, s_gd_saved[3];   /* car_shadows, legacy_shadows, sun_shadows of the suite, put back at reset */
 static void st_gd_restore(void)
 {
     if (!s_gd_armed) return;
     g_td5.ini.car_shadows = s_gd_saved[0]; g_td5.ini.legacy_shadows = s_gd_saved[1];
+    g_td5.ini.sun_shadows = s_gd_saved[2]; td5_light2_set_sun_shadows(s_gd_saved[2]);
     s_gd_armed = 0;
 }
 static void st_gd_arm(const RaceScenario *sc)
@@ -2866,6 +2881,17 @@ static void st_gd_arm(const RaceScenario *sc)
         g_td5.ini.legacy_shadows = (sc->gd_check == 4) ? 0 : 1;
         s_gd_armed = 1;
         td5_render_shadow_size_stats(1, NULL, NULL, NULL, NULL, NULL);
+    }
+    if (sc->gd_check == 2 || sc->gd_check == 3) {   /* pin the blob path + SUN SHADOWS on: never the ini's */
+        s_gd_saved[0] = g_td5.ini.car_shadows; s_gd_saved[1] = g_td5.ini.legacy_shadows;
+        s_gd_saved[2] = g_td5.ini.sun_shadows;
+        g_td5.ini.car_shadows = 2; g_td5.ini.legacy_shadows = 0;
+        g_td5.ini.sun_shadows = 1; td5_light2_set_sun_shadows(1);
+        s_gd_armed = 1;
+        td5_render_car_blob_stats(1, NULL, NULL, NULL);
+        td5_rt_car_shadow_stats(1, NULL, NULL);
+        s_fc_rt_ticks = s_fc_ticks = 0;
+        td5_roam_drive_set_tour(2400.0, td5_env_int("TD5RE_SELFTEST_GD3_SECS", 15, 5, 3600));
     }
 }
 static int st_gd_verdict(const RaceScenario *sc, char *out, size_t cap)
@@ -2879,6 +2905,20 @@ static int st_gd_verdict(const RaceScenario *sc, char *out, size_t cap)
         fail = !(n >= 2 && ml <= 1.10f && mw <= 1.25f && sky != TD5_SKY_SUNNY && rc == (sc->gd_check == 4));
         snprintf(out, cap, "cars=%d path=%s sky=%d largest shadow %.2f x %.2f of the car (max 1.10 x 1.25)",
                  n, rc == 1 ? "blob" : rc == 0 ? "quad" : "none", sky, ml, mw);
+        TD5_LOG_I(LOG_TAG, "gd verdict %s: %s", sc->name, out);
+    }
+    if (sc->gd_check == 2 || sc->gd_check == 3) {
+        unsigned skipped = 0, drawn_rt = 0, drawn_low = 0, cast = 0, roamf = 0;
+        td5_render_car_blob_stats(0, &skipped, &drawn_rt, &drawn_low);
+        td5_rt_car_shadow_stats(0, &cast, &roamf);
+        if (sc->gd_check == 3)
+            fail = !(s_fc_ticks > 0 && s_fc_rt_ticks == s_fc_ticks && roamf > 0 && cast == roamf &&
+                     skipped > 0 && drawn_rt == 0);
+        else
+            fail = !(s_fc_ticks > 0 && s_fc_rt_ticks == 0 && drawn_low > 0 && drawn_rt == 0 && skipped == 0 &&
+                     cast == 0);
+        snprintf(out, cap, "rt=%d/%d tlas frames %u cars cast %u | blobs skipped %u, drawn under RT %u, drawn LOW %u",
+                 s_fc_rt_ticks, s_fc_ticks, roamf, cast, skipped, drawn_rt, drawn_low);
         TD5_LOG_I(LOG_TAG, "gd verdict %s: %s", sc->name, out);
     }
     st_gd_restore();
@@ -6147,7 +6187,9 @@ static void st_sim_sample(const RaceScenario *sc, int tick)
     /* [round F FC] fc1: one forced world-origin rebase at a fixed race tick (deterministic), on top of the
      * every-tile threshold, so the tiles already fed to the ray tracer must follow the shift */
     if (sc->fc_check == 1 && tick - s_race_start_tick == 300) td5_roam_rebase_force();
-    if (sc->fc_check) { s_fc_ticks++; s_fc_rt_ticks += td5_rt_active() ? 1 : 0; }   /* render-only query */
+    if (sc->fc_check || sc->gd_check == 2 || sc->gd_check == 3) {   /* render-only query */
+        s_fc_ticks++; s_fc_rt_ticks += td5_rt_active() ? 1 : 0;
+    }
     if (sc->fc_check == 3 && (tick % 30) == 0) {   /* render-side query only, no sim state */
         unsigned long long use = 0, bud = 0;
         if (td5_plat_vram_info(&use, &bud) && (use >> 20) > s_fc_vram_peak) s_fc_vram_peak = use >> 20;
