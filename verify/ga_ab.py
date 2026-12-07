@@ -32,6 +32,22 @@ def rows_of(rd):
                 res[r[iname]] = (r[ist], int(mb.group(1)) if mb else -1, int(mm.group(1)) if mm else -1, fin.get(r[iname], "-"))
     return res
 
+def log_counts(rd):
+    """{row: (verdict, branch, main)} from the selftest's own verdict line in the logs. [round H HA] The report CSV cuts
+    a row's note at ~120 characters, and a PASS row's note starts with the invariant summary, so its main-road count
+    was cut off: rows_of() alone counted main-road stalls of FAILING rows only (master read 29..32 where the full
+    count is 50). main() now takes both counts from here; the verdict stays the report's."""
+    res = {}
+    for f in ("engine.log", "frontend.log", "race.log"):
+        p = os.path.join(rd, f)
+        if not os.path.exists(p):
+            continue
+        for ln in open(p, errors="replace"):
+            m = re.search(r"\] ([\w-]+): branch stalls (\d+) .*main-road stalls (\d+) -> (PASS|FAIL)", ln)
+            if m:
+                res[m.group(1)] = (m.group(4), int(m.group(2)), int(m.group(3)))
+    return res
+
 def stall_ticks(rd):
     """racer stall time: sum of progress_watch END 'after=' for slots 0..5, per row in race order"""
     tot = 0
@@ -63,9 +79,12 @@ def main():
         if a.lane: cmd += ["--lane", f"{a.lane}_s{sd}"]
         subprocess.run(cmd, cwd=WT, stdout=subprocess.DEVNULL)
         res = rows_of(os.path.join(OUT, tag))
+        lc = log_counts(os.path.join(OUT, tag))
         tot_t += stall_ticks(os.path.join(OUT, tag))
         for row in a.rows.split(","):
             st_, b, m, h = res.get(row, ("MISSING", -1, -1, "-"))
+            if row in lc and st_ != "MISSING":
+                b, m = lc[row][1], lc[row][2]      # the full counts (see log_counts)
             print(f"[{tag}] {row:28s} {st_:5s} branch {b:3d} main {m:3d} final {h}", flush=True)
             tot_b += max(b, 0); tot_m += max(m, 0); fails += st_ != "PASS"
     print(f"[{a.tag}] TOTAL branch stalls {tot_b} main-road stalls {tot_m} failing rows {fails} racer stall ticks {tot_t}", flush=True)

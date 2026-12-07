@@ -48,6 +48,7 @@
 #include "td5_ai_internal.h"
 #include "td5_roam_mode.h"   /* [GEO FREE ROAM F3-B] td5_roam_active: one-actor roam layout */
 #include "td5_script.h"   /* [round F FF item 2] mod script effects / events */
+#include <stdio.h>         /* [round H HA] snprintf */
 
 int32_t *g_route_state_base;     /* 0x4AFB60 */
 char    *g_actor_base = NULL;    /* 0x4AB108 -- the one definition; declared in td5_ai.h */
@@ -899,6 +900,37 @@ static void za_knobs(void)
     TD5_LOG_I(LOG_TAG, "branch frame: TD5RE_AI_BRANCH_FRAME=%d, with the racing line on a TD5 track %s "
               "(TD5RE_AI_BRANCH_FRAME_WITH_LINE=%d)", s_branch_frame_on,
               s_branch_frame_with_line ? "too" : "off", s_branch_frame_with_line);
+}
+/* [round H HA item 2] The branch frame WITH the racing line on a TD5 track, per track. Round Z switched it off there
+ * for Newcastle. Measured again (3 seeds x traffic 0 / 3, verify/zc_smart_line.py, stalls summed, line on in both):
+ * Blue Ridge forward 19 -> 10 stalls with the frame (time -10.5% / 0.0%; without it the cars that take the branch at
+ * 299 sit on its left wall at u 0.18 aiming at u 0.78), Newcastle forward 10 -> 5, Newcastle REVERSE 66 -> 90
+ * (+11.8% with traffic), Tokyo REVERSE 33 -> 42 (+9.4%). So it is a list of the tracks where it measured better:
+ * TD5RE_AI_BRANCH_FRAME_LINE_TRACKS, the racing line's key format ("3", "5r"), default "3" (Blue Ridge forward);
+ * "none" = no track (round Z), TD5RE_AI_BRANCH_FRAME_WITH_LINE=1 still means every track. */
+static int ai_branch_frame_line_track(void)
+{
+    static int s_key = -1, s_val = 0;
+    const int key = (int)g_td5.track_index * 2 + (g_td5.reverse_direction ? 1 : 0);
+    if (key != s_key) {
+        const char *list = getenv("TD5RE_AI_BRANCH_FRAME_LINE_TRACKS");
+        char want[16];
+        size_t wl;
+        const char *p;
+        if (!list || !*list) list = "3";
+        snprintf(want, sizeof want, "%d%s", (int)g_td5.track_index, g_td5.reverse_direction ? "r" : "");
+        wl = strlen(want);
+        s_key = key; s_val = 0;
+        for (p = list; *p; ) {
+            while (*p == ',' || *p == ' ') p++;
+            if (!*p) break;
+            if (strncmp(p, want, wl) == 0 && (p[wl] == ',' || p[wl] == ' ' || p[wl] == 0)) { s_val = 1; break; }
+            while (*p && *p != ',') p++;
+        }
+        TD5_LOG_I(LOG_TAG, "branch frame with the racing line: track %s %s (TD5RE_AI_BRANCH_FRAME_LINE_TRACKS=%s)",
+                  want, s_val ? "ON" : "off", list);
+    }
+    return s_val;
 }
 static int ai_td6_branch_rb(const char *actor, int sample_span, int row, int rb)
 {
@@ -6851,7 +6883,7 @@ static void td5_ai_smart_lane_bias(int slot) {
      * 468-470) against 1 without it. ZA measured the rule on TD6 branches (and Moscow, line off),
      * where it stays on. TD5RE_AI_BRANCH_FRAME_WITH_LINE=1 applies it with the line too (A/B). */
     const int frame_line_ok = !(td5_ai_line_aim_on() && g_active_td6_level <= 0) ||
-                              s_branch_frame_with_line > 0;
+                              s_branch_frame_with_line > 0 || ai_branch_frame_line_track();   /* [round H HA item 2] */
     const int frame_raw = corr_here ||
                           (s_branch_frame_on > 0 && frame_line_ok && on_branch && span_raw < span_count);
 
@@ -8051,13 +8083,19 @@ static void td5_ai_smart_speed_core(int slot) {
              * (stopped by a wall or a car before a sharp bend) pulls away on 27..60% throttle: London main 454-459,
              * slot 3: 8..15 u/t for 430 ticks at throttle 68..156 of 256. Below TD5RE_AI_CORNER_CAP_MIN_V u/t
              * (100; no corner on a shipped track is slower: the slowest racing-line speed is 160) the cap does
-             * not cut the throttle. 0 = always cut (master). */
-            static int s_cap_min_v = -1;
+             * not cut the throttle. 0 = always cut (master). TD6 tracks only, where it was measured: it also acts at
+             * every race start (cap 0.99 at 0 u/t), and on Newcastle that 1% of launch throttle turned
+             * zc-smart-newcastle-shipped from 0 stalls into a 4-car pile-up at 375-388 on the default seed.
+             * TD5RE_AI_CORNER_CAP_MIN_V_TD5=1 applies it on TD5 and generated tracks too. */
+            static int s_cap_min_v = -1, s_cap_min_td5 = 0;
             if (s_cap_min_v < 0) {
                 s_cap_min_v = td5_env_int("TD5RE_AI_CORNER_CAP_MIN_V", 100, 0, 2000);
-                TD5_LOG_I(LOG_TAG, "smart_ray_corner: no throttle cut under %d u/t (TD5RE_AI_CORNER_CAP_MIN_V)", s_cap_min_v);
+                s_cap_min_td5 = td5_env_int("TD5RE_AI_CORNER_CAP_MIN_V_TD5", 0, 0, 1);
+                TD5_LOG_I(LOG_TAG, "smart_ray_corner: no throttle cut under %d u/t on %s (TD5RE_AI_CORNER_CAP_MIN_V, _TD5=%d)",
+                          s_cap_min_v, s_cap_min_td5 ? "every track" : "TD6 tracks", s_cap_min_td5);
             }
-            if (s_cap_min_v > 0 && self_speed >= 0 && (self_speed >> 8) < s_cap_min_v) {
+            if (s_cap_min_v > 0 && (g_active_td6_level > 0 || s_cap_min_td5) && self_speed >= 0 &&
+                (self_speed >> 8) < s_cap_min_v) {
                 if ((g_ai_frame_counter % 60u) == 0u)
                     TD5_LOG_I(LOG_TAG, "smart_ray_corner: slot=%d cap=%.2f not applied at %d u/t (crawl)", slot, co.speed_cap,
                               (int)(self_speed >> 8));
@@ -8969,8 +9007,19 @@ void td5_ai_update_track_behavior(int slot) {
                     double cu_a = g_smart_lane_u[slot];
                     if (raw_a >= 0 && raw_a < span_count && (int)s_cu_frame[slot] == raw_a && cu_a >= 0.0 && cu_a <= 1.0) {
                         double ln, cum = 0.0;
-                        int q = raw_a, k, ch = 0, c = 0;
+                        int q = raw_a, k, ch = 0, c = 0, take_lost = 0;
                         const int on_corr = raw_a >= ring_len;
+                        /* A car COMMITTED to take the fork in the reach whose target lane is not in the corridor's
+                         * lanes yet: followed by lane it aims down the main road and stays there unless its target
+                         * gets across in time (the walker decides by sub-lane anyway). Pelton 59: pit-lane entries
+                         * 4 / 4 / 2 over 3 seeds became 2 / 2 / 0. TD5RE_AI_LANE_AIM_KEEP_TAKE=1 keeps the old aim for
+                         * such a car (into the corridor, the TD6 sight rule below): the entries come back (4 / 5 / 2)
+                         * and so do the late swerves into corridor mouths: 7 rows x 3 seeds, branch stalls 12 -> 21,
+                         * racer stall ticks 8555 -> 13579. Default 0. */
+                        static int s_keep_take = -1;
+                        if (s_keep_take < 0) s_keep_take = td5_env_int("TD5RE_AI_LANE_AIM_KEEP_TAKE", 0, 0, 1);
+                        const int take_fork = (s_keep_take && g_smart_branch_commit_take[slot])
+                                              ? (int)g_smart_branch_commit_span[slot] : -1;
                         if (cu_a < g_gate_lo[slot]) cu_a = g_gate_lo[slot];
                         if (cu_a > g_gate_hi[slot]) cu_a = g_gate_hi[slot];
                         ln = td5_track_u_to_lane(raw_a, cu_a);
@@ -8980,6 +9029,7 @@ void td5_ai_update_track_behavior(int slot) {
                             q = td5_track_lane_walk(q, &ln, &c);
                             ch |= c;
                             if (q < 0) break;
+                            if (p == take_fork && q == p + 1) take_lost = 1;
                             /* a corridor's spans can be half as long again as the ring's: stop at the ring's 4-span reach */
                             if (on_corr && smart_span_mid(p, span_count, &ax, &az) && smart_span_mid(q, span_count, &bx, &bz)) {
                                 cum += sqrt((bx - ax) * (bx - ax) + (bz - az) * (bz - az));
@@ -8988,7 +9038,7 @@ void td5_ai_update_track_behavior(int slot) {
                         }
                         /* a road junction inside the reach, or the car is on a corridor; a lane that ends or begins
                          * on the ring keeps the route-byte aim (its byte is the next frame's own) */
-                        if (q >= 0 && q < span_count && ((ch & 1) || on_corr)) {
+                        if (q >= 0 && q < span_count && !take_lost && ((ch & 1) || on_corr)) {
                             int rb = (int)(td5_track_lane_to_u(q, ln) * 256.0);
                             if (rb < 10) rb = 10;
                             if (rb > 246) rb = 246;

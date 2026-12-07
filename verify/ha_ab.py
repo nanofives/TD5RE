@@ -35,21 +35,6 @@ def stall_sites(rd):
     return out
 
 
-def log_counts(rd):
-    """{row: (verdict, branch, main)} from the selftest's own verdict line (the report CSV cuts a PASS row's note
-    before the main-road count, so ga_ab.py counts main-road stalls of failing rows only)"""
-    res = {}
-    for f in ("engine.log", "frontend.log", "race.log"):
-        p = os.path.join(rd, f)
-        if not os.path.exists(p):
-            continue
-        for ln in open(p, errors="replace"):
-            m = re.search(r"\] ([\w-]+): branch stalls (\d+) .*main-road stalls (\d+) -> (PASS|FAIL)", ln)
-            if m:
-                res[m.group(1)] = (m.group(4), int(m.group(2)), int(m.group(3)))
-    return res
-
-
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--tag", required=True); ap.add_argument("--rows", default=ROWS7)
@@ -77,7 +62,7 @@ def main():
                 left.discard(sd)
                 rd = os.path.join(OUT, tag)
                 res = ga_ab.rows_of(rd)
-                lc = log_counts(rd)
+                lc = ga_ab.log_counts(rd)
                 tot_t += ga_ab.stall_ticks(rd)
                 for row in a.rows.split(","):
                     st_, b, m, h = res.get(row, ("MISSING", -1, -1, "-"))
