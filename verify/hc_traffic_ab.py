@@ -48,6 +48,8 @@ def parse(rd):
     if m:
         r.update(verdict=m.group(1), d_stuck=m.group(5), d_off=m.group(7), d_lost=m.group(9), d_wreck=m.group(10),
                  off_t=m.group(11), off_c=m.group(12), off_ev=m.group(13), stuck_live=m.group(14))
+    m2 = re.search(r"off ticks free under the old 2 s rule (\d+)", txt)
+    r["free2s"] = m2.group(1) if m2 else "-"
     r["offlines"] = len(re.findall(r"ROAM_TRAFFIC_OFF slot", txt))
     r["lostlines"] = len(re.findall(r"ROAM_TRAFFIC_LOST slot", txt))
     note = "-"
@@ -104,11 +106,11 @@ def main():
     for t in th:
         t.join()
     print(f"\n{a.tag} ({a.spawn}, row {a.row})")
-    print("seed verdict off_events off_ticks(free) off_ticks(contact) stuck_live desp_stuck desp_off desp_lost desp_wreck OFFlines LOSTlines")
+    print("seed verdict off_events off_ticks(free) off_ticks(contact) stuck_live desp_stuck desp_off desp_lost desp_wreck OFFlines LOSTlines free_2s_rule")
     for sd in seeds:
         r = res[sd]
         print(sd, r["verdict"], r["off_ev"], r["off_t"], r["off_c"], r["stuck_live"], r["d_stuck"], r["d_off"], r["d_lost"], r["d_wreck"],
-              r["offlines"], r["lostlines"])
+              r["offlines"], r["lostlines"], r["free2s"])
     for sd in seeds:
         print(f"  s{sd}: {res[sd]['note']}")
     return 0

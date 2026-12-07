@@ -44,7 +44,7 @@ def send_to_back(title):
     return False
 
 
-def one_run(tag, rows, envs, cli, timeout, exe, lane=None):
+def one_run(tag, rows, envs, cli, timeout, exe, lane=None, ini_file=None):
     rd = os.path.join(OUT, tag)
     if os.path.isdir(rd):
         shutil.rmtree(rd)
@@ -60,6 +60,8 @@ def one_run(tag, rows, envs, cli, timeout, exe, lane=None):
         for ini in ("td5re.ini", "td5re_input.ini", "td5re_progress.ini"):
             if os.path.exists(os.path.join(WT, ini)):
                 shutil.copyfile(os.path.join(WT, ini), os.path.join(ld, ini))
+        if ini_file:   # [round H HC] the row's ini-independence check: another td5re.ini in the lane
+            shutil.copyfile(os.path.join(WT, ini_file), os.path.join(ld, "td5re.ini"))
         exe = os.path.join(ld, "td5re.exe")
         log = os.path.join(ld, "log")
     os.makedirs(log, exist_ok=True)
@@ -130,11 +132,12 @@ def main():
     ap.add_argument("--timeout", type=int, default=900)
     ap.add_argument("--exe", default="td5re.exe")
     ap.add_argument("--lane", default=None, help="run from a copy of the exe in verify/out/hc/lanes/<name>")
+    ap.add_argument("--ini", default=None, help="with --lane: copy this file in as the lane's td5re.ini")
     a = ap.parse_args()
     for i in range(a.n):
         tag = a.tag if a.n == 1 else f"{a.tag}_{i}"
         lane = a.lane if (a.n == 1 or not a.lane) else f"{a.lane}_{i}"   # a just-closed exe can still be locked
-        rd = one_run(tag, a.rows, a.env, a.arg, a.timeout, a.exe, lane)
+        rd = one_run(tag, a.rows, a.env, a.arg, a.timeout, a.exe, lane, a.ini)
         report(rd)
     return 0
 
