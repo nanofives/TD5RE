@@ -554,6 +554,22 @@ void td5_render_apply_shadow_pass(int vp, int vp_x, int vp_y)
     if (synth_contact) {
         strength   = s_cs_str;                    /* fixed modest darkening (dom-independent) */
         cone_scale = s_cs_cone;                   /* wide soft contact penumbra */
+        /* [round G GD item 3] when the CARS are the ray-traced casters (free roam with RT on: no blob),
+         * this contact shadow is the car's only grounding. At 0.40 / cone 40 it was a faint smudge and the
+         * car looked to float (frames .gd/out/cmp_contact.png); 0.85 / 20 reads like the LOW blob.
+         * TD5RE_RT_CAR_CONTACT_STRENGTH (percent, def 85) / TD5RE_RT_CAR_CONTACT_CONE (def 20);
+         * 40 / 40 = before. Race tracks (blob, cars not casting) keep the values above. */
+        if (td5_rt_car_shadow_traced()) {
+            static float s_ccs = -1.0f, s_ccc = -1.0f;
+            if (s_ccs < 0.0f) {
+                s_ccs = (float)td5_env_int("TD5RE_RT_CAR_CONTACT_STRENGTH", 85, 0, 100) / 100.0f;
+                s_ccc = (float)td5_env_int("TD5RE_RT_CAR_CONTACT_CONE", 20, 1, 90);
+                TD5_LOG_I(LOG_TAG, "light2: car contact shadow (RT casters) str=%.2f cone=%.0f", (double)s_ccs,
+                          (double)s_ccc);
+            }
+            strength   = s_ccs;
+            cone_scale = s_ccc;
+        }
     }
     /* [round VB] Roof probe (see SECTION shadow enclosure probe): fade the sun shadows
      * out under a roof, over ~0.2 s, per pane. RT included (round VB2): the ray-traced

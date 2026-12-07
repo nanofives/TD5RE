@@ -912,6 +912,40 @@ void Backend_RTBenchWindow(int on)
     }
 }
 
+/* [round G GD item 1] Whole-frame GPU time for the free-roam RT radius controller (td5_rt.c). Mode 3 = only the
+ * two frame brackets (*frame_begin / *frame_end) per frame, no RT marks, no log: two timestamp queries and one
+ * resolve a frame. Every mode pushes each read-back frame's span into a small ring the caller drains. on = 1 turns
+ * mode 3 on when no other mode is (idempotent: the lighting benchmark's window restores the env's mode when it
+ * closes, so the caller re-asserts it); on = 0 drops mode 3 back to the env's mode. */
+#define GFRAME_RING 256
+static float    s_gframe[GFRAME_RING];
+static unsigned s_gframe_head, s_gframe_tail;
+static void gframe_push(float ms)
+{
+    if (ms < 0.0f) return;
+    s_gframe[s_gframe_head++ % GFRAME_RING] = ms;
+    if (s_gframe_head - s_gframe_tail > GFRAME_RING) s_gframe_tail = s_gframe_head - GFRAME_RING;
+}
+void Backend_GpuFrameTiming(int on)
+{
+    UINT i;
+    (void)rtts_enabled();               /* latch the env mode first */
+    if (on && s_rtts_on == 0) {
+        for (i = 0; i < D3D12_FRAME_COUNT; i++) s_rtts_pending[i] = 0;
+        s_rtts_on = 3;
+    } else if (!on && s_rtts_on == 3) {
+        for (i = 0; i < D3D12_FRAME_COUNT; i++) s_rtts_pending[i] = 0;
+        s_rtts_on = s_rtts_env < 0 ? 0 : s_rtts_env;
+    }
+}
+int Backend_GpuFrameMsTake(float *out, int max)
+{
+    int n = 0;
+    while (s_gframe_tail != s_gframe_head && n < max) out[n++] = s_gframe[s_gframe_tail++ % GFRAME_RING];
+    s_gframe_tail = s_gframe_head;
+    return n;
+}
+
 static int bench_cmpf(const void *a, const void *b)
 { float x = *(const float *)a, y = *(const float *)b; return (x > y) - (x < y); }
 
@@ -1056,6 +1090,8 @@ static void rtts_drain_ex(UINT fi, int force, double present_ms)
     s_rtts_last_end = ts[n - 1];
     s_rtts_have_last = 1;
 
+    gframe_push((float)total_ms);   /* [round G GD] every mode: the whole-frame GPU span */
+    if (s_rtts_on == 3) total_ms = -1.0;   /* [round G GD] frame-span mode: no log */
     if (s_rtts_on == 2) { gstat_frame(fi, ts, n); total_ms = -1.0; }   /* summary mode: no per-frame log */
 
     if (total_ms >= 0.0 && (force || total_ms >= rtts_threshold_ms())) {
@@ -1099,7 +1135,7 @@ void Backend_NoteRTMark(const char *tag)
     m->gen     = g_backend.device_generation;
     s_rtmark_head++; s_rtmark_total++;
 
-    if (s_rtts_on != 2) rtts_stamp(m->tag);   /* mode 2 uses explicit Backend_RTStamp */
+    if (s_rtts_on == 1) rtts_stamp(m->tag);   /* mode 2 uses explicit Backend_RTStamp; mode 3 only the brackets */
 }
 
 void Backend_RTStamp(const char *tag)
