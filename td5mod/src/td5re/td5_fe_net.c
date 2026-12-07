@@ -23,6 +23,7 @@
 #include "td5_vectorui.h"
 #include "td5_font.h"
 #include "td5_i18n.h"   /* [I18N] TR() runtime string translation */
+#include "td5_mods_share.h"   /* [round G GB item 4] mod download after a MODS refusal */
 #include "td5_config.h"   /* shared TD5RE_* env-knob accessors */
 
 #define WIN32_LEAN_AND_MEAN
@@ -74,6 +75,10 @@ static uint32_t s_net_join_wait_start;  /* tick when the join wait began (timeou
  * silently bouncing back to the chooser. Shown on the join-failed sub-screen,
  * then OK/ESC returns to the chooser. */
 static char s_net_join_fail_msg[160];
+/* [round G GB item 4] mod download after a MODS refusal */
+static int  s_ms_from_lobby;      /* the refusal arrived in the lobby (dev auto-join): start at state 11 */
+static int  s_ms_after_install;   /* the mods were just installed: a second refusal rolls them back */
+static int  s_ms_yes_idx, s_ms_no_idx;
 
 /* Compose the failure line. nak: 0=timeout/no-response, 1=session full,
  * 2=wrong/missing password. Keep it short -- it rides a single button label. */
@@ -100,6 +105,16 @@ static void frontend_net_build_join_fail(int nak) {
         why = mods_why;
         break;
     }
+    /* [round G GB item 1] a race runs and this player cannot rejoin it */
+    case 7:
+        switch (td5_net_take_rejoin_refusal()) {
+        case 1:  why = TR("THE RACE IS ENDING, JOIN AFTER IT"); break;
+        case 2:  why = TR("YOUR CAR ALREADY FINISHED"); break;
+        case 3:  why = TR("THE RACE IS TOO LONG TO REJOIN"); break;
+        case 4:  why = TR("THE HOST DOES NOT ALLOW REJOINING"); break;
+        default: why = TR("A RACE IS RUNNING"); break;
+        }
+        break;
     default: why = TR("HOST UNREACHABLE (NO RESPONSE)"); break;
     }
     snprintf(s_net_join_fail_msg, sizeof(s_net_join_fail_msg),
@@ -788,6 +803,7 @@ void Screen_DirectConnect(void) {
         } else {
             /* Backing out of a JOIN/HOST sub-layout: drop any half-open session
              * so a cancelled host/join can't leak, then return to the chooser. */
+            if (s_inner_state >= 11) td5_modshare_client_cancel();   /* [round G GB item 4] */
             if (s_network_active) frontend_net_destroy();
             s_net_join_pending_ui = 0;
             td5_frontend_set_screen(TD5_SCREEN_DIRECT_CONNECT);
@@ -797,6 +813,12 @@ void Screen_DirectConnect(void) {
     switch (s_inner_state) {
     case 0: /* HOST / JOIN / BACK chooser */
         frontend_init_return_screen(TD5_SCREEN_DIRECT_CONNECT);
+        if (s_ms_from_lobby) {   /* [round G GB item 4] a MODS refusal in the lobby */
+            s_ms_from_lobby = 0;
+            td5_modshare_client_begin(td5_net_mods_download_token());
+            s_inner_state = 11;
+            break;
+        }
         td5_net_set_mode(TD5_NET_MODE_DIRECT);
         frontend_load_tga("Front_End/MainMenu.tga", "Front_End/FrontEnd.zip");
         /* [2026-06-07] Regular main-menu button height (0x20) and BACK left-
@@ -880,7 +902,29 @@ void Screen_DirectConnect(void) {
 
     case 5: /* JOIN: wait for the host's JOIN_ACK (slot assigned) */
         frontend_present_buffer();
+        if (td5_net_get_join_nak_reason() == 6 && s_ms_after_install) {
+            /* [round G GB item 4] still refused after the download: undo it */
+            s_ms_after_install = 0;
+            td5_modshare_client_rollback();
+            snprintf(s_net_join_fail_msg, sizeof(s_net_join_fail_msg), "%s",
+                     TR("THE MODS STILL DIFFER AFTER THE DOWNLOAD (UNDONE)"));
+            s_net_join_pending_ui = 0;
+            s_network_active = 0;
+            frontend_net_destroy();
+            s_inner_state = 9;
+            break;
+        }
+        if (td5_net_get_join_nak_reason() == 6 && td5_net_mods_download_token()) {
+            /* [round G GB item 4] the host offers its mods: compare, then ask */
+            td5_modshare_client_begin(td5_net_mods_download_token());
+            s_inner_state = 11;
+            break;
+        }
         if (td5_net_local_slot() >= 0) {
+            if (s_ms_after_install) {
+                s_ms_after_install = 0;
+                td5_modshare_client_cancel();
+            }
             s_net_join_pending_ui = 0;
             s_network_active = 1;
             td5_frontend_set_screen(TD5_SCREEN_NETWORK_LOBBY);
@@ -948,6 +992,130 @@ void Screen_DirectConnect(void) {
             td5_frontend_set_screen(TD5_SCREEN_DIRECT_CONNECT);
         }
         break;
+
+    /* ---- [round G GB item 4] the host runs other mods: download them ---------- */
+    case 11: /* checking the host's mods */
+        frontend_reset_buttons();
+        frontend_load_tga("Front_End/MainMenu.tga", "Front_End/FrontEnd.zip");
+        frontend_create_button(TR("CHECKING THE HOST'S MODS..."), 80, 193, 480, 0x40);   /* 0 */
+        frontend_create_button(SNK_BackButTxt, 264, 377, 112, 0x20);                     /* 1 */
+        s_buttons[0].disabled = 1;
+        s_inner_state = 12;
+        break;
+
+    case 12:
+        frontend_present_buffer();
+        td5_net_mods_pump();
+        if (td5_modshare_client_state() == TD5_MS_READY) {
+            s_inner_state = 13;
+        } else if (td5_modshare_client_state() == TD5_MS_FAILED) {
+            snprintf(s_net_join_fail_msg, sizeof(s_net_join_fail_msg), TR("MODS: %s"),
+                     td5_modshare_client_error());
+            td5_modshare_client_cancel();
+            s_network_active = 0;
+            frontend_net_destroy();
+            s_inner_state = 9;
+        } else if (s_input_ready && s_button_index == 1) {
+            td5_modshare_client_cancel();
+            if (s_network_active) frontend_net_destroy();
+            td5_frontend_set_screen(TD5_SCREEN_DIRECT_CONNECT);
+        }
+        break;
+
+    case 13: { /* the prompt: which mods differ, the size, YES / NO */
+        char lines[6][96], buf[128];
+        int n = td5_modshare_client_lines(lines, 5), i, y = 96;
+        frontend_reset_buttons();
+        frontend_load_tga("Front_End/MainMenu.tga", "Front_End/FrontEnd.zip");
+        frontend_create_button(TR("THE HOST USES OTHER MODS"), 80, y, 480, 0x20);
+        s_buttons[0].disabled = 1;
+        for (i = 0; i < n; i++) {
+            int b;
+            y += 34;
+            b = frontend_create_button(lines[i], 80, y, 480, 0x1C);
+            if (b >= 0 && b < FE_MAX_BUTTONS) s_buttons[b].disabled = 1;
+        }
+        if (td5_modshare_client_needs_download())
+            snprintf(buf, sizeof buf, TR("DOWNLOAD %.1f MB OF MODS FROM THE HOST?"),
+                     (double)td5_modshare_client_download_bytes() / (1024.0 * 1024.0));
+        else
+            snprintf(buf, sizeof buf, "%s", TR("TURN YOUR OTHER MODS OFF AND JOIN?"));
+        y += 44;
+        i = frontend_create_button(buf, 80, y, 480, 0x20);
+        if (i >= 0 && i < FE_MAX_BUTTONS) s_buttons[i].disabled = 1;
+        y += 34;
+        i = frontend_create_button(TR("MODS MAY CONTAIN LUA SCRIPTS (THEY RUN SANDBOXED)"), 80, y, 480, 0x1C);
+        if (i >= 0 && i < FE_MAX_BUTTONS) s_buttons[i].disabled = 1;
+        s_ms_yes_idx = frontend_create_button(TR("YES"), 180, 377, 120, 0x20);
+        s_ms_no_idx  = frontend_create_button(TR("NO"), 340, 377, 120, 0x20);
+        s_inner_state = 14;
+        TD5_LOG_I(LOG_TAG, "mods download: asking the player (%d line(s), %llu bytes)", n,
+                  (unsigned long long)td5_modshare_client_download_bytes());
+        break;
+    }
+
+    case 14: {
+        int yes = 0, no = 0;
+#ifndef TD5RE_RELEASE
+        {   /* DEV: TD5RE_NET_TEST_MODS_ACCEPT=1 answers YES, 0 answers NO (harness) */
+            const char *a = getenv("TD5RE_NET_TEST_MODS_ACCEPT");
+            if (a && a[0] == '1') yes = 1;
+            if (a && a[0] == '0') no = 1;
+        }
+#endif
+        frontend_present_buffer();
+        if (s_input_ready && s_button_index == s_ms_yes_idx) yes = 1;
+        if (s_input_ready && s_button_index == s_ms_no_idx) no = 1;
+        if (yes) {
+            TD5_LOG_I(LOG_TAG, "mods download: the player said YES");
+            td5_modshare_client_accept();
+            s_inner_state = 15;
+        } else if (no) {
+            TD5_LOG_I(LOG_TAG, "mods download: the player said NO");
+            td5_modshare_client_cancel();
+            if (s_network_active) frontend_net_destroy();
+            td5_frontend_set_screen(TD5_SCREEN_DIRECT_CONNECT);
+        }
+        break;
+    }
+
+    case 15: /* downloading */
+        frontend_reset_buttons();
+        frontend_load_tga("Front_End/MainMenu.tga", "Front_End/FrontEnd.zip");
+        frontend_create_button(TR("DOWNLOADING MODS..."), 80, 193, 480, 0x40);   /* 0 */
+        frontend_create_button(TR("CANCEL"), 254, 377, 132, 0x20);              /* 1 */
+        s_buttons[0].disabled = 1;
+        s_inner_state = 16;
+        break;
+
+    case 16: {
+        uint64_t done = 0, total = 0;
+        int pct;
+        frontend_present_buffer();
+        td5_net_mods_pump();
+        pct = td5_modshare_client_progress(&done, &total);
+        snprintf(s_buttons[0].label, sizeof(s_buttons[0].label), TR("DOWNLOADING MODS %d%% (%.1f / %.1f MB)"),
+                 pct, (double)done / 1048576.0, (double)total / 1048576.0);
+        if (td5_modshare_client_state() == TD5_MS_DONE) {
+            s_ms_after_install = 1;
+            td5_net_rejoin_same_host();
+            s_net_join_pending_ui = 1;
+            s_net_join_wait_start = td5_plat_time_ms();
+            s_inner_state = 5;                       /* join again: wait for JOIN_ACK */
+        } else if (td5_modshare_client_state() == TD5_MS_FAILED) {
+            snprintf(s_net_join_fail_msg, sizeof(s_net_join_fail_msg), TR("MOD DOWNLOAD REFUSED: %s"),
+                     td5_modshare_client_error());
+            td5_modshare_client_cancel();
+            s_network_active = 0;
+            frontend_net_destroy();
+            s_inner_state = 9;
+        } else if (s_input_ready && s_button_index == 1) {
+            td5_modshare_client_cancel();
+            if (s_network_active) frontend_net_destroy();
+            td5_frontend_set_screen(TD5_SCREEN_DIRECT_CONNECT);
+        }
+        break;
+    }
     }
 }
 
@@ -1440,6 +1608,14 @@ void Screen_CreateSession(void) {
 }
 
 void Screen_NetworkLobby(void) {
+    /* [round G GB item 4] a joiner refused for different mods while waiting in the
+     * lobby (the dev auto-join path) goes to the mod download flow */
+    if (s_inner_state > 0 && s_network_active && !frontend_net_is_host() && td5_net_local_slot() < 0 &&
+        td5_net_get_join_nak_reason() == 6 && td5_net_mods_download_token()) {
+        s_ms_from_lobby = 1;
+        td5_frontend_set_screen(TD5_SCREEN_DIRECT_CONNECT);
+        return;
+    }
     switch (s_inner_state) {
     case 0: /* INITIALIZATION */
         frontend_init_return_screen(TD5_SCREEN_NETWORK_LOBBY);

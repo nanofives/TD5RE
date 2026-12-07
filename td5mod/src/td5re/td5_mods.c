@@ -1085,6 +1085,27 @@ uint64_t td5_mods_sim_hash(void)
     return s_hash;
 }
 
+/* [round G GB item 4] 1 when enabled mod i (load index) counts in the netplay
+ * hash: it wins a non-cosmetic file, or has a race-scope script, balance rows or
+ * tracks. The same rule as td5_mods_sim_hash. */
+int td5_mods_is_sim(int i)
+{
+    int k, sim = 0;
+    const Mod *m;
+    if (!s_on || i < 0 || i >= s_mod_count) return 0;
+    m = &s_mods[i];
+    if (m->info.state != TD5_MOD_ENABLED) return 0;
+    if (m->script_src && !m->info.script_cosmetic) return 1;
+    if (m->info.balance_count || m->info.track_count) return 1;
+    AcquireSRWLockShared(&s_lock);
+    for (k = 0; k < s_idx_cap && !sim; k++)
+        if (s_idx[k].rel && s_idx[k].winner == i && !rel_is_cosmetic(s_idx[k].rel)) sim = 1;
+    ReleaseSRWLockShared(&s_lock);
+    return sim;
+}
+
+int td5_mods_id_valid(const char *id) { return id_is_valid(id); }
+
 int td5_mods_sim_summary(char *out, size_t out_n)
 {
     size_t used = 0;

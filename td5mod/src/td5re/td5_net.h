@@ -170,6 +170,8 @@ uint32_t td5_net_stall_info(uint32_t *who);
 uint32_t td5_net_dropped_mask(void);
 /* Wait (ms) after which the HUD shows WAITING FOR <name> (TD5RE_NET_WAIT_SHOW_MS). */
 int      td5_net_wait_show_ms(void);
+/* [round G GB item 2] Silence (ms) after which a player is dropped (TD5RE_NET_DROP_MS, 10 s). */
+int      td5_net_drop_ms(void);
 /* Log the per-race lockstep statistics line ([NETSTAT]) once. */
 void     td5_net_log_stats(const char *why);
 
@@ -191,6 +193,14 @@ void     td5_net_set_race_flags(int ending, uint32_t finished_mask);
 /* Last rejoin refusal shown to a player who tried (0 none, 1 race ending,
  * 2 car finished, 3 no history, 4 rejoin off); cleared on read. */
 int      td5_net_take_rejoin_refusal(void);
+
+/* --- [round G GB item 4] mod download for a player refused for different mods ---
+ * Token from the host's JOIN_NAK(MODS) (0 = the host offers no download). */
+uint32_t td5_net_mods_download_token(void);
+/* Every frame while a download runs: requests to the host (td5_mods_share.c). */
+void     td5_net_mods_pump(void);
+/* Join the same host again (after the download installed the mods). */
+int      td5_net_rejoin_same_host(void);
 
 /* --- S31 network race config (2026-06-10) -------------------------------
  * Host-authoritative race parameters broadcast in the DXPSTART payload so

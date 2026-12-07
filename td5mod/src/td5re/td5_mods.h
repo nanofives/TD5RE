@@ -115,6 +115,10 @@ const char *td5_mods_tracks_json(int i);
 uint64_t td5_mods_sim_hash(void);
 /* "id@version,id@version" of the enabled sim-affecting mods (for a mismatch message). */
 int  td5_mods_sim_summary(char *out, size_t out_n);
+/* [round G GB item 4] enabled mod i (load index) counts in td5_mods_sim_hash */
+int  td5_mods_is_sim(int i);
+/* [round G GB item 4] the manifest id rule (a-z 0-9 _ -, 1..48 chars) */
+int  td5_mods_id_valid(const char *id);
 
 /* MODS screen edits: they change only the NEXT start (modlist.ini). The screen lists the
  * mods in the NEXT load order: position `pos` shows mod td5_mods_ui_at(pos). */

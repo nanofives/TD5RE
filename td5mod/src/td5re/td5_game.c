@@ -60,6 +60,7 @@
 #include "td5re.h"
 #include "td5_platform.h"
 #include "td5_net.h"
+#include "td5_i18n.h"   /* [round G GB] TR() for the "(AI)" name tag */
 #include "td5_save.h"
 #include "td5_config.h" /* shared TD5RE_* env-knob accessors */
 
@@ -7291,7 +7292,7 @@ static void net_apply_slot_drivers(uint32_t dropped, const char *why)
             {   /* name plate: "<name> (AI)" while the AI drives (presentation only) */
                 char nm[48];
                 const char *base = td5_net_get_race_slot_name(i);
-                snprintf(nm, sizeof nm, "%s (AI)", (base && base[0]) ? base : "PLAYER");
+                snprintf(nm, sizeof nm, TR("%s (AI)"), (base && base[0]) ? base : TR("A PLAYER"));
                 td5_hud_set_player_identity(i, nm, td5_net_get_slot_display_rgb(i));
             }
             TD5_LOG_I(LOG_TAG, "NET DRIVER: slot %d -> AI at sim tick %d (%s; game state %d, ai state %d)",
@@ -7471,6 +7472,12 @@ static int td5_game_net_try_sync(void) {
 
     /* Round complete: push host-merged authoritative input into every slot. */
     net_apply_slot_drivers(td5_net_dropped_mask(), "round");   /* [round G GB item 1] */
+    if (td5_net_is_host()) {   /* [round G GB item 1] what a rejoin request is checked against */
+        uint32_t fin = 0;
+        for (i = 0; i < TD5_NET_MAX_PLAYERS && i < TD5_MAX_RACER_SLOTS; i++)
+            if (s_slot_state[i].companion_1) fin |= 1u << i;
+        td5_net_set_race_flags(s_post_finish_cooldown != 0 || g_td5.race_end_fade_state != 0, fin);
+    }
     for (i = 0; i < TD5_NET_MAX_PLAYERS; i++)
         td5_input_set_control_bits(i, bits[i]);
     /* Derive this round's synced pause state from the merged bits. */
@@ -8132,10 +8139,29 @@ static int frame_run_sim_loop(int net_lockstep, int net_decoupled)
         s_prev_esc_frame = esc_frame_now;
     }
 
-    const int max_ticks_per_frame =
+    int max_ticks_per_frame =
         (g_td5.ini.trace_fast_forward > 1.0f)
             ? ((int)g_td5.ini.trace_fast_forward + 8)
             : 4;
+    /* [round G GB item 1] A rejoining player replays the race's rounds as fast as
+     * it can: while rounds are waiting, run ticks for up to TD5RE_NET_REJOIN_BUDGET_MS
+     * (25) per rendered frame instead of the 30 Hz pace, sound off. The sim is the
+     * same tick for tick (one completed round = one tick); only the pacing changes. */
+    uint32_t rj_backlog = 0;
+    int rj_catchup = 0;
+    uint32_t rj_t0 = 0;
+    static int s_rj_budget_ms = -1, s_rj_muted;
+    if (net_lockstep && net_decoupled && td5_net_rejoin_status(&rj_backlog, NULL, NULL) && rj_backlog > 1) {
+        if (s_rj_budget_ms < 0) s_rj_budget_ms = td5_env_int("TD5RE_NET_REJOIN_BUDGET_MS", 25, 5, 200);
+        rj_catchup = 1;
+        rj_t0 = td5_plat_time_ms();
+        max_ticks_per_frame = 1 << 20;
+        if (g_td5.sim_time_accumulator < 0x40000000u) g_td5.sim_time_accumulator = 0x40000000u;
+        if (!s_rj_muted) { s_rj_muted = 1; td5_sound_set_sfx_muted(1); }
+    } else if (s_rj_muted) {
+        s_rj_muted = 0;
+        td5_sound_set_sfx_muted(0);
+    }
 
     {
         static uint32_t s_frame_diag_ctr = 0;
@@ -8150,7 +8176,8 @@ static int frame_run_sim_loop(int net_lockstep, int net_decoupled)
     /* [round Y YK] the last frame's render lerp of render_pos X/Z must not reach a sim tick (td5_physics.c) */
     if (g_td5.sim_time_accumulator > 0xFFFF) td5_physics_restore_sim_render_pos();
     while (g_td5.sim_time_accumulator > 0xFFFF &&
-           ticks_this_frame < max_ticks_per_frame) {
+           ticks_this_frame < max_ticks_per_frame &&
+           !(rj_catchup && td5_plat_time_ms() - rj_t0 >= (uint32_t)s_rj_budget_ms)) {
         /* [round Y YK] race end per tick: the fade (and the victory hold before it) is counted in drained ticks, and no
          * tick runs once it is complete; frame_fade_step ends the race at the next frame. */
         if (g_td5.race_end_fade_state > 0 && td5_game_race_end_per_tick()) {
@@ -9406,6 +9433,8 @@ static int frame_run_sim_loop(int net_lockstep, int net_decoupled)
         td5_game_tickhash_tick('R');   /* [round Y YK] DEV per-tick state hash */
         td5_selftest_sim_tick();       /* [round Y YK] the suite's race samples + tick-budget end, per tick */
     }
+    if (rj_catchup && g_td5.sim_time_accumulator > 0x1FFFFu)
+        g_td5.sim_time_accumulator = 0x10000u;   /* the replay's pacing must not leak into live play */
     td5_rand_set_phase(1);   /* [round Y YK] DEV rand audit: back to the race frame outside the sim tick */
     return ticks_this_frame;
 }

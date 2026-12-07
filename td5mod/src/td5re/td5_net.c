@@ -19,6 +19,7 @@
 #include "td5_upnp.h"
 #include "td5_track_registry.h"   /* custom-track identity for the net track check */
 #include "td5_mods.h"             /* [round F FA] td5_mods_sim_hash in the join handshake */
+#include "td5_mods_share.h"       /* [round G GB item 4] mod download for a refused player */
 
 #include <string.h>
 #include <stdlib.h>
@@ -92,6 +93,13 @@
 #define WS2_DISC_PONG        7   /* client -> host echo                          */
 #define WS2_DISC_ROSTER_INFO 8   /* host -> all: per-slot names + latency        */
 #define WS2_DISC_CAR_INFO    9   /* client -> host: my car/paint pick (S31)      */
+/* [round G GB item 4, proto v8] mod download for a player refused for different mods.
+ * Every message carries the download token the host put in that player's
+ * JOIN_NAK(MODS); the host serves only that token's address:port, only in the lobby. */
+#define WS2_DISC_MOD_LIST_REQ  10  /* client -> host: [token][first page][count]          */
+#define WS2_DISC_MOD_LIST      11  /* host -> client: [token][page][npages][len][n][data] */
+#define WS2_DISC_MOD_RANGE_REQ 12  /* client -> host: [token][mod][file][offset][chunks]  */
+#define WS2_DISC_MOD_CHUNK     13  /* host -> client: [token][mod][file][offset][n][data] */
 
 /** JOIN_NAK reason codes (also surfaced via td5_net_get_join_nak_reason). */
 #define WS2_NAK_FULL         1
@@ -661,6 +669,8 @@ static int net_pause_host_only(void)
     return v;
 }
 
+int td5_net_drop_ms(void) { return net_ls_drop_ms(); }
+
 int td5_net_wait_show_ms(void)
 {
     static int v = -1;
@@ -932,6 +942,7 @@ static int net_knob_is_local_only(const char *e)
         "TD5RE_NET_FORCE_",   /* host-only dev overrides of the replicated race config */
         "TD5RE_NET_BIND_ADDR", "TD5RE_NET_PAUSE_HOST_ONLY",
         "TD5RE_NET_INPUT_DELAY", "TD5RE_NET_REJOIN",   /* [round G GB] host-side choices, replicated */
+        "TD5RE_NET_MOD_",                              /* [round G GB item 4] download limits, per player */
     };
     size_t i;
     for (i = 0; i < sizeof(k_local) / sizeof(k_local[0]); i++)
@@ -2039,7 +2050,9 @@ static void handle_hist_req(uint32_t sender, const void *data, int size)
     slot = find_slot_by_id(sender);
     if (slot <= 0 || slot >= TD5_NET_MAX_PLAYERS || slot == s_local_slot) return;
     st = s_ls_rj_state[slot];
-    if (st < RJ_SYNCING) return;
+    /* a rejoiner, or a slot that took its car back while it still fills a gap in
+     * its replay (under loss the takeover round can come first; it must not hang) */
+    if (st < RJ_SYNCING && ((uint32_t)s_ls_dropped & (1u << slot))) return;
     from = q[1];
     if (q[2] != 0xFFFFFFFFu && st == RJ_SYNCING && !s_ls_rj_ready[slot]) {
         InterlockedExchange(&s_ls_rj_ready[slot], 1);
@@ -3096,6 +3109,160 @@ static void ws2_discovery_shutdown(void)
 }
 
 /** Host: tell a joiner we rejected them (session full / wrong password). */
+/* ---- [round G GB item 4] mod download: host token table + client hooks ----
+ * At most 2 downloaders at a time, each bound to the address:port its JOIN_NAK
+ * went to, expiring after 60 s idle. Sends are capped per token by a byte rate
+ * (TD5RE_NET_MOD_SHARE_KBPS, default 4096 KB/s) and a total (the offer's bytes
+ * x 1.5 + 4 MB, retries included), so a token cannot be used to flood anyone. */
+typedef struct {
+    SOCKADDR_IN addr;
+    uint32_t    token;
+    uint32_t    last_ms;
+    uint64_t    sent, cap;
+    double      bucket;
+    uint32_t    bucket_ms;
+} MsToken;
+static MsToken       s_ms_tok[2];
+static volatile LONG s_ms_cl_token;          /* client: token from the last JOIN_NAK(MODS) */
+
+static int net_mod_share_on(void)
+{
+    return td5_env_int("TD5RE_NET_MOD_SHARE", 1, 0, 1);
+}
+static int net_mod_share_kbps(void)
+{
+    return td5_env_int("TD5RE_NET_MOD_SHARE_KBPS", 4096, 64, 1048576);
+}
+
+/* Host: a token for this refused player, 0 when sharing is off / impossible. */
+static uint32_t ms_host_token_for(const SOCKADDR_IN *a)
+{
+    uint32_t now = ls_now(), len = 0;
+    uint64_t total = 0;
+    char why[160];
+    int i, pick = -1;
+    if (!net_mod_share_on() || s_active) return 0;
+    if (!td5_modshare_host_offer(&len, &total, why, sizeof why)) {
+        TD5_LOG_W(NET_LOG, "mods share: nothing to offer (%s)", why);
+        return 0;
+    }
+    for (i = 0; i < 2; i++)
+        if (s_ms_tok[i].token && s_ms_tok[i].addr.sin_addr.s_addr == a->sin_addr.s_addr &&
+            s_ms_tok[i].addr.sin_port == a->sin_port) pick = i;
+    for (i = 0; i < 2 && pick < 0; i++)
+        if (!s_ms_tok[i].token || ls_since(now, s_ms_tok[i].last_ms) > 60000u) pick = i;
+    if (pick < 0) { TD5_LOG_W(NET_LOG, "mods share: two downloads already running"); return 0; }
+    memset(&s_ms_tok[pick], 0, sizeof s_ms_tok[pick]);
+    s_ms_tok[pick].addr = *a;
+    s_ms_tok[pick].token = (ls_now() * 2654435761u) ^ (uint32_t)GetCurrentProcessId() ^ ((uint32_t)a->sin_port << 16) ^ 0x6D6F6421u;
+    if (!s_ms_tok[pick].token) s_ms_tok[pick].token = 1;
+    s_ms_tok[pick].last_ms = now;
+    s_ms_tok[pick].cap = total + total / 2 + (uint64_t)len * 2 + 4u * 1024u * 1024u;
+    s_ms_tok[pick].bucket = 64.0 * 1024.0;
+    s_ms_tok[pick].bucket_ms = now;
+    TD5_LOG_I(NET_LOG, "mods share: download token for %s:%u (%llu bytes of mods, list %u bytes)",
+              inet_ntoa(a->sin_addr), (unsigned)ntohs(a->sin_port), (unsigned long long)total, (unsigned)len);
+    return s_ms_tok[pick].token;
+}
+
+/* Host: the token record for a request, or NULL (wrong token / address / expired). */
+static MsToken *ms_host_tok(uint32_t token, const SOCKADDR_IN *a)
+{
+    int i;
+    uint32_t now = ls_now();
+    for (i = 0; i < 2; i++) {
+        MsToken *t = &s_ms_tok[i];
+        if (!t->token || t->token != token) continue;
+        if (t->addr.sin_addr.s_addr != a->sin_addr.s_addr || t->addr.sin_port != a->sin_port) return NULL;
+        if (ls_since(now, t->last_ms) > 60000u) { t->token = 0; return NULL; }
+        {   /* refill the byte bucket */
+            double add = (double)ls_since(now, t->bucket_ms) * (double)net_mod_share_kbps() * 1.024;
+            t->bucket += add;
+            if (t->bucket > 256.0 * 1024.0) t->bucket = 256.0 * 1024.0;
+            t->bucket_ms = now;
+        }
+        t->last_ms = now;
+        return t;
+    }
+    return NULL;
+}
+
+/* Host: send one datagram of a download if the token's rate and total allow it. */
+static int ms_host_send(MsToken *t, const void *buf, int len)
+{
+    if (t->sent + (uint64_t)len > t->cap) {
+        TD5_LOG_W(NET_LOG, "mods share: token %08X reached its byte cap", (unsigned)t->token);
+        t->token = 0;
+        return 0;
+    }
+    if (t->bucket < (double)len) return 0;          /* over the rate: the client asks again */
+    t->bucket -= (double)len;
+    t->sent += (uint64_t)len;
+    sendto(s_ws2_socket, (const char *)buf, len, 0, (const struct sockaddr *)&t->addr, (int)sizeof(t->addr));
+    return 1;
+}
+
+static void ms_host_handle(uint32_t type, const uint32_t *w, int size, const SOCKADDR_IN *from)
+{
+    MsToken *t;
+    uint32_t pkt[(16 + TD5_MODSHARE_CHUNK) / 4 + 4];
+    if (!s_is_host || s_active || size < 20) return;     /* lobby only */
+    t = ms_host_tok(w[2], from);
+    if (!t) return;
+    if (type == WS2_DISC_MOD_LIST_REQ) {
+        uint32_t len = 0, npages, p, cnt = w[4] > 32 ? 32 : w[4];
+        uint64_t total = 0;
+        const uint8_t *offer = td5_modshare_host_offer(&len, &total, NULL, 0);
+        if (!offer) return;
+        npages = (len + TD5_MODSHARE_PAGE - 1) / TD5_MODSHARE_PAGE;
+        for (p = w[3]; p < npages && p < w[3] + cnt; p++) {
+            uint32_t off = p * TD5_MODSHARE_PAGE;
+            uint32_t n = (off + TD5_MODSHARE_PAGE <= len) ? TD5_MODSHARE_PAGE : len - off;
+            pkt[0] = WS2_DISCOVERY_MAGIC; pkt[1] = WS2_DISC_MOD_LIST; pkt[2] = t->token;
+            pkt[3] = p; pkt[4] = npages; pkt[5] = len; pkt[6] = n;
+            memcpy(&pkt[7], offer + off, n);
+            if (!ms_host_send(t, pkt, (int)(28 + n))) break;
+        }
+    } else if (type == WS2_DISC_MOD_RANGE_REQ && size >= 28) {
+        static uint8_t range[TD5_MODSHARE_RANGE * TD5_MODSHARE_CHUNK];
+        uint32_t cnt = w[6] > TD5_MODSHARE_RANGE ? TD5_MODSHARE_RANGE : w[6], c;
+        int got;
+        if (w[5] % TD5_MODSHARE_CHUNK) return;
+        got = td5_modshare_host_read(w[3], w[4], w[5], range, (int)(cnt * TD5_MODSHARE_CHUNK));
+        for (c = 0; got > 0 && c * TD5_MODSHARE_CHUNK < (uint32_t)got; c++) {
+            uint32_t off = c * TD5_MODSHARE_CHUNK;
+            uint32_t n = ((uint32_t)got - off > TD5_MODSHARE_CHUNK) ? TD5_MODSHARE_CHUNK : (uint32_t)got - off;
+            pkt[0] = WS2_DISCOVERY_MAGIC; pkt[1] = WS2_DISC_MOD_CHUNK; pkt[2] = t->token;
+            pkt[3] = w[3]; pkt[4] = w[4]; pkt[5] = w[5] + off; pkt[6] = n;
+            memcpy(&pkt[7], range + off, n);
+            if (!ms_host_send(t, pkt, (int)(28 + n))) break;
+        }
+    }
+}
+
+/* Client: the module's requests, sent to the host it dialled. */
+static int ms_client_send(const void *msg, int len)
+{
+    uint32_t w[8];
+    if (len < 8 || len > (int)sizeof(w) || s_ws2_socket == INVALID_SOCKET) return 0;
+    memcpy(w, msg, (size_t)len);
+    w[0] = WS2_DISCOVERY_MAGIC;
+    w[1] = (w[1] == TD5_MODSHARE_REQ_LIST) ? WS2_DISC_MOD_LIST_REQ : WS2_DISC_MOD_RANGE_REQ;
+    return sendto(s_ws2_socket, (const char *)w, len, 0, (const struct sockaddr *)&s_ws2_host_addr,
+                  (int)sizeof(s_ws2_host_addr)) == len;
+}
+
+uint32_t td5_net_mods_download_token(void) { return (uint32_t)s_ms_cl_token; }
+void td5_net_mods_pump(void) { td5_modshare_client_pump(ms_client_send, td5_plat_time_ms()); }
+int td5_net_rejoin_same_host(void)
+{
+    if (!s_initialized || s_is_host) return 0;
+    InterlockedExchange(&s_ms_cl_token, 0);
+    net_begin_client_join(s_local_player_name);
+    TD5_LOG_I(NET_LOG, "Join again (same host) as \"%s\"", s_local_player_name);
+    return 1;
+}
+
 static void ws2_send_join_nak(const SOCKADDR_IN *from_addr, int reason)
 {
     DiscoveryMsg nak;
@@ -3155,6 +3322,7 @@ static void ws2_accept_join(const SOCKADDR_IN *from_addr, const char *name,
         nak.proto_version = (uint32_t)TD5_NET_PROTO_VERSION;
         snprintf(nak.session_name, sizeof nak.session_name, "%s",
                  summary[0] ? summary : "NONE");
+        nak.session_token = ms_host_token_for(from_addr);   /* [round G GB item 4] 0 = no download */
         if (s_ws2_socket != INVALID_SOCKET)
             sendto(s_ws2_socket, (const char *)&nak, sizeof(nak), 0,
                    (const struct sockaddr *)from_addr, (int)sizeof(*from_addr));
@@ -3404,7 +3572,8 @@ static void ws2_handle_game_control(const void *buf, int size, const SOCKADDR_IN
      * host-originated types are accepted from that address alone. */
     if (!s_is_host &&
         (type == WS2_DISC_JOIN_ACK || type == WS2_DISC_JOIN_NAK ||
-         type == WS2_DISC_PING || type == WS2_DISC_ROSTER_INFO) &&
+         type == WS2_DISC_PING || type == WS2_DISC_ROSTER_INFO ||
+         type == WS2_DISC_MOD_LIST || type == WS2_DISC_MOD_CHUNK) &&
         !ws2_from_host(from_addr)) {
         ws2_log_dropped_control(type, from_addr, "not the dialled host");
         return;
@@ -3421,6 +3590,24 @@ static void ws2_handle_game_control(const void *buf, int size, const SOCKADDR_IN
     }
 
     switch (type) {
+    case WS2_DISC_MOD_LIST_REQ:     /* [round G GB item 4] host: serve a refused player */
+    case WS2_DISC_MOD_RANGE_REQ:
+        ms_host_handle(type, (const uint32_t *)buf, size, from_addr);
+        break;
+    case WS2_DISC_MOD_LIST:         /* [round G GB item 4] client: the host's offer */
+        if (!s_is_host && size >= 28) {
+            const uint32_t *w = (const uint32_t *)buf;
+            if (w[2] == td5_modshare_client_token() && w[6] <= TD5_MODSHARE_PAGE && size >= (int)(28 + w[6]))
+                td5_modshare_client_on_list(w[3], w[4], w[5], (const uint8_t *)buf + 28, (int)w[6]);
+        }
+        break;
+    case WS2_DISC_MOD_CHUNK:
+        if (!s_is_host && size >= 28) {
+            const uint32_t *w = (const uint32_t *)buf;
+            if (w[2] == td5_modshare_client_token() && w[6] <= TD5_MODSHARE_CHUNK && size >= (int)(28 + w[6]))
+                td5_modshare_client_on_chunk(w[3], w[4], w[5], (const uint8_t *)buf + 28, (int)w[6]);
+        }
+        break;
     case WS2_DISC_JOIN_REQ:
         /* Host: a client wants in (player name + password in the payload). */
         /* [NET PROTO PHASE 0] Accept the shorter v0 packet too, so a
@@ -3471,6 +3658,8 @@ static void ws2_handle_game_control(const void *buf, int size, const SOCKADDR_IN
         if (!s_is_host && size >= WS2_DISCOVERY_MSG_V0_SIZE) {
             const DiscoveryMsg *dm = (const DiscoveryMsg *)buf;
             s_join_nak_reason = (int)dm->nak_reason;
+            if (s_join_nak_reason == WS2_NAK_MODS && size >= (int)offsetof(DiscoveryMsg, proto_version))
+                InterlockedExchange(&s_ms_cl_token, (LONG)dm->session_token);   /* [round G GB item 4] */
             if (s_join_nak_reason == WS2_NAK_REJOIN)   /* [round G GB] why the rejoin was refused */
                 InterlockedExchange(&s_rj_refusal, (LONG)(dm->player_count ? dm->player_count : 1u));
             /* [round F FA] MODS refusal: the host's mod list rides in session_name */
