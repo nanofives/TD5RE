@@ -7159,6 +7159,14 @@ static void td5_ai_smart_lane_bias(int slot) {
     int32_t cur = (int32_t)((cu - u_base) * cwidth);
     rs[RS_TRACK_OFFSET_BIAS] = cur;
 #ifndef TD5RE_RELEASE
+    if (slot >= 0 && slot < TD5_MAX_TOTAL_ACTORS) {   /* [round H HA] DEV: the stall dossier reads this */
+        TD5_HaLaneDbg *d = &g_ha_lane_dbg[slot];
+        const double bp = g_smart_branch_pull[slot];
+        d->tgt = (int16_t)(best_u * 1000.0); d->cu = (int16_t)(cu * 1000.0); d->base = (int16_t)(u_base * 1000.0);
+        d->self = (int16_t)(u_self * 1000.0); d->pull = (int16_t)(bp * 100.0);
+        d->mode = (int8_t)(on_branch ? 1 : bp != 0.0 ? 2 : (td5_ai_line_aim_on() && span_raw < ring_len) ? 3 : 4);
+        d->avoid = (int16_t)(rays_on ? se.avoid_u * 1000.0 : 0); d->front = (int16_t)(rays_on ? (se.front_clear > 30000.0 ? 30000 : se.front_clear) : -1);
+    }
     {   /* DEV [R1017 S]: TD5RE_AI_LANE_DIAG=<slot> logs the lane brain EVERY tick */
         static int s_ld = -2;
         if (s_ld == -2) s_ld = td5_env_int("TD5RE_AI_LANE_DIAG", -1, -1, 15);
@@ -7872,6 +7880,22 @@ static void td5_ai_smart_speed_core(int slot) {
                    co.apex_d <= (4 + (int)(skill * 6.0f))) {
             /* slow-in: ease toward the corner cap before the apex */
             int v = (int)((double)thr0 * co.speed_cap);
+            /* [round H HA step 1] The cap scales the THROTTLE whatever the speed, so a car that is already crawling
+             * (stopped by a wall or a car before a sharp bend) pulls away on 27..60% throttle: London main 454-459,
+             * slot 3: 8..15 u/t for 430 ticks at throttle 68..156 of 256. Below TD5RE_AI_CORNER_CAP_MIN_V u/t
+             * (100; no corner on a shipped track is slower: the slowest racing-line speed is 160) the cap does
+             * not cut the throttle. 0 = always cut (master). */
+            static int s_cap_min_v = -1;
+            if (s_cap_min_v < 0) {
+                s_cap_min_v = td5_env_int("TD5RE_AI_CORNER_CAP_MIN_V", 100, 0, 2000);
+                TD5_LOG_I(LOG_TAG, "smart_ray_corner: no throttle cut under %d u/t (TD5RE_AI_CORNER_CAP_MIN_V)", s_cap_min_v);
+            }
+            if (s_cap_min_v > 0 && self_speed >= 0 && (self_speed >> 8) < s_cap_min_v) {
+                if ((g_ai_frame_counter % 60u) == 0u)
+                    TD5_LOG_I(LOG_TAG, "smart_ray_corner: slot=%d cap=%.2f not applied at %d u/t (crawl)", slot, co.speed_cap,
+                              (int)(self_speed >> 8));
+                v = (int)thr0;
+            }
             if (v < 0) v = 0;
             ACTOR_I16(actor, ACTOR_ENCOUNTER_STEER) = (int16_t)v;
             if (co.speed_cap < 0.55 && self_speed > 0xA000 && co.apex_d <= 2) {
@@ -8835,6 +8859,11 @@ void td5_ai_update_track_behavior(int slot) {
                      * the moderate-left band which turns the car slowly, matching
                      * the original's behavior. */
                     int32_t target_angle = ai_angle_from_vector(dx, dz) & 0xFFF;
+#ifndef TD5RE_RELEASE
+                    if (slot >= 0 && slot < TD5_MAX_TOTAL_ACTORS) {   /* [round H HA] DEV: stall dossier */
+                        g_ha_lane_dbg[slot].tang = (int16_t)target_angle; g_ha_lane_dbg[slot].tspan = (int16_t)target_span;
+                    }
+#endif
 
                     /* Solo-mode target_angle smoothing (port-only, 2026-05-22).
                      *
@@ -9865,6 +9894,7 @@ static void ai_update_single_racer(int slot) {
          * the racing-line throttle/steer with a short steer-away burst so it
          * peels off instead of grinding forever. Port-only; no-op when disabled
          * or when the car is making normal forward progress. */
+        racer_wall_release(slot);          /* [round H HA step 1] before the car-on-car pass reads this tick's contact flag */
         racer_collision_escape(slot);
         /* UpdateVehicleActor would follow here in the physics module */
         break;

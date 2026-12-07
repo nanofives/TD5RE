@@ -1439,6 +1439,10 @@ static uint8_t  s_racer_contact_flag[TD5_MAX_TOTAL_ACTORS];    /* set by physics
 static int8_t   s_racer_contact_peer[TD5_MAX_TOTAL_ACTORS];    /* slot most recently collided with */
 static int16_t  s_racer_contact_load[TD5_MAX_TOTAL_ACTORS];    /* leaky accumulator of recent contacts */
 static int8_t   s_racer_block_peer[TD5_MAX_TOTAL_ACTORS];      /* [round Y YE] car the steer-around armed on, -1 none */
+/* [round H HA] rail touches of racer slots, see td5_ai_note_wall_contact */
+static uint32_t s_wall_touch_tick[TD5_MAX_RACER_SLOTS];   /* sim tick + 1 of the last touch, 0 never */
+static int16_t  s_wall_touch_angle[TD5_MAX_RACER_SLOTS];
+static int8_t   s_wall_touch_side[TD5_MAX_RACER_SLOTS];
 static uint32_t s_trf_racer_touch_tick[TD5_MAX_TOTAL_ACTORS];  /* [round Z ZB] last sim tick + 1 a racer touched this traffic car, 0 never */
 /* [round F FD feature 5] one-lane oncoming side: cars waiting for a racer (per slot) and waits begun this race */
 static uint8_t s_div_wait_on[TD5_MAX_TOTAL_ACTORS];
@@ -1469,6 +1473,7 @@ static struct {
     int wall_nudges;          /* edge-lane targets nudged toward lane centre   */
 } s_smart_stat;
 
+static void wr_reset(void);   /* [round H HA] racer wall release, defined below */
 /* Reset all smart-traffic per-actor state. Called once per race from
  * td5_ai_init_race_actor_runtime(). */
 void td5_traffic_smart_reset(void) {
@@ -1501,8 +1506,10 @@ void td5_traffic_smart_reset(void) {
         s_racer_contact_load[i]    = 0;
         s_trf_racer_touch_tick[i]  = 0;     /* [round Z ZB item 2] */
         s_div_wait_on[i] = 0;               /* [round F FD feature 5] */
+        if (i < TD5_MAX_RACER_SLOTS) { s_wall_touch_tick[i] = 0; s_wall_touch_angle[i] = 0; s_wall_touch_side[i] = 0; }   /* [round H HA] */
         s_div_wait_n = 0;
     }
+    wr_reset();   /* [round H HA] */
     memset(s_last_offroad_frame, 0, sizeof(s_last_offroad_frame));   /* [integ round Z] */
     s_trf_sd_init = 0;
     s_trf_wreck_retired_n = 0; s_trf_wreck_last_slot = -1; s_trf_wreck_last_age = 0; s_trf_wreck_last_near = 0;
@@ -1946,6 +1953,22 @@ void td5_ai_note_v2v_contact(int slot, int peer) {
         s_trf_racer_touch_tick[slot] = (uint32_t)g_td5.simulation_tick_counter + 1u;
 }
 
+/* [round H HA] RAIL TOUCHES. td5_physics_wall_response calls this for every rail contact of a racer slot: the
+ * sim tick, the wall's tangent angle and its side (1 left / 2 right). Pure sim state, reset per race. */
+void td5_ai_note_wall_contact(int slot, int wall_angle, int side) {
+    if (slot < 0 || slot >= TD5_MAX_RACER_SLOTS) return;
+    s_wall_touch_tick[slot]  = (uint32_t)g_td5.simulation_tick_counter + 1u;
+    s_wall_touch_angle[slot] = (int16_t)(wall_angle & 0xFFF);
+    s_wall_touch_side[slot]  = (int8_t)side;
+}
+/* Ticks since racer `slot` last touched a rail (0 = this tick), -1 = never this race. */
+int td5_ai_wall_touch_age(int slot, int *angle, int *side) {
+    if (slot < 0 || slot >= TD5_MAX_RACER_SLOTS || s_wall_touch_tick[slot] == 0) return -1;
+    if (angle) *angle = (int)s_wall_touch_angle[slot];
+    if (side)  *side  = (int)s_wall_touch_side[slot];
+    return (int)((uint32_t)g_td5.simulation_tick_counter + 1u - s_wall_touch_tick[slot]);
+}
+
 /* Per-tick racer unstick. Runs AFTER td5_ai_update_track_behavior so it can
  * override the throttle/steer the normal racing-line driver just set. Split by
  * SPEED: SLOW + touching a car -> sustained steer-around until moving again
@@ -2136,6 +2159,185 @@ void racer_collision_escape(int slot) {
                 slot, peer, (int)s_racer_contact_load[slot], (int)aspd);
         }
         s_racer_contact_load[slot] = 0;
+    }
+}
+
+/* ===================================================================
+ * [round H HA step 1] RACER WALL RELEASE (PORT-ONLY, AI racers)
+ *
+ * MEASURED (g1-branch-* / za-td6-branch-* rows, 3 seeds, stall dossier TD5RE_HA_DOSSIER): most racer stalls on the
+ * TD6 tracks end with the car held on a rail, and nothing in the AI knows the rail is there.
+ *   - London main 453-455 (slot 3, seed 0): hit the right rail at 101 u/t, then 230 ticks at 4..12 u/t rubbing it
+ *     with steering 0. Its aim was 5 deg left of its nose, inside the TD6 steering law's +-0x40 (5.6 deg) dead band
+ *     ("aligned: self-centre"), so the wheel stayed straight while the wall response took 1.5 u/t per touching
+ *     wheel per tick off the car [CONFIRMED @ 0x00406B0B: tangential damping (v/64 + 0x800 + 2*vn) * 0x180 >> 11].
+ *   - London corridor 2137-2147 (slot 2, seed 22): 900 ticks at 10..30 u/t along the divider, nose 11 deg into it.
+ *   - Cape Hatteras reverse 690-692: nose-in at 79 deg on the diagonal rail of a lane drop, full lock toward the
+ *     aim, yaw creeping 1.5 units per tick (590 ticks to come round).
+ * The original has no wall look-ahead and no wall recovery for racers (the recovery script @ 0x00434FE0 arms on
+ * heading misalignment only). This is the racer's missing reaction, keyed on the RAIL TOUCH itself
+ * (td5_ai_note_wall_contact) and the car's own speed, never on span progress:
+ *   ARM     |speed| < 24 u/t and a rail touch in the last 3 ticks, for TD5RE_AI_WALL_RELEASE_ARM (15) ticks.
+ *   PEEL    full throttle, steering holds a heading TD5RE_AI_WALL_RELEASE_ANGLE (0x60 = 8.4 deg) AWAY from the
+ *           wall line (the touched rail's tangent, taken in the direction of the road ahead). Ends FREED once the
+ *           car is past 48 u/t with no rail touch for 10 ticks.
+ *   REVERSE when the nose is more than 0x180 (34 deg) off that heading (nose-in), or a peel made no speed in 30
+ *           ticks: back out with the lock that swings the nose to it (td5_ai_command_reverse_out), at most 40
+ *           ticks, then PEEL. A car touching it from behind ends the reverse at once.
+ * Two attempts, then 120 ticks off. Pure sim state (tick counts, pose, the touch note): tick-exact, lockstep-safe.
+ * Skipped while a recovery script, the car-on-car steer-around, a flip recovery or a jump is running.
+ * TD5RE_AI_WALL_RELEASE=0 = off (master).
+ * =================================================================== */
+enum { WR_IDLE = 0, WR_PEEL = 1, WR_REVERSE = 2 };
+#define WR_SLOW_SPEED   RACER_STUCK_SPEED   /* 24 u/t                                        */
+#define WR_FREE_SPEED   RACER_RECOVER_SPEED /* 48 u/t                                        */
+#define WR_NOSE_IN      0x180               /* heading error past which a forward peel cannot work */
+#define WR_PEEL_MAX     90                  /* ticks of one peel                              */
+#define WR_PEEL_DEAD    30                  /* a peel still under 8 u/t after this: reverse   */
+#define WR_REV_MAX      40
+#define WR_TRIES        2
+#define WR_REST         120
+static int      s_wr_on = -1, s_wr_arm = 15, s_wr_angle = 0x60;
+static uint8_t  s_wr_phase[TD5_MAX_RACER_SLOTS], s_wr_tries[TD5_MAX_RACER_SLOTS];
+static int16_t  s_wr_cnt[TD5_MAX_RACER_SLOTS], s_wr_t[TD5_MAX_RACER_SLOTS], s_wr_rest[TD5_MAX_RACER_SLOTS];
+static int16_t  s_wr_total[TD5_MAX_RACER_SLOTS], s_wr_span[TD5_MAX_RACER_SLOTS];
+static int      s_wr_n_engage, s_wr_n_freed, s_wr_n_gaveup, s_wr_n_reverse, s_wr_ticks;
+static void wr_reset(void)
+{
+    int i;
+    for (i = 0; i < TD5_MAX_RACER_SLOTS; i++) {
+        s_wr_phase[i] = WR_IDLE; s_wr_tries[i] = 0; s_wr_cnt[i] = 0; s_wr_t[i] = 0; s_wr_rest[i] = 0;
+        s_wr_total[i] = 0; s_wr_span[i] = -1;
+    }
+    s_wr_n_engage = s_wr_n_freed = s_wr_n_gaveup = s_wr_n_reverse = s_wr_ticks = 0;
+}
+void td5_ai_wall_release_stats(int *engaged, int *freed, int *gave_up, int *reverses, int *ticks)
+{
+    if (engaged) *engaged = s_wr_n_engage;
+    if (freed) *freed = s_wr_n_freed;
+    if (gave_up) *gave_up = s_wr_n_gaveup;
+    if (reverses) *reverses = s_wr_n_reverse;
+    if (ticks) *ticks = s_wr_ticks;
+}
+int td5_ai_wall_release_active(int slot)
+{
+    return (slot >= 0 && slot < TD5_MAX_RACER_SLOTS) ? (int)s_wr_phase[slot] : 0;
+}
+static int wr_ang12(int a) { a &= 0xFFF; if (a > 0x800) a -= 0x1000; return a; }
+/* The heading (ai_angle_from_vector convention, the yaw accumulator's) the car should hold to leave the rail it last
+ * touched: the rail's tangent in the direction of the road ahead, turned s_wr_angle away from the rail. */
+static int wr_release_heading(char *actor, int wall_angle, int side)
+{
+    const int raw = (int)ACTOR_I16(actor, ACTOR_SPAN_RAW);
+    const int n = td5_track_get_span_count(), ring = td5_track_get_ring_length();
+    const uint8_t *strips = (const uint8_t *)g_strip_span_base;
+    int tang = (0x400 - wall_angle) & 0xFFF;          /* tangent (cos, sin) -> heading 0 = +Z, 0x400 = +X */
+    int fwd = -1, k, q = raw, cx0, cy0, cz0, cx, cy, cz;
+    /* the road ahead: this span's centre to the centre 3 spans on (stopping at a corridor's last span / the ring end) */
+    for (k = 0; k < 3; k++) {
+        int nx = q + 1;
+        if (strips && q >= 0 && q < n && strips[(size_t)q * 0x18] == 10) break;      /* corridor end: next is another road */
+        if (ring > 0 && q < ring && nx >= ring) nx = (g_td5.track_type == TD5_TRACK_CIRCUIT) ? 0 : q;
+        if (nx < 0 || nx >= n || nx == q) break;
+        q = nx;
+    }
+    if (q != raw && td5_track_get_span_center_world(raw, &cx0, &cy0, &cz0) &&
+        td5_track_get_span_center_world(q, &cx, &cy, &cz) && (cx != cx0 || cz != cz0))
+        fwd = ai_angle_from_vector(cx - cx0, cz - cz0) & 0xFFF;
+    if (fwd < 0) fwd = (td5_track_get_primary_route_heading(raw) + 0x400) & 0xFFF;
+    if (wr_ang12(tang - fwd) > 0x400 || wr_ang12(tang - fwd) < -0x400) tang = (tang + 0x800) & 0xFFF;
+    /* + yaw = left: away from a LEFT rail (side 1) is a smaller yaw, away from a RIGHT rail a larger one */
+    return (tang + (side == 1 ? -s_wr_angle : s_wr_angle)) & 0xFFF;
+}
+static void wr_end(int slot, char *actor, const char *how)
+{
+    TD5_LOG_I(LOG_TAG, "wall_release: slot=%d %s after %d ticks (raw %d -> %d, spd %d, tries %d)", slot, how,
+              (int)s_wr_total[slot], (int)s_wr_span[slot], (int)ACTOR_I16(actor, ACTOR_SPAN_RAW),
+              (int)(ACTOR_I32(actor, ACTOR_LONGITUDINAL_SPEED) >> 8), (int)s_wr_tries[slot]);
+    s_wr_phase[slot] = WR_IDLE; s_wr_cnt[slot] = 0; s_wr_t[slot] = 0; s_wr_total[slot] = 0; s_wr_tries[slot] = 0;
+}
+void racer_wall_release(int slot)
+{
+    char *actor;
+    int32_t *rs;
+    int32_t spd, aspd;
+    int age, wang = 0, wside = 0, want, err, yaw;
+    if (s_wr_on < 0) {
+        s_wr_on    = td5_env_int("TD5RE_AI_WALL_RELEASE", 1, 0, 1);
+        s_wr_arm   = td5_env_int("TD5RE_AI_WALL_RELEASE_ARM", 15, 3, 600);
+        s_wr_angle = td5_env_int("TD5RE_AI_WALL_RELEASE_ANGLE", 0x60, 0, 0x200);
+        TD5_LOG_I(LOG_TAG, "wall_release: %s (TD5RE_AI_WALL_RELEASE=%d, arm %d ticks, peel angle %d)",
+                  s_wr_on ? "ON" : "off", s_wr_on, s_wr_arm, s_wr_angle);
+    }
+    if (!s_wr_on) return;
+    if (slot < 0 || slot >= g_traffic_slot_base || slot >= TD5_MAX_RACER_SLOTS) return;
+    actor = actor_ptr(slot);
+    rs = route_state(slot);
+    if (!actor || !rs) return;
+    if (td5_ai_actor_is_cop(slot) || g_actor_broken_down[slot] || td5_game_is_countdown_active() ||
+        rs[RS_SCRIPT_BASE_PTR] != 0 || s_racer_stall_active[slot] || s_racer_escape_ticks[slot] > 0 ||
+        ACTOR_U8(actor, ACTOR_VEHICLE_MODE) != 0) {
+        if (s_wr_phase[slot] != WR_IDLE) wr_end(slot, actor, "DROPPED (another recovery took over)");
+        s_wr_cnt[slot] = 0;
+        return;
+    }
+    spd  = ACTOR_I32(actor, ACTOR_LONGITUDINAL_SPEED);
+    aspd = spd < 0 ? -spd : spd;
+    age  = td5_ai_wall_touch_age(slot, &wang, &wside);
+    yaw  = (ACTOR_I32(actor, ACTOR_YAW_ACCUM) >> 8) & 0xFFF;
+    if (s_wr_rest[slot] > 0) s_wr_rest[slot]--;
+
+    if (s_wr_phase[slot] == WR_IDLE) {
+        if (age >= 0 && age <= 3 && aspd < WR_SLOW_SPEED && s_racer_has_moved[slot]) {
+            if (s_wr_cnt[slot] < 30000) s_wr_cnt[slot]++;
+        } else if (s_wr_cnt[slot] > 0) {
+            s_wr_cnt[slot] = (int16_t)(s_wr_cnt[slot] > 2 ? s_wr_cnt[slot] - 2 : 0);
+        }
+        if (s_wr_cnt[slot] < s_wr_arm || s_wr_rest[slot] > 0) return;
+        want = wr_release_heading(actor, wang, wside);
+        err  = wr_ang12(want - yaw);
+        s_wr_phase[slot] = (err > WR_NOSE_IN || err < -WR_NOSE_IN) ? WR_REVERSE : WR_PEEL;
+        s_wr_t[slot] = 0; s_wr_total[slot] = 0; s_wr_tries[slot] = 1; s_wr_span[slot] = ACTOR_I16(actor, ACTOR_SPAN_RAW);
+        s_wr_n_engage++;
+        if (s_wr_phase[slot] == WR_REVERSE) s_wr_n_reverse++;
+        TD5_LOG_I(LOG_TAG, "wall_release: slot=%d ENGAGE %s rail, raw %d, spd %d, nose %d off the release heading -> %s",
+                  slot, wside == 1 ? "LEFT" : "RIGHT", (int)s_wr_span[slot], (int)(spd >> 8), err,
+                  s_wr_phase[slot] == WR_REVERSE ? "REVERSE" : "PEEL");
+    }
+
+    want = wr_release_heading(actor, wang, wside);
+    err  = wr_ang12(want - yaw);
+    s_wr_t[slot]++; s_wr_total[slot]++; s_wr_ticks++;
+
+    if (s_wr_phase[slot] == WR_REVERSE) {
+        const int hit_car = s_racer_contact_flag[slot];   /* consumed by racer_collision_escape the same tick: read first */
+        if (s_wr_t[slot] >= WR_REV_MAX || hit_car || (s_wr_t[slot] >= 8 && err < 0x80 && err > -0x80)) {
+            s_wr_phase[slot] = WR_PEEL; s_wr_t[slot] = 0;
+        } else {
+            td5_ai_command_reverse_out((TD5_Actor *)actor, err);
+            return;
+        }
+    }
+    /* PEEL */
+    if (aspd >= WR_FREE_SPEED && spd > 0 && (age < 0 || age >= 10)) { s_wr_n_freed++; wr_end(slot, actor, "FREED"); return; }
+    if (s_wr_t[slot] >= WR_PEEL_MAX || (s_wr_t[slot] >= WR_PEEL_DEAD && aspd < 0x800 && age >= 0 && age <= 3)) {
+        if (s_wr_tries[slot] < WR_TRIES) {
+            s_wr_tries[slot]++; s_wr_phase[slot] = WR_REVERSE; s_wr_t[slot] = 0; s_wr_n_reverse++;
+            td5_ai_command_reverse_out((TD5_Actor *)actor, err);
+            return;
+        }
+        s_wr_n_gaveup++; s_wr_rest[slot] = WR_REST;
+        wr_end(slot, actor, "GAVE UP");
+        return;
+    }
+    {
+        int32_t sc = err * 0x100;                       /* 0x180 (34 deg) off = full lock */
+        if (sc >  0x18000) sc =  0x18000;
+        if (sc < -0x18000) sc = -0x18000;
+        ACTOR_I32(actor, ACTOR_STEERING_CMD)    = sc;
+        ACTOR_I16(actor, ACTOR_ENCOUNTER_STEER) = (int16_t)0x100;
+        ACTOR_U8(actor,  ACTOR_BRAKE_FLAG)      = 0;
+        ACTOR_U8(actor,  ACTOR_THROTTLE_STATE)  = 0;
     }
 }
 
@@ -7327,6 +7529,77 @@ static uint16_t s_pw_idle[TD5_MAX_TOTAL_ACTORS];
 static uint8_t  s_pw_in[TD5_MAX_TOTAL_ACTORS];
 static uint8_t  s_pw_live[TD5_MAX_TOTAL_ACTORS];
 
+/* [round H HA] DEV STALL DOSSIER, TD5RE_HA_DOSSIER=1 (needs TD5RE_PROGRESS_WATCH=1). Every racer keeps its last
+ * HA_DOS_N ticks; when the progress watch calls a STALL the ring is printed (every HA_DOS_STEP-th tick), so one run
+ * shows what every stalled car did on the way in: span, sub-lane, rail distances, speed, steer, throttle, heading
+ * error to the span's forward, the last rail touch, the car it touched, and the lane brain's target. Measurement. */
+#define HA_DOS_N    128
+#define HA_DOS_STEP 6
+typedef struct { uint32_t tick; int16_t raw, norm, dl, dr, v, lat, herr, thr, tgt, cu, base, self, pull, avoid, front, wall_age;
+                 int32_t steer, x, z; int16_t yaw, walla, tang, tspan; int8_t sub, lanes, type, brake, wall_side, peer, stall, script, mode, take, wcb; } HaDosRec;
+static HaDosRec s_ha_dos[TD5_MAX_RACER_SLOTS][HA_DOS_N];
+static uint32_t s_ha_dos_n[TD5_MAX_RACER_SLOTS];
+static int      s_ha_dos_on = -1;
+TD5_HaLaneDbg   g_ha_lane_dbg[TD5_MAX_TOTAL_ACTORS];
+static void ha_dos_record(int slot, char *a)
+{
+    const TD5_Actor *ac = (const TD5_Actor *)a;
+    HaDosRec *r = &s_ha_dos[slot][s_ha_dos_n[slot] % HA_DOS_N];
+    int32_t *rs = route_state(slot);
+    int dl = 0, dr = 0, ang = 0, side = 0, herr;
+    const int raw = (int)ac->track_span_raw;
+    const uint8_t *strips = (const uint8_t *)g_strip_span_base;
+    s_ha_dos_n[slot]++;
+    td5_track_rail_dists(raw, ac->world_pos.x, ac->world_pos.z, &dl, &dr);
+    herr = (td5_track_get_primary_route_heading(raw) + 0x400 - (((int)ac->euler_accum.yaw >> 8) & 0xFFF)) & 0xFFF;
+    if (herr > 0x800) herr -= 0x1000;
+    r->tick = (uint32_t)g_td5.simulation_tick_counter;
+    r->raw = (int16_t)raw; r->norm = ac->track_span_normalized;
+    r->dl = (int16_t)dl; r->dr = (int16_t)dr;
+    r->v = (int16_t)(ac->longitudinal_speed >> 8); r->lat = (int16_t)(ac->lateral_speed >> 8);
+    r->herr = (int16_t)herr; r->thr = (int16_t)ac->encounter_steering_cmd; r->steer = ac->steering_command;
+    r->sub = (int8_t)ac->track_sub_lane_index; r->lanes = (int8_t)td5_track_get_span_lane_count(raw);
+    r->type = (int8_t)((strips && raw >= 0 && raw < td5_track_get_span_count()) ? strips[(size_t)raw * 0x18] : -1);
+    r->brake = (int8_t)ac->brake_flag;
+    r->wall_age = (int16_t)td5_ai_wall_touch_age(slot, &ang, &side); r->wall_side = (int8_t)side;
+    r->peer = s_racer_contact_flag[slot] ? s_racer_contact_peer[slot] : -1;
+    r->stall = (int8_t)(s_racer_stall_active[slot] ? (int)s_racer_escape_side[slot] * 1 + 10 : 0);
+    r->script = (int8_t)(rs ? (rs[RS_SCRIPT_BASE_PTR] != 0) : 0);
+    r->tgt = g_ha_lane_dbg[slot].tgt; r->cu = g_ha_lane_dbg[slot].cu; r->base = g_ha_lane_dbg[slot].base;
+    r->self = g_ha_lane_dbg[slot].self; r->mode = g_ha_lane_dbg[slot].mode; r->pull = g_ha_lane_dbg[slot].pull;
+    r->avoid = g_ha_lane_dbg[slot].avoid; r->front = g_ha_lane_dbg[slot].front; r->take = 0;
+    r->x = ac->world_pos.x >> 8; r->z = ac->world_pos.z >> 8; r->yaw = (int16_t)(((int)ac->euler_accum.yaw >> 8) & 0xFFF);
+    r->walla = (int16_t)ang; r->tang = g_ha_lane_dbg[slot].tang; r->tspan = g_ha_lane_dbg[slot].tspan;
+    r->wcb = (int8_t)ac->wheel_contact_bitmask;
+}
+static void ha_dos_dump(int slot)
+{
+    uint32_t n = s_ha_dos_n[slot], i, first = n > HA_DOS_N ? n - HA_DOS_N : 0;
+    {   /* one summary line: airborne ticks, rail touches, car touches (peer mask) and the speed range of the window */
+        int air = 0, wall = 0, vmax = -30000, vmin = 30000; unsigned peers = 0;
+        for (i = first; i < n; i++) {
+            const HaDosRec *r = &s_ha_dos[slot][i % HA_DOS_N];
+            if (r->wcb == 15) air++;
+            if (r->wall_age == 0) wall++;
+            if (r->peer >= 0) peers |= 1u << r->peer;
+            if (r->v > vmax) vmax = r->v;
+            if (r->v < vmin) vmin = r->v;
+        }
+        TD5_LOG_I(LOG_TAG, "ha_dos_sum: slot=%d ticks=%u air=%d wall=%d peers=0x%X vmax=%d vmin=%d", slot, (unsigned)(n - first), air, wall, peers, vmax, vmin);
+    }
+    for (i = first; i < n; i++) {
+        const HaDosRec *r = &s_ha_dos[slot][i % HA_DOS_N];
+        if ((n - 1 - i) % HA_DOS_STEP) continue;
+        TD5_LOG_I(LOG_TAG, "ha_dos: slot=%d tick=%u raw=%d norm=%d ty=%d sub=%d/%d dl=%d dr=%d v=%d lat=%d herr=%d steer=%d thr=%d brk=%d "
+                  "wall=%d/%d peer=%d unstick=%d script=%d | mode=%d self=%d tgt=%d cu=%d base=%d pull=%d avoid=%d front=%d "
+                  "x=%d z=%d yaw=%d walla=%d tang=%d tspan=%d wcb=%d",
+                  slot, (unsigned)r->tick, r->raw, r->norm, r->type, r->sub, r->lanes, r->dl, r->dr, r->v, r->lat, r->herr,
+                  (int)r->steer, r->thr, r->brake, r->wall_age, r->wall_side, r->peer, r->stall, r->script,
+                  r->mode, r->self, r->tgt, r->cu, r->base, r->pull, r->avoid, r->front,
+                  (int)r->x, (int)r->z, r->yaw, r->walla, r->tang, r->tspan, r->wcb);
+    }
+}
+
 void td5_ai_progress_watch_tick(void)
 {
     static int s_on = -1, s_ticks, s_spans;
@@ -7355,6 +7628,29 @@ void td5_ai_progress_watch_tick(void)
                           slot, (int)s_pw_idle[slot], skip == 2 ? "parked" : skip == 4 ? "countdown" : "gone");
             s_pw_in[slot] = 0; s_pw_idle[slot] = 0; s_pw_live[slot] = 0;
             continue;
+        }
+        if (s_ha_dos_on < 0) s_ha_dos_on = td5_env_flag_off("TD5RE_HA_DOSSIER");
+        if (s_ha_dos_on && slot < TD5_MAX_RACER_SLOTS && !is_traffic) ha_dos_record(slot, a);   /* [round H HA] */
+        if (s_ha_dos_on && slot < TD5_MAX_RACER_SLOTS && !is_traffic) {   /* TD5RE_HA_TRACE="slot,lo,hi": every tick on raw spans lo..hi */
+            static int tr_slot = -2, tr_lo = 0, tr_hi = -1;
+            if (tr_slot == -2) {
+                const char *e = getenv("TD5RE_HA_TRACE");
+                tr_slot = -1;
+                if (e && sscanf(e, "%d,%d,%d", &tr_slot, &tr_lo, &tr_hi) != 3) tr_slot = -1;
+            }
+            if (slot == tr_slot) {
+                const TD5_Actor *ac = (const TD5_Actor *)a;
+                const HaDosRec *r = &s_ha_dos[slot][(s_ha_dos_n[slot] - 1) % HA_DOS_N];
+                if (r->raw >= tr_lo && r->raw <= tr_hi)
+                    TD5_LOG_I(LOG_TAG, "ha_tr: tick=%u raw=%d ty=%d sub=%d/%d dl=%d dr=%d v=%d lat=%d steer=%d thr=%d brk=%d wall=%d/%d peer=%d "
+                              "mode=%d self=%d tgt=%d cu=%d base=%d avoid=%d x=%d z=%d y=%d yaw=%d tang=%d tspan=%d wcb=%d avy=%d air=%d vm=%d gear=%d rpm=%d thrst=%d hb=%d",
+                              (unsigned)r->tick, r->raw, r->type, r->sub, r->lanes, r->dl, r->dr, r->v, r->lat, (int)r->steer, r->thr,
+                              r->brake, r->wall_age, r->wall_side, r->peer, r->mode, r->self, r->tgt, r->cu, r->base, r->avoid,
+                              (int)r->x, (int)r->z, (int)(ac->world_pos.y >> 8), r->yaw, r->tang, r->tspan,
+                              (int)ac->wheel_contact_bitmask, (int)ac->angular_velocity_yaw, (int)ac->airborne_frame_counter,
+                              (int)ac->vehicle_mode, (int)ac->current_gear, (int)ac->engine_speed_accum, (int)ac->throttle_state,
+                              (int)ac->handbrake_flag);
+            }
         }
         acc = (int32_t)(int16_t)ACTOR_I16(a, ACTOR_SPAN_ACCUM);
         if (!s_pw_live[slot]) { s_pw_live[slot] = 1; s_pw_anchor[slot] = acc; s_pw_idle[slot] = 0; continue; }
@@ -7389,6 +7685,7 @@ void td5_ai_progress_watch_tick(void)
                       rs ? (int)rs[RS_RECOVERY_STAGE] : -1,
                       (int)s_racer_stall_active[slot], (int)s_racer_recover_ticks[slot],
                       is_traffic ? (int)s_traffic_escape_ticks[slot] : (int)s_racer_escape_ticks[slot]);
+            if (s_ha_dos_on && slot < TD5_MAX_RACER_SLOTS && !is_traffic) ha_dos_dump(slot);   /* [round H HA] */
         }
     }
 }

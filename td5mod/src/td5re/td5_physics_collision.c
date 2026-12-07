@@ -204,6 +204,8 @@ void td5_physics_wall_response(TD5_Actor *actor, int32_t wall_angle,
             g_actor_near_wall[actor->slot_index] = 22;  /* ~0.7s hold at 30Hz */
     }
 
+    td5_ai_note_wall_contact((int)actor->slot_index, (int)wall_angle, side);   /* [round H HA] */
+
     /* Pre-impulse attitude snapshot (slot 0) — lets us see whether wall
      * response is the proximate trigger of a pitch/roll spike. */
     int32_t pre_av_roll  = actor->angular_velocity_roll;
