@@ -834,6 +834,12 @@ typedef struct TD5_MeshHeader {
                                           * td5_track_derive_missing_normals and
                                           * is owned by s_derived_norms, NOT by
                                           * the models blob. */
+#define TD5_MESH_VCOL_ALBEDO      0x2u   /* [round H HC] the vertex `lighting`
+                                          * words are an authored ARGB albedo /
+                                          * tint (free-roam scenery: shop fascias,
+                                          * awnings, props on the white page), not
+                                          * baked shading: the RT flat base keeps
+                                          * them (td5_render_compute_vertex_lighting). */
 
 /* The on-disk contract, asserted only where the runtime struct still mirrors it
  * byte-for-byte. On x86_64 the runtime struct legitimately diverges; the disk

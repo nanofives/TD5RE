@@ -854,7 +854,7 @@ int td5_roam_wheel_contact(TD5_Actor *a, int i, int32_t x, int32_t z, int32_t y,
                                (double)a->linear_velocity_z * a->linear_velocity_z) / 256.0;
         if (s_rp.st.gap_n == 0 || gap < s_rp.st.gap_min) {
 #ifndef TD5RE_RELEASE
-            if (gap < -50 * 256 * 43 / 10) {   /* [F8 DEV] a new low under 50 cm: say where (traffic shoves?) */
+            if (gap < -25 * 256 * 43 / 10) {   /* [F8 DEV] a new low under 25 cm ([round H HC] was 50): say where (traffic shoves?) */
                 double td = 0.0;
                 int32_t ty = 0;
                 const int ts = td5_roam_traffic_nearest(a->world_pos.x, a->world_pos.z, &td, &ty);

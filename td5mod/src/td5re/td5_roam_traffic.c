@@ -140,7 +140,14 @@ static struct {
     int     lane_ahead;                          /* [YJ 3b] lane check a speed-scaled distance ahead + one-step fit */
     int     dead_surface;                        /* [YJ 3b] a dead end ends where the surface ends, not at the node */
     long    hold_q_ticks, yield_relax_ticks;     /* [roam QD] hold limit at a red / in a queue; give-way relax after */
-    long    hold_by[4];                          /* [roam QD] hold despawns by hold_why */
+    long    hold_by[5];                          /* [roam QD] hold despawns by hold_why ([round H HC] 4 = standoff) */
+    int     lane_end;                            /* [round H HC] no lane probe within 1 m of / past the edge's end node */
+    int     edge_gap;                            /* [round H HC] an edge whose surface stops partway is not taken */
+    long    standoff_ticks;                      /* [round H HC] a nose-to-nose standoff with a still actor: removed after */
+    int     bend_speed;                          /* [round H HC] slow for a bend inside an edge, not only at a junction */
+    double  onc_w;                               /* [round H HC] |lateral| (m) under which a crossing / oncoming car is in my way */
+    int     lane_smooth;                         /* [round H HC] the pursuit target's lane normal from a chord, not a segment */
+    long    lane_end_skips, gap_refused, gap_dead, standoffs, bend_ticks;   /* [round H HC] census */
     double  lead_pct, lead_deg;                  /* [roam QD] share of spawn tries aimed ahead of the player, half angle */
     int     log_every;
     TD5_RoamTrafficStats st;
@@ -156,7 +163,8 @@ static struct {
     long    launch_log_t[6];
     int     ptrace;
     int     trace_slot; FILE *trc;
-    int     dbg_edge; long long dbg_key;                                  /* DEV: TD5RE_ROAM_TRAFFIC_TRACE=<slot> */
+    int     dbg_edge; long long dbg_key;
+    int     diag; long diag_n;                                            /* [round H HC] DEV: TD5RE_ROAM_TRAFFIC_DIAG */                                  /* DEV: TD5RE_ROAM_TRAFFIC_TRACE=<slot> */
     /* DEV soak measures: private bytes after the warm-up / now / max, the tick's own cost */
     double  priv0_mb, priv_mb, priv_max_mb; int priv_n;
     float   priv_s[1024];                       /* one sample a second */
@@ -171,9 +179,10 @@ static struct {
 
 /* [roam QD] why a spawn try was refused (census; the order of the tests in rt_try_spawn) */
 enum { RJ_NOCAR = 0, RJ_SNAP, RJ_SHORT, RJ_SERVICE, RJ_DECK, RJ_ENDS, RJ_ANCHOR, RJ_VIEW, RJ_OFFROAD, RJ_STACK, RJ_CORNERS,
-       RJ_ACTOR, RJ_OK, RJ_N };
+       RJ_ACTOR, RJ_BEND, RJ_OK, RJ_N };
 static const char *const k_rej_name[RJ_N] = { "no-parked-car", "no-street-60m", "edge<42m", "service-skip", "deck/bore",
-    "junction-clearance", "near-anchor", "in-view", "off-surface", "stacked-decks", "body-corners-off", "actor-14m", "OK" };
+    "junction-clearance", "near-anchor", "in-view", "off-surface", "stacked-decks", "body-corners-off", "actor-14m", "bend-fold",
+    "OK" };
 
 /* ============================================================ helpers ============ */
 
@@ -229,6 +238,32 @@ static void rt_read_knobs(void)
     T.lane_fit    = td5_env_int("TD5RE_ROAM_TRAFFIC_LANE_FIT", 1, 0, 1);
     T.lane_ahead  = td5_env_int("TD5RE_ROAM_TRAFFIC_LANE_AHEAD", 1, 0, 1);
     T.dead_surface = td5_env_int("TD5RE_ROAM_TRAFFIC_DEAD_SURFACE", 1, 0, 1);
+    /* [round H HC item 1] Three fixes for the Museo spawn faults (TD5RE_SELFTEST_ROAM_LATLON=-34.9086,-57.9263), each A/B:
+     * LANE_END: the lane check's far probe (8 m + 2 s ahead) landed at or past the edge's end node, where rt_edge_pt clamps to
+     *   the node, and read the lane as off the road (roam-traffic seed 2, edge 4733, a 6.5 m two-way street: every cut came
+     *   from s + 13 m >= 50.0 m); the lane was cut x 0.6 down to 0.16 m and two-way cars met at the centre line.
+     * EDGE_GAP: the planner graph holds streets whose drivable surface stops partway (seed 3, edge 2625: surface for
+     *   s = 0..13 m of 123.5 m, nothing after); a car entering it drove off the end.
+     * STANDOFF_S: a car stopped for a still actor ahead in its lane (the self-test drive or a player going the wrong way up
+     *   a one-way, or standing in a junction) held for HOLD_Q_S (120 s): seed 5's drive stood 120 s nose to nose. */
+    T.lane_end    = td5_env_int("TD5RE_ROAM_TRAFFIC_LANE_END", 1, 0, 1);
+    T.edge_gap    = td5_env_int("TD5RE_ROAM_TRAFFIC_EDGE_GAP", 1, 0, 1);
+    T.standoff_ticks = (long)td5_env_int("TD5RE_ROAM_TRAFFIC_STANDOFF_S", 10, 0, 600) * 30L;
+    /* BEND_SPEED: the target speed knew the junction connectors' radius but not a bend INSIDE an edge (seed 3, edge 970 at
+     *   s = 199..202 m: 88 deg over two 3.5 m segments); cars took it at 33 km/h, ran 3.5 m wide and were removed as LOST. */
+    T.bend_speed  = td5_env_int("TD5RE_ROAM_TRAFFIC_BEND_SPEED", 1, 0, 1);
+    /* ONCOMING_CM: |lateral offset| under which an oncoming / crossing car is in the way (160 = as before). 190 (bodies
+     *   touching) was tried against the self-test drive's rams on edge 4733 and measured WORSE (old 2 s scoring, Museo seeds
+     *   1..6: 0 of 6 PASS vs 3 of 6 at 160): a car stopped in the path of the drive's wedge loop is hit instead. A/B only. */
+    T.onc_w       = td5_env_int("TD5RE_ROAM_TRAFFIC_ONCOMING_CM", 160, 100, 300) / 100.0;
+    /* LANE_SMOOTH: the pursuit target is offset by the lane along the normal of ONE polyline segment, so on the inside of a
+     *   sharp vertex the lane line folds back (edge 970, d=1: 88 deg, lane 3.48 m inside): the target jumped behind the car
+     *   (heading error -126 deg), the car circled at full lock and was removed as LOST even at 11 km/h. */
+    T.lane_smooth = td5_env_int("TD5RE_ROAM_TRAFFIC_LANE_SMOOTH", 1, 0, 1);
+    TD5_LOG_I(LOG_TAG, "ROAM_TRAFFIC: round H HC: TD5RE_ROAM_TRAFFIC_LANE_END=%d (1=no lane probe past the edge end) EDGE_GAP=%d "
+              "(1=an edge whose surface stops partway is not taken) STANDOFF_S=%ld (0=the hold limit) BEND_SPEED=%d (1=slow for a bend "
+              "inside an edge) ONCOMING_CM=%.0f LANE_SMOOTH=%d", T.lane_end, T.edge_gap, T.standoff_ticks / 30L,
+              T.bend_speed, T.onc_w * 100.0, T.lane_smooth);
     TD5_LOG_I(LOG_TAG, "ROAM_TRAFFIC: dead_surface: TD5RE_ROAM_TRAFFIC_DEAD_SURFACE=%d (1=a car stops and is removed where the surface ends on its lane before a dead end, 0=at the end node)", T.dead_surface);
     TD5_LOG_I(LOG_TAG, "ROAM_TRAFFIC: lane_ahead: TD5RE_ROAM_TRAFFIC_LANE_AHEAD=%d (1=a lane that leaves the road 8 m or 2 s ahead is fitted in one step and followed at 40 units/tick, 0=x 0.6 per check at 8 m)", T.lane_ahead);
     /* [roam QD] A car still for 40 s with a reason was taken away (RT_HOLD_TICKS), and 7 of 8 cars that vanished in
@@ -247,6 +282,7 @@ static void rt_read_knobs(void)
     T.ptrace      = td5_env_int("TD5RE_ROAM_TRAFFIC_PTRACE", 0, 0, 1);
     T.dbg_edge    = td5_env_int("TD5RE_ROAM_TRAFFIC_DBG_EDGE", -1, -1, 1 << 30);
     T.dbg_key     = -1;
+    T.diag        = td5_env_int("TD5RE_ROAM_TRAFFIC_DIAG", 0, 0, 1);   /* [round H HC] log-only OFF / LOST probes */
     {   /* DEV: force the race level (the sprint test harness has no setup panel) */
         const int fl = td5_env_int("TD5RE_ROAM_TRAFFIC_RACE", -1, -1, 2);
         if (fl >= 0 && !T.force_level) T.force_level = fl + 1;
@@ -399,6 +435,24 @@ static void rt_edge_pt(const TD5_RouteGEdge *E, int d, double s, double off, dou
     if (tx) { *tx = ux; *tz = uz; }
 }
 
+/* [round H HC item 1, LANE_SMOOTH] rt_edge_pt for a pursuit target: the lane normal comes from the chord between the centre
+ * line |off| + 1 m before and after s, so it turns gradually through a sharp vertex and the offset line never folds back on
+ * the inside of the bend (a straight street gives the same point). */
+static void rt_edge_pt_lane(const TD5_RouteGEdge *E, int d, double s, double off, double *x, double *z, double *tx, double *tz)
+{
+    const double w = fabs(off) + 1.0 * RT_M;
+    double ax, az, bx, bz, cx, cz, ux, uz, l;
+    if (!T.lane_smooth || fabs(off) < 1.0) { rt_edge_pt(E, d, s, off, x, z, tx, tz); return; }
+    rt_edge_pt(E, d, s - w < 0.0 ? 0.0 : s - w, 0.0, &ax, &az, NULL, NULL);
+    rt_edge_pt(E, d, s + w > E->plen ? E->plen : s + w, 0.0, &bx, &bz, NULL, NULL);
+    rt_edge_pt(E, d, s, 0.0, &cx, &cz, &ux, &uz);
+    l = hypot(bx - ax, bz - az);
+    if (l > 0.5 * RT_M) { ux = (bx - ax) / l; uz = (bz - az) / l; }
+    *x = cx - uz * off;
+    *z = cz + ux * off;
+    if (tx) { *tx = ux; *tz = uz; }
+}
+
 /* project a PLACE point onto edge E near travel-s `hint`: travel s, signed lateral (units, + right) */
 static double rt_edge_proj(const TD5_RouteGEdge *E, int d, double hint, double px, double pz, double *lat)
 {
@@ -448,6 +502,52 @@ static double rt_class_speed(int klass);
 static double rt_edge_speed(const TD5_RouteGEdge *E);
 static void rt_cover_free(void);
 
+#ifndef TD5RE_RELEASE
+static void rt_diag_profile_e(int e, int d, int k, int32_t y);   /* [round H HC] DEV, below */
+#else
+#define rt_diag_profile_e(e, d, k, y) ((void)0)
+#endif
+
+/* [round H HC] 1 inside the drivable surface, 0 resident but off it (or nothing there), -1 no resident tile covers it */
+static int rt_locate3(double px, double pz, int32_t y, int has_y)
+{
+    const TD5_RoamResident *rs = td5_roam_resident();
+    int32_t ox, oz;
+    TD5_RoamHit h;
+    if (!rs) return -1;
+    td5_roam_world_origin(&ox, &oz);
+    if (!td5_roam_locate(rs, (int32_t)floor((px - ox) * 256.0 + 0.5), (int32_t)floor((pz - oz) * 256.0 + 0.5), y, has_y,
+                         ROAM_PRIM_NONE, &h))
+        return -1;
+    return h.prim != ROAM_PRIM_NONE && h.inside ? 1 : 0;
+}
+
+/* [round H HC item 1, EDGE_GAP] Where the drivable surface of edge E (travel d) stops short of its far end: scanned from
+ * travel s0 every 2 m to 2 m before the end, a GAP is two samples in a row (>= 2 m) where both the centre line and the lane
+ * line (offset off) are resident and off the surface. Returns the travel s of the last good sample before the gap, or -1
+ * when the surface runs through (unresident samples are not judged). XZ only: the car's own height, applied 100s of m away
+ * on a sloping street, read real surface as missing (edge 970's last 12 m). Measured 2026-12-07: edge 2625 (2-lane
+ * one-way, 123.5 m), surface for s = 0..13 m only -> 12.0. */
+static double rt_edge_gap(const TD5_RouteGEdge *E, int d, double s0, double off, int32_t y)
+{
+    const double step = 2.0 * RT_M;
+    double ss, last_ok = s0;
+    int run = 0;
+    for (ss = s0 + step; ss <= E->plen - step; ss += step) {
+        double x, z;
+        int r;
+        rt_edge_pt(E, d, ss, off, &x, &z, NULL, NULL);
+        r = rt_locate3(x, z, y, 0);
+        if (r == 0) {
+            rt_edge_pt(E, d, ss, 0.0, &x, &z, NULL, NULL);
+            r = rt_locate3(x, z, y, 0);
+        }
+        if (r == 0) { if (++run >= 2) return last_ok; }
+        else { run = 0; if (r == 1) last_ok = ss; }
+    }
+    return -1.0;
+}
+
 /* [roam QD] The traffic lays its lanes out at the nominal TD5_ROAM_LANE_W, but a narrowed carriageway (a median shift,
  * a kerb taper at the junction) is narrower, and a car on an outer lane rode with its body past the kerb (roam-traffic
  * ROAM_TRAFFIC_OFF at s = 0.2 m, 3.48 m out on a 3-lane one-way). The offset that keeps the body (+-1 m) on the
@@ -465,6 +565,7 @@ static double rt_fit_off(const TD5_RouteGEdge *E, int d, double s0, double off, 
             double x, z, tx, tz;
             int in0 = 0, in1 = 0, r0, r1;
             const double ss = s0 + k_s[q] * RT_M > E->plen ? E->plen : s0 + k_s[q] * RT_M;
+            if (T.lane_end && q > 0 && ss > E->plen - 1.0 * RT_M) continue;   /* [round H HC] not at / past the end node */
             rt_edge_pt(E, d, ss, o, &x, &z, &tx, &tz);
             r0 = rt_locate(x + tz * 1.0 * RT_M, z - tx * 1.0 * RT_M, y, 1, &in0, NULL);
             r1 = rt_locate(x - tz * 1.0 * RT_M, z + tx * 1.0 * RT_M, y, 1, &in1, NULL);
@@ -595,6 +696,19 @@ static void rt_plan_next(RtCar *c)
     c->sig_n = -1; c->sig_g = -1; c->sig2_g = -1; c->stop_req = 0; c->committed = 0; c->yield_node = -1; c->waiting = 0;
     if (!rt_edge(c->e, &E)) return;
     c->node = rt_end_node(&E, c->d);
+    if (T.edge_gap) {
+        /* [round H HC item 1] the surface of the car's own edge stops ahead: a dead end where it stops (the YJ dead-end
+         * rule then brings the car to rest and removes it there) */
+        const double g = rt_edge_gap(&E, c->d, c->s, c->off_t, c->probe_y);
+        if (g >= 0.0) {
+            c->dead_s = g > c->s ? g : c->s;
+            if (++T.gap_dead <= 10)
+                TD5_LOG_I(LOG_TAG, "ROAM_TRAFFIC_EDGE_GAP slot %d edge %d d=%d: the surface stops at s=%.1f m of %.1f m: a dead end there",
+                          c->slot, c->e, c->d, g / RT_M, E.plen / RT_M);
+            rt_diag_profile_e(c->e, c->d, c->k, c->probe_y);
+            return;
+        }
+    }
     if (!td5_roam_route_graph_node_view(c->node, &N)) return;
     c->node_deg = N.ninc;
     c->priority = 0;
@@ -635,6 +749,14 @@ static void rt_plan_next(RtCar *c)
             const int kt = lc ? rt_turn_lane(&E, c->k, cand_turn[nc]) : c->k;
             cand_off[nc] = rt_build_conn(c, &E, c->d, lc ? rt_lane_off(&E, kt) : c->off_t, &F, d2,
                                          rt_lane_off(&F, rt_next_lane(&E, &F, kt, cand_turn[nc])), rt_edge_speed(&F));
+            /* [round H HC item 1] a way on whose surface stops partway counts as leaving the paved patch */
+            if (T.edge_gap && rt_edge_gap(&F, d2, 0.0, rt_lane_off(&F, rt_next_lane(&E, &F, kt, cand_turn[nc])), c->probe_y) >= 0.0) {
+                cand_off[nc] += 1000;
+                if (++T.gap_refused <= 10)
+                    TD5_LOG_I(LOG_TAG, "ROAM_TRAFFIC_EDGE_GAP slot %d at node %d: way on edge %d d=%d has a surface gap: not taken",
+                              c->slot, c->node, e2, d2);
+                rt_diag_profile_e(e2, d2, rt_next_lane(&E, &F, kt, cand_turn[nc]), c->probe_y);
+            }
         }
         if (cand_off[nc] < min_off) min_off = cand_off[nc];
         nc++;
@@ -660,6 +782,13 @@ static void rt_plan_next(RtCar *c)
     c->nk = rt_next_lane(&E, &F, c->k, c->turn);
     c->off_n = rt_lane_off(&F, c->nk);
     if (T.lane_fit) c->off_n = rt_fit_off(&F, c->nd, 0.0, c->off_n, c->probe_y);
+#ifndef TD5RE_RELEASE
+    if (T.diag && T.diag_n < 200 && fabs(c->off_n - rt_lane_off(&F, c->nk)) > 1.0) {   /* [round H HC] DEV */
+        T.diag_n++;
+        TD5_LOG_I(LOG_TAG, "ROAM_TRAFFIC_DIAG FIT slot %d next edge %d d=%d k=%d lane %.2f -> %.2f m (probe_y %d) from edge %d s=%.1f",
+                  c->slot, c->ne, c->nd, c->nk, rt_lane_off(&F, c->nk) / RT_M, c->off_n / RT_M, (int)c->probe_y, c->e, c->s / RT_M);
+    }
+#endif
     rt_build_conn(c, &E, c->d, c->off_t, &F, c->nd, c->off_n, c->v_class);
     /* the junction ahead: signal group of my arm; and, past a short next edge, the signal at ITS end */
     c->sig_n = rt_sig_group(&E, c->d) >= 0 ? c->node : -1;
@@ -695,7 +824,7 @@ static void rt_ahead(RtCar *c, double L, double *x, double *z, double *tx, doubl
     double rem = L;
     if (c->seg == RT_SEG_EDGE) {
         if (!rt_edge(c->e, &E)) { *x = *z = 0.0; *tx = 0.0; *tz = 1.0; return; }
-        if (c->s + rem <= E.plen || c->ne < 0) { rt_edge_pt(&E, c->d, c->s + rem, c->off, x, z, tx, tz); return; }
+        if (c->s + rem <= E.plen || c->ne < 0) { rt_edge_pt_lane(&E, c->d, c->s + rem, c->off, x, z, tx, tz); return; }
         rem -= E.plen - c->s;
         if (rem <= c->clen && c->clen > 0.0) { rt_bez((const double (*)[2])c->bz, rem / c->clen, x, z, tx, tz); return; }
         rem -= c->clen;
@@ -704,7 +833,7 @@ static void rt_ahead(RtCar *c, double L, double *x, double *z, double *tx, doubl
         rem -= c->clen - c->s;
     }
     if (c->ne < 0 || !rt_edge(c->ne, &F)) { rt_bez((const double (*)[2])c->bz, 1.0, x, z, tx, tz); return; }
-    rt_edge_pt(&F, c->nd, rem, c->off_n, x, z, tx, tz);
+    rt_edge_pt_lane(&F, c->nd, rem, c->off_n, x, z, tx, tz);
 }
 
 /* ============================================================ pool + assets ======= */
@@ -780,6 +909,10 @@ static void rt_world_shift(int32_t sx, int32_t sz)
     }
 }
 
+/* [round H HC] the self-test's pinned traffic seed (-1 = TD5RE_ROAM_TRAFFIC_SEED); kept outside T, which session init clears */
+static int s_rt_force_seed = -1;
+void td5_roam_traffic_force_seed(int seed) { s_rt_force_seed = seed; }
+
 void td5_roam_traffic_session_init(void)
 {
     int i;
@@ -803,7 +936,8 @@ void td5_roam_traffic_session_init(void)
     td5_roam_rebase_listen(rt_world_shift);
     /* [round Y YG] TD5RE_ROAM_TRAFFIC_SEED (0 = the fixed seed): XORed in, so a test census can vary the
      * traffic between otherwise identical runs. 0 keeps every run as before. */
-    T.rng = 0x5EED0F08u ^ (uint32_t)td5_env_int("TD5RE_ROAM_TRAFFIC_SEED", 0, 0, 0x7FFFFFFF);
+    T.rng = 0x5EED0F08u ^ (uint32_t)(s_rt_force_seed >= 0 ? s_rt_force_seed : td5_env_int("TD5RE_ROAM_TRAFFIC_SEED", 0, 0, 0x7FFFFFFF));
+    if (s_rt_force_seed >= 0) TD5_LOG_I(LOG_TAG, "ROAM_TRAFFIC: seed %d pinned by the self-test row", s_rt_force_seed);
     for (i = 0; i < T.pool; i++) {
         T.car[i].slot = T.base + i;
         rt_park(&T.car[i]);
@@ -1188,6 +1322,13 @@ static int rt_try_spawn(double ax, double az, const double *anx, const double *a
     if (s < 6.0 * RT_M || s > E.plen - 35.0 * RT_M) { T.rej[RJ_ENDS]++; return 0; }  /* clear of the junctions (and of a stop line) */
     k = (int)(rt_lcg(&T.rng) % (uint32_t)rt_dir_lanes(&E));
     rt_edge_pt(&E, d, s, rt_lane_off(&E, k), &x, &z, &tx, &tz);
+    if (T.bend_speed) {
+        /* [round H HC item 1] on the inside of a sharp vertex the segment-normal offset folds back: the spawn point is not on
+         * its own lane line (edge 970, d=1, s=237.6: spawned 3.6 m off it and removed as LOST on its first tick) */
+        double lat = 0.0;
+        rt_edge_proj(&E, d, s, x, z, &lat);
+        if (fabs(lat - rt_lane_off(&E, k)) > 0.5 * RT_M) { T.rej[RJ_BEND]++; return 0; }
+    }
     /* far enough from EVERY anchor (no car pops up next to a racer) */
     for (i = 0; i < nanch; i++)
         if (hypot(x - anx[i], z - anz[i]) < T.r_spawn_min * 0.8 * RT_M) { T.rej[RJ_ANCHOR]++; return 0; }
@@ -1361,7 +1502,7 @@ static void rt_track(RtCar *c, const TD5_Actor *a, double x, double z)
 }
 
 /* cars ahead: the speed this car may drive (m/s); *obstacle = something in the way, close */
-static double rt_gap_cap(const RtCar *c, const TD5_Actor *a, double x, double z, double v, int *obstacle)
+static double rt_gap_cap(const RtCar *c, const TD5_Actor *a, double x, double z, double v, int *obstacle, int *still_obst)
 {
     const int heading = ((int)a->euler_accum.yaw >> 8) & 0xFFF;
     const double hy = (double)heading * (2.0 * RT_PI / 4096.0);
@@ -1369,6 +1510,7 @@ static double rt_gap_cap(const RtCar *c, const TD5_Actor *a, double x, double z,
     double cap = 1e9;
     int j, total = td5_game_get_total_actor_count();
     *obstacle = 0;
+    *still_obst = 0;
     for (j = 0; j < total; j++) {
         const TD5_Actor *b;
         double bx, bz, f, l, vb;
@@ -1390,11 +1532,12 @@ static double rt_gap_cap(const RtCar *c, const TD5_Actor *a, double x, double z,
             const double gap = f - (7.0 + 0.6 * (vb > 0.0 ? vb : 0.0));
             const double cv = (vb > 0.0 ? vb : 0.0) + (gap > 0.0 ? gap * 0.5 : gap * 1.2);
             if (cv < cap) cap = cv;
-        } else if (fabs(l) < 1.6 && f < 5.5 + v * 1.0) {
+        } else if (fabs(l) < T.onc_w && f < 5.5 + v * 1.0) {
             /* crossing / oncoming in my lane, close: stop short of it */
             const double cv = (f - 5.0) * 0.8;
             if (cv < cap) cap = cv;
             *obstacle = 1;
+            if (rt_speed_ms(b) < 1.0) *still_obst = 1;   /* [round H HC] it is not moving out of the way either */
         }
     }
     return cap;
@@ -1445,6 +1588,146 @@ static int rt_may_enter(RtCar *c, double x, double z, double d_stop_m)
     return 1;
 }
 
+/* [round H HC item 1, BEND_SPEED] The speed edge E (travel d) allows NOW for its bends between travel s and the braking
+ * horizon: at every 2 m sample the radius through the points 5 m before / at / 5 m after it (R = 5 / (2 sin(phi / 2)),
+ * phi the turn between the two chords), less the lane offset (the inside lane is the tighter), floor 3 m; the bend's speed
+ * sqrt(a_lat R) (floor 3.5 m/s, the connector floor), reached from here at a_brake. *a_req gets the deceleration it needs. */
+static double rt_bend_speed(const TD5_RouteGEdge *E, int d, double s, double off, double v, double *a_req)
+{
+    const double c5 = 5.0 * RT_M;
+    const double horizon = rt_clamp(v * v / (2.0 * T.a_brake) + 10.0, 15.0, 80.0) * RT_M;
+    double ss, vmin = 1e9;
+    for (ss = s + 2.0 * RT_M; ss <= s + horizon && ss <= E->plen; ss += 2.0 * RT_M) {
+        double x0, z0, x1, z1, x2, z2, ax, az, bx, bz, la, lb, cs, phi, R, vb, dist;
+        if (ss - c5 < 0.0 || ss + c5 > E->plen) continue;
+        rt_edge_pt(E, d, ss - c5, 0.0, &x0, &z0, NULL, NULL);
+        rt_edge_pt(E, d, ss, 0.0, &x1, &z1, NULL, NULL);
+        rt_edge_pt(E, d, ss + c5, 0.0, &x2, &z2, NULL, NULL);
+        ax = x1 - x0; az = z1 - z0; bx = x2 - x1; bz = z2 - z1;
+        la = sqrt(ax * ax + az * az); lb = sqrt(bx * bx + bz * bz);
+        if (la < 1.0 || lb < 1.0) continue;
+        cs = rt_clamp((ax * bx + az * bz) / (la * lb), -1.0, 1.0);
+        phi = acos(cs);
+        if (phi < 0.12) continue;                             /* under ~7 deg per 5 m: R > 40 m, not a bend that limits */
+        R = 0.5 * (la + lb) / RT_M / (2.0 * sin(0.5 * phi)) - fabs(off) / RT_M;
+        if (R < 3.0) R = 3.0;
+        vb = sqrt(T.a_lat * R);
+        if (vb < 3.5) vb = 3.5;
+        dist = (ss - c5 - s) / RT_M;                          /* the bend starts at the first chord */
+        if (dist < 0.0) dist = 0.0;
+        if (sqrt(vb * vb + 2.0 * T.a_brake * dist) < vmin) vmin = sqrt(vb * vb + 2.0 * T.a_brake * dist);
+        if (v > vb) {
+            const double ar = (vb * vb - v * v) / (2.0 * (dist > 0.5 ? dist : 0.5));
+            if (ar < *a_req) *a_req = ar;
+        }
+    }
+    return vmin;
+}
+
+#ifndef TD5RE_RELEASE
+/* [round H HC] DEV: the surface across a car's edge along its whole length, once per edge (2 m steps, at the car's y) */
+static void rt_diag_profile_e(int e, int d, int k, int32_t y)
+{
+    TD5_RouteGEdge E;
+    int q;
+    if (!T.diag || !rt_edge(e, &E)) return;
+    {   /* the surface across the edge along its whole length, once per edge (2 m steps, at the car's y) */
+            static int done_e[24], nd;
+            int seen = 0, k2;
+            double ss;
+            for (k2 = 0; k2 < nd; k2++) if (done_e[k2] == e) seen = 1;
+            if (!seen && nd < 24) {
+                done_e[nd++] = e;
+                for (ss = 0.0; ss <= E.plen; ss += 2.0 * RT_M) {
+                    char pr[96];
+                    for (q = 0; q <= 80; q++) {
+                        const double lat = (-10.0 + 0.25 * q) * RT_M;
+                        double px, pz;
+                        int in = 0, ok;
+                        rt_edge_pt(&E, d, ss, lat, &px, &pz, NULL, NULL);
+                        ok = rt_locate(px, pz, y, 0, &in, NULL);
+                        pr[q] = !ok ? ' ' : (in ? '#' : '.');
+                        if (fabs(lat) < 0.125 * RT_M) pr[q] = in ? '|' : '!';
+                        else if (fabs(lat - rt_lane_off(&E, k)) < 0.125 * RT_M) pr[q] = in ? 'L' : 'l';
+                    }
+                    pr[81] = 0;
+                    TD5_LOG_I(LOG_TAG, "ROAM_TRAFFIC_DIAG   prof e%d d%d s=%5.1f [%s]", e, d, ss / RT_M, pr);
+                }
+            }
+        }
+}
+static void rt_diag_profile(const RtCar *c, const TD5_Actor *a)
+{
+    if (c->seg == RT_SEG_EDGE) rt_diag_profile_e(c->e, c->d, c->k, a->world_pos.y);
+}
+#endif
+#ifndef TD5RE_RELEASE
+/* [round H HC] DEV (TD5RE_ROAM_TRAFFIC_DIAG=1, log only, no state): what is around a car that is off the surface or lost --
+ * a lateral scan of the surface across its edge at its s (-10 .. +10 m, 0.25 m steps; '#' inside, '.' resident but off,
+ * ' ' unresolved; '|' marks the centre line, 'L' the lane line), at the car's y and with no y, and the nearest actors. */
+static void rt_diag_probe(const RtCar *c, const TD5_Actor *a, const char *why)
+{
+    TD5_RouteGEdge E;
+    char row[2][96];
+    double x, z;
+    int r, q, j, total;
+    if (!T.diag || T.diag_n >= 60) return;
+    T.diag_n++;
+    rt_place_of(a, &x, &z);
+    if (c->seg == RT_SEG_EDGE && rt_edge(c->e, &E)) {
+        for (r = 0; r < 2; r++) {
+            for (q = 0; q <= 80; q++) {
+                const double lat = (-10.0 + 0.25 * q) * RT_M;
+                double px, pz;
+                int in = 0, ok;
+                rt_edge_pt(&E, c->d, c->s, lat, &px, &pz, NULL, NULL);
+                ok = rt_locate(px, pz, a->world_pos.y, r == 0, &in, NULL);
+                row[r][q] = !ok ? ' ' : (in ? '#' : '.');
+                if (fabs(lat) < 0.125 * RT_M) row[r][q] = in ? '|' : '!';
+                else if (fabs(lat - c->off) < 0.125 * RT_M) row[r][q] = in ? 'L' : 'l';
+            }
+            row[r][81] = 0;
+        }
+        TD5_LOG_I(LOG_TAG, "ROAM_TRAFFIC_DIAG %s slot %d edge %d d=%d k=%d s=%.1f/%.1f m lanes %d ow %d lane_off %.2f off %.2f offt %.2f lat %.2f "
+                  "y %d klass %d", why, c->slot, c->e, c->d, c->k, c->s / RT_M, E.plen / RT_M, E.lanes, rt_ow(&E), rt_lane_off(&E, c->k) / RT_M,
+                  c->off / RT_M, c->off_t / RT_M, c->lat_m, (int)a->world_pos.y, E.klass);
+        TD5_LOG_I(LOG_TAG, "ROAM_TRAFFIC_DIAG   y  [%s]", row[0]);
+        TD5_LOG_I(LOG_TAG, "ROAM_TRAFFIC_DIAG   noy[%s]", row[1]);
+        rt_diag_profile(c, a);
+        {   /* the polyline vertices within 12 m of the car (node0 order): a short / backward segment flips the lane side */
+            const double a0 = c->d == 0 ? c->s : E.plen - c->s;
+            int j2;
+            for (j2 = 0; j2 + 1 < E.npt; j2++) {
+                if (E.cum[j2 + 1] < a0 - 12.0 * RT_M || E.cum[j2] > a0 + 12.0 * RT_M) continue;
+                TD5_LOG_I(LOG_TAG, "ROAM_TRAFFIC_DIAG   seg %d cum %.2f m (%.0f,%.0f)->(%.0f,%.0f) len %.2f m dir %.3f,%.3f", j2, E.cum[j2] / RT_M,
+                          (double)E.pt[2 * j2], (double)E.pt[2 * j2 + 1], (double)E.pt[2 * j2 + 2], (double)E.pt[2 * j2 + 3],
+                          (E.cum[j2 + 1] - E.cum[j2]) / RT_M,
+                          ((double)E.pt[2 * j2 + 2] - E.pt[2 * j2]) / (E.cum[j2 + 1] - E.cum[j2] > 0 ? E.cum[j2 + 1] - E.cum[j2] : 1),
+                          ((double)E.pt[2 * j2 + 3] - E.pt[2 * j2 + 1]) / (E.cum[j2 + 1] - E.cum[j2] > 0 ? E.cum[j2 + 1] - E.cum[j2] : 1));
+            }
+        }
+    } else {
+        TD5_LOG_I(LOG_TAG, "ROAM_TRAFFIC_DIAG %s slot %d seg=%s edge %d -> %d s=%.1f/%.1f m lat %.2f off_n %.2f", why, c->slot,
+                  c->seg == RT_SEG_EDGE ? "edge" : "conn", c->e, c->ne, c->s / RT_M, c->clen / RT_M, c->lat_m, c->off_n / RT_M);
+    }
+    total = td5_game_get_total_actor_count();
+    for (j = 0; j < total; j++) {
+        const TD5_Actor *b;
+        double bx, bz, dd;
+        if (j == c->slot) continue;
+        if (j >= T.base && td5_roam_traffic_parked(j) == 1) continue;
+        b = td5_game_get_actor(j);
+        if (!b || !rt_place_of(b, &bx, &bz)) continue;
+        dd = hypot(bx - x, bz - z) / RT_M;
+        if (dd < 12.0)
+            TD5_LOG_I(LOG_TAG, "ROAM_TRAFFIC_DIAG   near slot %d (%s) %.1f m, %.1f km/h, yaw diff %d", j, j >= T.base ? "traffic" : "racer", dd,
+                      rt_speed_ms(b) * 3.6, rt_ang12((((int)b->euler_accum.yaw >> 8) & 0xFFF) - (((int)a->euler_accum.yaw >> 8) & 0xFFF)));
+    }
+}
+#else
+#define rt_diag_probe(c, a, why) ((void)0)
+#endif
+
 static void rt_drive(RtCar *c, TD5_Actor *a)
 {
     TD5_RouteGEdge E;
@@ -1453,7 +1736,7 @@ static void rt_drive(RtCar *c, TD5_Actor *a)
     double a_req = 1e9;          /* the deceleration a constraint ahead needs NOW (feed-forward), m/s2 */
     double d_end_now = 1e9;
     int32_t steer_t;
-    int heading, herr, obstacle = 0, brake = 0;
+    int heading, herr, obstacle = 0, still_obst = 0, brake = 0;
     double thr;
 
     rt_place_of(a, &x, &z);
@@ -1577,6 +1860,13 @@ static void rt_drive(RtCar *c, TD5_Actor *a)
          * this junction; its own stop logic takes over on that edge) */
         if (c->ne >= 0 && c->sig2_g >= 0)
             rt_sig2_slow(c, d_end_now + c->sig2_extra / RT_M - RT_STOP_BACK_M, v, tick, &vt, &a_req);
+        if (T.bend_speed) {   /* [round H HC item 1] a bend inside the edge */
+            TD5_RouteGEdge B;
+            if (rt_edge(c->e, &B)) {
+                const double vb = rt_bend_speed(&B, c->d, c->s, c->off, v, &a_req);
+                if (vb < vt) { vt = vb; T.bend_ticks++; }
+            }
+        }
     } else {
         if (c->v_conn < vt) vt = c->v_conn;
         /* [roam M] ON the connector too: a junction whose cut rows moved out (acute wedges paved, ROAM_RULES 6) has a
@@ -1585,8 +1875,11 @@ static void rt_drive(RtCar *c, TD5_Actor *a)
         if (c->sig2_g >= 0)
             rt_sig2_slow(c, (c->sig2_extra - c->s) / RT_M - RT_STOP_BACK_M, v, tick, &vt, &a_req);
     }
-    cap = rt_gap_cap(c, a, x, z, v, &obstacle);
-    if (cap < vt) { vt = cap; if (vt < 0.5) { c->holding = 1; if (!c->hold_why) c->hold_why = 3; } }
+    cap = rt_gap_cap(c, a, x, z, v, &obstacle, &still_obst);
+    if (cap < vt) {
+        vt = cap;
+        if (vt < 0.5) { c->holding = 1; if (!c->hold_why) c->hold_why = (still_obst && T.standoff_ticks > 0) ? 4 : 3; }
+    }
     if (vt < 0.0) vt = 0.0;
 
     /* ---- lane: keep the target lane on the road (the carriageway may be narrower than the nominal lanes) ---- */
@@ -1610,12 +1903,21 @@ static void rt_drive(RtCar *c, TD5_Actor *a)
                 dist[1] = rt_clamp(8.0 + v * 2.0, 8.0, 30.0) * RT_M;
                 for (q = 0; q < nchk && !bad; q++) {
                     in1 = in2 = 0;
+                    if (T.lane_end && c->s + dist[q] > E.plen - 1.0 * RT_M) { T.lane_end_skips++; continue; }   /* [round H HC] */
                     rt_edge_pt(&E, c->d, c->s + dist[q], c->off_t, &lx, &lz, &ltx, &ltz);
                     if (rt_locate(lx, lz, a->world_pos.y, 1, &in1, NULL) &&
                         rt_locate(lx + ltz * side * 1.1 * RT_M, lz - ltx * side * 1.1 * RT_M, a->world_pos.y, 1, &in2, NULL) &&
                         !(in1 && in2))
                         bad = 1;
                 }
+#ifndef TD5RE_RELEASE
+                if (bad && T.diag && T.diag_n < 200) {   /* [round H HC] DEV: which probe found the lane off the road */
+                    T.diag_n++;
+                    TD5_LOG_I(LOG_TAG, "ROAM_TRAFFIC_DIAG CUT slot %d edge %d d=%d k=%d s=%.1f/%.1f m q=%d dist %.1f m in %d/%d offt %.2f y %d v %.1f",
+                              c->slot, c->e, c->d, c->k, c->s / RT_M, E.plen / RT_M, q - 1, dist[q - 1] / RT_M, in1, in2, c->off_t / RT_M,
+                              (int)a->world_pos.y, v * 3.6);
+                }
+#endif
                 if (bad && T.lane_ahead) {
                     double o = c->off_t;
                     for (q = 0; q < nchk; q++) {
@@ -1697,6 +1999,7 @@ static void rt_drive(RtCar *c, TD5_Actor *a)
 
     /* ---- lost: far off the lane line it follows (a shove, a missed connector) ---- */
     if (fabs(c->lat_m) > 3.5) {
+        if (c->lost_t == 0) rt_diag_probe(c, a, "LOST");
         if (++c->lost_t == 1 && T.st.despawn_lost < 20)
             TD5_LOG_W(LOG_TAG, "ROAM_TRAFFIC_LOST slot %d lat %.1f m seg=%s edge=%d d=%d s=%.1f m (conn %.1f m) turn=%d v=%.1f km/h contact %ld "
                       "ticks ago", c->slot, c->lat_m, c->seg == RT_SEG_EDGE ? "edge" : "conn", c->e, c->d, c->s / RT_M, c->clen / RT_M,
@@ -1711,8 +2014,15 @@ static void rt_drive(RtCar *c, TD5_Actor *a)
     } else { c->still_t = 0; c->hold_t = 0; }
     if (c->still_t > RT_STUCK_TICKS && !c->holding && c->fade >= 0) rt_despawn(c, RT_WHY_STUCK);
     {
-        const long lim = (c->hold_why == 2 || T.hold_q_ticks <= 0) ? RT_HOLD_TICKS : T.hold_q_ticks;
-        if (c->hold_t > lim && c->fade >= 0) { T.hold_by[c->hold_why & 3]++; rt_despawn(c, RT_WHY_HOLD); }
+        const long lim = c->hold_why == 4 ? T.standoff_ticks
+                       : (c->hold_why == 2 || T.hold_q_ticks <= 0) ? RT_HOLD_TICKS : T.hold_q_ticks;
+        if (c->hold_t > lim && c->fade >= 0) {
+            T.hold_by[c->hold_why >= 0 && c->hold_why <= 4 ? c->hold_why : 0]++;
+            if (c->hold_why == 4 && ++T.standoffs <= 10)
+                TD5_LOG_I(LOG_TAG, "ROAM_TRAFFIC_STANDOFF slot %d edge %d s=%.1f m: nose to nose with a still actor for %ld s: removed",
+                          c->slot, c->e, c->s / RT_M, c->hold_t / 30L);
+            rt_despawn(c, RT_WHY_HOLD);
+        }
     }
     if (c->still_t > RT_STUCK_TICKS + 30 && c->fade >= 0 && c->state == RT_LIVE && !c->holding) T.st.stuck_live++;
     {
@@ -1720,6 +2030,7 @@ static void rt_drive(RtCar *c, TD5_Actor *a)
         int32_t gy = 0;
         if (!rt_locate(x, z, a->world_pos.y, 1, &inside, &gy)) { rt_despawn(c, RT_WHY_UNRES); c->fade = -1; c->alpha = 0; return; }
         if (!inside) {
+            if (c->off_t_ticks == 0) rt_diag_probe(c, a, "OFF");
             if (c->off_t_ticks == 0 && T.st.off_ticks < 400)
                 TD5_LOG_W(LOG_TAG, "ROAM_TRAFFIC_OFF slot %d at place (%.0f,%.0f) seg=%s edge=%d d=%d k=%d s=%.1f/%.1f m lat=%.2f m off=%.2f m "
                           "turn=%d v=%.1f km/h contact=%ld ticks ago", c->slot, x, z, c->seg == RT_SEG_EDGE ? "edge" : "conn", c->e, c->d,
@@ -2344,10 +2655,11 @@ int td5_roam_traffic_verdict(char *note, size_t n, int race_row)
         TD5_LOG_I(LOG_TAG, "[ROAMTRAFFIC] QD DIRECTION judged %.1f car-s: against a one-way %.1f car-s, wrong side of a two-way %.1f car-s, "
                   "untagged roundabout pieces %.1f car-s of which against %.1f car-s | not judged: turning %.1f car-s, within 12 m of a node "
                   "%.1f car-s, nearest street not the car's own (parallel carriageways, connectors) %.1f car-s | hold despawns: red %ld "
-                  "give-way %ld queue %ld | lane offsets fitted to a narrower carriageway %ld (nothing fit %ld), lanes cut ahead %ld, dead ends short of the node %ld | roundabout one-way %d",
+                  "give-way %ld queue %ld standoff %ld | lane offsets fitted to a narrower carriageway %ld (nothing fit %ld), lanes cut ahead %ld, dead ends short of the node %ld | roundabout one-way %d | lane-end probes skipped %ld, ways refused for a surface gap %ld, gap dead ends %ld, standoff removals %ld, bend-limited car-s %.1f",
                   T.dir_n / RT_HZ, T.dir_against / RT_HZ, T.dir_wrong / RT_HZ, T.dir_rb_n / RT_HZ, T.dir_rb_against / RT_HZ,
-                  T.dir_skip_turn / RT_HZ, T.dir_skip_end / RT_HZ, T.dir_skip_par / RT_HZ, T.hold_by[1], T.hold_by[2], T.hold_by[3],
-                  T.lane_fits, T.lane_fit_none, T.lane_ahead_cuts, T.dead_short, T.rb_oneway);
+                  T.dir_skip_turn / RT_HZ, T.dir_skip_end / RT_HZ, T.dir_skip_par / RT_HZ, T.hold_by[1], T.hold_by[2], T.hold_by[3], T.hold_by[4],
+                  T.lane_fits, T.lane_fit_none, T.lane_ahead_cuts, T.dead_short, T.rb_oneway, T.lane_end_skips, T.gap_refused, T.gap_dead,
+                  T.standoffs, T.bend_ticks / RT_HZ);
     }
     {   /* [roam LG] road rules seen by the traffic */
         TD5_RouteRestrCensus rc;
@@ -2405,6 +2717,7 @@ void td5_roam_traffic_stats_reset(void)
     T.vis_sum = T.near_sum = T.ahead_sum = 0.0;
     T.dir_n = T.dir_against = T.dir_wrong = T.dir_rb_n = T.dir_rb_against = T.dir_skip_turn = T.dir_skip_end = T.dir_skip_par = 0;
     memset(T.hold_by, 0, sizeof T.hold_by);
+    T.lane_end_skips = T.gap_refused = T.gap_dead = T.standoffs = T.bend_ticks = 0;   /* [round H HC] */
     T.st_t0 = (long)g_td5.simulation_tick_counter;
 }
 
@@ -2454,5 +2767,18 @@ void td5_roam_traffic_dev_clear(void)
     if (!T.dev_mode) return;
     for (i = 0; i < T.pool; i++) if (T.car[i].slot == T.dev_slot) rt_park(&T.car[i]);
     T.dev_mode = 0;
+}
+/* [round H HC] DEV: one line on a traffic slot's driver state (log only), "" when the slot is not a live traffic car */
+void td5_roam_traffic_dev_describe(int slot, char *out, size_t n)
+{
+    const RtCar *c = rt_car_of(slot);
+    if (!out || n == 0) return;
+    out[0] = 0;
+    if (!c || c->state != RT_LIVE) return;
+    snprintf(out, n, "traffic slot %d seg=%s edge=%d d=%d k=%d s=%.1f m lat=%.2f off=%.2f offt=%.2f hold=%d why=%d hold_t=%ld still_t=%ld "
+             "sig=%d stop_req=%d waiting=%d node=%d turn=%d ne=%d", c->slot, c->seg == RT_SEG_EDGE ? "edge" : "conn", c->e, c->d, c->k,
+             c->s / RT_M, c->lat_m, c->off / RT_M, c->off_t / RT_M, c->holding, c->hold_why, c->hold_t, c->still_t, c->sig_g, c->stop_req,
+             c->waiting, c->node, c->turn, c->ne);
+    if (c->seg == RT_SEG_EDGE) { const TD5_Actor *a = td5_game_get_actor(slot); if (a) rt_diag_profile(c, a); }
 }
 #endif

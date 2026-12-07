@@ -1122,6 +1122,18 @@ void td5_render_compute_vertex_lighting(TD5_MeshHeader *mesh, int slot)
     static int s_flat_base = -1;
     if (s_flat_base < 0) s_flat_base = td5_env_int("TD5RE_RT_FLATBASE", 1, 0, 1);
     int flat_base = s_flat_base && slot < 0 && td5_rt_active();
+    /* [round H HC item 2] A mesh whose vertex words are an authored ARGB ALBEDO (TD5_MESH_VCOL_ALBEDO: free-roam
+     * scenery) keeps that colour under the flat base: on an untextured quad (white page) it is the only colour the
+     * surface has. Measured 2026-12-07 (kiosk fascia, Calle 54 x Avenida 13): LOW (207,153,31), MEDIUM (245,244,248),
+     * HIGH (197,197,200) -- the flat base wrote TD5_LIGHTING_MAX over the yellow. Luminance-index words (alpha 0) still
+     * take the flat full-bright value. TD5RE_RT_VCOL_ALBEDO=0 = the old white (A/B). */
+    static int s_vcol_albedo = -1;
+    if (s_vcol_albedo < 0) {
+        s_vcol_albedo = td5_env_int("TD5RE_RT_VCOL_ALBEDO", 1, 0, 1);
+        TD5_LOG_I(LOG_TAG, "RT flat base: vertex-colour albedo meshes %s (TD5RE_RT_VCOL_ALBEDO=%d)",
+                  s_vcol_albedo ? "keep their colour" : "go full-bright white (old)", s_vcol_albedo);
+    }
+    int keep_albedo = flat_base && s_vcol_albedo && (mesh->runtime_flags & TD5_MESH_VCOL_ALBEDO) != 0;
 
     /* [CAR DAMAGE 2026-06-28] Per-vertex damage "scuff": darken the diffuse on
      * struck panels so dents read as scuffed/scorched (a cheap texture-damage
@@ -1228,7 +1240,7 @@ void td5_render_compute_vertex_lighting(TD5_MeshHeader *mesh, int slot)
          * Luminance index 0xFF (alpha 0) maps through the flush colour-LUT to the
          * brightest gray, i.e. the texture at full modulation. */
         if (flat_base) {
-            verts[i].lighting = TD5_LIGHTING_MAX;
+            verts[i].lighting = (keep_albedo && (vb[i].lighting & 0xFF000000u) != 0u) ? vb[i].lighting : TD5_LIGHTING_MAX;
             continue;
         }
 

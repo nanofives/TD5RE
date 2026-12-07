@@ -906,7 +906,7 @@ static int rr_attach_scenery(RRTile *rt, TD5_RoamScenery *sc)
         m->commands = co ? (TD5_PrimitiveCmd *)(void *)(rec + co) : NULL;
         m->vertices = vo ? (TD5_MeshVertex *)(void *)(rec + vo) : NULL;
         m->normals = NULL;
-        m->runtime_flags = 0;
+        m->runtime_flags = TD5_MESH_VCOL_ALBEDO;   /* [round H HC item 2] the scenery's vertex colours are authored ARGB albedo */
         m->origin_x = (float)((double)m->origin_x + offx * 256.0);
         m->origin_y = (float)((double)m->origin_y + offy * 256.0);
         m->origin_z = (float)((double)m->origin_z + offz * 256.0);
