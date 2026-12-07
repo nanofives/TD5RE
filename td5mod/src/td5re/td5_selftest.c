@@ -450,7 +450,14 @@ typedef struct {
     /* [round G GA] 1 = the row runs only when TD5RE_SELFTEST_ROWS names it (never in the smoke or full suite):
      * a measuring row for an OPEN problem, which would fail the suite until that problem is fixed. */
     int named_only;
+    /* [round H HC] the free-roam traffic soak (roam 10/11) pinned: spawn at the Museo (ST_ROAM_MUSEO_*), traffic seed
+     * hc_seed - 1 (0 = the drive's usual spawn and the knob seed). Row hc1-museo-traffic. */
+    int hc_seed;
 } RaceScenario;
+
+/* [round H HC] the Museo de La Plata spawn (Paseo del Bosque), where round G GA found the traffic faults */
+#define ST_ROAM_MUSEO_LAT (-34.9086)
+#define ST_ROAM_MUSEO_LON (-57.9263)
 
 /* Plaza Moreno, La Plata (the lawn between the cathedral and the town hall) */
 #define ST_ROAM_LAT  (-34.9214)
@@ -720,6 +727,13 @@ static const RaceScenario k_races[] = {
       .traffic=0, .opponents=0, .difficulty=0, .checkpoint_timers=0,
       .car_damage=0, .lane_assist=0, .auto_gearbox=1,
       .roam=10, .depth=ST_DEPTH_ROAM_SOAK },
+    /* [round H HC item 1] the same 10-minute soak pinned at the Museo spawn with traffic seed 5 (full suite only): before
+     * round H HC the drive stood nose to nose with traffic cars on a one-way and in a junction for 120 s at a time (the
+     * hold limit) and FAILed "timeout before the junction count", and cars were lost in edge 970's 88 deg bend */
+    { .name="hc1-museo-traffic",     .track=0,  .car=-1, .game_type=0, .player_is_ai=0,
+      .traffic=0, .opponents=0, .difficulty=0, .checkpoint_timers=0,
+      .car_damage=0, .lane_assist=0, .auto_gearbox=1,
+      .roam=10, .depth=ST_DEPTH_ROAM_SOAK, .hc_seed=6 },
     /* [roam F8] the smoke sprint with 5 AI and traffic HIGH (full suite only): it still finishes */
     { .name="roam-sprint-traffic",   .track=0,  .car=-1, .game_type=0, .player_is_ai=0,
       .traffic=0, .opponents=0, .difficulty=0, .checkpoint_timers=0,
@@ -4084,10 +4098,12 @@ static void st_roam_arm(const RaceScenario *sc)
         td5_roam_drive_set_tour(2400.0, td5_env_int("TD5RE_SELFTEST_ROAM_TRAFFIC_SECS", sc->roam == 10 ? 600 : 90, 30, 7200));
         td5_roam_drive_set_traffic(1);
     }
+    td5_roam_traffic_force_seed(sc->hc_seed > 0 ? sc->hc_seed - 1 : -1);   /* [round H HC] */
     {   /* [roam QD] DEV: TD5RE_SELFTEST_ROAM_LATLON="lat,lon" moves the drive rows' spawn (a two-way outskirts soak) */
         double lat = ST_ROAM_LAT, lon = ST_ROAM_LON;
         const char *ll = getenv("TD5RE_SELFTEST_ROAM_LATLON");
         if (ll && sscanf(ll, "%lf,%lf", &lat, &lon) != 2) { lat = ST_ROAM_LAT; lon = ST_ROAM_LON; }
+        if (sc->hc_seed > 0) { lat = ST_ROAM_MUSEO_LAT; lon = ST_ROAM_MUSEO_LON; }   /* [round H HC] the row pins its spawn */
         if (!td5_roam_selftest_arm(lat, lon)) {
             s_roam_captured = 1;
             s_roam_status = ST_FAIL;
@@ -4105,6 +4121,7 @@ static void st_roam_disarm(void)
     td5_roam_cops_dev_force(-1, -1);
     td5_roam_traffic_force_density(-1);       /* [roam F8] */
     td5_roam_traffic_force_race_level(-1);
+    td5_roam_traffic_force_seed(-1);          /* [round H HC] */
     td5_roam_cancel();
     s_roam_row = 0;
 }

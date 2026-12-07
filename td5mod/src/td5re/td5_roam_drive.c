@@ -145,6 +145,9 @@ typedef struct {
 } RvState;
 
 static RvState s_rv;
+#ifndef TD5RE_RELEASE
+static long s_rv_block_t;   /* [round H HC] DEV: ticks the drive has been held by a car ahead (diag log only) */
+#endif
 
 /* ------------------------------------------------------------ helpers -------- */
 
@@ -668,8 +671,24 @@ static uint32_t rv_route(TD5_Actor *a, const TD5_RoamResident *rs, long tick)
             bx = (double)FP_TRUNC(b->world_pos.x) - px; bz = (double)FP_TRUNC(b->world_pos.z) - pz;
             f = (bx * hx + bz * hz) / RV_M;
             l = (bx * hz - bz * hx) / RV_M;
-            if (f > 0.5 && f < 7.0 + v_ms * 1.4 && fabs(l) < 2.2) blocked = 1;
+            if (f > 0.5 && f < 7.0 + v_ms * 1.4 && fabs(l) < 2.2) {
+                blocked = 1;
+#ifndef TD5RE_RELEASE
+                if (++s_rv_block_t == 300 && td5_env_int("TD5RE_ROAM_TRAFFIC_DIAG", 0, 0, 1)) {   /* [round H HC] DEV, log only */
+                    char d[300];
+                    const int bh = ((int)b->euler_accum.yaw >> 8) & 0xFFF, ah = ((int)a->euler_accum.yaw >> 8) & 0xFFF;
+                    int dh = (bh - ah) & 0xFFF;
+                    if (dh > 0x800) dh -= 0x1000;
+                    td5_roam_traffic_dev_describe(j, d, sizeof d);
+                    TD5_LOG_I(LOG_TAG, "[ROAMSELFTEST] HC_DIAG held 10 s by slot %d: f %.1f m l %.1f m yaw diff %d, its speed %d | %s", j, f, l, dh,
+                              (int)b->longitudinal_speed, d);
+                }
+#endif
+            }
         }
+#ifndef TD5RE_RELEASE
+        if (!blocked) s_rv_block_t = 0;
+#endif
         if (blocked) {
             bits &= ~(uint32_t)TD5_INPUT_THROTTLE;
             if (kmh > 3.0) bits |= (uint32_t)TD5_INPUT_BRAKE;
