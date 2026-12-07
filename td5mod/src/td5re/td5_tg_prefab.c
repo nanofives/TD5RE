@@ -884,8 +884,13 @@ int tg_setpieces_knob(void) { return td5_env_int("TD5RE_TG_SETPIECES", -1, -1, 1
 /* The spans and side each placed set piece stands beside: facades, trees and props stay off them
  * (tg_side_blocked), so a lifted house is not swallowed by a generated street wall (round F FD feature 6 frames,
  * seed 1015: the Bern house inside a town facade). Custom map only: the old table is untouched. */
-static struct { int a, b; int side; } s_sp_res[TG_PREFAB_MAX];
+static struct { int a, b; int side; } s_sp_res[TG_PREFAB_MAX];   /* side: the ROAD frame's sign (+1 = left) */
 static int s_sp_res_n;
+/* [round H HE item 1] tg_prefab_place's side is the opposite of the road frame's (its normal is (-tz, tx), the
+ * road's +lateral is (tz, -tx)), while tg_side_blocked asks in the road frame. Since round F FD feature 6 the
+ * reservation was stored in the prefab's sign, so it kept trees, props and facades off the verge OPPOSITE each
+ * piece and left the piece's own verge open. TD5RE_TG_SETPIECE_SIDE_FIX=0 gives the old (mirrored) reservation. */
+static int tg_setpiece_side_fix(void) { return td5_env_flag_on("TD5RE_TG_SETPIECE_SIDE_FIX"); }
 
 int tg_setpiece_covers(double x, double z, double margin)
 {
@@ -1051,11 +1056,14 @@ void tg_setpieces_place(const TG_NodeList *nl, int nspans)
     int want, rolled = 0, admitted = 0, no_site = 0, for_pages = 0, fixed = 0;
     unsigned char used[TD5_TG_PREFAB_N];
     const int knob = tg_setpieces_knob();
+    const int sp_fix = tg_setpiece_side_fix();
 
     tg_prefab_reset();
     tg_lmslot_begin();
     s_sp_res_n = 0;
     s_sp_nl = nl;
+    TD5_LOG_I(LOG_TAG, "[SETPIECE] side reservation in the road frame: %s (TD5RE_TG_SETPIECE_SIDE_FIX)",
+              sp_fix ? "on" : "off, mirrored as before round H");
     memset(used, 0, sizeof used);
     if (!nl || nspans <= 0) return;
     for (si = 0; si < nspans && nr < SP_RUNS_MAX; ) {
@@ -1161,10 +1169,17 @@ void tg_setpieces_place(const TG_NodeList *nl, int nspans)
                 s_pf[s_pf_n - 1].oy += lift;
                 if (s_sp_res_n < TG_PREFAB_MAX) {
                     const int m = (int)(k_tg_prefabs[pf].fx * 0.5 / 1000.0) + 2;
+                    const TG_PrefabPlace *pp = &s_pf[s_pf_n - 1];
                     s_sp_res[s_sp_res_n].a = at - m;
                     s_sp_res[s_sp_res_n].b = at + m;
-                    s_sp_res[s_sp_res_n].side = side;
+                    s_sp_res[s_sp_res_n].side = sp_fix ? -side : side;   /* road frame (fixed) / prefab sign (old) */
                     s_sp_res_n++;
+                    /* the verge the piece stands on, in the road frame (verify/sp_side_audit.py reads this line) */
+                    TD5_LOG_I(LOG_TAG, "[SETPIECE] verge %s spans %d-%d road side %+d reserved %+d fix %d: "
+                              "node %.0f %.0f t %.4f %.4f half %.0f centre %.0f %.0f fp %.0f %.0f",
+                              k_tg_prefabs[pf].name, at - m, at + m, -side, s_sp_res[s_sp_res_n - 1].side, sp_fix,
+                              nl->v[at].x, nl->v[at].z, nl->v[at].tx, nl->v[at].tz, nl->v[at].width * 0.5,
+                              pp->ox, pp->oz, k_tg_prefabs[pf].fx, k_tg_prefabs[pf].fz);
                 }
                 placed = 1;
                 admitted++;

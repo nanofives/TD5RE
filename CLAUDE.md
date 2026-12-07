@@ -152,7 +152,17 @@ includers, no new compiler warnings per -W class.
   **A fresh worktree is NOT a variable**: the same exe and seed give the same
   bytes in the main tree and in fresh worktrees; only a knob that changes
   generation moves them. Synthetic level090 reference (seed 99991): MODELS
-  sha256 `90019A49…`, md5 `5F5806E8…`, STRIP `396AD966…`, TEXTURES `EFB15200…`
+  sha256 `5139D70D…`, md5 `9B09A854…`, STRIP `396AD966…`, TEXTURES `EFB15200…`
+  (round H HE, 2026-12-07: a set piece's verge reservation is in the road frame,
+  so it keeps trees, props and facades off the piece's OWN verge, not the opposite
+  one, `TD5RE_TG_SETPIECE_SIDE_FIX` default 1; and no hole in the ground at a
+  roundabout's mouths and S-bends, checked by `verify/ra_mouth_audit.py`: the
+  mouth underlay over F-2..F and R..R+2, and the guard trims a flagged skirt per
+  quad within 2 spans of a roundabout instead of dropping it whole,
+  `TD5RE_TG_RA_MOUTH_GROUND` default 1. Side fix alone at 0: MODELS `0993ACF2…`,
+  md5 `FF720A5B…`; mouth ground alone at 0: MODELS `BE5716FC…`, md5 `5B4F545A…`;
+  BOTH at 0 give the bytes before: MODELS `90019A49…`, md5 `5F5806E8…`, and every
+  older value below also needs both at 0)
   (round F FD greenline, 2026-12-06: nothing above a shortcut's dirt, checked by
   `verify/sc_dirt_audit.py`; the chord's rows near a mouth take the main road's height,
   `TD5RE_TG_SHORTCUT_MOUTH_BLEND` 4000, and every ground quad near the dirt is cut and pressed
