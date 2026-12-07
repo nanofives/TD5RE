@@ -47,9 +47,13 @@
  *   TD5RE_AI_SMART_LINE_PAD      spans over which the line returns to the
  *                                authored line at a lane-count / width jump
  *                                (fork, merge, TD6 plaza gate); 0 = off
+ *   TD5RE_AI_SMART_LINE_SPEED_S  [round H HB] configs the two speed rules below (KAVG, AUTH_ACCEL) apply to
+ *                                (default k_line_speed_s_default = "26,34"; "all", "none"); every other
+ *                                config plans its speed exactly as before round H
  *   TD5RE_AI_SMART_LINE_KAVG     [round H HB] the speed comes from the line's curvature averaged over
  *                                +-K spans (the aim chord the car steers through), default 4; 0 = the
- *                                3-point radius at the span (before round H)
+ *                                3-point radius at the span (before round H).
+ *                                TD5RE_AI_SMART_LINE_KAVG_MODE 1 = median (default), 0 = mean, 2 = median in the pads only
  *   TD5RE_AI_SMART_LINE_AUTH_ACCEL  [round H HB] % of the authored corner accel (route byte 2 on the
  *                                authored line, p50 over >= 100 corner spans) the line may corner at when
  *                                that is above RREF's, default 125 (TD6 tracks: RREF 41k-73k, TD5 tracks
@@ -104,6 +108,7 @@ static int     s_auth_floor = 0;  /* [round H HB] see TD5RE_AI_SMART_LINE_AUTH_F
 static int     s_auth_accel = 125;  /* [round H HB] see TD5RE_AI_SMART_LINE_AUTH_ACCEL */
 static int     s_auth_pctl = 50;  /* [round H HB] see TD5RE_AI_SMART_LINE_AUTH_PCTL */
 static double  s_rref_eff = 80000.0;   /* the RREF this race's line was planned with */
+static int     s_speed_s = 0;     /* [round H HB] this race's config is on the speed-S list (TD5RE_AI_SMART_LINE_SPEED_S) */
 
 static void line_read_knobs(void)
 {
@@ -162,11 +167,20 @@ static const char *k_line_tracks_default = "all";
  * 35 / 35r Hong Kong (+6 .. +16%); and where the full suite failed with it: 0 Moscow forward (police: an AI shoves the
  * busted player in the hold) and 34 Rome forward (zf1-td6-timer-budget-rome: a car runs out of checkpoint time after a
  * recovery at span 1748). TD5RE_AI_SMART_LINE_EXCLUDE replaces this list ("none" = no exclusion). */
-/* [round H HB] Moscow forward (0), Pelton (26) and Rome forward (34) came off with the line's speed rules KAVG +
- * AUTH_ACCEL and the stopped-car yield (docs/plans/ROUND_H_HB_smart_line_excluded.md). Still off: 3 Blue Ridge and 9r
- * Tokyo reverse (fork -> branch stalls with the branch frame off under the line: sibling HA), 35 / 35r Hong Kong
- * (35 +3.1% / +3.1%; 35r a width-halving + fork stretch at spans 1258-1290). */
-static const char *k_line_exclude_default = "3,9r,35,35r";
+/* [round H HB] Pelton (26) and Rome forward (34) came off with speed S below (docs/plans/ROUND_H_HB_smart_line_excluded.md,
+ * final A/B: Pelton +2.3% / -0.9%, Rome -7.5% / -1.0%, no more stalls or spins). Blue Ridge (3) came off with sibling HA's
+ * branch frame under the line (TD5RE_AI_BRANCH_FRAME_LINE_TRACKS): it passes only with HA's commit merged. Still off:
+ * 0 Moscow forward (with traffic +5.4%, stalls 7 -> 13 on the final exe; per seed -1.7% .. +8.9% across builds),
+ * 9r Tokyo reverse (fork -> branch pin at spans 2150-2161), 35 / 35r Hong Kong (+2.9% / +3.2%; 35r a width-halving +
+ * fork stretch at spans 1258-1290, +4.2% / +2.3%). */
+static const char *k_line_exclude_default = "0,9r,35,35r";
+/* [round H HB] SPEED S = the two speed rules KAVG (median curvature over the aim chord) + AUTH_ACCEL (the authored corner
+ * accel, TD6 only), on these configs only. They are the ones S takes off the exclude list (Pelton, Rome forward;
+ * Moscow forward passed with S on one build and failed with traffic on the final one, so it stays excluded and off
+ * this list); on the 28 configs already on, S adds spins / stalls on the TD6 city sprints (Switzerland, New York,
+ * London reverse: 5-9% faster, see docs/plans/ROUND_H_HB_smart_line_excluded.md), so they keep the round G speed rule.
+ * TD5RE_AI_SMART_LINE_SPEED_S replaces the list ("all" = every config, "none" = nowhere). */
+static const char *k_line_speed_s_default = "26,34";
 
 static int list_has(const char *list, const char *key)
 {
@@ -196,6 +210,11 @@ int td5_ai_line_wanted(int track_index, int reverse, int td6_level)
     if (strcmp(on, "all") != 0 && !list_has(on, key)) {
         TD5_LOG_I(LOG_TAG, "smart_line: track %s is not on the line's track list -> off", key);
         return 0;
+    }
+    {   /* [round H HB] speed S on this config? */
+        const char *sl = getenv("TD5RE_AI_SMART_LINE_SPEED_S");
+        if (!sl || !*sl) sl = k_line_speed_s_default;
+        s_speed_s = strcmp(sl, "all") == 0 ? 1 : (strcmp(sl, "none") == 0 ? 0 : list_has(sl, key));
     }
     ex = getenv("TD5RE_AI_SMART_LINE_EXCLUDE");
     if (!ex || !*ex) ex = k_line_exclude_default;   /* [round G GC item 5] */
@@ -539,10 +558,12 @@ void td5_ai_line_build(int ring, int circuit, const float *lo, const float *hi, 
         /* [round H HB] the radius the car drives (curvature over the aim chord), for the speed only */
         double *ra = (double *)malloc((size_t)n * sizeof(double));
         double *rba = rb ? (double *)malloc((size_t)n * sizeof(double)) : NULL;
-        if (ra) line_radius_avg(n, circuit, s_kavg, s_r, ra);
-        if (rba) line_radius_avg(n, circuit, s_kavg, rb, rba);
+        const int kavg = s_speed_s ? s_kavg : 0;              /* [round H HB] speed S only (see k_line_speed_s_default) */
+        const int auth_accel = s_speed_s ? s_auth_accel : 0;
+        if (ra) line_radius_avg(n, circuit, kavg, s_r, ra);
+        if (rba) line_radius_avg(n, circuit, kavg, rb, rba);
         s_rref_eff = s_rref;
-        if (s_auth_accel > 0 && auth && ref) {
+        if (auth_accel > 0 && auth && ref) {
             /* [round H HB] the line corners at least as hard as K% of the authored corners (see line_auth_accel) */
             double *tr = (double *)malloc((size_t)n * sizeof(double));
             double *rr = (double *)malloc((size_t)n * sizeof(double));
@@ -552,7 +573,7 @@ void td5_ai_line_build(int ring, int circuit, const float *lo, const float *hi, 
                 double aa;
                 for (s = 0; s < n; s++) tr[s] = (double)ref[s];
                 line_points(n, circuit, lx, lz, rx, rz, tr, qx, qz, rr);
-                aa = line_auth_accel(n, auth, rr, s_g) * (double)s_auth_accel / 100.0;
+                aa = line_auth_accel(n, auth, rr, s_g) * (double)auth_accel / 100.0;
                 if (aa > LINE_VREF * LINE_VREF / s_rref) {
                     s_rref_eff = LINE_VREF * LINE_VREF / aa;
                     if (s_rref_eff < 20000.0) s_rref_eff = 20000.0;
@@ -560,7 +581,7 @@ void td5_ai_line_build(int ring, int circuit, const float *lo, const float *hi, 
             }
             free(tr); free(rr); free(qx); free(qz);
             TD5_LOG_I(LOG_TAG, "smart_line: TD5RE_AI_SMART_LINE_AUTH_ACCEL=%d%% -> RREF %.0f (default %.0f)",
-                      s_auth_accel, s_rref_eff, s_rref);
+                      auth_accel, s_rref_eff, s_rref);
         }
         for (s = 0; s < n; s++) {
             int sn = wrap(s + 1, n);
@@ -608,8 +629,8 @@ void td5_ai_line_build(int ring, int circuit, const float *lo, const float *hi, 
                 if (s_u[s] > umax) umax = s_u[s];
             }
             TD5_LOG_I(LOG_TAG, "smart_line: built spans=%d circuit=%d rref=%.0f (eff %.0f) brake=%.2f floor=%.0f "
-                      "margin=%.2f/%.0f rlo=%.0f sag=%.2f dev=%.2f speed_mode=%d kavg=%d/%s auth_floor=%d | Rmin=%.0f vmin=%.0f at span %d u=[%.2f..%.2f]",
-                      n, circuit, s_rref, s_rref_eff, s_brake, s_floor, s_margin, s_margin_abs, s_rlo, s_sag, s_dev, s_speed_mode, s_kavg, s_kavg_med == 2 ? "median-pads" : (s_kavg_med ? "median" : "mean"), s_auth_floor,
+                      "margin=%.2f/%.0f rlo=%.0f sag=%.2f dev=%.2f speed_mode=%d speed_s=%d kavg=%d/%s auth_floor=%d | Rmin=%.0f vmin=%.0f at span %d u=[%.2f..%.2f]",
+                      n, circuit, s_rref, s_rref_eff, s_brake, s_floor, s_margin, s_margin_abs, s_rlo, s_sag, s_dev, s_speed_mode, s_speed_s, s_speed_s ? s_kavg : 0, s_kavg_med == 2 ? "median-pads" : (s_kavg_med ? "median" : "mean"), s_auth_floor,
                       rmin, vmin, smin, umin, umax);
         }
 #ifndef TD5RE_RELEASE

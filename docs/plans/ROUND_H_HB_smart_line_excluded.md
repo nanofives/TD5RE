@@ -54,6 +54,45 @@ fix them.
 - `TD5RE_AI_YIELD_STOPPED` / `_VSTOP` / `_DECEL` / `_RACERS`: a stopped car (< 30 u/t) in my lane is braked for by
   stopping distance and scanned for that far ahead.
 
-## Results
+## What shipped (orchestrator's option C)
 
-(filled in by the final measurement below)
+- **Speed S** = `KAVG` 4, median (`_KAVG_MODE` 1) + `AUTH_ACCEL` 125, applied only on the configs of
+  `TD5RE_AI_SMART_LINE_SPEED_S` (default `26,34`; `all`, `none`). Every other config plans its line speed exactly as at
+  master: the rows on Newcastle, Bern rev, Honolulu and forced Tokyo give master's final tick hashes.
+- **Stopped-racer yield** on everywhere (`TD5RE_AI_YIELD_STOPPED` 1, `_RACERS` 1: only a stopped racer; a stopped
+  traffic car is left to the avoidance, where braking for it added stalls).
+- Exclude list `0,9r,35,35r` (was `0,3,9r,26,34,35,35r`). Blue Ridge (3) comes off with HA's branch-frame list
+  (`TD5RE_AI_BRANCH_FRAME_LINE_TRACKS`); without HA's commit it is the base table's 14 -> 54 stalls.
+
+## Results (final exe, both arms the same exe)
+
+| config | tr0 off -> on | tr0 stalls | tr0 spins | tr3 off -> on | tr3 stalls | tr3 spins | verdict |
+|---|---|---|---|---|---|---|---|
+| 26 Pelton | 1559 -> 1595 (+2.3%) | 2 -> 2 | 2 -> 2 | 1627 -> 1612 (-0.9%) | 2 -> 1 | 4 -> 2 | PASS, off the list |
+| 34 Rome | 8931 -> 8261 (-7.5%) | 101 -> 46 | 42 -> 20 | 8875 -> 8783 (-1.0%) | 64 -> 48 | 27 -> 23 | PASS, off the list |
+| 0 Moscow (S) | 7507 -> 7672 (+2.2%) | 13 -> 9 | 9 -> 7 | 7812 -> 8230 (+5.4%) | 7 -> 13 | 10 -> 5 | FAIL, stays |
+| 35 Hong Kong (S) | 5494 -> 5656 (+2.9%) | 30 -> 43 | 20 -> 17 | 5764 -> 5950 (+3.2%) | 28 -> 25 | 6 -> 21 | FAIL, stays |
+| 35r Hong Kong rev (S) | 5420 -> 5648 (+4.2%) | 32 -> 31 | 29 -> 26 | 5993 -> 6131 (+2.3%) | 29 -> 42 | 19 -> 23 | FAIL, stays |
+| 9r Tokyo rev (S) | 8907 -> 8237 (-7.5%) | 19 -> 17 | 0 -> 0 | 8709 -> 8806 (+1.1%) | 16 -> 10 | 0 -> 1 | FAIL (1 spin), stays; fork pin is HA's |
+
+Moscow with traffic swings -1.7% .. +8.9% per seed across builds (it passed on a build where the yield also acted on
+traffic: +2.8%, stalls 9 -> 9). Hong Kong rev loses at spans 1258-1290: the road halves (12k -> 5.9k), the car swings
+u 0.89 -> 0.05 at full lock, then a fork and the branch at 1290.
+
+Rows (final exe, 3x, plus once over `td5re.ini.default`, all PASS, hashes repeat): police 1CF6997178567DB9 (master
+13EC7222A2FB8131, the same with `TD5RE_AI_YIELD_STOPPED=0`), zf1-td6-timer-budget-rome B2FC613CCA45240F (9182 ticks, all
+six finish), zc-smart-newcastle-shipped C00DC5FBA903AFA3, zc-smart-line-bern-rev 9CB6546739A62DAD,
+g5-smart-line-honolulu DA0DA6FC8C1D56E8, zc-line-forced-tokyo D303D9B53245804E (these four = master).
+With the line forced on Moscow and Rome under both rain settings (3x each): police and zf1-rome PASS.
+
+Sample of 6 already-on configs, line on, master vs final (yield only, S off there): Newcastle, Honolulu rev, Bern,
+New York identical to the tick; Switzerland better (stalls 10 -> 6, 20 -> 11); London rev tr3 spins 24 -> 26 (stalls
+28 -> 26, -1.2%).
+
+## Open question for a later round
+
+Speed S on the TD6 city sprints already on (Switzerland, New York, London rev) makes them 5-12% faster but adds spins and
+stalls (`AUTH_ACCEL` alone: Switzerland spins 4 -> 13, New York 6 -> 17; the median filter alone: New York stalls
+13 -> 42). [INFERRED from the per-rule runs, no frame taken] their streets are 7-9k wide with plaza gates and
+discontinuity pads every few hundred spans: a faster line arrives at those width jumps with less room to correct
+than Pelton's 16.8k road. A width-aware corner accel, or S outside the pads only, is the next thing to measure there.
