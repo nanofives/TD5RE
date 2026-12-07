@@ -240,9 +240,11 @@ void td5_rt_bench_menu_tick(void)
         int scripted = s_rb.scripted;
         s_rb.boot_checked = 1;
 #ifndef TD5RE_RELEASE
-        if (td5_env_int("TD5RE_RT_BENCH_FORCE", 0, 0, 1) && td5_rt_available() && !td5_selftest_active()) {
-            TD5_LOG_I(LOG_TAG, "lighting benchmark: forced at boot (TD5RE_RT_BENCH_FORCE=1, dev)");
-            td5_rt_bench_request(TD5_SCREEN_MAIN_MENU);
+        if (td5_env_int("TD5RE_RT_BENCH_FORCE", 0, 0, 2) && td5_rt_available() && !td5_selftest_active()) {
+            /* [round H HD] =2 lands on OPTIONS > PERFORMANCE afterwards, where the result line shows (hand test 14) */
+            const int f = td5_env_int("TD5RE_RT_BENCH_FORCE", 0, 0, 2);
+            TD5_LOG_I(LOG_TAG, "lighting benchmark: forced at boot (TD5RE_RT_BENCH_FORCE=%d, dev)", f);
+            td5_rt_bench_request(f == 2 ? TD5_SCREEN_PERFORMANCE_OPTIONS : TD5_SCREEN_MAIN_MENU);
         } else
 #endif
         if (td5_rt_bench_boot_wanted(knob, td5_perf_fresh_install(), td5_rt_available(), done, now, aut,

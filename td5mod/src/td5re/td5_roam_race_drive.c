@@ -942,6 +942,26 @@ void td5_roam_sprint_test_frame(void)
                                      : !strcmp(m, "berisso") ? TD5_RSPRINT_BERISSO : !strcmp(m, "ensenada") ? TD5_RSPRINT_ENSENADA
                                      : TD5_RSPRINT_FULL);
             td5_roam_ai_force_player_spot(-1);   /* [F7] standalone: the player's grid spot is drawn as in play */
+            /* [round H HD] DEV hand-test launchers (hand_test.py): the same options the self-test rows set, from env.
+             * TD5RE_ROAM_SPRINT_NATURAL=1 ends the race the normal way (results screen: VIEW REPLAY);
+             * TD5RE_ROAM_SPRINT_TT=1 races it as a TIME TRIAL (=2 also clears that route's record first),
+             * TD5RE_ROAM_SPRINT_TT_TRAFFIC=0..2 its traffic; TD5RE_ROAM_SPRINT_OPP=N opponents; TD5RE_ROAM_SPRINT_COPS=1. */
+            {
+                const int tt = td5_env_int("TD5RE_ROAM_SPRINT_TT", 0, 0, 2);
+                const int opp = td5_env_int("TD5RE_ROAM_SPRINT_OPP", -1, -1, TD5_ROAM_AI_MAX);
+                if (td5_env_int("TD5RE_ROAM_SPRINT_NATURAL", 0, 0, 1)) td5_roam_sprint_test_set_natural_end(1);
+                if (tt) {
+                    td5_roam_sprint_test_set_time_trial(1);
+                    if (tt == 2) td5_roam_race_dev_tt_reset(1);
+                    td5_roam_sprint_test_set_tt_traffic(td5_env_int("TD5RE_ROAM_SPRINT_TT_TRAFFIC", 0, 0, 2));
+                }
+                if (opp >= 0) td5_roam_sprint_test_set_opponents(opp);
+                if (td5_env_int("TD5RE_ROAM_SPRINT_COPS", 0, 0, 1)) td5_roam_sprint_test_set_cops(1);
+                TD5_LOG_I(LOG_TAG, "[ROAMSPRINT] standalone options: natural=%d tt=%d tt_traffic=%d opp=%d cops=%d",
+                          td5_env_int("TD5RE_ROAM_SPRINT_NATURAL", 0, 0, 1), tt,
+                          td5_env_int("TD5RE_ROAM_SPRINT_TT_TRAFFIC", 0, 0, 2), opp,
+                          td5_env_int("TD5RE_ROAM_SPRINT_COPS", 0, 0, 1));
+            }
             E.driven = 1;
             TD5_LOG_W(LOG_TAG, "[ROAMSPRINT] standalone %s sprint test armed (TD5RE_ROAM_SPRINT_TEST)", m);
         }

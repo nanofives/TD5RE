@@ -155,6 +155,13 @@ int              td5_track_branch_to_main_span(int span);
 /* Walker-consistent next span at a fork / corridor end for traffic steering
  * (-1 = plain step or geometric fork variant). See td5_track.c. */
 int              td5_track_traffic_next_span(int span_idx, int sub_lane, int forward, int *out_sub_lane);
+/* [round H HA step 2] lane coordinates (lane index + fraction) on a span's route frame, see td5_track.c */
+int              td5_track_row_lanes(int span);
+double           td5_track_lane_to_u(int span, double lane);
+double           td5_track_u_to_lane(int span, double u);
+int              td5_track_lane_walk(int span, double *lane, int *changed);
+int              td5_track_fork_split(int span, int *main_lanes, int *branch);
+double           td5_track_lane_edge_on(int span, int ref, int k);
 /* Next walker-decided fork within maxscan spans + main/branch absolute lane bands. */
 int              td5_track_traffic_fork_ahead(int span_idx, int forward, int maxscan,
                                               int *main_lo, int *main_hi, int *br_lo, int *br_hi);

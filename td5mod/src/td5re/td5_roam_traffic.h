@@ -66,6 +66,8 @@ int  td5_roam_signal_group(const int16_t *bear, int n, int a);
 /* ---- tests / DEV ---------------------------------------------------------------- */
 void td5_roam_traffic_force_race_level(int level);   /* -1 = the setup's; 0 off / 1 low / 2 high */
 void td5_roam_traffic_force_density(int cars);       /* -1 = the knob; free-roam cars per anchor */
+/* [round H HC] the traffic seed of the next session (the self-test row pins it); -1 = TD5RE_ROAM_TRAFFIC_SEED */
+void td5_roam_traffic_force_seed(int seed);
 
 typedef struct {
     int    pool, live, target;          /* now                                                     */
@@ -105,6 +107,7 @@ int  td5_roam_traffic_find_red_stop(int *slot, double *cx, double *cz);
 int  td5_roam_traffic_dev_place(double px, double pz, int yaw12);
 void td5_roam_traffic_dev_release(void);
 void td5_roam_traffic_dev_clear(void);
+void td5_roam_traffic_dev_describe(int slot, char *out, size_t n);   /* [round H HC] one log line on a live traffic car */
 /* The self-test verdict over the session so far: 0 PASS / 1 WARN (red-light violations, or private bytes up
  * more than 32 MB early-half vs late-half average) / 2 FAIL (density not held in free roam, a car off the
  * surface without a racer contact, a car stuck > 10 s not removed). race_row: only "traffic was on the road"

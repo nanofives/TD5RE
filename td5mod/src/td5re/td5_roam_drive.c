@@ -111,6 +111,10 @@ typedef struct {
     int      tour_secs, wp;
     int      traffic;               /* [F8] ambient traffic is on: shoves are reported, not judged */
     long     traffic_waits;         /* [F8] ticks the drive held back for a car ahead          */
+    long     dead_turns;            /* [round H HC item 3] dead ends turned round at */
+    uint64_t dead_way[8];           /* [round H HC item 3] ways found to end in a dead end (ring) */
+    int      ndead;
+    long     wedges_all;            /* [round H HC item 3] every wedge reversal this run (retries_total resets on a soak move) */
     int      soak_moves;            /* [F8] wedges the soak got out of by moving the car on    */
     long     wp_t;
     double   wp_x[4], wp_z[4];
@@ -145,6 +149,24 @@ typedef struct {
 } RvState;
 
 static RvState s_rv;
+/* [round H HC item 3] TD5RE_ROAM_SELFTEST_DEAD_END (default 1). The tour followed a street to its DEAD END (a way whose
+ * end has no junction patch: the Museo soak's 00001e4a19640000, surface only behind the car at 4 / 10 / 20 m), hit the end
+ * wall at 41 km/h, reversed 1.3 s, drove into it again, and the soak's "30 m on" move put it back there: 78..85 wedge
+ * reversals a 10-minute run, ramming the traffic of the street beside it. Now: slow to 15 km/h when the street ahead ends
+ * within 25 m, turn the heading round at the end (the wedge reversal + full lock make the turn), and score a known dead-end
+ * way down at the next junctions. 0 = the old drive (A/B). */
+static int rv_dead_end_on(void)
+{
+    static int v = -1;
+    if (v < 0) {
+        v = td5_env_int("TD5RE_ROAM_SELFTEST_DEAD_END", 1, 0, 1);
+        TD5_LOG_I(LOG_TAG, "[ROAMSELFTEST] dead ends: %d (TD5RE_ROAM_SELFTEST_DEAD_END, 1 = slow, turn round, avoid next time)", v);
+    }
+    return v;
+}
+#ifndef TD5RE_RELEASE
+static long s_rv_block_t;   /* [round H HC] DEV: ticks the drive has been held by a car ahead (diag log only) */
+#endif
 
 /* ------------------------------------------------------------ helpers -------- */
 
@@ -301,6 +323,44 @@ static uint64_t rv_way_at(const TD5_RoamResident *rs, double x, double z)
     return h.edge_key >> 16;
 }
 
+/* [round H HC item 3] Where the street surface ahead ends: the first of 5 / 10 / .. / 25 m along (dx, dz) from (x, z)
+ * that is resident and off the road (no junction patch either), metres, when the next sample is off too (or it is the
+ * last); 0 when the road goes on (or the tile is not resident). */
+static double rv_dead_ahead(const TD5_RoamResident *rs, double x, double z, double dx, double dz)
+{
+    int k, prev_off = 0;
+    double first = 0.0;
+    for (k = 1; k <= 5; k++) {
+        TD5_RoamHit h;
+        const double d = 5.0 * k;
+        const int ok = td5_roam_locate(rs, (int32_t)((x + dx * d * RV_M) * 256.0), (int32_t)((z + dz * d * RV_M) * 256.0), 0, 0,
+                                       ROAM_PRIM_NONE, &h);
+        const int off = ok && (h.prim == ROAM_PRIM_NONE || !h.inside);
+        if (!ok) return 0.0;
+        if (off && prev_off) return first;
+        if (off && !prev_off) first = d;
+        if (!off) first = 0.0;
+        prev_off = off;
+    }
+    return prev_off ? first : 0.0;
+}
+static int rv_dead_way_known(uint64_t way)
+{
+    int i;
+    for (i = 0; i < s_rv.ndead && i < 8; i++) if (way && s_rv.dead_way[i] == way) return 1;
+    return 0;
+}
+static void rv_dead_turn(uint64_t way, double px, double pz, const char *why)
+{
+    s_rv.dir_x = -s_rv.dir_x; s_rv.dir_z = -s_rv.dir_z;
+    s_rv.cl_key = 0;   /* the junction we came through is planned again on the way back (a path across its patch) */
+    s_rv.dead_turns++;
+    if (way && !rv_dead_way_known(way)) s_rv.dead_way[(s_rv.ndead++) & 7] = way;
+    if (s_rv.dead_turns <= 20)
+        TD5_LOG_I(LOG_TAG, "[ROAMSELFTEST] dead end of way %016llx at (%.0f,%.0f) (%s): turning round (#%ld)", (unsigned long long)way,
+                  px, pz, why, s_rv.dead_turns);
+}
+
 /* Pure pursuit on an np-point polyline whose last point is followed by a straight run along
  * (outx, outz): the arc length of the car's nearest point, aim `look` further. along_out > 0 once the
  * nearest point is past (total - 40 m), i.e. on the exit ribbon; lat_out = distance to the polyline. */
@@ -419,6 +479,8 @@ static void rv_finish(const char *why, int aborted)
     s_rv.aborted = aborted;
     snprintf(s_rv.why, sizeof s_rv.why, "%s", why);
     TD5_LOG_I(LOG_TAG, "[ROAMSELFTEST] drive finished: %s", why);
+    TD5_LOG_I(LOG_TAG, "[ROAMSELFTEST] HC wedges %ld (reversals over the run), soak moves %d, dead ends turned round at %ld",
+              s_rv.wedges_all, s_rv.soak_moves, s_rv.dead_turns);
 }
 
 /* turn script: 0 straight, +1 / -1 a 90 degree turn */
@@ -535,6 +597,7 @@ static uint32_t rv_route(TD5_Actor *a, const TD5_RoamResident *rs, long tick)
                         const int64_t far_key = (er->end_key[0] != nd->cluster_key) ? er->end_key[0] : er->end_key[1];
                         if (far_key != nd->cluster_key && rv_key_seen((uint64_t)far_key)) score -= 1.2;
                     }
+                    if (rv_dead_end_on() && rv_dead_way_known((uint64_t)ar->edge_key >> 16)) score -= 3.0;   /* [round H HC] */
                     if (score > bd) { bd = score; bk = k; }
                 }
                 if (bk < 0) bk = (ik + 1) % (nd->narm > 0 ? nd->narm : 1);
@@ -628,6 +691,17 @@ static uint32_t rv_route(TD5_Actor *a, const TD5_RoamResident *rs, long tick)
             tx = px + s_rv.dir_x * look;
             tz = pz + s_rv.dir_z * look;
         }
+        if (rv_dead_end_on() && !s_rv.on_path && !on_patch && s_rv.ch_ok) {
+            /* [round H HC item 3] the street ends ahead with no junction: slow down, and turn round at the end */
+            const double de = rv_dead_ahead(rs, px, pz, s_rv.dir_x, s_rv.dir_z);
+            if (de > 0.0) {
+                if (vt > 15.0) vt = 15.0;
+                if (de <= 5.0) {
+                    rv_dead_turn((uint64_t)s_rv.ch.edge_key >> 16, px, pz, "ahead");
+                    tx = px + s_rv.dir_x * look; tz = pz + s_rv.dir_z * look;
+                }
+            }
+        }
         bits = rv_steer_to(a, tx, tz, vt);
         if (!s_rv.on_path && (tick & 3) == 0 && td5_env_int("TD5RE_ROAM_SELFTEST_PATHLOG", 0, 0, 1))
             TD5_LOG_I(LOG_TAG, "[ROAMSELFTEST] street #%d t=%ld car %.0f,%.0f aim %.0f,%.0f dir %.3f,%.3f kmh %.1f edge %016llx patch %d",
@@ -668,8 +742,24 @@ static uint32_t rv_route(TD5_Actor *a, const TD5_RoamResident *rs, long tick)
             bx = (double)FP_TRUNC(b->world_pos.x) - px; bz = (double)FP_TRUNC(b->world_pos.z) - pz;
             f = (bx * hx + bz * hz) / RV_M;
             l = (bx * hz - bz * hx) / RV_M;
-            if (f > 0.5 && f < 7.0 + v_ms * 1.4 && fabs(l) < 2.2) blocked = 1;
+            if (f > 0.5 && f < 7.0 + v_ms * 1.4 && fabs(l) < 2.2) {
+                blocked = 1;
+#ifndef TD5RE_RELEASE
+                if (++s_rv_block_t == 300 && td5_env_int("TD5RE_ROAM_TRAFFIC_DIAG", 0, 0, 1)) {   /* [round H HC] DEV, log only */
+                    char d[300];
+                    const int bh = ((int)b->euler_accum.yaw >> 8) & 0xFFF, ah = ((int)a->euler_accum.yaw >> 8) & 0xFFF;
+                    int dh = (bh - ah) & 0xFFF;
+                    if (dh > 0x800) dh -= 0x1000;
+                    td5_roam_traffic_dev_describe(j, d, sizeof d);
+                    TD5_LOG_I(LOG_TAG, "[ROAMSELFTEST] HC_DIAG held 10 s by slot %d: f %.1f m l %.1f m yaw diff %d, its speed %d | %s", j, f, l, dh,
+                              (int)b->longitudinal_speed, d);
+                }
+#endif
+            }
         }
+#ifndef TD5RE_RELEASE
+        if (!blocked) s_rv_block_t = 0;
+#endif
         if (blocked) {
             bits &= ~(uint32_t)TD5_INPUT_THROTTLE;
             if (kmh > 3.0) bits |= (uint32_t)TD5_INPUT_BRAKE;
@@ -700,8 +790,44 @@ static uint32_t rv_route(TD5_Actor *a, const TD5_RoamResident *rs, long tick)
             if (++s_rv.slow_rt > 45) {
                 s_rv.slow_rt = 0;
                 s_rv.retries_total++;
+                s_rv.wedges_all++;
+                if (rv_dead_end_on() && !s_rv.on_path && s_rv.ch_ok && !s_rv.ch.is_patch) {
+                    /* [round H HC item 3] wedged facing the end of a dead-end street: turn the heading round */
+                    TD5_RoamHit hh;
+                    if (td5_roam_locate(rs, (int32_t)((px + s_rv.dir_x * 4.0 * RV_M) * 256.0), (int32_t)((pz + s_rv.dir_z * 4.0 * RV_M) * 256.0),
+                                        0, 0, ROAM_PRIM_NONE, &hh) && (hh.prim == ROAM_PRIM_NONE || !hh.inside) &&
+                        rv_dead_ahead(rs, px, pz, s_rv.dir_x, s_rv.dir_z) > 0.0)
+                        rv_dead_turn((uint64_t)s_rv.ch.edge_key >> 16, px, pz, "wedged");
+                }
                 TD5_LOG_W(LOG_TAG, "[ROAMSELFTEST] wedge #%d at world (%.0f,%.0f) edge %016llx patch=%d after %d junctions: reversing",
                           s_rv.retries_total, px, pz, (unsigned long long)s_rv.ch.edge_key, (int)s_rv.ch.is_patch, s_rv.crossings);
+#ifndef TD5RE_RELEASE
+                if (s_rv.wedges_all <= 3 && td5_env_int("TD5RE_ROAM_TRAFFIC_DIAG", 0, 0, 1)) {
+                    /* [round H HC item 3] DEV, log only: the street axis under the car and the surface around it, by
+                     * direction (deg from the drive heading) at 4 / 10 / 20 m: '#' on a street, 'p' a junction patch,
+                     * '.' off the road, ' ' unresolved */
+                    double cx2 = 0, cz2 = 0, ax2 = 0, az2 = 0;
+                    const int hax = s_rv.ch_ok && rv_street_axis(rs, &s_rv.ch, px, pz, &cx2, &cz2, &ax2, &az2);
+                    char row[3][32];
+                    int di, ri;
+                    static const double k_r[3] = { 4.0, 10.0, 20.0 };
+                    for (ri = 0; ri < 3; ri++) {
+                        for (di = 0; di < 25; di++) {
+                            const double ang = (-180.0 + 15.0 * di) * RV_PI / 180.0;
+                            const double dx = s_rv.dir_x * cos(ang) - s_rv.dir_z * sin(ang), dz = s_rv.dir_x * sin(ang) + s_rv.dir_z * cos(ang);
+                            TD5_RoamHit hh;
+                            const int ok = td5_roam_locate(rs, (int32_t)((px + dx * k_r[ri] * RV_M) * 256.0),
+                                                           (int32_t)((pz + dz * k_r[ri] * RV_M) * 256.0), 0, 0, ROAM_PRIM_NONE, &hh);
+                            row[ri][di] = !ok || hh.prim == ROAM_PRIM_NONE ? ' ' : !hh.inside ? '.' : hh.is_patch ? 'p' : '#';
+                        }
+                        row[ri][25] = 0;
+                    }
+                    TD5_LOG_I(LOG_TAG, "[ROAMSELFTEST] HC_WEDGE dir %.3f,%.3f axis %d %.3f,%.3f (dot %.2f) way %016llx here %016llx on_path %d "
+                              "| -180..+180 deg step 15: 4m [%s] 10m [%s] 20m [%s]", s_rv.dir_x, s_rv.dir_z, hax, ax2, az2,
+                              ax2 * s_rv.dir_x + az2 * s_rv.dir_z, (unsigned long long)s_rv.way,
+                              (unsigned long long)(s_rv.ch.edge_key >> 16), s_rv.on_path, row[0], row[1], row[2]);
+                }
+#endif
                 if ((s_rv.retries_total > 8 || s_rv.stuck_events > 2) && s_rv.traffic && s_rv.tour_m > 0.0) {
                     /* [F8] the traffic soak keeps its anchor moving: a wedge the retries did not free (the tour wedges
                      * at the same corners without traffic too) puts the car 30 m on toward the tour corner, counted */

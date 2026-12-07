@@ -21,6 +21,7 @@
 #include "deps/cjson/cJSON.h"
 #include "td5_roam_scenery.h"
 #include "td5_roam_shops.h"
+#include "td5_roam_route.h"   /* [round H HC] DEV awning log: place -> lat/lon */
 #include "td5_page_map.h"            /* [roam PE] ROAM_SHOP_PAGE_BASE: the shop-name bank */
 #include "td5_font.h"                /* [roam PE] td5_font_plate_raster                 */
 #include "td5_asset.h"               /* [roam PE] td5_asset_set_page_transparency        */
@@ -860,6 +861,17 @@ static void sh_dress_front(TD5_RoamShopSource *s, TG_TileCtx *c, const TD5_RoamS
                 p[3][0] = ox[3]; p[3][1] = y_out;              p[3][2] = oz[3];
                 sh_flat(q, p, acol);
                 st->awnings++;
+#ifndef TD5RE_RELEASE
+                if (s->log && st->awnings <= 400) {   /* [round H HC] DEV: where an awning is, to point a tour camera at it */
+                    int32_t gx, gz;
+                    int tx, tz;
+                    double lat = 0.0, lon = 0.0;
+                    roam_ctx_origin(c, &tx, &tz, &gx, &gz);
+                    td5_roam_route_place_to_latlon(0.5 * (ox[0] + ox[2]) + (double)gx, 0.5 * (oz[0] + oz[2]) + (double)gz, &lat, &lon);
+                    TD5_LOG_I(LOG_TAG, "ROAM_SHOP_AWNING tile %d,%d cat %d col %08X at %.6f,%.6f normal %.2f,%.2f", tx, tz, cat, acol, lat, lon,
+                              fr->nx, fr->nz);
+                }
+#endif
             }
         }
     }

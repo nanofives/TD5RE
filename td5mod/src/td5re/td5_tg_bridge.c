@@ -4054,22 +4054,39 @@ int tg_emit_shortcut_underlay(const TG_NodeList *nl, int si, int ground_page, TG
 /* [round F FD feature 3] ...and at a shortcut's MOUTHS: tg_carriageway_reach keeps the corridor's reach one span past
  * each mouth (F - 1, F, R, R + 1), so the skirt there starts that far out while the only road is the main one, and a
  * strip of no ground lay between the main road's kerb and the grass at both mouths (seed 99991, from 8000 high). An
- * underlay of the ground page from the main road's edge to 1500 past the reach, 12 units below the skirt. */
+ * underlay of the ground page from the main road's edge to 1500 past the reach, 12 units below the skirt.
+ * [round H HE item 2] A ROUNDABOUT's mouths have the same strip: on seed 99991 (F=977, corridor right) a 22.8 m2
+ * wedge of no ground lay at span 976 between the main road's kerb, the end of the pavement and the ring corridor's
+ * outer verge, and from the road the sky showed through it as a black wedge (verify/ra_mouth_audit.py). The same
+ * underlay is laid there, over F - 2 .. F + 8 and R - 8 .. R + 2, its outer edge at the larger of the span's two reaches.
+ * TD5RE_TG_RA_MOUTH_GROUND=0 = none (the bytes before round H; the same knob also gates the skirt trim near a
+ * roundabout in td5_tg_guard.c). */
 int tg_emit_shortcut_mouth_underlay(const TG_NodeList *nl, int si, int ground_page, TG_Buf *blk, int *wrote)
 {
     double px[TD5_TG_ROAD_SUBDIV * 4], py[TD5_TG_ROAD_SUBDIV * 4], pz[TD5_TG_ROAD_SUBDIV * 4];
     double uu[TD5_TG_ROAD_SUBDIV * 4], vv[TD5_TG_ROAD_SUBDIV * 4];
     int f, nv = 0;
+    const int sc_on = td5_env_flag_on("TD5RE_TG_SHORTCUT_GORE_CHORD");
+    const int ra_on = td5_env_flag_on("TD5RE_TG_RA_MOUTH_GROUND");
     *wrote = 0;
-    if (!td5_env_flag_on("TD5RE_TG_SHORTCUT_GORE_CHORD") || si < 0 || si + 1 >= nl->count) return 1;
+    if ((!sc_on && !ra_on) || si < 0 || si + 1 >= nl->count) return 1;
     for (f = 0; f < s_fork_count; f++) {
         const int F = s_forks[f].F, R = s_forks[f].F + s_forks[f].len + 1;
-        if (s_forks[f].kind != TG_FORK_SHORTCUT) continue;
-        if (!((si >= F - 1 && si <= F) || (si >= R && si <= R + 1))) continue;
+        const int ra = s_forks[f].kind == TG_FORK_ROUNDABOUT;
+        if (!((s_forks[f].kind == TG_FORK_SHORTCUT && sc_on) || (ra && ra_on))) continue;
+        /* a roundabout's: two spans out and eight in at each mouth (seed 24, F=631: slivers between the corridor's outer
+         * edge and the skirt at F+2 and R-1; seed 2019, F=1237: the island tip at R-7; inside the window the underlay lies 12 units under the island and corridor) */
+        if (!((si >= F - (ra ? 2 : 1) && si <= F + (ra ? 8 : 0)) || (si >= R - (ra ? 8 : 0) && si <= R + (ra ? 2 : 1)))) continue;
         {
             const double fs = (tg_fork_side(f) > 0) ? 1.0 : -1.0;
-            const double reach = tg_carriageway_reach(nl, si, fs);
-            const double inner = fs * (tg_road_half_width(nl, si) - TD5_TG_GORE_OVERLAP), outer = fs * (reach + 1500.0);
+            const double r0 = tg_carriageway_reach(nl, si, fs), r1 = (si + 2 < nl->count) ? tg_carriageway_reach(nl, si + 1, fs) : r0;
+            /* a roundabout's: the larger of this span's reach and the next one's, so the step between two spans' underlays
+             * leaves no triangle under the skirt's diagonal inner edge (seed 3, F=407: 0.8 m2 at span F-1) */
+            const double reach = (ra && r1 > r0) ? r1 : r0;
+            /* inside a roundabout's window the main half runs off the node, its inner edge near the centre line: start
+             * there (seed 2019, F=1237: the island's tip at R-7 lay at lateral +250, inside the full road's half width) */
+            const double inner = (ra && si > F && si < R) ? 0.0 : fs * (tg_road_half_width(nl, si) - TD5_TG_GORE_OVERLAP);
+            const double outer = fs * (reach + 1500.0);
             const int ns = TD5_TG_ROAD_SUBDIV;
             int q;
             for (q = 0; q < ns; q++) {

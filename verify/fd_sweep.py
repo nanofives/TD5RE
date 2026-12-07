@@ -9,6 +9,7 @@ race.log / engine.log and the selftest report are copied to <out>/<tag>_<seed>/,
 generator's own audits are run on them:
   re/tools/tg_strip_audit.py STRIP.DAT, re/tools/tg_network_audit.py NETWORK.JSON,
   verify/sc_dirt_audit.py (nothing above a shortcut's dirt),
+  verify/ra_mouth_audit.py (no hole in the ground around a roundabout's mouths; column ramouth),
   plus counts of the race.log audit lines (on-road guard rejects, over-water rejects,
   R14COAST straddles, YF water audit) and the fork lines (side L/R).
 One summary row per seed goes to <out>/<tag>_summary.tsv and stdout as "[N/M] seed STATUS".
@@ -169,6 +170,18 @@ def run_seed(root: str, seed: str, out: str, extra: dict, a, idx: int, total: in
         out = subprocess.run([sys.executable, os.path.join(root, "verify", "ra_island_audit.py"), dst, lg],
                              capture_output=True, text=True)
         row["ra_island"] = len(re.findall(r"^FAIL", out.stdout, re.M))
+    # [round H HE item 2] no hole in the ground around a roundabout's mouths (verify/ra_mouth_audit.py)
+    row["ra_mouth"] = 0
+    row["ra_mouth_note"] = ""
+    if os.path.exists(md) and os.path.exists(os.path.join(dst, "MESHTAG.BIN")) and "outline F=" in race:
+        lg = os.path.join(dst, "_ra_outline.log")
+        with open(lg, "w", encoding="utf-8") as fh:
+            fh.write(chr(10).join(l for l in race.splitlines() if "outline F=" in l))
+        out = subprocess.run([sys.executable, os.path.join(root, "verify", "ra_mouth_audit.py"), dst, lg],
+                             capture_output=True, text=True)
+        fails = re.findall(r"^FAIL (.*)$", out.stdout, re.M)
+        row["ra_mouth"] = len(fails)
+        row["ra_mouth_note"] = " | ".join(fails)[:400]
     # [round F FD feature 6] set pieces: nothing inside one (verify/sp_footprint_audit.py), and the smallest
     # measured setback of a standing piece from the road edge
     row["sp_fail"] = 0
@@ -209,14 +222,14 @@ def run_seed(root: str, seed: str, out: str, extra: dict, a, idx: int, total: in
                         open(thp, encoding="utf-8", errors="replace").read(), re.M) if os.path.exists(thp) else []
         row["tick_hash"] = " ".join("%s:%s@%s" % (r, f, t) for r, t, f in th) if th else "-"
     ok = (row["strip_audit"] == 0 and row["net_audit"] == 0 and row["ra_island"] == 0 and row["sp_fail"] == 0
-          and row["dirt"] == 0 and rc in (0, "0"))
+          and row["dirt"] == 0 and row["ra_mouth"] == 0 and rc in (0, "0"))
     if a.mode == "race":
         ok = ok and "FAIL" not in row.get("rows", "") and row.get("rows") != "NO-REPORT"
     row["status"] = "PASS" if ok else "FAIL"
-    print("[%d/%d] seed %s %s (rc=%s %ds forks=%d left=%d guard=%d water=%d net=%s strip=%s raisl=%s sp=%d spfail=%d "
+    print("[%d/%d] seed %s %s (rc=%s %ds forks=%d left=%d guard=%d water=%d net=%s strip=%s raisl=%s ramouth=%d sp=%d spfail=%d "
           "spgap=%s det=%d/%d sc=%d save=%s signs=%d dirt=%d %s %s)" % (
         idx, total, seed, row["status"], rc, dt, row["forks"], row["left"], row["guard_rej"],
-        row["water_rej"], row["net_audit"], row["strip_audit"], row["ra_island"], row["sp_n"], row["sp_fail"],
+        row["water_rej"], row["net_audit"], row["strip_audit"], row["ra_island"], row["ra_mouth"], row["sp_n"], row["sp_fail"],
         row["sp_mingap"], row["detours"], row["detour_cancel"], row["sc"], row["sc_save"] or "-", row["sc_signs"],
         row["dirt"], row.get("rows", ""),
         row.get("tick_hash", "")), flush=True)
