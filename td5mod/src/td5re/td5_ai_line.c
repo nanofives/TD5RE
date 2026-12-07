@@ -139,8 +139,10 @@ static const char *k_line_tracks_shiplist = "1r,2r,3r,4,5,6,10r,11,12r,13,15,16,
 static const char *k_line_tracks_default = "all";
 /* [round G GC item 5] ...except where the sweep measured the line clearly worse (docs/plans/ROUND_G_GC_smart_line_everywhere.md):
  * 3 Blue Ridge (stall episodes 14 -> 54 / 17 -> 60), 9r Tokyo reverse (+3.7%, stalls 15 -> 26), 26 Pelton (+12 / +14%),
- * 35 / 35r Hong Kong (+6 .. +16%). TD5RE_AI_SMART_LINE_EXCLUDE replaces this list ("none" = no exclusion). */
-static const char *k_line_exclude_default = "3,9r,26,35,35r";
+ * 35 / 35r Hong Kong (+6 .. +16%); and where the full suite failed with it: 0 Moscow forward (police: an AI shoves the
+ * busted player in the hold) and 34 Rome forward (zf1-td6-timer-budget-rome: a car runs out of checkpoint time after a
+ * recovery at span 1748). TD5RE_AI_SMART_LINE_EXCLUDE replaces this list ("none" = no exclusion). */
+static const char *k_line_exclude_default = "0,3,9r,26,34,35,35r";
 
 static int list_has(const char *list, const char *key)
 {

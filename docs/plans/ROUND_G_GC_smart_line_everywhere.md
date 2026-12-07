@@ -72,11 +72,12 @@ Whole sweep: mean time +0.76%, stall episodes 1486 -> 990, spins 862 -> 431 (A -
 
 ## Shipped (orchestrator 2026-12-06)
 
-"all" with a default exclude list of the five clearly worse configurations, `k_line_exclude_default` =
-`3,9r,26,35,35r` in td5_ai_line.c (`TD5RE_AI_SMART_LINE_EXCLUDE` replaces it, `none` = no exclusion). The TD6 city
-sprints and Moscow forward stay ON (fewer stalls and spins for a few percent of time). RREF is not tuned per family.
+"all" with a default exclude list, `k_line_exclude_default` = `0,3,9r,26,34,35,35r` in td5_ai_line.c
+(`TD5RE_AI_SMART_LINE_EXCLUDE` replaces it, `none` = no exclusion): the five clearly worse configurations of the sweep,
+plus Moscow forward and Rome forward, which failed a full-suite row each with the line on (below). The other TD6 city
+sprints stay ON (fewer stalls and spins for a few percent of time). RREF is not tuned per family.
 
-## The five kept off, and what the line needs before they can come back
+## The seven kept off, and what the line needs before they can come back
 
 Where they lose, from the sweep's own logs (stall / spin episodes by track span, line on vs off, 3 seeds x traffic
 0/3; "progress" = spans from the launch point). [INFERRED from these counts: no frame was taken of the spots.]
@@ -95,6 +96,14 @@ Where they lose, from the sweep's own logs (stall / spin episodes by track span,
   lost around progress 780-790 and 1730-1740: a corner whose line apex puts the car into a spin. Fix the line there.
 - **Hong Kong reverse (35r)**: spins at spans 1270-1279 (4 vs 0) and time lost around progress 1410-1420 and
   1810-1820. Same.
+- **Moscow forward (0)**: the full suite's `police` row failed with the line on: during the 3 s BUSTED hold an AI on
+  the new line rams the stopped player car ("moved 59 km/h in the hold"). The line does not yield to a stationary
+  car standing on it. Fix: the line's aim (or the SMART avoidance) must give way to a stopped car in its path; then
+  re-run `police` and config 0 (the sweep had it +3.7 / +4.6% slower with half the spins).
+- **Rome forward (34)**: `zf1-td6-timer-budget-rome` (tier 2, TD6 checkpoint timers) failed with the line on:
+  slot 3 goes into a recovery at span 1748 (tick 5647) and finishes 275 ticks over the timer budget (the race ran
+  21667 ticks against 11328 with the line off). Fix: the line around span 1748, then re-run the row and the sweep
+  config (+4.9 / +7.9% slower, stalls 81 -> 42 at traffic 0).
 
 ## Proposal as sent (Mariano decides)
 
