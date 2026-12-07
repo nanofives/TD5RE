@@ -3771,13 +3771,13 @@ int td5_weather_grip_pct(void)
 {
     static int s_pct = -1, s_city_only = -1;
     if (s_pct < 0) {
-        s_pct = td5_env_int("TD5RE_RAIN_GRIP", 85, 50, 100);
-        /* [round G GC item 2] Mariano 2026-12-06 asked for the wet grip on every race in RAIN (the stock rain tracks:
-         * Moscow, Keswick, the drag strip; a generated track in rain). Measured: as it stands it slows only the human
-         * (the AI never drives at its grip limit), so until the defaults are decided the scope stays round F FB's
-         * (TD5RE_RAIN_GRIP_CITY_ONLY=1, strip races at 100: byte-faithful grip); =0 = every rain race. See
-         * TD5RE_RAIN_GRIP_LATERAL (td5_physics.c), TD5RE_RAIN_AI_CORNER and TD5RE_RAIN_AI_PACE (td5_ai.c). */
-        s_city_only = td5_env_int("TD5RE_RAIN_GRIP_CITY_ONLY", 1, 0, 1);
+        /* [round G GC2 item 7] Mariano 2026-12-07 "mild grip + AI slowed too": 92 (was 85, round F FB) everywhere */
+        s_pct = td5_env_int("TD5RE_RAIN_GRIP", 92, 50, 100);
+        /* [round G GC item 2 / GC2 item 7] the wet grip applies to every race in RAIN (the stock rain tracks: Moscow,
+         * Keswick, the drag strip; a generated track in rain), not only the free-roam city (Mariano 2026-12-07: "mild
+         * grip + AI slowed too"). TD5RE_RAIN_GRIP_CITY_ONLY=1 = round F FB's rule (strip races at 100: byte-faithful
+         * grip). See TD5RE_RAIN_GRIP_LATERAL (td5_physics.c), TD5RE_RAIN_AI_CORNER and TD5RE_RAIN_AI_PACE (td5_ai.c). */
+        s_city_only = td5_env_int("TD5RE_RAIN_GRIP_CITY_ONLY", 0, 0, 1);   /* [round G GC2 item 7] every rain race */
         TD5_LOG_I(LOG_TAG, "weather: rain_grip: TD5RE_RAIN_GRIP=%d%% (the grip a wet road keeps; 100 = wet looks "
                   "only) scope=%s (TD5RE_RAIN_GRIP_CITY_ONLY=%d)", s_pct,
                   s_city_only ? "free roam only" : "every race in RAIN", s_city_only);

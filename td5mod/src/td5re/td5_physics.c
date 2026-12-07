@@ -202,13 +202,13 @@ static inline int32_t phys_td6_grass_slide(int32_t grip, int surface)
  * in phys_surface_grip, but the slip-circle grip is then clamped to [MIN, MAX] (player 56..80, AI 112..160), and a road
  * sits at the clamp: the factor never reached cornering, and on an all-AI race it changed nothing at all (same tick
  * hash). TD5RE_RAIN_GRIP_LATERAL=1 applies it again AFTER the clamp, as the TD6 grass slide does, to every car (player
- * and AI). 0 (default until decided) = round F FB's physics: the wet factor reaches the drive/brake force only. */
+ * and AI). Default 1 since round G GC2 item 7; 0 = round F FB's physics: the wet factor reaches the drive/brake force only. */
 static inline int32_t phys_wet_lateral(int32_t grip)
 {
     static int s_on = -1;
     int pct;
     if (s_on < 0) {
-        s_on = td5_env_int("TD5RE_RAIN_GRIP_LATERAL", 0, 0, 1);
+        s_on = td5_env_int("TD5RE_RAIN_GRIP_LATERAL", 1, 0, 1);   /* [round G GC2 item 7] on */
         TD5_LOG_I(LOG_TAG, "phys_wet_lateral: TD5RE_RAIN_GRIP_LATERAL=%d (1 = the wet grip also scales the clamped "
                   "cornering grip of every car)", s_on);
     }
