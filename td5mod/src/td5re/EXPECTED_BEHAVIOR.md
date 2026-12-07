@@ -152,6 +152,20 @@ offset  size   field
 
 Loader rejects the file on bad magic, version mismatch, or out-of-range counts; on track-index mismatch it logs a WARN but loads anyway (caller must arrange a matching scenario for deterministic playback).
 
+## Faithful quirks (not bugs, do not reopen)
+
+### Airborne frame counter never resets (round G GA item 2, 2026-12-06)
+
+`actor->airborne_frame_counter` (+0x360) counts every sim tick with all four wheels off the ground and is
+never reset during a race, so it is the race's TOTAL airborne time, not the current jump. The original does
+the same: the only accesses in TD5_d3d.exe are `inc word [esi+0x360]` @ 0x0040634B
+(IntegrateVehiclePoseAndContacts) and `cmp word [esi+0x360],3` @ 0x00406835 (state0f damping gate)
+[CONFIRMED, byte scan of every `[reg+0x360]` and absolute actor-array access]. Side effect, also faithful:
+from the 4th airborne frame of a race on, every later all-wheels-off frame enters state0f damping at once
+(no 3-frame grace per jump). The self-test's airborne invariant measures ONE launch (growth since the
+counter last stood still); `g2-edinburgh-finish` / `g2-edinburgh-finish-rev` race Edinburgh to the natural
+finish both ways and pass. `TD5RE_SELFTEST_AIR_TOTAL=1` = the old total rule that made this look like a bug.
+
 ## Intentional Divergences
 
 Ports of original behaviour that were deliberately changed because the literal

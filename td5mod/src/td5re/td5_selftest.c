@@ -397,6 +397,9 @@ typedef struct {
     /* [round F FF] MODS folder rows, 1..5 (see st_ff_arm): ff-mods-order, -override, -broken,
      * -escape, -disabled. The fixture is judged before the race; the race runs with it live. */
     int mods_check;
+    /* [round G GA] 1 = the row runs only when TD5RE_SELFTEST_ROWS names it (never in the smoke or full suite):
+     * a measuring row for an OPEN problem, which would fail the suite until that problem is fixed. */
+    int named_only;
 } RaceScenario;
 
 /* Plaza Moreno, La Plata (the lawn between the cathedral and the town hall) */
@@ -1359,6 +1362,31 @@ static const RaceScenario k_races[] = {
     { .name="za-td6-branch-pelton",        .track=26, .car=-1, .reverse=0, .game_type=0, .player_is_ai=1,
       .traffic=0, .opponents=5, .difficulty=0, .checkpoint_timers=0, .mp_mode=-1,
       .car_damage=0, .lane_assist=0, .auto_gearbox=1, .natural_finish=1, .depth=ST_DEPTH_RUN_FINISH, .u_check=412 },
+    /* [round G GA item 1] full AI field to the natural finish on the TD6 tracks with branch stalls: London forward,
+     * Switzerland and Cape Hatteras both ways. Same branch-stall checker as the za rows (u_check 412). */
+    { .name="g1-branch-london-fwd",        .track=36, .car=-1, .reverse=0, .game_type=0, .player_is_ai=1,
+      .traffic=0, .opponents=5, .difficulty=0, .checkpoint_timers=0, .mp_mode=-1,
+      .car_damage=0, .lane_assist=0, .auto_gearbox=1, .natural_finish=1, .depth=ST_DEPTH_RUN_FINISH, .u_check=412, .named_only=1 },
+    { .name="g1-branch-swiss-fwd",         .track=30, .car=-1, .reverse=0, .game_type=0, .player_is_ai=1,
+      .traffic=0, .opponents=5, .difficulty=0, .checkpoint_timers=0, .mp_mode=-1,
+      .car_damage=0, .lane_assist=0, .auto_gearbox=1, .natural_finish=1, .depth=ST_DEPTH_RUN_FINISH, .u_check=412, .named_only=1 },
+    { .name="g1-branch-swiss-rev",         .track=30, .car=-1, .reverse=1, .game_type=0, .player_is_ai=1,
+      .traffic=0, .opponents=5, .difficulty=0, .checkpoint_timers=0, .mp_mode=-1,
+      .car_damage=0, .lane_assist=0, .auto_gearbox=1, .natural_finish=1, .depth=ST_DEPTH_RUN_FINISH, .u_check=412, .named_only=1 },
+    { .name="g1-branch-cape-fwd",          .track=29, .car=-1, .reverse=0, .game_type=0, .player_is_ai=1,
+      .traffic=0, .opponents=5, .difficulty=0, .checkpoint_timers=0, .mp_mode=-1,
+      .car_damage=0, .lane_assist=0, .auto_gearbox=1, .natural_finish=1, .depth=ST_DEPTH_RUN_FINISH, .u_check=412, .named_only=1 },
+    /* [round G GA item 2] Edinburgh, full AI field run to the natural finish (forward and reverse), judged by the
+     * invariant checker's one-launch airborne rule. */
+    { .name="g2-edinburgh-finish",         .track=1,  .car=-1, .reverse=0, .game_type=0, .player_is_ai=1,
+      .traffic=0, .opponents=5, .difficulty=0, .checkpoint_timers=0, .mp_mode=-1,
+      .car_damage=0, .lane_assist=0, .auto_gearbox=1, .natural_finish=1, .depth=ST_DEPTH_RUN_FINISH },
+    { .name="g2-edinburgh-finish-rev",     .track=1,  .car=-1, .reverse=1, .game_type=0, .player_is_ai=1,
+      .traffic=0, .opponents=5, .difficulty=0, .checkpoint_timers=0, .mp_mode=-1,
+      .car_damage=0, .lane_assist=0, .auto_gearbox=1, .natural_finish=1, .depth=ST_DEPTH_RUN_FINISH },
+    { .name="g1-branch-cape-rev",         .track=29, .car=-1, .reverse=1, .game_type=0, .player_is_ai=1,
+      .traffic=0, .opponents=5, .difficulty=0, .checkpoint_timers=0, .mp_mode=-1,
+      .car_damage=0, .lane_assist=0, .auto_gearbox=1, .natural_finish=1, .depth=ST_DEPTH_RUN_FINISH, .u_check=412, .named_only=1 },
     /* [round Z ZE item 1] per-car update order (TD5RE_ACTOR_ORDER_FAITHFUL): a full AI field WITH traffic run
      * to the natural finish, so every AI reads peers and traffic that already moved this tick. Judged by the
      * invariant checker; the A/B (knob 0 vs 1, --SmartAI=0 vs 1, 3 seeds) reads tick hashes, finish order
@@ -3577,7 +3605,20 @@ static void st_reset_scenario_fields(void)
      *   3. mp_mode_config.mode — nothing else resets it: the AutoRace MP
      *      override only writes it when ini.mp_mode >= 0, which is -1 here. */
     _putenv("TD5RE_CHAOS_FAKE_SEATS=");
-    _putenv("TD5RE_AI_SMART_LINE_TRACKS=");   /* [round Z ZC] zc-line-forced-tokyo + the Newcastle control */
+    {   /* [round Z ZC] zc-line-forced-tokyo + the Newcastle control set it per row. [round G GA] Put back the value the
+         * suite was LAUNCHED with instead of clearing it, so TD5RE_AI_SMART_LINE_TRACKS=all on the command line reaches
+         * every row (it was silently wiped before the first race). */
+        static int s_lt_saved = 0;
+        static char s_lt_launch[256];
+        char buf[300];
+        if (!s_lt_saved) {
+            const char *e = getenv("TD5RE_AI_SMART_LINE_TRACKS");
+            snprintf(s_lt_launch, sizeof s_lt_launch, "%s", e ? e : "");
+            s_lt_saved = 1;
+        }
+        snprintf(buf, sizeof buf, "TD5RE_AI_SMART_LINE_TRACKS=%s", s_lt_launch);
+        _putenv(buf);
+    }
     _putenv("TD5RE_CHAOS_TRIGGER=");
     _putenv("TD5RE_CHAOS_PERIOD=");
     if (s_x12_drag_extra_set) { _putenv("TD5RE_DRAG_EXTRA="); s_x12_drag_extra_set = 0; }   /* [round X item 12] */
@@ -5234,6 +5275,7 @@ static void st_rt_bench_rules_verdict(void)
 static void st_write_report(void)
 {
     FILE *f;
+    char rpath[600];
     int i, n_pass = 0, n_warn = 0, n_fail = 0;
 
     CreateDirectoryA("log", NULL);
@@ -5258,7 +5300,13 @@ static void st_write_report(void)
         else n_fail++;
     }
 
-    f = fopen("log/selftest_report.csv", "w");
+    /* [round G GA] the report goes to the log folder next to the exe (td5_plat_log_dir), like every other log:
+     * a copy of the exe run with the worktree as its cwd (parallel launches) wrote into the worktree's log/ */
+    {
+        const char *ld = td5_plat_log_dir();
+        snprintf(rpath, sizeof rpath, "%sselftest_report.csv", ld && ld[0] ? ld : "log/");
+    }
+    f = fopen(rpath, "w");
     if (f) {
         fprintf(f, "idx,kind,name,status,note,load_ms,run_ms,frames,avg_ms,"
                    "p95_ms,max_ms,sim_ticks,buttons,nav_reached,nav_navigable,"
@@ -5278,7 +5326,11 @@ static void st_write_report(void)
         fclose(f);
     }
 
-    f = fopen("log/selftest_report.md", "w");
+    {
+        const char *ld = td5_plat_log_dir();
+        snprintf(rpath, sizeof rpath, "%sselftest_report.md", ld && ld[0] ? ld : "log/");
+    }
+    f = fopen(rpath, "w");
     if (f) {
         fprintf(f, "# TD5RE self-test report\n\n");
         fprintf(f, "Suite: **%s** — %d steps: **%d PASS / %d WARN / %d FAIL** "
@@ -5462,6 +5514,17 @@ void td5_selftest_boot(void)
             if (n == 0)
                 snprintf(s_no_rows_why, sizeof s_no_rows_why,
                          "TD5RE_SELFTEST_ROWS=%.100s matches no race row", only);
+        } else {   /* [round G GA] the suites skip named_only rows */
+            int i, n = 0, skipped = 0;
+            for (i = 0; i < s_n_races; i++) {
+                if (k_races[i].named_only) { skipped++; continue; }
+                s_row_map[n++] = i;
+            }
+            if (skipped > 0) {
+                s_row_map_on = 1;
+                s_n_races = n;
+                TD5_LOG_I(LOG_TAG, "suite: %d named-only row(s) skipped (run them with TD5RE_SELFTEST_ROWS)", skipped);
+            }
         }
     }
     {   /* [round X item 3] TD5RE_SELFTEST_ONLY that matches no row: same clean fail */
