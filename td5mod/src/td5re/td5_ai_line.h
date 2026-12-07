@@ -27,9 +27,12 @@
 /* Build the line for this race. ring = primary ring span count, circuit = 1
  * when the ring wraps. lo/hi = optional per-span lateral bounds (fractions,
  * NULL = the default rail margin). ref = optional per-span reference u the
- * tightest corners blend back to (NULL = road centre). Clears any previous table. */
+ * tightest corners blend back to (NULL = road centre). auth = optional per-span
+ * authored coast-gate speed of that reference line (units/tick, route byte 2 scaled
+ * to 0x400; NULL = none), see TD5RE_AI_SMART_LINE_AUTH_ACCEL in td5_ai_line.c.
+ * Clears any previous table. */
 void   td5_ai_line_build(int ring, int circuit, const float *lo, const float *hi,
-                         const float *ref);
+                         const float *ref, const float *auth);
 /* Drop the table (CLASSIC races, line off). */
 void   td5_ai_line_clear(void);
 

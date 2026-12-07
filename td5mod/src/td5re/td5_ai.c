@@ -48,6 +48,7 @@
 #include "td5_ai_internal.h"
 #include "td5_roam_mode.h"   /* [GEO FREE ROAM F3-B] td5_roam_active: one-actor roam layout */
 #include "td5_script.h"   /* [round F FF item 2] mod script effects / events */
+#include <stdio.h>         /* [round H HA] snprintf */
 
 int32_t *g_route_state_base;     /* 0x4AFB60 */
 char    *g_actor_base = NULL;    /* 0x4AB108 -- the one definition; declared in td5_ai.h */
@@ -899,6 +900,37 @@ static void za_knobs(void)
     TD5_LOG_I(LOG_TAG, "branch frame: TD5RE_AI_BRANCH_FRAME=%d, with the racing line on a TD5 track %s "
               "(TD5RE_AI_BRANCH_FRAME_WITH_LINE=%d)", s_branch_frame_on,
               s_branch_frame_with_line ? "too" : "off", s_branch_frame_with_line);
+}
+/* [round H HA item 2] The branch frame WITH the racing line on a TD5 track, per track. Round Z switched it off there
+ * for Newcastle. Measured again (3 seeds x traffic 0 / 3, verify/zc_smart_line.py, stalls summed, line on in both):
+ * Blue Ridge forward 19 -> 10 stalls with the frame (time -10.5% / 0.0%; without it the cars that take the branch at
+ * 299 sit on its left wall at u 0.18 aiming at u 0.78), Newcastle forward 10 -> 5, Newcastle REVERSE 66 -> 90
+ * (+11.8% with traffic), Tokyo REVERSE 33 -> 42 (+9.4%). So it is a list of the tracks where it measured better:
+ * TD5RE_AI_BRANCH_FRAME_LINE_TRACKS, the racing line's key format ("3", "5r"), default "3" (Blue Ridge forward);
+ * "none" = no track (round Z), TD5RE_AI_BRANCH_FRAME_WITH_LINE=1 still means every track. */
+static int ai_branch_frame_line_track(void)
+{
+    static int s_key = -1, s_val = 0;
+    const int key = (int)g_td5.track_index * 2 + (g_td5.reverse_direction ? 1 : 0);
+    if (key != s_key) {
+        const char *list = getenv("TD5RE_AI_BRANCH_FRAME_LINE_TRACKS");
+        char want[16];
+        size_t wl;
+        const char *p;
+        if (!list || !*list) list = "3";
+        snprintf(want, sizeof want, "%d%s", (int)g_td5.track_index, g_td5.reverse_direction ? "r" : "");
+        wl = strlen(want);
+        s_key = key; s_val = 0;
+        for (p = list; *p; ) {
+            while (*p == ',' || *p == ' ') p++;
+            if (!*p) break;
+            if (strncmp(p, want, wl) == 0 && (p[wl] == ',' || p[wl] == ' ' || p[wl] == 0)) { s_val = 1; break; }
+            while (*p && *p != ',') p++;
+        }
+        TD5_LOG_I(LOG_TAG, "branch frame with the racing line: track %s %s (TD5RE_AI_BRANCH_FRAME_LINE_TRACKS=%s)",
+                  want, s_val ? "ON" : "off", list);
+    }
+    return s_val;
 }
 static int ai_td6_branch_rb(const char *actor, int sample_span, int row, int rb)
 {
@@ -5285,6 +5317,61 @@ static int8_t  g_smart_branch_commit_take[TD5_MAX_TOTAL_ACTORS];
 static int16_t g_smart_loop_pair_key[TD5_MAX_TOTAL_ACTORS];
 static int16_t g_smart_loop_pair_pick[TD5_MAX_TOTAL_ACTORS];
 
+/* ===== [round H HA step 2] FORK GATE + LANE AIM (PORT-ONLY, SMART racers on shipped tracks) =====
+ * MEASURED (g1-branch-london-fwd, 3 seeds, stall dossier): after step 1 every London main-road stall is at a fork or a
+ * rejoin. A type-8 fork span is its main road's lanes plus its corridor's lanes side by side (the walker sends
+ * sub-lane >= main lanes into the corridor [CONFIRMED @ 0x004440F0]), with a wall nose between them from the next
+ * span on. London 156: 4 + 4 of 8 lanes; 438: 2 + 6. Three things put cars on the nose:
+ *   - The committed side was a PULL to a fixed fraction of the road (stay 0.18, take 0.86), clamped by the TD6 route
+ *     band (LEFT 0.40 .. RIGHT 0.72 at 156, which straddles the nose at 0.50): a "stay" car aimed at 0.40..0.45 and
+ *     crossed the split at 0.495 (slot 2, seed 22, into the corridor's divider at 197 u/t).
+ *   - The pull lapsed ON the fork span (the scan starts one span ahead), so the racing line (0.478 at 438, the
+ *     corridor side) took a "stay" car across the nose in the fork's own span.
+ *   - The aim point four spans on is `route byte + bias`, the bias in units of the CAR's span. Past a fork the road
+ *     is another frame: slot 5 (RIGHT table, stay at 465) had bias (0.235 - 0.80) * 16013 = -9050 on main span 466
+ *     (10734 wide, byte 0.50): an aim 3700 units outside the left rail, and it hit the inside wall at 270 u/t.
+ * GATE (TD5RE_AI_FORK_GATE, 0 off, 1 TD6 tracks, 2 every shipped track): from the commitment to the far side of the
+ * fork span the target is HELD to the committed side of the lane boundary (700 units clear of it) and is otherwise
+ * the car's normal target; no pull to an anchor. A fresh roll that the car cannot reach (more than 0.20 sideways per
+ * unit of road left) flips to the side it is on. A type 11 ahead is a rejoin for a car driving forward: no roll, no
+ * pull (the scan treated it as a fork and pulled cars to 0.18 / 0.86 of a 2-lane road).
+ * LANE AIM (TD5RE_AI_LANE_AIM): when a road junction lies in the four spans ahead of the car (a fork span, a corridor
+ * end, a rejoin span), or the car is on a corridor, the aim is the lane brain's own target followed lane by lane down
+ * the car's path (td5_track_lane_walk), bias 0. The target itself is carried across a junction the same way. A lane
+ * that merely ends or begins keeps the route-byte aim. Shipped tracks only (generated ones have the corridor-aware AI). */
+static int     s_fork_gate = -1, s_lane_aim = -1;
+static int     s_gate_d0 = 1, s_gate_take_anchor = 0, s_gate_flip = 1, s_gate_r11 = 1;   /* parts of the gate (A/B) */
+static int16_t g_gate_fork[TD5_MAX_TOTAL_ACTORS];        /* split fork this car is held to a side of, -1 none      */
+static int8_t  g_gate_take[TD5_MAX_TOTAL_ACTORS];
+static int8_t  g_gate_main_lanes[TD5_MAX_TOTAL_ACTORS];
+static double  g_gate_lo[TD5_MAX_TOTAL_ACTORS], g_gate_hi[TD5_MAX_TOTAL_ACTORS];   /* this tick's band, 0 / 1 = none */
+static int16_t s_cu_frame[TD5_MAX_TOTAL_ACTORS];         /* span the lane brain's target is a fraction of, -1 none */
+static void ha_knobs(void)
+{
+    if (s_fork_gate >= 0) return;
+    s_fork_gate = td5_env_int("TD5RE_AI_FORK_GATE", 0, 0, 2);   /* measured, NOT shipped: see the note above */
+    s_lane_aim  = td5_env_int("TD5RE_AI_LANE_AIM", 1, 0, 2);
+    s_gate_d0   = td5_env_int("TD5RE_AI_FORK_GATE_D0", 1, 0, 1);            /* hold the side on the fork's own span */
+    s_gate_take_anchor = td5_env_int("TD5RE_AI_FORK_GATE_TAKE_ANCHOR", 0, 0, 1);   /* 1: a taker keeps the old pull to 0.86 */
+    s_gate_flip = td5_env_int("TD5RE_AI_FORK_GATE_FLIP", 1, 0, 1);          /* reach test + room at the mouth */
+    s_gate_r11  = td5_env_int("TD5RE_AI_FORK_GATE_R11", 1, 0, 1);           /* no roll / pull at a rejoin ahead */
+    TD5_LOG_I(LOG_TAG, "fork gate: TD5RE_AI_FORK_GATE=%d, lane aim TD5RE_AI_LANE_AIM=%d (each: 0 off, 1 TD6 tracks, "
+              "2 every shipped track)", s_fork_gate, s_lane_aim);
+}
+/* the gate / lane aim apply on this track (shipped tracks; s_corr_on = a generated track's corridor-aware AI) */
+static int ha_gate_track(void)
+{
+    ha_knobs();
+    if (s_fork_gate <= 0 || s_corr_on) return 0;
+    return (s_fork_gate >= 2 || g_active_td6_level > 0) ? 1 : 0;
+}
+static int ha_aim_track(void)
+{
+    ha_knobs();
+    if (s_lane_aim <= 0 || s_corr_on) return 0;
+    return (s_lane_aim >= 2 || g_active_td6_level > 0) ? 1 : 0;
+}
+
 /* [task#16 netplay determinism 2026-06-15] Private per-car RNG for the branch
  * coin-flip. Seeded at race init from the REPLICATED race seed (decorrelated +
  * mixed with the car's slot index) and advanced ONLY on a sim-tick branch
@@ -5538,6 +5625,8 @@ static void td5_ai_smart_race_init(void) {
         g_smart_target_lane[s] = -1;
         g_smart_lane_dwell[s] = 0;
         g_smart_branch_commit_span[s] = -1;   /* [task#16] no live fork commitment */
+        g_gate_fork[s] = -1; g_gate_take[s] = 0; g_gate_main_lanes[s] = 0;   /* [round H HA step 2] */
+        g_gate_lo[s] = 0.0; g_gate_hi[s] = 1.0; s_cu_frame[s] = -1;
         g_smart_branch_commit_take[s] = 0;
         g_smart_loop_pair_key[s] = -1;        /* [1029 X] no shared-mouth decision */
         g_smart_loop_pair_pick[s] = -1;
@@ -5570,7 +5659,7 @@ static void ai_smart_line_race_init(void)
 {
     int ring = td5_track_get_ring_length();
     int n, s;
-    float *lo = NULL, *hi = NULL, *ref = NULL;
+    float *lo = NULL, *hi = NULL, *ref = NULL, *auth = NULL;
     if (!td5_ai_smart_active() ||
         !td5_ai_line_wanted(g_td5.track_index, g_td5.reverse_direction, g_active_td6_level)) {
         td5_ai_line_clear();
@@ -5581,6 +5670,7 @@ static void ai_smart_line_race_init(void)
     n = ring;
     if (n < 8) { td5_ai_line_clear(); return; }
     ref = (float *)malloc((size_t)n * sizeof(float));
+    auth = (float *)malloc((size_t)n * sizeof(float));   /* [round H HB] the authored coast gate of the reference line */
     if (g_active_td6_level > 0 && td6_ai_band_enabled()) {
         lo = (float *)malloc((size_t)n * sizeof(float));
         hi = (float *)malloc((size_t)n * sizeof(float));
@@ -5588,6 +5678,13 @@ static void ai_smart_line_race_init(void)
     for (s = 0; s < n; s++) {
         int rb = g_route_tables[0] ? ai_route_byte(g_route_tables[0], s, 0) : 128;
         if (ref) ref[s] = (rb >= 0) ? (float)rb / 256.0f : 0.5f;
+        if (auth) {   /* [round H HB] route byte 2, scaled like td5_ai_update_route_threshold ((thr * 0x400) / 0xFF);
+                       * a span past the table reads as no limit (0xFF), as there */
+            int thr = 0xFF;
+            if (g_route_tables[0] && (size_t)(unsigned)s * 3u + 2u < g_route_table_sizes[0])
+                thr = g_route_tables[0][(size_t)(unsigned)s * 3u + 2u];
+            auth[s] = (float)((thr * 0x400) / 0xFF);
+        }
         if (lo && hi) {
             /* the TD6 drivable band between the LEFT and RIGHT route lines,
              * shrunk 10% per side (same band as the lane brain's TD6 clamp) */
@@ -5602,8 +5699,8 @@ static void ai_smart_line_race_init(void)
             lo[s] = ul; hi[s] = ur;
         }
     }
-    td5_ai_line_build(n, g_td5.track_type == TD5_TRACK_CIRCUIT, lo, hi, ref);
-    free(lo); free(hi); free(ref);
+    td5_ai_line_build(n, g_td5.track_type == TD5_TRACK_CIRCUIT, lo, hi, ref, auth);
+    free(lo); free(hi); free(ref); free(auth);
 }
 
 /* Left-rail origin + unit edge vector + road width (all in track units) for a
@@ -6364,6 +6461,8 @@ static void smart_loop_pair_decide(int slot, int da, int db, int span_count)
 static void td5_ai_smart_branch(int slot) {
     g_smart_branch_pull[slot] = 0.0;
     g_smart_branch_umax[slot] = 1.0; g_smart_branch_umin[slot] = 0.0;
+    const int gate_track = ha_gate_track();                 /* [round H HA step 2] */
+    if (slot >= 0 && slot < TD5_MAX_TOTAL_ACTORS) g_gate_fork[slot] = -1;
     const uint8_t *strips = (const uint8_t *)g_strip_span_base;
     int span_count = td5_track_get_span_count();
     if (!strips || span_count <= 0) {
@@ -6412,7 +6511,11 @@ static void td5_ai_smart_branch(int slot) {
         if (look_scan > SMART_PATH_MAX - 1) look_scan = SMART_PATH_MAX - 1;
         smart_build_path(slot, span, span_count, look_scan + 1, ps_scan);
     }
-    for (int d = cm ? 0 : 1; d <= look_scan; d++) {
+    /* [round H HA step 2] the commitment holds ON a split fork's own span (see the FORK GATE note) */
+    const int gate_d0 = gate_track && s_gate_d0 && !cm && slot >= 0 && slot < TD5_MAX_TOTAL_ACTORS &&
+                        strips[(size_t)span * 0x18] == 8 && g_smart_branch_commit_span[slot] == (int16_t)span &&
+                        td5_track_fork_split(span, NULL, NULL);
+    for (int d = (cm || gate_d0) ? 0 : 1; d <= look_scan; d++) {
         int s = span + d;
         if (cm) s = ps_scan[d];
         if (cm && d == 0) {   /* [ROUND 1018 L] inside a block loop's departure mouth: the fork is still D */
@@ -6436,6 +6539,7 @@ static void td5_ai_smart_branch(int slot) {
         } else if (stype != 8 && stype != 11) {
             continue;
         }
+        if (gate_track && s_gate_r11 && stype == 11) continue;   /* [round H HA step 2] a rejoin for a car driving forward: no decision */
         /* [round F FD] past the normal horizon only a LEFT fork counts (see look_scan) */
         if (d > look_base && !(stype == 8 && td5_track_fork_is_left(s))) continue;
         /* [ROUND 1029 X] a loop whose departure mouth is SHARED with a loop on the other side: decide the pair as
@@ -6618,6 +6722,50 @@ static void td5_ai_smart_branch(int slot) {
                     else if (s_sc_mode == 2) take = 1;
                     TD5_LOG_I(LOG_TAG, "ai_shortcut_commit: slot=%d fork=%d take=%d mode=%d", slot, s, take, s_sc_mode);
                 }
+                /* [round H HA step 2] a roll the car cannot reach flips to the side it is on */
+                if (gate_track && s_gate_flip && stype == 8) {
+                    int gm = 0;
+                    double flx, flz, fex, fez, fw;
+                    if (td5_track_fork_split(s, &gm, NULL) && smart_span_frame(span, &flx, &flz, &fex, &fez, &fw)) {
+                        const double e = td5_track_lane_edge_on(span, s, gm);
+                        if (e > 0.0 && e < (double)td5_track_row_lanes(span)) {
+                            const double ub = td5_track_lane_to_u(span, e), us = smart_actor_u(actor, span), m = 700.0 / fw;
+                            const double need = (take ? (ub + m - us) : (us - (ub - m))) * fw;   /* units sideways */
+                            const double left = d > 0 ? (double)d * 1300.0 : 400.0;              /* units of road */
+                            const double other = (take ? (us - (ub - m)) : (ub + m - us)) * fw;  /* to the other side */
+                            static int s_gate_slope = -1, s_gate_cap = -1;
+                            if (s_gate_slope < 0) {
+                                s_gate_slope = td5_env_int("TD5RE_AI_FORK_GATE_SLOPE", 12, 1, 100);   /* % sideways per unit ahead */
+                                s_gate_cap   = td5_env_int("TD5RE_AI_FORK_GATE_CAP", 1, 0, 1);
+                            }
+                            if (need > (double)s_gate_slope * 0.01 * left) {
+                                TD5_LOG_I(LOG_TAG, "ai_fork_gate: slot=%d fork=%d rolled %s, %d units across with %d spans to go -> %s",
+                                          slot, s, take ? "take" : "stay", (int)need, d, take ? "stays" : "takes");
+                                take = !take;
+                            } else if (s_gate_cap && other <= (double)s_gate_slope * 0.01 * left) {
+                                /* ROOM AT THE MOUTH: a road of N lanes takes N - 1 cars side by side through its mouth.
+                                 * Cars already committed to the same side within 6 spans of this one count; one too
+                                 * many and this car goes the other way (when it can reach it). London reverse 727 ->
+                                 * 2409 (2 lanes, 2750 wide): 4 of 6 cars rolled "take" and jammed in the mouth. */
+                                const int side_lanes = take ? (td5_track_row_lanes(span) - (int)e) : (int)e;
+                                const int my_acc = (int)(int16_t)ACTOR_I16(actor, ACTOR_SPAN_ACCUM);
+                                int same = 0, q;
+                                for (q = 0; q < g_traffic_slot_base && q < TD5_MAX_TOTAL_ACTORS; q++) {
+                                    int da;
+                                    if (q == slot || !ai_peer_is_present(q)) continue;
+                                    if (g_smart_branch_commit_span[q] != (int16_t)s || (g_smart_branch_commit_take[q] != 0) != (take != 0)) continue;
+                                    da = (int)(int16_t)ACTOR_I16(actor_ptr(q), ACTOR_SPAN_ACCUM) - my_acc;
+                                    if (da >= -6 && da <= 6) same++;
+                                }
+                                if (same >= (side_lanes > 1 ? side_lanes - 1 : 1)) {
+                                    TD5_LOG_I(LOG_TAG, "ai_fork_gate: slot=%d fork=%d rolled %s, %d car(s) already going that way into %d lane(s) -> %s",
+                                              slot, s, take ? "take" : "stay", same, side_lanes, take ? "stays" : "takes");
+                                    take = !take;
+                                }
+                            }
+                        }
+                    }
+                }
                 if (slot >= 0 && slot < TD5_MAX_TOTAL_ACTORS) {
                     g_smart_branch_commit_span[slot] = (int16_t)s;
                     g_smart_branch_commit_take[slot] = (int8_t)take;
@@ -6677,6 +6825,15 @@ static void td5_ai_smart_branch(int slot) {
                 else if (g_smart_branch_left[slot] == 0) g_smart_branch_umin[slot] = 1.0 - band + 0.3 * lw;
             }
         }
+        /* [round H HA step 2] a split fork: the lane brain holds the target to this side of the lane boundary */
+        if (gate_track && stype == 8 && slot >= 0 && slot < TD5_MAX_TOTAL_ACTORS) {
+            int gm = 0;
+            if (td5_track_fork_split(s, &gm, NULL)) {
+                g_gate_fork[slot] = (int16_t)s;
+                g_gate_take[slot] = (int8_t)(pref > 0.0 ? 1 : 0);
+                g_gate_main_lanes[slot] = (int8_t)gm;
+            }
+        }
         if ((g_ai_frame_counter % 60u) == 0u) {
             TD5_LOG_I(LOG_TAG, "smart_branch: slot=%d fork=%d d=%d type=%d "
                       "main=%d(c%d) branch=%d(c%d) takeable=%d pull=%.2f",
@@ -6734,13 +6891,35 @@ static void td5_ai_smart_lane_bias(int slot) {
      * 468-470) against 1 without it. ZA measured the rule on TD6 branches (and Moscow, line off),
      * where it stays on. TD5RE_AI_BRANCH_FRAME_WITH_LINE=1 applies it with the line too (A/B). */
     const int frame_line_ok = !(td5_ai_line_aim_on() && g_active_td6_level <= 0) ||
-                              s_branch_frame_with_line > 0;
+                              s_branch_frame_with_line > 0 || ai_branch_frame_line_track();   /* [round H HA item 2] */
     const int frame_raw = corr_here ||
                           (s_branch_frame_on > 0 && frame_line_ok && on_branch && span_raw < span_count);
 
     double clx, clz, cex, cez, cwidth;
     if (!smart_span_frame(frame_raw ? span_raw : span, &clx, &clz, &cex, &cez, &cwidth))
         cwidth = SMART_LANE_FALLBACK_WIDTH;
+    /* [round H HA step 2] FORK GATE: the committed side of the split fork ahead, as a band of this span's road.
+     * gate_fork = a gate fork is in range (no anchor pull even when its boundary is not a lane edge of this span yet). */
+    const int fs_span = frame_raw ? span_raw : span;          /* the span this tick's u values are fractions of */
+    int gate_fork = 0, gate_on = 0;
+    double gate_lo = 0.0, gate_hi = 1.0;
+    if (!on_branch && slot >= 0 && slot < TD5_MAX_TOTAL_ACTORS) {
+        g_gate_lo[slot] = 0.0; g_gate_hi[slot] = 1.0;
+        if (g_gate_fork[slot] >= 0) {
+            const double e = td5_track_lane_edge_on(fs_span, (int)g_gate_fork[slot], (int)g_gate_main_lanes[slot]);
+            gate_fork = 1;
+            if (e > 0.0 && e < (double)td5_track_row_lanes(fs_span) && cwidth > 1.0) {
+                const double ub = td5_track_lane_to_u(fs_span, e);
+                double m = 700.0 / cwidth;
+                if (g_gate_take[slot]) { if (m > (1.0 - ub) * 0.5) m = (1.0 - ub) * 0.5; gate_lo = ub + m; }
+                else                   { if (m > ub * 0.5)         m = ub * 0.5;         gate_hi = ub - m; }
+                gate_on = 1;
+                g_gate_lo[slot] = gate_lo; g_gate_hi[slot] = gate_hi;
+            }
+        }
+    } else if (slot >= 0 && slot < TD5_MAX_TOTAL_ACTORS) {
+        g_gate_lo[slot] = 0.0; g_gate_hi[slot] = 1.0;
+    }
 
     int look_span = span + 2;
     if (look_span >= span_count) look_span -= span_count;
@@ -6861,7 +7040,7 @@ static void td5_ai_smart_lane_bias(int slot) {
                 avoid = f;
             }
             target_u = u_base + avoid;                     /* hold authored branch line + avoid */
-        } else if (bpull != 0.0) {
+        } else if (bpull != 0.0 && (!gate_fork || (s_gate_take_anchor && bpull > 0.0))) {
             /* [branch-lookahead 2026-06-23] Use the SAME proven anchors as the
              * rays-OFF path below (0.86 take / 0.18 stay). The old rays-ON anchors
              * (0.72/0.28) were too gentle: near a fork the route line's own u_base
@@ -6964,7 +7143,7 @@ static void td5_ai_smart_lane_bias(int slot) {
                       on_branch ? " [branch]" : "");
     } else if (!on_branch) {
         double pull = g_smart_branch_pull[slot];
-        if (pull != 0.0) {
+        if (pull != 0.0 && (!gate_fork || (s_gate_take_anchor && pull > 0.0))) {
             /* BRANCH dominates near a fork: firmly blend the target toward the
              * chosen side (main = low u for pull<0, branch = high u for pull>0),
              * ramping with fork proximity, so the car arrives correctly placed
@@ -7098,6 +7277,14 @@ static void td5_ai_smart_lane_bias(int slot) {
     if (target_u > 1.0 - clamp_margin) target_u = 1.0 - clamp_margin;
     if (target_u > drop_hi) target_u = drop_hi;   /* [round F FD item D] a lane that ends ahead */
     if (target_u < drop_lo) target_u = drop_lo;
+    if (gate_on) {                                /* [round H HA step 2] last: nothing may move it across the nose */
+        if (target_u < gate_lo) target_u = gate_lo;
+        if (target_u > gate_hi) target_u = gate_hi;
+        if ((g_ai_frame_counter % 60u) == 0u)
+            TD5_LOG_I(LOG_TAG, "ai_fork_gate: slot=%d fork=%d %s band %.3f..%.3f of span %d -> target %.3f (self %.3f)",
+                      slot, (int)g_gate_fork[slot], g_gate_take[slot] ? "take" : "stay", gate_lo, gate_hi, fs_span,
+                      target_u, u_self);
+    }
 
     double best_u = target_u;
 
@@ -7106,6 +7293,26 @@ static void td5_ai_smart_lane_bias(int slot) {
      * target_u is a CONTINUOUS function of the situation (not a discrete lane
      * pick), it doesn't flip tick-to-tick, so no hysteresis/commitment is
      * needed — the rate limit alone keeps it smooth. -------------------------*/
+    /* [round H HA step 2] the target is a fraction of fs_span's road; last tick's was a fraction of another span.
+     * When the two differ in lanes (a fork behind, a rejoin, a lane that ended) carry it over by its lane. */
+    if (ha_aim_track() && slot >= 0 && slot < TD5_MAX_TOTAL_ACTORS) {
+        const int pf = (int)s_cu_frame[slot];
+        const double c0 = g_smart_lane_u[slot];
+        /* only across a road junction (a fork span behind, a corridor end, onto a rejoin span): a lane that merely
+         * ends or begins keeps the fraction, because the route byte the target follows is already the next frame's
+         * (carried by lane there, the target sat 1350 units left of its line after Cape reverse 56 and hit the wall) */
+        if (pf >= 0 && pf != fs_span && c0 >= 0.0 && c0 <= 1.0 && g_strip_span_base &&
+            td5_track_row_lanes(pf) != td5_track_row_lanes(fs_span) &&
+            (((const uint8_t *)g_strip_span_base)[(size_t)pf * 0x18] == 8 ||
+             ((const uint8_t *)g_strip_span_base)[(size_t)pf * 0x18] == 10 ||
+             ((const uint8_t *)g_strip_span_base)[(size_t)fs_span * 0x18] == 11)) {
+            double ln = td5_track_u_to_lane(pf, c0);
+            int q = pf, k;
+            for (k = 0; k < 3 && q >= 0 && q != fs_span; k++) q = td5_track_lane_walk(q, &ln, NULL);
+            g_smart_lane_u[slot] = (q == fs_span) ? td5_track_lane_to_u(fs_span, ln) : u_self;
+        }
+        s_cu_frame[slot] = (int16_t)fs_span;
+    }
     double cu = g_smart_lane_u[slot];
     if (cu < 0.0 || cu > 1.0) cu = u_self;     /* first sight / post-reset snap */
     double max_du = 0.022 + skill * 0.028;     /* ~2.2%..5% of road width per tick */
@@ -7159,6 +7366,14 @@ static void td5_ai_smart_lane_bias(int slot) {
     int32_t cur = (int32_t)((cu - u_base) * cwidth);
     rs[RS_TRACK_OFFSET_BIAS] = cur;
 #ifndef TD5RE_RELEASE
+    if (slot >= 0 && slot < TD5_MAX_TOTAL_ACTORS) {   /* [round H HA] DEV: the stall dossier reads this */
+        TD5_HaLaneDbg *d = &g_ha_lane_dbg[slot];
+        const double bp = g_smart_branch_pull[slot];
+        d->tgt = (int16_t)(best_u * 1000.0); d->cu = (int16_t)(cu * 1000.0); d->base = (int16_t)(u_base * 1000.0);
+        d->self = (int16_t)(u_self * 1000.0); d->pull = (int16_t)(bp * 100.0);
+        d->mode = (int8_t)(on_branch ? 1 : bp != 0.0 ? 2 : (td5_ai_line_aim_on() && span_raw < ring_len) ? 3 : 4);
+        d->avoid = (int16_t)(rays_on ? se.avoid_u * 1000.0 : 0); d->front = (int16_t)(rays_on ? (se.front_clear > 30000.0 ? 30000 : se.front_clear) : -1);
+    }
     {   /* DEV [R1017 S]: TD5RE_AI_LANE_DIAG=<slot> logs the lane brain EVERY tick */
         static int s_ld = -2;
         if (s_ld == -2) s_ld = td5_env_int("TD5RE_AI_LANE_DIAG", -1, -1, 15);
@@ -7573,6 +7788,17 @@ static int s_fd_min = 400;       /* TD5RE_AI_FOLLOW_MIN       standing gap, unit
 static int s_fd_lat_pct = 115;   /* TD5RE_AI_FOLLOW_LAT_PCT   % of (hwA+hwB)   */
 static int s_fd_brake_ttc = 26;  /* TD5RE_AI_FOLLOW_BRAKE_TTC ticks to contact */
 static int s_fd_floor = 45;      /* TD5RE_AI_FOLLOW_FLOOR     % throttle floor */
+/* [round H HB] YIELD TO A STOPPED CAR. The time-to-contact brake above is a FOLLOWING rule: at 26 ticks it starts
+ * braking 9600 units short of a car standing still in front of a car at 370 u/t, which needs ~17000 to stop at the
+ * 4 u/t^2 the line plans its own braking with, and the scan reaches only lookahead spans (3..8) ahead. On Moscow's
+ * branch (police row, line on, GC2's pre-rain values) an AI racer saw the stopped, busted player at 3428 units
+ * clear closing at 370 u/t (follow_brake ttc=9.2) and hit it at 59 km/h in the BUSTED hold. A car in my lane slower
+ * than TD5RE_AI_YIELD_VSTOP u/t is braked for by STOPPING distance, (v^2 - vp^2) / (2 a) + the standing gap, and is
+ * looked for as far ahead as that distance reaches. TD5RE_AI_YIELD_STOPPED=0 = off (the TTC rule only). */
+static int s_fd_yield = 1;       /* TD5RE_AI_YIELD_STOPPED   1 = on                 */
+static int s_fd_yield_vstop = 30;/* TD5RE_AI_YIELD_VSTOP     u/t: "stopped" below   */
+static int s_fd_yield_decel = 400;/* TD5RE_AI_YIELD_DECEL    1/100 u/t^2 assumed    */
+static int s_fd_yield_racers = 1;/* TD5RE_AI_YIELD_RACERS   1 = only a stopped RACER (traffic: the avoidance) */
 
 static void ai_follow_read_knobs(void)
 {
@@ -7584,6 +7810,12 @@ static void ai_follow_read_knobs(void)
     s_fd_lat_pct  = td5_env_int("TD5RE_AI_FOLLOW_LAT_PCT",  115, 10, 1000);
     s_fd_brake_ttc= td5_env_int("TD5RE_AI_FOLLOW_BRAKE_TTC", 26,  0, 400);
     s_fd_floor    = td5_env_int("TD5RE_AI_FOLLOW_FLOOR",     45,  0, 100);
+    s_fd_yield       = td5_env_int("TD5RE_AI_YIELD_STOPPED", 1, 0, 1);      /* [round H HB] */
+    s_fd_yield_vstop = td5_env_int("TD5RE_AI_YIELD_VSTOP",  30, 1, 1024);
+    s_fd_yield_decel = td5_env_int("TD5RE_AI_YIELD_DECEL", 400, 50, 4000);
+    s_fd_yield_racers = td5_env_int("TD5RE_AI_YIELD_RACERS", 1, 0, 1);
+    TD5_LOG_I(LOG_TAG, "ai_follow: TD5RE_AI_YIELD_STOPPED=%d (brake by stopping distance for a car under %d u/t, "
+              "decel %.2f u/t^2)", s_fd_yield, s_fd_yield_vstop, s_fd_yield_decel / 100.0);
     TD5_LOG_I(LOG_TAG, "ai_follow_dist: %s (TD5RE_AI_FOLLOW_DIST) headway=%d ticks min=%d "
               "lat=%d%% brake_ttc=%d floor=%d%%",
               s_fd_on ? "ON (bumper gap in world units)" : "OFF (master span-gap rule)",
@@ -7609,7 +7841,7 @@ static void ai_follow_extent(char *actor, double *half_w, double *half_len)
  * Candidates are the same peer set the span-gap rule scans (present, same
  * traffic partition, within [-1 .. lookahead] spans), so this cannot react to a
  * car on an unrelated part of the track. */
-static int ai_follow_nearest(int slot, int span_raw, int span_count, int lookahead,
+static int ai_follow_nearest(int slot, int span_raw, int span_count, int lookahead, int far_la,
                              double *out_clear, int32_t *out_peer_v)
 {
     char *self = actor_ptr(slot);
@@ -7643,7 +7875,13 @@ static int ai_follow_nearest(int slot, int span_raw, int span_count, int lookahe
         a = actor_ptr(i);
         if (!a) continue;
         gap = smart_span_gap(span_raw, (int)ACTOR_I16(a, ACTOR_SPAN_RAW), span_count);
-        if (gap < -1 || gap > lookahead) continue;
+        if (gap < -1 || gap > (far_la > lookahead ? far_la : lookahead)) continue;
+        if (gap > lookahead) {   /* [round H HB] past the follow scan: only a stopped car (yield) */
+            int32_t pv = ACTOR_I32(a, ACTOR_LONGITUDINAL_SPEED);
+            if (s_fd_yield_racers && i >= g_traffic_slot_base) continue;
+            if (pv < 0) pv = -pv;
+            if ((double)pv / 256.0 >= (double)s_fd_yield_vstop) continue;
+        }
         px = (double)(ACTOR_I32(a, ACTOR_WORLD_POS_X) >> 8);
         pz = (double)(ACTOR_I32(a, ACTOR_WORLD_POS_Z) >> 8);
         dx = px - ox; dz = pz - oz;
@@ -7670,14 +7908,37 @@ static int ai_follow_apply(int slot, char *actor, int span_raw, int span_count,
     double clear = 0.0, v, vp, dv, want, hf, r, f;
     int32_t peer_v = 0, self_speed;
     int16_t thr;
-    int peer = ai_follow_nearest(slot, span_raw, span_count, lookahead, &clear, &peer_v);
-    if (peer < 0) return 0;
-
+    int far_la = 0, peer;
     self_speed = ACTOR_I32(actor, ACTOR_LONGITUDINAL_SPEED);
     v  = (double)self_speed / 256.0;
+    const int yield = s_fd_yield && slot >= 0 && slot < g_traffic_slot_base;   /* [round H HB] racers only */
+    if (yield && v > 0.0) {   /* [round H HB] scan as far as my stopping distance reaches (1500-unit spans) */
+        const double a = (double)s_fd_yield_decel / 100.0;
+        far_la = (int)((v * v / (2.0 * a) + (double)s_fd_min) / 1500.0) + 1;
+        if (far_la > 24) far_la = 24;
+    }
+    peer = ai_follow_nearest(slot, span_raw, span_count, lookahead, far_la, &clear, &peer_v);
+    if (peer < 0) return 0;
+
     vp = (double)peer_v / 256.0;
     dv = v - vp;                                   /* >0 = closing */
     if (v <= 0.0) return 1;                        /* stopped / reversing: nothing to ease */
+
+    /* [round H HB] a stopped car in my lane: brake by stopping distance (see TD5RE_AI_YIELD_STOPPED) */
+    if (yield && dv > 0.0 && fabs(vp) < (double)s_fd_yield_vstop &&
+        !(s_fd_yield_racers && peer >= g_traffic_slot_base)) {
+        const double a = (double)s_fd_yield_decel / 100.0;
+        const double stop = (v * v - vp * vp) / (2.0 * a) + (double)s_fd_min;
+        if (clear < stop) {
+            ACTOR_U8(actor, ACTOR_BRAKE_FLAG)       = 1;
+            ACTOR_I16(actor, ACTOR_ENCOUNTER_STEER) = 0;
+            ACTOR_U8(actor, ACTOR_THROTTLE_STATE)   = 1;
+            if ((g_ai_frame_counter % 60u) == 0u)
+                TD5_LOG_I(LOG_TAG, "follow_yield: slot=%d span=%d peer=%d clear=%.0f stop=%.0f v=%.0f peer_v=%.0f",
+                          slot, span_raw, peer, clear, stop, v, vp);
+            return 1;
+        }
+    }
 
     /* Aggression shortens the headway the same way the span rule shortened
      * `desired`: clean keeps a bigger cushion, aggressive tucks in. */
@@ -7872,6 +8133,28 @@ static void td5_ai_smart_speed_core(int slot) {
                    co.apex_d <= (4 + (int)(skill * 6.0f))) {
             /* slow-in: ease toward the corner cap before the apex */
             int v = (int)((double)thr0 * co.speed_cap);
+            /* [round H HA step 1] The cap scales the THROTTLE whatever the speed, so a car that is already crawling
+             * (stopped by a wall or a car before a sharp bend) pulls away on 27..60% throttle: London main 454-459,
+             * slot 3: 8..15 u/t for 430 ticks at throttle 68..156 of 256. Below TD5RE_AI_CORNER_CAP_MIN_V u/t
+             * (100; no corner on a shipped track is slower: the slowest racing-line speed is 160) the cap does
+             * not cut the throttle. 0 = always cut (master). TD6 tracks only, where it was measured: it also acts at
+             * every race start (cap 0.99 at 0 u/t), and on Newcastle that 1% of launch throttle turned
+             * zc-smart-newcastle-shipped from 0 stalls into a 4-car pile-up at 375-388 on the default seed.
+             * TD5RE_AI_CORNER_CAP_MIN_V_TD5=1 applies it on TD5 and generated tracks too. */
+            static int s_cap_min_v = -1, s_cap_min_td5 = 0;
+            if (s_cap_min_v < 0) {
+                s_cap_min_v = td5_env_int("TD5RE_AI_CORNER_CAP_MIN_V", 100, 0, 2000);
+                s_cap_min_td5 = td5_env_int("TD5RE_AI_CORNER_CAP_MIN_V_TD5", 0, 0, 1);
+                TD5_LOG_I(LOG_TAG, "smart_ray_corner: no throttle cut under %d u/t on %s (TD5RE_AI_CORNER_CAP_MIN_V, _TD5=%d)",
+                          s_cap_min_v, s_cap_min_td5 ? "every track" : "TD6 tracks", s_cap_min_td5);
+            }
+            if (s_cap_min_v > 0 && (g_active_td6_level > 0 || s_cap_min_td5) && self_speed >= 0 &&
+                (self_speed >> 8) < s_cap_min_v) {
+                if ((g_ai_frame_counter % 60u) == 0u)
+                    TD5_LOG_I(LOG_TAG, "smart_ray_corner: slot=%d cap=%.2f not applied at %d u/t (crawl)", slot, co.speed_cap,
+                              (int)(self_speed >> 8));
+                v = (int)thr0;
+            }
             if (v < 0) v = 0;
             ACTOR_I16(actor, ACTOR_ENCOUNTER_STEER) = (int16_t)v;
             if (co.speed_cap < 0.55 && self_speed > 0xA000 && co.apex_d <= 2) {
@@ -8768,6 +9051,56 @@ void td5_ai_update_track_behavior(int slot) {
                 route_byte = ai_corr_exit_rb(slot, (int)ACTOR_I16(actor, ACTOR_SPAN_RAW), target_span, route_byte);   /* [round F FD] */
                 (void)ai_fork_aim_frame(slot, (int)ACTOR_I16(actor, ACTOR_SPAN_RAW), target_span,
                                         &route_byte, &lateral_bias);          /* [R1029 W] */
+                /* [round H HA step 2] LANE AIM: the lane brain's target followed lane by lane down the car's path
+                 * (see the FORK GATE + LANE AIM note). Plain same-lanes road ahead on the ring keeps the aim above. */
+                int lane_aimed = 0;
+                ha_knobs();
+                if (ha_aim_track() && td5_ai_smart_active() && slot >= 0 &&
+                    slot < TD5_MAX_TOTAL_ACTORS && slot < g_traffic_slot_base) {
+                    const int raw_a = (int)ACTOR_I16(actor, ACTOR_SPAN_RAW);
+                    double cu_a = g_smart_lane_u[slot];
+                    if (raw_a >= 0 && raw_a < span_count && (int)s_cu_frame[slot] == raw_a && cu_a >= 0.0 && cu_a <= 1.0) {
+                        double ln, cum = 0.0;
+                        int q = raw_a, k, ch = 0, c = 0, take_lost = 0;
+                        const int on_corr = raw_a >= ring_len;
+                        /* A car COMMITTED to take the fork in the reach whose target lane is not in the corridor's
+                         * lanes yet: followed by lane it aims down the main road and stays there unless its target
+                         * gets across in time (the walker decides by sub-lane anyway). Pelton 59: pit-lane entries
+                         * 4 / 4 / 2 over 3 seeds became 2 / 2 / 0. TD5RE_AI_LANE_AIM_KEEP_TAKE=1 keeps the old aim for
+                         * such a car (into the corridor, the TD6 sight rule below): the entries come back (4 / 5 / 2)
+                         * and so do the late swerves into corridor mouths: 7 rows x 3 seeds, branch stalls 12 -> 21,
+                         * racer stall ticks 8555 -> 13579. Default 0. */
+                        static int s_keep_take = -1;
+                        if (s_keep_take < 0) s_keep_take = td5_env_int("TD5RE_AI_LANE_AIM_KEEP_TAKE", 0, 0, 1);
+                        const int take_fork = (s_keep_take && g_smart_branch_commit_take[slot])
+                                              ? (int)g_smart_branch_commit_span[slot] : -1;
+                        if (cu_a < g_gate_lo[slot]) cu_a = g_gate_lo[slot];
+                        if (cu_a > g_gate_hi[slot]) cu_a = g_gate_hi[slot];
+                        ln = td5_track_u_to_lane(raw_a, cu_a);
+                        for (k = 0; k < 4 && q >= 0; k++) {
+                            const int p = q;
+                            double ax, az, bx, bz;
+                            q = td5_track_lane_walk(q, &ln, &c);
+                            ch |= c;
+                            if (q < 0) break;
+                            if (p == take_fork && q == p + 1) take_lost = 1;
+                            /* a corridor's spans can be half as long again as the ring's: stop at the ring's 4-span reach */
+                            if (on_corr && smart_span_mid(p, span_count, &ax, &az) && smart_span_mid(q, span_count, &bx, &bz)) {
+                                cum += sqrt((bx - ax) * (bx - ax) + (bz - az) * (bz - az));
+                                if (k >= 1 && cum >= 5900.0) { k++; break; }
+                            }
+                        }
+                        /* a road junction inside the reach, or the car is on a corridor; a lane that ends or begins
+                         * on the ring keeps the route-byte aim (its byte is the next frame's own) */
+                        if (q >= 0 && q < span_count && !take_lost && ((ch & 1) || on_corr)) {
+                            int rb = (int)(td5_track_lane_to_u(q, ln) * 256.0);
+                            if (rb < 10) rb = 10;
+                            if (rb > 246) rb = 246;
+                            target_span = q; route_byte = rb; lateral_bias = 0;
+                            lane_aimed = 1;
+                        }
+                    }
+                }
                 za_knobs();
                 if (s_td6_branch_sight_on && g_active_td6_level > 0) {   /* [round Z ZA] */
                     const int ring_s = td5_track_get_ring_length();
@@ -8779,7 +9112,7 @@ void td5_ai_update_track_behavior(int slot) {
                      * alone aims at the high side of the MAIN span ahead and crosses the fork
                      * at the divider (London 252 -> 2163: sub-lane 3.49 of a 3-lane split).
                      * The lateral bias is a main-road offset, so it is not applied there. */
-                    if (ring_s > 0 && raw_s <= ring_s && target_span <= ring_s &&
+                    if (!lane_aimed && ring_s > 0 && raw_s <= ring_s && target_span <= ring_s &&
                         td5_ai_mode() != TD5_AI_MODE_CLASSIC && slot >= 0 && slot < TD5_MAX_TOTAL_ACTORS &&
                         g_smart_branch_commit_take[slot] && g_smart_branch_commit_span[slot] >= raw_s &&
                         g_strip_span_base) {
@@ -8835,6 +9168,11 @@ void td5_ai_update_track_behavior(int slot) {
                      * the moderate-left band which turns the car slowly, matching
                      * the original's behavior. */
                     int32_t target_angle = ai_angle_from_vector(dx, dz) & 0xFFF;
+#ifndef TD5RE_RELEASE
+                    if (slot >= 0 && slot < TD5_MAX_TOTAL_ACTORS) {   /* [round H HA] DEV: stall dossier */
+                        g_ha_lane_dbg[slot].tang = (int16_t)target_angle; g_ha_lane_dbg[slot].tspan = (int16_t)target_span;
+                    }
+#endif
 
                     /* Solo-mode target_angle smoothing (port-only, 2026-05-22).
                      *
@@ -9865,6 +10203,7 @@ static void ai_update_single_racer(int slot) {
          * the racing-line throttle/steer with a short steer-away burst so it
          * peels off instead of grinding forever. Port-only; no-op when disabled
          * or when the car is making normal forward progress. */
+        racer_wall_release(slot);          /* [round H HA step 1] before the car-on-car pass reads this tick's contact flag */
         racer_collision_escape(slot);
         /* UpdateVehicleActor would follow here in the physics module */
         break;

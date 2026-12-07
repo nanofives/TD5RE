@@ -282,6 +282,14 @@ typedef struct {
 void td5_traffic_smart_reset(void);
 void traffic_collision_escape(int slot);
 void racer_collision_escape(int slot);
+void racer_wall_release(int slot);   /* [round H HA step 1] */
+/* [round H HA] rail touches of racer slots, noted by td5_physics_wall_response (pure sim state) */
+int     td5_ai_wall_touch_age(int slot, int *angle, int *side);
+#ifndef TD5RE_RELEASE
+/* [round H HA] DEV: what the SMART lane brain decided this tick (the stall dossier reads it) */
+typedef struct { int16_t tgt, cu, base, self; int8_t mode; int16_t pull; int16_t avoid; int16_t front; int16_t tang, tspan; } TD5_HaLaneDbg;
+extern TD5_HaLaneDbg g_ha_lane_dbg[TD5_MAX_TOTAL_ACTORS];
+#endif
 
 /* ========================================================================
  * Functions defined in the remaining td5_ai.c (racer AI / Smart Opponent AI),

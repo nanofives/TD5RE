@@ -84,6 +84,11 @@ void td5_ai_update_track_behavior(int slot);
  * accumulator of these to detect a persistent car-vs-car grind. Safe no-op for
  * out-of-range slots; cheap (two field writes). */
 void td5_ai_note_v2v_contact(int slot, int peer);
+/* [round H HA] Physics wall hook: racer `slot` touched a rail this tick (wall tangent angle, 1 left / 2 right). */
+void td5_ai_note_wall_contact(int slot, int wall_angle, int side);
+/* [round H HA step 1] racer wall release: per-race counters, and the phase of one slot (0 idle, 1 peel, 2 reverse). */
+void td5_ai_wall_release_stats(int *engaged, int *freed, int *gave_up, int *reverses, int *ticks);
+int  td5_ai_wall_release_active(int slot);
 void td5_ai_update_steering_bias(int *route_state, int32_t steer_weight);
 int  td5_ai_update_route_threshold(int slot);
 void td5_ai_update_track_offset_bias(int slot);
