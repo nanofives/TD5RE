@@ -27,6 +27,8 @@ typedef struct {
     int turned;         /* [feature 4] of them turned round so their front faces that street */
     int plaza_ring;     /* [round G GC2 item 8] spots refused: inside a ring of paths (a plaza's paved centre) */
     int spread_moved;   /* [round G GC2 item 8] parks whose kind the spread rule changed from the hash pick */
+    int crown_drop;     /* [round G GC2 item 8] trees left out because their crown would reach a piece         */
+    int audit_crown;    /* [round G GC2 item 8] emitted trees whose crown reaches a piece (must be 0)          */
     int audit_road, audit_water, audit_piece, audit_blocked;   /* [round G GC item 4] stamped footprints on a road / on water /
                                                                  * over another piece / blocked by the caller: all must be 0 */
 } TD5_RoamSetpieceStats;

@@ -1119,6 +1119,7 @@ struct TG_TileCtx {
      * x then z, tile-local; the plaza trees of the same park keep off them */
     double   sp_rect[16][8];
     double   sp_bare[8];                 /* [round G GC item 4] the last stamped piece, no pad (the audit) */
+    double   sp_bare_all[16][8];         /* [round G GC2 item 8] every stamped piece, no pad (the tree crowns keep off) */
     int      nsp;
     /* [G5] every pavement slab / island quad this tile emitted (x y z per corner, tile-local), so a footpath
      * laid after the pavement stands on top of one it crosses */
@@ -4009,6 +4010,22 @@ static int sc_plaza_tree_var(const TG_TileCtx *c, const TD5_GeoArea *a)
     return (int)(a->id_hash % (unsigned)TD5_TG_TREE_VARIANTS);
 }
 
+/* [round G GC2 item 8] does a tree crown (trunk at x, z tile-local, crown half width hw) reach a set piece of this tile?
+ * The piece's bare footprint (its full extents, sails and eaves included) grown by the crown: a trunk outside it keeps
+ * every leaf off the piece. TD5RE_ROAM_SETPIECE_TREE_CROWN=0: the old rule (a trunk off the footprint + 1.5 m). */
+static int sc_sp_tree_crown_on(void)
+{
+    static int s_on = -1;
+    if (s_on < 0) s_on = td5_env_int("TD5RE_ROAM_SETPIECE_TREE_CROWN", 1, 0, 1);
+    return s_on;
+}
+static int sc_sp_crown_hits(const TG_TileCtx *c, double x, double z, double hw)
+{
+    int q;
+    for (q = 0; q < c->nsp; q++) if (sc_sp_in_quad(c->sp_bare_all[q], c->sp_bare_all[q] + 4, x, z, hw)) return 1;
+    return 0;
+}
+
 static int sc_emit_trees(TG_TileCtx *c, const TD5_GeoArea *a, const double *rx, const double *rz, int n)
 {
     const int tv = sc_plaza_tree_var(c, a);
@@ -4038,7 +4055,8 @@ static int sc_emit_trees(TG_TileCtx *c, const TD5_GeoArea *a, const double *rx, 
                     {   /* [round F FE] not under a set piece the park hosts */
                         int q, under = 0;
                         for (q = 0; q < c->nsp && !under; q++) under = sc_sp_in_quad(c->sp_rect[q], c->sp_rect[q] + 4, gx, gz, 0.0);
-                        if (under) { if (pass == 1) c->st.setp.tree_skip++; continue; }
+                        if (!under && sc_sp_tree_crown_on() && sc_sp_crown_hits(c, gx, gz, tw * 0.5)) under = 2;   /* [round G GC2] */
+                        if (under) { if (pass == 1) { c->st.setp.tree_skip++; if (under == 2) c->st.setp.crown_drop++; } continue; }
                     }
                     if (sc_canopy_m(c, gx, gz) >= 0) {
                         int ddx, ddz, best = 0;
@@ -4081,6 +4099,7 @@ static int sc_emit_trees(TG_TileCtx *c, const TD5_GeoArea *a, const double *rx, 
                     c->st.trees++;
                     c->st.plaza_tree_var[tv]++;                           /* [integ L] */
                     if (!st_push_pos(c, gx, gz, tw * 0.5 * 0.8)) return 0;   /* [roam LA] the canopy census (ST_CROWN_COVER) */
+                    if (sc_sp_crown_hits(c, gx, gz, tw * 0.5)) c->st.setp.audit_crown++;   /* [round G GC2 item 8] */
                 }
             }
         }
@@ -4398,6 +4417,7 @@ static int sc_emit_plazas(TD5_RoamScnSource *s, TG_TileCtx *c, const ScArea *ar,
                     if (sc_sp_blocked(&spu, bx, bz)) c->st.setp.audit_blocked++;
                 }
                 if (!st_push_ring(c, c->sp_rect[c->nsp], c->sp_rect[c->nsp] + 4, 4)) { free(lmap); return 0; }   /* street + lot trees */
+                memcpy(c->sp_bare_all[c->nsp], c->sp_bare, sizeof c->sp_bare);   /* [round G GC2 item 8] */
                 c->nsp++;
             }
         }
@@ -6776,11 +6796,12 @@ static int sc_emit_street_trees(TG_TileCtx *c)
         for (i = 0; i < c->ntcand && ok; i++) {
             const struct ScTreeCand *t = &c->tcand[i];
             const int rule = t->kind >= 3, tk = rule ? 3 : t->kind;
-            int a, hit = 0, inb = 0, dbl = 0;
+            int a, hit = 0, inb = 0, dbl = 0, crown = 0;
             if (rule != pass) continue;
             for (a = 0; a < t->nalt; a++) {
                 if (t->kind != 2 && !st_inside(c, t->x[a], t->z[a])) continue;
                 if (c->tb_on && st_in_bld(c, t->x[a], t->z[a])) { inb++; continue; }      /* [roam PD] */
+                if (sc_sp_tree_crown_on() && sc_sp_crown_hits(c, t->x[a], t->z[a], t->hw)) { crown++; continue; }   /* [round G GC2] */
                 if (rule && st_tree_near(c, t->x[a], t->z[a], ST_M(RT_DOUBLE_M))) { dbl++; continue; }
                 if (st_keep_hit(kp, nk, t->x[a], t->z[a], t->y[a], t->hw * ST_CROWN_COVER, rule ? ST_M(RT_FURN_M) : 0.0)) {
                     hit++; continue;
@@ -6788,6 +6809,7 @@ static int sc_emit_street_trees(TG_TileCtx *c)
                 break;
             }
             if (a >= t->nalt) {
+                if (crown) c->st.setp.crown_drop++;                           /* [round G GC2 item 8] */
                 if (rule) {
                     if (dbl) c->st.rt_double++; else if (hit) c->st.rt_furn++; else if (inb) c->st.tb_drop[3]++;
                     else c->st.rt_border++;
@@ -6825,6 +6847,7 @@ static int sc_emit_street_trees(TG_TileCtx *c)
                           t->kind, t->x[a] + (double)c->org_x, t->z[a] + (double)c->org_z, t->y[a], t->hw, t->th, t->var);
 #endif
             if (!st_push_pos(c, t->x[a], t->z[a], t->hw * ST_CROWN_COVER)) { ok = 0; break; }
+            if (sc_sp_crown_hits(c, t->x[a], t->z[a], t->hw)) c->st.setp.audit_crown++;   /* [round G GC2 item 8] */
         }
     }
     free(kp);
@@ -11114,7 +11137,7 @@ int td5_roam_scn_dev_cli(const char *cmdline)
         fprintf(stderr, "%s\n", ln);
     }
     {   /* [round F FE feature 3] the set pieces in the parks */
-        char ln[900], bp[400];
+        char ln[1400], bp[400];
         TD5_RoamSetpieceStats P;
         int q, w = 0;
         memset(&P, 0, sizeof P);
@@ -11125,6 +11148,7 @@ int td5_roam_scn_dev_cli(const char *cmdline)
             P.parks += r->parks; P.eligible += r->eligible; P.gated += r->gated; P.no_fit += r->no_fit;
             P.placed += r->placed; P.tree_skip += r->tree_skip; P.square += r->square; P.faced += r->faced; P.turned += r->turned;
             P.plaza_ring += r->plaza_ring; P.spread_moved += r->spread_moved;
+            P.crown_drop += r->crown_drop; P.audit_crown += r->audit_crown;
             P.audit_road += r->audit_road; P.audit_water += r->audit_water; P.audit_piece += r->audit_piece;
             P.audit_blocked += r->audit_blocked;
             for (k = 0; k < 48; k++) P.by_piece[k] += r->by_piece[k];
@@ -11135,10 +11159,12 @@ int td5_roam_scn_dev_cli(const char *cmdline)
         snprintf(ln, sizeof ln, "roam set pieces [round F FE]: designed squares left out %d, parks %d, >= 1200 m2 %d, gated in %d, "
                  "no spot %d, placed %d (%s ), faced to their street %d (turned round %d), plaza trees left out under them %d (TD5RE_ROAM_SETPIECES=%d "
                  "PCT=%d) | audit [round G GC]: on a road %d, on a footway/plaza item/building/water/piece %d, on water %d, over a piece %d "
-                 "(TD5RE_ROAM_SETPIECE_GUARD=%d) | spots in a plaza ring refused %d, kinds moved by the spread %d",
+                 "(TD5RE_ROAM_SETPIECE_GUARD=%d) | spots in a plaza ring refused %d, kinds moved by the spread %d | tree crowns "
+                 "reaching a piece %d (trees dropped for their crown %d, TD5RE_ROAM_SETPIECE_TREE_CROWN=%d)",
                  P.square, P.parks, P.eligible, P.gated, P.no_fit, P.placed, bp, P.faced, P.turned, P.tree_skip, td5_roam_setpiece_enabled(),
                  td5_env_int("TD5RE_ROAM_SETPIECE_PCT", 100, 0, 100), P.audit_road, P.audit_blocked, P.audit_water, P.audit_piece,
-                 td5_env_int("TD5RE_ROAM_SETPIECE_GUARD", 1, 0, 1), P.plaza_ring, P.spread_moved);
+                 td5_env_int("TD5RE_ROAM_SETPIECE_GUARD", 1, 0, 1), P.plaza_ring, P.spread_moved, P.audit_crown, P.crown_drop,
+                 sc_sp_tree_crown_on());
         TD5_LOG_I(LOG_TAG, "%s", ln);
         if (f) fprintf(f, "# %s\n", ln);
         fprintf(stderr, "%s\n", ln);
