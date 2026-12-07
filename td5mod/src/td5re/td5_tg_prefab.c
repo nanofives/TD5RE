@@ -244,6 +244,67 @@ int tg_pool_src(int pool, int *level, int *page)
     return 1;
 }
 
+/* ============================================================================
+ * [round G GC2 item 8] ROAM EXTRA PAGES: set pieces from other levels and the generator in the free-roam parks.
+ * The roam host keeps the identity map (level023's pool pages in the landmark block, so nothing roam already wears
+ * moves). Its TEXTURES.DAT gets up to TD5_TG_ROAM_EXTRA_MAX more pages appended after TD5_TG_PAGE_COUNT (roam never
+ * writes mast-arm street plates there: its own plate atlas starts at TD5_TG_PAGE_COUNT + TD5_TG_MASTARM_PAGES_MAX),
+ * holding the other pool pages of the pieces named in TD5RE_ROAM_SETPIECE_EXTRA (comma list of k_tg_prefabs names,
+ * in order; a piece is admitted only when all its pages fit; "none" = none). Strip builds never see the map: it is
+ * read only by the roam park pool (tg_prefab_city_ok) and by the mesh writer for a page the identity map lacks.
+ * Built once on the main thread (tg_roam_extra_init: the roam host prepare, the scenery dev CLI) before any worker
+ * reads it. */
+#define TD5_TG_ROAM_EXTRA_MAX TD5_TG_MASTARM_PAGES_MAX
+/* [round G GC2 item 8] the six the orchestrator read in frames and let in (2026-12-07): L4.lm08 (12 pages, an open
+ * side face) and L6.lm08 (a plain townhouse block) stay out. 24 of the 32 pages. */
+static const char *k_roam_extra_default = "B.chapel,B.watertower,B.windmill,L10.lm05,L16.lm02,L17.lm13";
+static int           s_rx_init, s_rx_n;
+static short         s_rx_pool[TD5_TG_ROAM_EXTRA_MAX];        /* extra page j -> pool page        */
+static short         s_rx_of[TD5_TG_PREFAB_PAGES];            /* pool page -> extra page j, -1    */
+static unsigned char s_rx_piece[TD5_TG_PREFAB_N];             /* 1 = the piece's pages all mapped */
+static int sp_piece_pages(int pf, short *out, int cap);
+
+void tg_roam_extra_init(void)
+{
+    const char *list;
+    char buf[512];
+    char *tok, *ctx = NULL;
+    int i;
+    if (s_rx_init) return;
+    s_rx_n = 0;
+    for (i = 0; i < TD5_TG_PREFAB_PAGES; i++) s_rx_of[i] = -1;
+    memset(s_rx_piece, 0, sizeof s_rx_piece);
+    list = getenv("TD5RE_ROAM_SETPIECE_EXTRA");
+    if (!list || !*list) list = k_roam_extra_default;
+    snprintf(buf, sizeof buf, "%s", list);
+    for (tok = strtok_s(buf, ", ", &ctx); tok; tok = strtok_s(NULL, ", ", &ctx)) {
+        short pg[128];
+        int pf = -1, n, need = 0, k;
+        if (strcmp(tok, "none") == 0) break;
+        for (i = 0; i < TD5_TG_PREFAB_N; i++) if (strcmp(k_tg_prefabs[i].name, tok) == 0) { pf = i; break; }
+        if (pf < 0) { TD5_LOG_W(LOG_TAG, "[ROAM EXTRA] '%s' is not a prefab name", tok); continue; }
+        n = sp_piece_pages(pf, pg, 128);
+        for (k = 0; k < n; k++) if (pg[k] >= TD5_TG_LM_PAGES && pg[k] < TD5_TG_PREFAB_PAGES && s_rx_of[pg[k]] < 0) need++;
+        if (s_rx_n + need > TD5_TG_ROAM_EXTRA_MAX) {
+            TD5_LOG_W(LOG_TAG, "[ROAM EXTRA] %s needs %d more page(s), %d of %d used: left out", tok, need, s_rx_n,
+                      TD5_TG_ROAM_EXTRA_MAX);
+            continue;
+        }
+        for (k = 0; k < n; k++)
+            if (pg[k] >= TD5_TG_LM_PAGES && pg[k] < TD5_TG_PREFAB_PAGES && s_rx_of[pg[k]] < 0) {
+                s_rx_pool[s_rx_n] = pg[k];
+                s_rx_of[pg[k]] = (short)s_rx_n++;
+            }
+        s_rx_piece[pf] = 1;
+        TD5_LOG_I(LOG_TAG, "[ROAM EXTRA] %s admitted (%d new page(s), %d of %d used)", tok, need, s_rx_n, TD5_TG_ROAM_EXTRA_MAX);
+    }
+    s_rx_init = 1;
+}
+
+int tg_roam_extra_count(void) { return s_rx_init ? s_rx_n : 0; }
+int tg_roam_extra_pool(int j) { return (s_rx_init && j >= 0 && j < s_rx_n) ? s_rx_pool[j] : -1; }
+static int tg_roam_extra_piece(int pf) { return s_rx_init && pf >= 0 && pf < TD5_TG_PREFAB_N && s_rx_piece[pf]; }
+
 /* Every prefab mesh goes through here: each command names a POOL page, written as its SLOT. A page with no slot
  * means the piece was never admitted: nothing is written (and that is logged once, it is a placement bug). In
  * identity mode a level023 page maps to itself, so the call is the one it always was, byte for byte. */
@@ -255,7 +316,9 @@ static int tg_prefab_mesh_slotted(TG_Buf *blk, const float *v, const unsigned in
     int i;
     if (ncmd <= 0 || ncmd > (int)(sizeof(cm) / sizeof(cm[0]) / 3)) return 1;
     for (i = 0; i < ncmd; i++) {
-        const int sl = tg_lmslot_of((int)c[i * 3]);
+        int sl = tg_lmslot_of((int)c[i * 3]);
+        if (sl < 0 && !s_slot_custom && s_rx_init && (int)c[i * 3] < TD5_TG_PREFAB_PAGES && s_rx_of[c[i * 3]] >= 0)
+            sl = TD5_TG_PAGE_COUNT + s_rx_of[c[i * 3]] - TD5_TG_PAGE_LM_BASE;   /* [round G GC2 item 8] roam extra page */
         if (sl < 0) {
             static int s_warned;
             if (!s_warned) { s_warned = 1; TD5_LOG_W(LOG_TAG, "[SETPIECE] a piece names pool page %d with no slot: not written", (int)c[i * 3]); }
@@ -485,11 +548,12 @@ static const unsigned char k_pf_parked_audit[TD5_TG_PREFAB_N] = {
 
 int tg_prefab_in_identity(int pf);
 
-int tg_prefab_usable(int i)
+static int tg_prefab_usable_ex(int i, int roam_extra)
 {
     if (i < 0 || i >= TD5_TG_PREFAB_N) return 0;
-    /* [round F FD feature 6] a piece from another level has pages only a custom slot map gives it */
-    if (!s_slot_custom && !tg_prefab_in_identity(i)) return 0;
+    /* [round F FD feature 6] a piece from another level has pages only a custom slot map gives it
+     * [round G GC2 item 8] ...or, in a free-roam park, the roam extra page block */
+    if (!s_slot_custom && !tg_prefab_in_identity(i) && !(roam_extra && tg_roam_extra_piece(i))) return 0;
     /* [ROUND 1021 C item 13] lm02 has its own un-park knob so the round can be A/B'd against master. */
     if (k_pf_parked[i] && td5_env_flag_on("TD5RE_TG_PREFAB_PARK") &&
         (i != 2 || td5_env_flag_on("TD5RE_TG_PREFAB_PARK_1021"))) return 0;
@@ -498,6 +562,8 @@ int tg_prefab_usable(int i)
     if (!td5_env_flag_on("TD5RE_TG_PREFAB_CLOSE")) return 1;
     return !k_pfclose_exclude[i];
 }
+
+int tg_prefab_usable(int i) { return tg_prefab_usable_ex(i, 0); }
 
 int tg_prefab_fit(double fx_max, double fz_max, unsigned int salt)
 {
@@ -559,6 +625,11 @@ int tg_prefab_write_at(TG_Buf *blk, int pf, double ox, double oy, double oz,
 int tg_prefab_city_ok(int pf)
 {
     if (pf < 0 || pf >= TD5_TG_PREFAB_N) return 0;
+    if (tg_roam_extra_piece(pf)) {
+        /* [round G GC2 item 8] a piece named in TD5RE_ROAM_SETPIECE_EXTRA: the list is the curation (each one was looked
+         * at standing in a park), so the standalone heuristic does not apply; it must still pass the parking audit */
+        return tg_prefab_usable_ex(pf, 1) || (k_pffill[pf][1] > 0 && tg_prefab_fills_on() && !k_pfclose_exclude[pf]);
+    }
     if (!tg_prefab_in_identity(pf)) return 0;     /* [round F FD feature 6] free roam: level023's pages only */
     /* standing ALONE in a park needs more than a closed shell: a facade sheet or a block that floated on an L23
      * building reads as broken in the open (round F FE frames: lm10, lm04, lm15); TD5RE_ROAM_SETPIECE_STANDALONE=0
