@@ -31,6 +31,12 @@ static const TD5_ChangelogLine k_changelog_lines[] = {
 
     { CL_SECTION, "LAST 7 DAYS" },
     { CL_BLANK,   "" },
+    { CL_DATE,    "December 7 (round G)" },
+    { CL_ITEM,    "Rain: wet roads are a little slippery on every" },
+    { CL_ITEM,    "  rain track (Moscow, Keswick, the drag strip)" },
+    { CL_ITEM,    "  and in the city, in corners too. The AI eases" },
+    { CL_ITEM,    "  off a little in the rain as well." },
+    { CL_BLANK,   "" },
     { CL_DATE,    "December 6 (round G)" },
     { CL_ITEM,    "LIGHTING HIGH: car bodies are no longer dark." },
     { CL_ITEM,    "  The sky light now reaches the paint as it does" },
