@@ -20,11 +20,13 @@ typedef struct {
     int gated;          /* of them passed the hash gate                      */
     int no_fit;         /* of them no pool piece found a valid spot          */
     int placed;         /* pieces stamped                                     */
-    int by_piece[32];   /* per k_tg_prefabs row                               */
+    int by_piece[48];   /* per k_tg_prefabs row ([round G GC2] 32 -> 48: the built pieces are rows 32..38) */
     int tree_skip;      /* plaza tree lattice points left out under a piece  */
     int square;         /* parks left out: a mapped monument stands in them (a designed square) */
     int faced;          /* [feature 4] pieces the facing rule checked against their nearest street */
     int turned;         /* [feature 4] of them turned round so their front faces that street */
+    int plaza_ring;     /* [round G GC2 item 8] spots refused: inside a ring of paths (a plaza's paved centre) */
+    int spread_moved;   /* [round G GC2 item 8] parks whose kind the spread rule changed from the hash pick */
     int audit_road, audit_water, audit_piece, audit_blocked;   /* [round G GC item 4] stamped footprints on a road / on water /
                                                                  * over another piece / blocked by the caller: all must be 0 */
 } TD5_RoamSetpieceStats;

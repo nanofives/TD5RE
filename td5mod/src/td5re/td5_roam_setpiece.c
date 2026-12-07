@@ -144,7 +144,12 @@ int td5_roam_setpiece_area(TG_TileCtx *c, double area_id, double area_m2, const 
     st->eligible++;
     if ((int)(h % 100u) >= pct) return 0;
     st->gated++;
-    for (i = 0; i < TD5_TG_PREFAB_N; i++) if (tg_prefab_city_ok(i)) pool[np++] = i;
+    {   /* [round G GC2 item 8] DEV: TD5RE_ROAM_SETPIECE_ONLY=<prefab name> = the pool is that one piece (frames of a
+         * candidate standing in real parks) */
+        const char *only = getenv("TD5RE_ROAM_SETPIECE_ONLY");
+        for (i = 0; i < TD5_TG_PREFAB_N; i++)
+            if (tg_prefab_city_ok(i) && (!only || !*only || strcmp(tg_prefab_name(i), only) == 0)) pool[np++] = i;
+    }
     if (np == 0) { st->no_fit++; return 0; }
     for (i = 1; i < n; i++) {
         if (rx[i] < x0) x0 = rx[i];
@@ -242,10 +247,44 @@ int td5_roam_setpiece_area(TG_TileCtx *c, double area_id, double area_m2, const 
         for (pi = 0; pi < np; pi++)
             if (sbest[pi] >= 0.0 && 4.0 * tg_prefab_half_width(pool[pi]) * tg_prefab_half_depth(pool[pi]) >= 0.75 * amax) nc++;
         if (nc > 0) {
+            int hash_pick = -1;
             pick = (int)((h >> 8) % (unsigned)nc);
-            for (pi = 0; pi < np && chosen < 0; pi++)
+            for (pi = 0; pi < np && hash_pick < 0; pi++)
                 if (sbest[pi] >= 0.0 && 4.0 * tg_prefab_half_width(pool[pi]) * tg_prefab_half_depth(pool[pi]) >= 0.75 * amax && pick-- == 0)
-                    chosen = pi;
+                    hash_pick = pi;
+            chosen = hash_pick;
+            if (td5_env_int("TD5RE_ROAM_SETPIECE_SPREAD", 1, 0, 1)) {
+                /* [round G GC2 item 8] SPREAD: with 12 kinds, neighbouring parks should not repeat one when another fits.
+                 * The pool order is rotated by the park's 400 m world cell ((3 cx + 7 cz) mod n: two cells that touch
+                 * start from different kinds), and a kind this tile already stamped is passed over while another
+                 * fits. Every input is the park's own (centroid, area id) and this tile's earlier parks, so a tile
+                 * builds the same on any thread, in any order. TD5RE_ROAM_SETPIECE_SPREAD=0: the hash pick. */
+                int tx, tz, k, best = -1, best_used = 2, best_rank = 1 << 30;
+                int32_t ox, oz;
+                double mx = 0.0, mz = 0.0;
+                long long cx, cz;
+                int rot;
+                /* the size class the spread may choose from: pieces whose footprint is at least this share of the biggest
+                 * that fits (FE's hash pick: 75%; 50 measured best: same-kind neighbours within 500 m 9 -> 5 of 30) */
+                const double cls = td5_env_int("TD5RE_ROAM_SETPIECE_SPREAD_CLASS", 50, 25, 100) / 100.0;
+                roam_ctx_origin(c, &tx, &tz, &ox, &oz);
+                for (k = 0; k < n; k++) { mx += rx[k]; mz += rz[k]; }
+                mx = mx / n + (double)ox; mz = mz / n + (double)oz;
+                cx = (long long)floor(mx / (400.0 * SP_UPM)); cz = (long long)floor(mz / (400.0 * SP_UPM));
+                rot = (int)((((3 * cx + 7 * cz) % np) + np) % np);
+                for (pi = 0; pi < np; pi++) {
+                    const int pf2 = pool[pi];
+                    int used, rank;
+                    if (!(sbest[pi] >= 0.0 && 4.0 * tg_prefab_half_width(pf2) * tg_prefab_half_depth(pf2) >= cls * amax)) continue;
+                    used = (pf2 < 48 && st->by_piece[pf2] > 0) ? 1 : 0;
+                    rank = (pi - rot + np) % np;
+                    if (used < best_used || (used == best_used && rank < best_rank)) { best = pi; best_used = used; best_rank = rank; }
+                }
+                if (best >= 0) {
+                    if (best != hash_pick) st->spread_moved++;
+                    chosen = best;
+                }
+            }
         }
         if (chosen >= 0) {
             const int pf = pool[chosen];
@@ -280,7 +319,7 @@ int td5_roam_setpiece_area(TG_TileCtx *c, double area_id, double area_m2, const 
             if (!b) return -1;
             if (!tg_prefab_write_piece_park(b, pf, bx, oy, bz, bca, bsa) || b->oom) return -1;
             st->placed++;
-            if (pf < 32) st->by_piece[pf]++;
+            if (pf < 48) st->by_piece[pf]++;
             sp_rect(bx, bz, bca, bsa, hx, hz, 0.0, x, z);
             for (k = 0; k < 4; k++) { bare[k] = x[k]; bare[4 + k] = z[k]; }
             sp_rect(bx, bz, bca, bsa, hx, hz, SP_TREE_PAD, x, z);

@@ -3118,6 +3118,11 @@ int         tg_prefab_fit(double fx_max, double fz_max, unsigned int salt);
  * geo footprint fallback) and the k_landmarks table, which names its prefab
  * directly and never goes through fit. */
 int         tg_prefab_usable(int pf);
+/* [round G GC2 item 8] the roam host's extra prefab pages (td5_tg_prefab.c): built once on the main thread from
+ * TD5RE_ROAM_SETPIECE_EXTRA; count = pages appended after TD5_TG_PAGE_COUNT, pool = the pool page extra page j holds */
+void        tg_roam_extra_init(void);
+int         tg_roam_extra_count(void);
+int         tg_roam_extra_pool(int j);
 int         tg_prefab_write_at(TG_Buf *blk, int pf, double ox, double oy,
                                double oz, double ca, double sa);
 

@@ -4190,6 +4190,40 @@ static int sc_sp_quads_meet(const double *ax, const double *az, const double *bx
     return sc_sp_in_quad(bx, bz, cx, cz, 0.0);
 }
 
+/* [round G GC2 item 8] 1 = a path (any footway of the 3x3, the park's prefiltered ones when set) crosses each of the 8
+ * rays of 25 m from (mx, mz) (tile-local): the point is inside a ring of paths. */
+static int sc_sp_ringed(const void *uv, double mx, double mz)
+{
+    const ScSpU *u = (const ScSpU *)uv;
+    const TG_TileCtx *c = u->c;
+    const double ox = (double)c->org_x, oz = (double)c->org_z, R = 25.0 * SC_UPM;
+    int hit[8] = { 0 }, d, l, j, q, nhit = 0;
+    for (l = 0; l < (u->pre ? u->nfl : u->nfc); l++) {
+        const ScCache *fc = u->fc[u->pre ? u->fl[2 * l] : l];
+        const int j0 = u->pre ? u->fl[2 * l + 1] : 0, j1 = u->pre ? j0 + 1 : fc->n;
+        for (j = j0; j < j1; j++) {
+            const ScFoot *f = &fc->f[j];
+            if (f->maxx - ox < mx - R || f->minx - ox > mx + R || f->maxz - oz < mz - R || f->minz - oz > mz + R) continue;
+            for (q = 0; q + 1 < f->count; q++) {
+                const double ax = fc->px[f->first + q] - ox - mx, az = fc->pz[f->first + q] - oz - mz;
+                const double bx = fc->px[f->first + q + 1] - ox - mx, bz = fc->pz[f->first + q + 1] - oz - mz;
+                for (d = 0; d < 8; d++) {
+                    const double t = d * (3.14159265358979323846 / 4.0), dx = cos(t) * R, dz = sin(t) * R;
+                    /* ray (0,0)->(dx,dz) against segment a->b */
+                    const double ex = bx - ax, ez = bz - az, den = dx * ez - dz * ex;
+                    double s1, s2;
+                    if (hit[d] || fabs(den) < 1e-9) continue;
+                    s1 = (ax * ez - az * ex) / den;          /* along the ray, 0..1 */
+                    s2 = (ax * dz - az * dx) / den;          /* along the segment, 0..1 */
+                    if (s1 >= 0.0 && s1 <= 1.0 && s2 >= 0.0 && s2 <= 1.0) { hit[d] = 1; nhit++; }
+                }
+                if (nhit == 8) return 1;
+            }
+        }
+    }
+    return 0;
+}
+
 static int sc_sp_blocked(void *uv, const double *x, const double *z)
 {
     const ScSpU *u = (const ScSpU *)uv;
@@ -4240,6 +4274,13 @@ static int sc_sp_blocked(void *uv, const double *x, const double *z)
                 }
             }
         }
+    }
+    {   /* [round G GC2 item 8] a plaza's paved centre: the city puts its own monuments inside a central ring of paths
+         * (td5_roam_plaza.c), so a spot whose centre has a path within 25 m in all 8 directions is inside such a ring
+         * (a closed way or one split in pieces alike) and is refused. TD5RE_ROAM_SETPIECE_RING=0: not. */
+        static int s_ring = -1;
+        if (s_ring < 0) s_ring = td5_env_int("TD5RE_ROAM_SETPIECE_RING", 1, 0, 1);
+        if (s_ring && sc_sp_ringed(u, mx, mz)) { u->c->st.setp.plaza_ring++; return 1; }
     }
     {   /* [round G GC item 4] TD5RE_ROAM_SETPIECE_GUARD (1): no piece on drawn water or over another piece of this tile */
         static int s_guard = -1;
@@ -10654,6 +10695,7 @@ int td5_roam_scn_dev_cli(const char *cmdline)
     double shift_max = 0.0, lot_m2[4] = { 0.0, 0.0, 0.0, 0.0 }, ic_m[4] = { 0.0, 0.0, 0.0, 0.0 }, rl_lift_max = 0.0, inf_rail_m = 0.0;
     uint32_t ms_max = 0, ms_sum = 0, bytes_max = 0;
     if (!sc_cli_get(cmdline, "RoamBuildScenery", val, sizeof val)) return 0;
+    tg_roam_extra_init();   /* [round G GC2 item 8] the park pool's extra pieces (main thread) */
     memset(&j, 0, sizeof j);
     snprintf(j.place, sizeof j.place, "la_plata_partido");
     sc_cli_get(cmdline, "RoamPlace", j.place, sizeof j.place);
@@ -11082,20 +11124,21 @@ int td5_roam_scn_dev_cli(const char *cmdline)
             if (!j.ok[q]) continue;
             P.parks += r->parks; P.eligible += r->eligible; P.gated += r->gated; P.no_fit += r->no_fit;
             P.placed += r->placed; P.tree_skip += r->tree_skip; P.square += r->square; P.faced += r->faced; P.turned += r->turned;
+            P.plaza_ring += r->plaza_ring; P.spread_moved += r->spread_moved;
             P.audit_road += r->audit_road; P.audit_water += r->audit_water; P.audit_piece += r->audit_piece;
             P.audit_blocked += r->audit_blocked;
-            for (k = 0; k < 32; k++) P.by_piece[k] += r->by_piece[k];
+            for (k = 0; k < 48; k++) P.by_piece[k] += r->by_piece[k];
         }
         bp[0] = '\0';
-        for (q = 0; q < 32 && q < TD5_TG_PREFAB_N; q++)
+        for (q = 0; q < 48 && q < TD5_TG_PREFAB_N; q++)
             if (P.by_piece[q] && w < (int)sizeof bp - 24) w += snprintf(bp + w, sizeof bp - (size_t)w, " %s x%d", tg_prefab_name(q), P.by_piece[q]);
         snprintf(ln, sizeof ln, "roam set pieces [round F FE]: designed squares left out %d, parks %d, >= 1200 m2 %d, gated in %d, "
                  "no spot %d, placed %d (%s ), faced to their street %d (turned round %d), plaza trees left out under them %d (TD5RE_ROAM_SETPIECES=%d "
                  "PCT=%d) | audit [round G GC]: on a road %d, on a footway/plaza item/building/water/piece %d, on water %d, over a piece %d "
-                 "(TD5RE_ROAM_SETPIECE_GUARD=%d)",
+                 "(TD5RE_ROAM_SETPIECE_GUARD=%d) | spots in a plaza ring refused %d, kinds moved by the spread %d",
                  P.square, P.parks, P.eligible, P.gated, P.no_fit, P.placed, bp, P.faced, P.turned, P.tree_skip, td5_roam_setpiece_enabled(),
                  td5_env_int("TD5RE_ROAM_SETPIECE_PCT", 100, 0, 100), P.audit_road, P.audit_blocked, P.audit_water, P.audit_piece,
-                 td5_env_int("TD5RE_ROAM_SETPIECE_GUARD", 1, 0, 1));
+                 td5_env_int("TD5RE_ROAM_SETPIECE_GUARD", 1, 0, 1), P.plaza_ring, P.spread_moved);
         TD5_LOG_I(LOG_TAG, "%s", ln);
         if (f) fprintf(f, "# %s\n", ln);
         fprintf(stderr, "%s\n", ln);

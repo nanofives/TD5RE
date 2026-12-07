@@ -3148,13 +3148,14 @@ static int tg_furniture_real_pages(void)
 
 /* [GEO FREE ROAM F11b] `plate_pages` is the strip's street-name plate count (tg_mastarm_plate_pages);
  * the roam host passes 0 because roam uploads its own plate atlas above the plate block. */
-static int tg_emit_textures_n(TG_Buf *out, int plate_pages)
+static int tg_emit_textures_n(TG_Buf *out, int plate_pages, int roam_extra)
 {
     /* [1021 D] Street-name plate pages ride after the fixed block; 0 extra
      * pages (the synthetic and knob-off case) leaves `count` exactly as it was
-     * and the page file byte-identical. */
+     * and the page file byte-identical. [round G GC2 item 8] The roam host puts its extra prefab pages in the same
+     * range instead (it never has plates): roam_extra pages, 0 = the file as before. */
     TG_Buf pages[TD5_TG_PAGE_COUNT + TD5_TG_MASTARM_PAGES_MAX];
-    const unsigned int count = TD5_TG_PAGE_COUNT + (unsigned int)plate_pages;
+    const unsigned int count = TD5_TG_PAGE_COUNT + (unsigned int)plate_pages + (unsigned int)roam_extra;
     unsigned int cursor = 4 + 4 * count;
     unsigned int i;
 
@@ -3462,6 +3463,17 @@ static int tg_emit_textures_n(TG_Buf *out, int plate_pages)
         for (pl = 0; pl < plate_pages; pl++)
             tg_mastarm_emit_plate_page(&pages[TD5_TG_PAGE_COUNT + pl], pl);
     }
+    {   /* [round G GC2 item 8] the roam host's extra prefab pages (the pool pages tg_roam_extra_pool names) */
+        int j;
+        for (j = 0; j < roam_extra; j++) {
+            const int pool = tg_roam_extra_pool(j);
+            if (pool >= 0 && pool < k_lm_pf_count)
+                tg_emit_real_page(&pages[TD5_TG_PAGE_COUNT + plate_pages + j], k_lm_pf_pal[pool], k_lm_pf_paln[pool],
+                                  k_lm_pf_idx[pool], k_lm_pf_type[pool]);
+            else
+                tg_emit_texture_page_wall(&pages[TD5_TG_PAGE_COUNT + plate_pages + j], 0);
+        }
+    }
 
     for (i = 0; i < count; i++) {
         if (pages[i].oom) {
@@ -3522,7 +3534,7 @@ static int tg_emit_textures_n(TG_Buf *out, int plate_pages)
 
 static int tg_emit_textures(TG_Buf *out)
 {
-    return tg_emit_textures_n(out, tg_mastarm_plate_pages());
+    return tg_emit_textures_n(out, tg_mastarm_plate_pages(), 0);
 }
 
 /* [GEO FREE ROAM F11b] The roam host's TEXTURES.DAT: the same fixed page block a strip build writes,
@@ -3530,7 +3542,11 @@ static int tg_emit_textures(TG_Buf *out)
  * the page tables and the TD5RE_* page knobs. Caller frees `out` with tg_buf_free. */
 int tg_emit_roam_host_textures(TG_Buf *out)
 {
-    return tg_emit_textures_n(out, 0);
+    int n;
+    tg_roam_extra_init();   /* [round G GC2 item 8] main thread, before any scenery worker */
+    n = tg_roam_extra_count();
+    if (n > TD5_TG_MASTARM_PAGES_MAX) n = TD5_TG_MASTARM_PAGES_MAX;
+    return tg_emit_textures_n(out, 0, n);
 }
 
 /* ---------------------------------------------------------- config ------- */
