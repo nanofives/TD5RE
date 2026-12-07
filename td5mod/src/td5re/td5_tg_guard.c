@@ -804,7 +804,7 @@ static int tg_guard_skirt_quad_confirmed(const TG_NodeList *nl, int win_lo, int 
 
 static int tg_guard_skirt_trim(const TG_NodeList *nl, int ring, unsigned char *b,
                                size_t off, size_t mlen, int win_lo, int win_hi, int cls,
-                               int *pfalse)
+                               int *pfalse, int mark_si)
 {
     static unsigned char qbad[TG_GUARD_TRIM_MAXQ];
     const unsigned int vtxcnt = tg_rd_u32(b + off + 0x08);
@@ -814,7 +814,13 @@ static int tg_guard_skirt_trim(const TG_NodeList *nl, int ring, unsigned char *b
     int q, nbad = 0, nconf = 0, k;
 
     *pfalse = 0;
-    if (!td5_geo_loaded() || !td5_env_flag_on("TD5RE_GEO_GUARD_SKIRT_TRIM")) return -1;
+    /* [round H HE item 2] ... and on any track near a ROUNDABOUT: the main half's S-bends are sheared spans too. On
+     * seed 9 (F=624) the frame test flagged the skirts of spans 658 and 659 "at span 645" and dropped them whole, both
+     * sides, though no quad lay on a span polygon: a 35.8 m2 hole of sky by the kerb before the rejoin (seed 7,
+     * F=1550: 33.4 m2). Within 2 spans of a roundabout the confirmed quads go and the rest of the slab stays, as on a
+     * geo place. TD5RE_TG_RA_MOUTH_GROUND=0 = the whole drop there (the bytes before round H). */
+    if (!(td5_geo_loaded() || (mark_si >= 0 && tg_ra_span_near(mark_si, 2) && td5_env_flag_on("TD5RE_TG_RA_MOUTH_GROUND")))
+        || !td5_env_flag_on("TD5RE_GEO_GUARD_SKIRT_TRIM")) return -1;
     if (nq <= 1 || nq > TG_GUARD_TRIM_MAXQ || (vtxcnt & 3u)) return -1;
     if ((size_t)vtxoff + (size_t)vtxcnt * TD5_TG_VTX_SIZE > mlen) return -1;
     memset(qbad, 0, sizeof(qbad));
@@ -2103,7 +2109,7 @@ int tg_guard_validate_entry(const TG_NodeList *nl, int ring, int s0,
             s_tg_zone_n[TG_ZONE_GUARD_ROAD]++;
             if (onroad && kind == TG_GK_SKIRT) {    /* [ROUND 1029 V] confirm per quad, drop those only */
                 int nfalse = 0;
-                const int nc = tg_guard_skirt_trim(nl, ring, b, off, mlen, win_lo, win_hi, cls, &nfalse);
+                const int nc = tg_guard_skirt_trim(nl, ring, b, off, mlen, win_lo, win_hi, cls, &nfalse, mark_si);
                 if (nc >= 0) {
                     TD5_LOG_I(LOG_TAG, "on-road guard: [R1029 V] skirt marked @%d (flagged at span %d, "
                               "coverage %.0f): %d quad(s) confirmed on a span polygon and dropped, %d "
