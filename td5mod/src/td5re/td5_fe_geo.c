@@ -53,6 +53,7 @@
 #include "td5_roam_route.h"    /* [F11a] TD5_ROUTE_MAX_WP / TD5_ROUTE_SPRINT */
 #include "td5_roam_handoff.h"  /* [F11a] RACE ROUTE: the pins raced in the city (free roam) */
 #include "td5_roam_ai.h"       /* [round F FB item 4] td5_roam_ai_max: OPPONENTS 0..9 */
+#include "td5_roam_race.h"     /* [round G GE item 3] td5_roam_race_tt_traffic_choice */
 
 #include <math.h>
 #include <stdio.h>
@@ -1043,8 +1044,8 @@ static void geo_rr_value(int row, char *buf, size_t cap)
         else if (p.cop_chase) snprintf(buf, cap, "%d %s", p.opponents < 1 ? 1 : p.opponents, TR("SUSPECTS"));
         else snprintf(buf, cap, "%d", p.opponents);
         break;
-    case 3:
-        if (p.time_trial) snprintf(buf, cap, "%s", TR("OFF (TIME TRIAL)"));
+    case 3:   /* [round G GE item 3] a time trial's TRAFFIC is the player's choice too (records apart for on / off) */
+        if (p.time_trial && !td5_roam_race_tt_traffic_choice()) snprintf(buf, cap, "%s", TR("OFF (TIME TRIAL)"));
         else snprintf(buf, cap, "%s", p.traffic >= 2 ? TR("HIGH") : (p.traffic == 1 ? TR("LOW") : TR("OFF")));
         break;
     default:
@@ -1087,7 +1088,8 @@ static void geo_rr_step(int row, int d)
         p.opponents = (p.opponents + d + m) % m;
         break;
     }
-    case 3: if (p.time_trial) return; p.traffic = (p.traffic + d + 3) % 3; break;       /* OFF / LOW / HIGH */
+    case 3: if (p.time_trial && !td5_roam_race_tt_traffic_choice()) return;   /* [round G GE item 3] */
+        p.traffic = (p.traffic + d + 3) % 3; break;       /* OFF / LOW / HIGH */
     default: if (p.time_trial || p.cop_chase) return; p.cops = !p.cops; break;
     }
     td5_roam_prefs_set(&p);

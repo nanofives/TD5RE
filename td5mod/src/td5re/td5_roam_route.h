@@ -230,6 +230,7 @@ int  td5_roam_route_load(const char *name);
 int  td5_roam_route_delete_file(const char *name);
 /* Fill up to `max` names (sorted). Returns the count. */
 int  td5_roam_route_list(char names[][TD5_ROUTE_NAME_MAX], int max);
+int  td5_roam_route_count_files(const char *rel_dir, const char *pattern);   /* [round G GE] files of the place dir matching */
 /* Last loaded / saved name ("" = none) and whether the last load's hash matched. */
 const char *td5_roam_route_current_name(void);
 int  td5_roam_route_map_changed(void);               /* 1 = the stored hash differs */

@@ -103,6 +103,9 @@ int     td5_roam_last_capped(void);
  * (may be NULL). has_y = 0 picks the top surface. 0 when nothing is resident there. */
 int32_t td5_roam_ground(int32_t x, int32_t z, int32_t y, int has_y, int16_t *normal);
 #define td5_roam_ground_xz(x, z, n) td5_roam_ground((x), (z), 0, 0, (n))
+/* [round G GE] drivable surfaces at (x, z) (24.8 WORLD), for the city replay camera: the count (0 = no street there, or
+ * nothing resident); *h_near = the surface nearest y_ref, *h_above = the lowest one more than 1 m above it (INT32_MIN none). */
+int     td5_roam_drivable_at(int32_t x, int32_t z, int32_t y_ref, int32_t *h_near, int32_t *h_above);
 
 /* Counters (harnesses, the roam_phys.txt summary). */
 typedef struct {

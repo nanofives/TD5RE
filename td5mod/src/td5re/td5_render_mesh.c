@@ -2814,10 +2814,11 @@ static void car_shadow_pass(int view_index, int total_actors,
          * car's shadow fades with it (alpha consumed inside the shadow
          * draw helpers via s_actor_draw_alpha). */
         int shadow_fade = td5_ai_traffic_get_draw_alpha(slot);
-        {   /* [round F FB item 2] the time-trial ghost: a parked slot only the renderer sees, half alpha */
-            const int ga = td5_replay_ghost_render_alpha(slot);
-            if (ga >= 0) shadow_fade = ga;
-        }
+        /* [round F FB item 2] the time-trial ghost: a parked slot only the renderer sees. [round G GE] it casts no
+         * shadow at all (a see-through copy, not a car: the ray tracer never sees it either, its TLAS is fed outside
+         * the pass that poses it) */
+        if (td5_replay_ghost_render_alpha(slot) >= 0)
+            continue;
         if (shadow_fade == 0)
             continue;
         if (slot == camera_target_slot && camera_preset_active)
@@ -4057,6 +4058,13 @@ static void render_actors_for_view_inner(int view_index)
             const char *pb_nw = td5_render_photobooth_active() ? getenv("TD5RE_PB_NO_WHEELS") : NULL;
             if (pb_nw && pb_nw[0] == '1') {
                 /* no wheels */
+            } else if (ghost_alpha >= 0) {
+                /* [round G GE item 5] the time-trial ghost: the PLAYER's wheels (slot 0: size, rims), as see-through
+                 * as its body (the borrowed traffic slot's own wheels were drawn opaque and traffic-sized) */
+                td5_render_set_actor_draw_alpha(ghost_alpha);
+                if (wheel_overhaul_enabled()) render_vehicle_wheels_unified(actor, 0);
+                else render_vehicle_wheel_billboards(actor, 0);
+                td5_render_set_actor_draw_alpha(255);
             } else if (wheel_overhaul_enabled()) {
                 if (is_racer || wheel_traffic_enabled())
                     render_vehicle_wheels_unified(actor, slot);

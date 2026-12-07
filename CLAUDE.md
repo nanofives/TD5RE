@@ -351,6 +351,7 @@ comment — regenerate after adding/splitting modules with
 | `td5_roam_race_drive.c` | GEO FREE ROAM: the `roam-sprint` self-test (PORT-ONLY, DEV-ONLY, F6-B). |
 | `td5_roam_wall_test.c` | GEO FREE ROAM: the `roam-walls` test (PORT-ONLY, DEV-ONLY, round H task HE). |
 | `td5_roam_handoff.c` | GEO FREE ROAM: a route handed from the frontend to the next roam session |
+| `td5_roam_tvcam.c` | GEO FREE ROAM: the TV-style replay camera of a city race (PORT-ONLY, round G GE item 1). |
 | `td5_roam_ai.c` | GEO FREE ROAM: AI racers on the planned route (PORT-ONLY, F7). |
 | `td5_roam_traffic.c` | GEO FREE ROAM: ambient traffic on the street graph (PORT-ONLY, F8). |
 | `td5_roam_cops.c` | GEO FREE ROAM: police on the street graph (PORT-ONLY, F10). |

@@ -99,9 +99,9 @@ int  td5_roam_race_cops(void);               /* [F10] the running race's COPS ro
 int  td5_roam_race_running(void);            /* COUNTDOWN or RACING */
 int  td5_roam_race_go_serial(void);
 /* ---- [round F FB item 2] TIME TRIAL (plan docs/plans/ROUND_F_FB_time_trial.md) ----
- * A time trial is a race with time_trial = 1: no opponents, traffic and cops off (TD5RE_ROAM_TT_TRAFFIC=1
- * keeps the race's own rows). Its best lives in routes/tt/<id>.best (+ <id>.ghost), id = FNV-1a of the
- * driven edge hash, the route type and the laps, so it follows the streets, not the route's name. */
+ * A time trial is a race with time_trial = 1: no opponents, cops off, traffic the player's choice ([round G GE]).
+ * Its best lives in routes/tt2/<id>.best (+ <id>.ghost); [round G GE] id = FNV-1a of the START and FINISH junction
+ * nodes (+ the driven edge hash for a circuit), the type, the laps, traffic on/off and wet roads. */
 #define TD5_TT_NONE      0
 #define TD5_TT_FIRST     1   /* no best before: this run set it */
 #define TD5_TT_NEW_BEST  2
@@ -117,6 +117,12 @@ typedef struct {
     int      ghost_saved;     /* frames written at this finish, 0 = none */
 } TD5_RoamTTInfo;
 int  td5_roam_race_time_trial(void);                         /* the running race is a time trial */
+/* [round G GE] Mariano 2026-12-06 (plan docs/plans/ROUND_G_GE_roam_tt_replay.md): a time trial starts from the menu only
+ * (td5_roam_race_start_prefs returns -1 for one; RACE AGAIN / RESTART of a menu-started one still work), its TRAFFIC is the
+ * player's choice (cops stay off), and its best is keyed by START + FINISH (see rr_tt_make_id). */
+int  td5_roam_race_tt_menu_only(void);                       /* TD5RE_ROAM_TT_MENU_ONLY (default 1) */
+int  td5_roam_race_prefs_tt_refused(void);                   /* R now would be a time trial the menu must start */
+int  td5_roam_race_tt_traffic_choice(void);                  /* TD5RE_ROAM_TT_TRAFFIC (default 1 = the setup row) */
 /* ---- [round F FB item 3] COP CHASE in the city (plan docs/plans/ROUND_F_FB_copchase_city.md) ---- */
 #define TD5_CC_FREE     0
 #define TD5_CC_BUSTED   1
@@ -144,7 +150,8 @@ int  td5_roam_race_lap_now(void);
 
 /* ---- entry points ------------------------------------------------------------ */
 /* [roam HA] Race the planned route now with the frontend's race settings (td5_roam_prefs_get: opponents,
- * traffic, cops; type and laps from the planner). 1 when started; 0 = not a planned route / a race is on. */
+ * traffic, cops; type and laps from the planner). 1 when started; 0 = not a planned route / a race is on;
+ * -1 = [round G GE item 2] the settings say TIME TRIAL, which starts from the menu only. */
 int  td5_roam_race_start_prefs(void);
 /* Start now with `s` (NULL = defaults): grid, barriers, countdown. 1 on success. */
 int  td5_roam_race_start(const TD5_RoamRaceSetup *s);
@@ -240,6 +247,10 @@ void     td5_roam_sprint_test_set_humans(int n);
 void     td5_roam_sprint_test_set_natural_end(int on);   /* [round VE] the v12 row: no end hold, judged at the line */
 void     td5_roam_sprint_test_set_cops(int on);          /* [round F FB] the replay field row: COPS on (after _arm) */
 void     td5_roam_sprint_test_set_time_trial(int on);    /* [round F FB item 2] the tt rows (after _arm) */
+void     td5_roam_sprint_test_set_tt_traffic(int lvl);   /* [round G GE item 3] the tt rows' TRAFFIC (after _arm) */
+void     td5_roam_sprint_test_set_menu_only_check(int on);   /* [round G GE item 2] start via R: TT refused, sprint started */
+void     td5_roam_sprint_test_menu_only_result(int *tt, int *sprint);
+void     td5_roam_sprint_test_set_route_variant(int v);  /* [round G GE item 4] smoke route: 0 as is, 1 detour, 2 reversed (before _waypoints) */
 void     td5_roam_sprint_test_set_cop_chase(int on);     /* [round F FB item 3] the single-player cc rows (after _arm) */
 void     td5_roam_sprint_test_set_opponents(int n);      /* [round F FB item 4] an AI row's opponents (after _arm), 0..9 */
 void     td5_roam_sprint_test_set_pins(int n);           /* [round F FB item 4] re-plan the route through n pins (after _arm) */
