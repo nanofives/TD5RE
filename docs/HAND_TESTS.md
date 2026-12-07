@@ -62,7 +62,7 @@ If wrong: TD5RE_TG_ARCH=0
 ### A generator-built set piece   (about 1 min)
 Launch: hand_test.bat 6
 Do: watch; on seed 2004 (built once, a few seconds) a lighthouse stands on the right of the coast road at span 1081.
-Expect: the lighthouse stands whole on its own ground, about 8 m off the road on the right, nothing cut through it, no floating parts.
+Expect: look ahead on the right, past the left bend: the white lighthouse stands whole on its own ground about 8 m off the road, nothing cut through it, no floating parts.
 If wrong: TD5RE_TG_SETPIECES=0
 
 ## Wrecks (Moscow)
