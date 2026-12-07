@@ -2222,6 +2222,27 @@ int tg_emit_branch_sidewalk(const TG_NodeList *nl, int mb, int k, int L,
     return br_sidewalk(nl, mb, k, L, fi, b, blk, moff, nmesh, acct_si, (double)tg_fork_side(fi));
 }
 
+/* [round H HE item 2] A roundabout corridor leaves its pavement / verge band OPEN across an arm's mouth, and with
+ * nothing there a strip of sky showed between the corridor's kerb and the ground the skirt starts at (seed 2037,
+ * F=1232, 2.1 m2 across the arm's mouth). Lay a strip of the ground page in the band's place (its width + 600), 12
+ * units below the skirt, so the arm still opens onto ground. TD5RE_TG_RA_MOUTH_GROUND=0 = open (the bytes before). */
+static int tg_ra_arm_mouth_ground(const TG_Node *a, const TG_Node *c, double e0, double e1, double fs, double w,
+                                  int mb, TG_Buf *blk, size_t *moff, int *nmesh)
+{
+    const double gw = w + 600.0, gd = TD5_TG_GROUND_DROP + 12.0, u = gw / (double)TD5_TG_SPAN_LENGTH;
+    double px[4], py[4], pz[4], uu[4], vv[4];
+    int page, nq = 1, n = 0;
+    if (w <= 0.0 || !td5_env_flag_on("TD5RE_TG_RA_MOUTH_GROUND")) return 1;
+    page = k_biomes[tg_biome_for_span(mb)].ground_page;
+    px[n]=a->x+a->tz*e0;         py[n]=a->y-gd; pz[n]=a->z-a->tx*e0;         uu[n]=0.0; vv[n]=0.0; n++;
+    px[n]=a->x+a->tz*(e0+fs*gw); py[n]=a->y-gd; pz[n]=a->z-a->tx*(e0+fs*gw); uu[n]=u;   vv[n]=0.0; n++;
+    px[n]=c->x+c->tz*(e1+fs*gw); py[n]=c->y-gd; pz[n]=c->z-c->tx*(e1+fs*gw); uu[n]=u;   vv[n]=1.0; n++;
+    px[n]=c->x+c->tz*e1;         py[n]=c->y-gd; pz[n]=c->z-c->tx*e1;         uu[n]=0.0; vv[n]=1.0; n++;
+    if (fs > 0.0) tg_quads_mirror(px, py, pz, uu, vv, n);
+    moff[(*nmesh)++] = blk->len;
+    return tg_write_quad_mesh(blk, px, py, pz, uu, vv, n, &page, &nq, 1);
+}
+
 static int br_sidewalk(const TG_NodeList *nl, int mb, int k, int L,
                        int fi, const TG_Biome *b,
                        TG_Buf *blk, size_t *moff, int *nmesh,
@@ -2245,6 +2266,8 @@ static int br_sidewalk(const TG_NodeList *nl, int mb, int k, int L,
     int seg_page = TD5_TG_PAGE_SIDEWALK, seg_nq;
     int n = 0;
 
+    if (tg_ra_corr_arm_at(fi, k))   /* an arm's mouth: open, with ground under it (round H HE) */
+        return tg_ra_arm_mouth_ground(a, c, e0, e1, fs, tg_city_sidewalk_w(b), mb, blk, moff, nmesh);
     if (sw <= 0.0) return 1;
     if (tg_shortcut_unpaved(fi)) return 1;   /* [round F FD feature 3] a dirt shortcut: grass both sides */
 
@@ -2326,10 +2349,11 @@ int tg_emit_branch_verge(const TG_NodeList *nl, int mb, int k, int L,
     const double e1  = sh1 + fs * h1;            /* outer edge, far  */
     const double lift = TD5_TG_VERGE_LIFT;
     const double u_w = bw / (double)TD5_TG_SPAN_LENGTH;
-    if (tg_ra_corr_arm_at(fi, k)) return 1;   /* [round F FD feature 4] an arm's mouth: open */
     double px[4], py[4], pz[4], uu[4], vv[4];
     int seg_page = TD5_TG_PAGE_SIDEWALK, seg_nq;
     int n = 0;
+    if (tg_ra_corr_arm_at(fi, k))   /* [round F FD feature 4] an arm's mouth: open (ground under it, round H HE) */
+        return tg_ra_arm_mouth_ground(a, c, e0, e1, fs, bw, mb, blk, moff, nmesh);
 
     if (bw <= 0.0) return 1;
     if (tg_shortcut_unpaved(fi)) return 1;   /* [round F FD feature 3] a dirt shortcut: grass both sides */
