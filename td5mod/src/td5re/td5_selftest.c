@@ -5231,6 +5231,27 @@ static void st_rt_bench_rules_verdict(void)
     if (r->status == ST_FAIL) s_exit_code = 1;
 }
 
+/* [round G GC item 6] g6-bench-target: the lighting benchmark aims for the monitor's refresh rate. The budget is
+ * 8.5 ms at 60 Hz scaled by 60 / hz (144 Hz -> 3.54 ms), and with TD5RE_RT_BENCH_TARGET_FPS unset the target is the
+ * refresh td5_plat_display_refresh_hz reads (60 when it reads 0). */
+static void st_rt_bench_target_verdict(void)
+{
+    StepRow *r = st_new_row("g6-bench-target", 'D');
+    const char *e = getenv("TD5RE_RT_BENCH_TARGET_FPS");
+    float b60, b144, b0;
+    int hz, tgt, ok;
+    if (!r) return;
+    b60 = td5_rt_bench_budget_for_hz(60); b144 = td5_rt_bench_budget_for_hz(144); b0 = td5_rt_bench_budget_for_hz(0);
+    hz = td5_plat_display_refresh_hz();
+    tgt = td5_rt_bench_target_hz();
+    ok = b60 > 8.49f && b60 < 8.51f && b144 > 3.53f && b144 < 3.55f && b0 > 8.49f && b0 < 8.51f;
+    if (!(e && e[0])) ok = ok && tgt == (hz > 0 ? hz : 60);
+    snprintf(r->note, sizeof r->note, "budget 60Hz %.2f 144Hz %.2f unknown %.2f ms; monitor %d Hz -> target %d fps%s",
+             (double)b60, (double)b144, (double)b0, hz, tgt, (e && e[0]) ? " (TD5RE_RT_BENCH_TARGET_FPS set)" : "");
+    r->status = ok ? ST_PASS : ST_FAIL;
+    if (r->status == ST_FAIL) s_exit_code = 1;
+}
+
 static void st_write_report(void)
 {
     FILE *f;
@@ -5241,6 +5262,7 @@ static void st_write_report(void)
     st_degradation_verdicts();
     st_rt_options_verdict();   /* [round UA] u1-rt-options */
     st_rt_bench_rules_verdict();   /* [round F FC item 4] fc4-bench-rules */
+    st_rt_bench_target_verdict();   /* [round G GC item 6] g6-bench-target */
     st_i18n_verdict();
     st_chaos_pad_fold_verdict();   /* [CHAOS CO-OP] pad-seat input fold (no pads needed) */
     st_saveload_roundtrip_verdict();

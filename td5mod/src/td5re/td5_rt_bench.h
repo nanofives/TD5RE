@@ -5,7 +5,8 @@
  * WHAT. A short scripted race (Moscow, the computer drives, one opponent, no traffic) at the player's window
  * size: LIGHTING MEDIUM for ~240 rendered frames, then HIGH for ~240, timing the ray-traced passes on the GPU
  * (the existing per-pass timestamps, see Backend_RTBenchWindow). The highest tier whose 95th-percentile RT time
- * fits TD5RE_RT_BENCH_BUDGET_MS (8.5 ms, about half a 60 fps frame) becomes the LIGHTING tier; neither fits:
+ * fits the budget becomes the LIGHTING tier (round G GC item 6: 8.5 ms * 60 / the monitor's refresh, about half a
+ * frame at the refresh rate; TD5RE_RT_BENCH_TARGET_FPS / TD5RE_RT_BENCH_BUDGET_MS override); neither fits:
  * LOW. Never ULTRA (as the name-based guess before it). About 10 s including the load.
  *
  * WHEN. (1) Whenever the player presses PERFORMANCE > AUTO-SELECT on a DXR GPU (that row probed the adapter
@@ -45,6 +46,11 @@ int  td5_rt_bench_pick(float medium_p95, float high_p95, float budget_ms);
 /* First-boot gate: 1 = run now. */
 int  td5_rt_bench_boot_wanted(int knob_on, int fresh_install, int dxr, int bench_done, int tier_now,
                               int tier_auto, int cli_gfx_override, int selftest, int scripted_boot);
+
+/* [round G GC item 6] the fps the tier aims for: TD5RE_RT_BENCH_TARGET_FPS, else the refresh of the monitor the
+ * window is on (60 when unknown); and the RT p95 budget for it, 8.5 * 60 / hz ms (8.5 at 60 Hz, round F FC). */
+int   td5_rt_bench_target_hz(void);
+float td5_rt_bench_budget_for_hz(int hz);
 
 /* TD5RE_RT_BENCH_BOOT, default 0 (the first-boot run is off). */
 int  td5_rt_bench_boot_knob(void);

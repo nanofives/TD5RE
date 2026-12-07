@@ -56,10 +56,34 @@ static struct {
     RBSaved  saved;
 } s_rb = { .verdict = -1 };
 
+/* [round G GC item 6] Mariano 2026-12-06: the tier aims for the refresh rate of the monitor the window is on,
+ * not for 60 fps. The RT share of a frame stays what round F FC measured it against: 8.5 ms of a 60 Hz frame
+ * (51%), so the budget is 8.5 * 60 / target_hz ms (60 Hz -> 8.5, 144 Hz -> 3.54). Target: TD5RE_RT_BENCH_TARGET_FPS
+ * (0 = the monitor's refresh, the default; N = aim for N fps; 60 = the round F FC budget), the refresh read by
+ * td5_plat_display_refresh_hz (60 when it is unknown). TD5RE_RT_BENCH_BUDGET_MS, when set, still wins over both. */
+int td5_rt_bench_target_hz(void)
+{
+    int fps = td5_env_int("TD5RE_RT_BENCH_TARGET_FPS", 0, 0, 1000);
+    if (fps > 0) return fps;
+    fps = td5_plat_display_refresh_hz();
+    return fps > 0 ? fps : 60;
+}
+
+float td5_rt_bench_budget_for_hz(int hz)
+{
+    if (hz <= 0) hz = 60;
+    return 8.5f * 60.0f / (float)hz;
+}
+
 static float rb_budget(void)
 {
-    static float v = -1.0f;
-    if (v < 0.0f) v = td5_env_float("TD5RE_RT_BENCH_BUDGET_MS", 8.5f, 0.5f, 100.0f);
+    const char *e = getenv("TD5RE_RT_BENCH_BUDGET_MS");
+    float v;
+    int hz;
+    if (e && *e) return td5_env_float("TD5RE_RT_BENCH_BUDGET_MS", 8.5f, 0.5f, 100.0f);
+    hz = td5_rt_bench_target_hz();   /* read per run: the window may have moved to another monitor */
+    v = td5_rt_bench_budget_for_hz(hz);
+    if (v < 0.5f) v = 0.5f;
     return v;
 }
 
@@ -97,6 +121,9 @@ int td5_rt_bench_last(int *tier, float *medium_p95, float *high_p95)
 void td5_rt_bench_request(int return_screen)
 {
     if (s_rb.state != RB_IDLE) return;
+    TD5_LOG_I(LOG_TAG, "lighting benchmark: target %d fps (TD5RE_RT_BENCH_TARGET_FPS=%d, monitor refresh %d Hz) -> RT budget "
+              "%.2f ms", td5_rt_bench_target_hz(), td5_env_int("TD5RE_RT_BENCH_TARGET_FPS", 0, 0, 1000),
+              td5_plat_display_refresh_hz(), (double)rb_budget());
     if (!td5_rt_available()) {
         TD5_LOG_I(LOG_TAG, "lighting benchmark: no ray-tracing GPU, nothing to measure");
         return;
@@ -188,10 +215,10 @@ static void rb_finish(void)
         snprintf(buf, sizeof buf, "%dx%d", w, h);                   td5_ini_write_str("Lighting", "BenchRes", buf);
         td5_ini_write_str("Lighting", "BenchGpu", td5_perf_adapter_name());
         TD5_LOG_I(LOG_TAG, "lighting benchmark: MEDIUM RT p50/p95 %.2f/%.2f ms (%d frames), HIGH %.2f/%.2f ms "
-                  "(%d frames), whole-frame GPU p95 %.2f / %.2f ms, budget %.1f ms at %dx%d -> LIGHTING %s (was %s)",
+                  "(%d frames), whole-frame GPU p95 %.2f / %.2f ms, budget %.2f ms (target %d fps) at %dx%d -> LIGHTING %s (was %s)",
                   (double)s_rb.med_p50, (double)s_rb.med_p95, s_rb.med_n, (double)s_rb.high_p50,
                   (double)s_rb.high_p95, s_rb.high_n, (double)s_rb.med_tot, (double)s_rb.high_tot,
-                  (double)rb_budget(), w, h, td5_perf_tier_name(s_rb.verdict), td5_perf_tier_name(s_rb.tier_before));
+                  (double)rb_budget(), td5_rt_bench_target_hz(), w, h, td5_perf_tier_name(s_rb.verdict), td5_perf_tier_name(s_rb.tier_before));
     } else {
         rb_restore_lighting();
         td5_ini_write_str("Lighting", "BenchDone", "2");
