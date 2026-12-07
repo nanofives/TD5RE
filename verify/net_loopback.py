@@ -145,6 +145,129 @@ ROWS = {
                                            "TD5RE_NET_FORCE_INFECT": "1"},
                                  all_env={"TD5RE_TEST_ARREST": "300:1,360:2,420:3", "TD5RE_TRACE_CAP_QUIT_ON_FINISH": "0"}, cc=1, ends=1, max_wall=75,
                                  expect=["INFECT: slot=3 converted", "all suspects converted to cops -> race end"]),
+    # ---- round G GB item 1: a dropped player's car is driven by the AI from the drop round on,
+    # on every peer at the same sim tick, and keeps racing (its span high-water climbs).
+    "g-gb-drop-ai-3p":      dict(peers=3, kill=1, cc=1, drop_ai=2,
+                                 expect=["NET DRIVER: slot 2 -> AI"]),
+    "g-gb-drop-ai-burst20-3p": dict(peers=3, kill=1, loss=20, burst=4, no_ref=1, cc=1, drop_ai=2,
+                                 expect=["NET DRIVER: slot 2 -> AI"]),
+    # deterministic drop (host drops slot 2 at round 300: TD5RE_NET_TEST_DROP), so 3 runs repeat;
+    # the host then ends the race (END RACE at round 900): the dropped player who never came
+    # back is DNF (Mariano 2026-12-06), the AI's run does not count
+    "g-gb-drop-dnf-3p":     dict(peers=3, victim=1, cc=1, drop_ai=2, ends=1, max_wall=90,
+                                 host_env={"TD5RE_NET_TEST_DROP": "2:300"},
+                                 all_env={"TD5RE_NET_TEST_ACTION": "0:900:3", "TD5RE_TRACE_CAP_QUIT_ON_FINISH": "0"},
+                                 expect=["NET DRIVER: slot 2 -> AI", "NET ACTION: END RACE", "NET DNF: slot 2"]),
+    # TD5RE_NET_DROP_RESULT=1: the AI's run counts for the slot (no DNF)
+    "g-gb-drop-airesult-3p": dict(peers=3, victim=1, cc=1, drop_ai=2, ends=1, max_wall=90,
+                                 host_env={"TD5RE_NET_TEST_DROP": "2:300"},
+                                 all_env={"TD5RE_NET_TEST_ACTION": "0:900:3", "TD5RE_TRACE_CAP_QUIT_ON_FINISH": "0",
+                                          "TD5RE_NET_DROP_RESULT": "1"},
+                                 expect=["NET DRIVER: slot 2 -> AI", "NET ACTION: END RACE"], expect_none=["NET DNF:"]),
+    # ---- round G GB item 1: REJOIN. The host drops slot 2 at round 300; 20 s after the start the
+    # harness closes that player and starts a NEW process under the same nickname (a player who
+    # crashed and restarted). It replays the race from round 0 and takes its car back at round
+    # 1100 (pinned so 3 runs repeat). Proof of sync: its tick-hash rows equal the host's, all of
+    # them (the replayed ones too), and every peer hands the car back at the same sim tick.
+    "g-gb-rejoin-3p":       dict(peers=3, victim=1, cc=1, rejoin=20, ticks=1600,
+                                 host_env={"TD5RE_NET_TEST_DROP": "2:300", "TD5RE_NET_TEST_REJOIN_ROUND": "1100"},
+                                 expect=["NET DRIVER: slot 2 -> AI", "NET DRIVER: slot 2 -> player"]),
+    # (rejoin at 30 s: under loss the race starts later, and the victim must be past its
+    #  pinned drop round 300 before the harness closes it, or the drop round varies by run)
+    "g-gb-rejoin-burst20-3p": dict(peers=3, victim=1, cc=1, rejoin=30, ticks=1600, loss=20, burst=4, no_ref=1,
+                                 host_env={"TD5RE_NET_TEST_DROP": "2:300", "TD5RE_NET_TEST_REJOIN_ROUND": "1100"},
+                                 expect=["NET DRIVER: slot 2 -> AI", "NET DRIVER: slot 2 -> player"]),
+    # ---- round G GB item 2: the DEFAULT 10 s drop. Client 2 loses every datagram both ways from
+    # 22 s on: the others show WAITING FOR Peer2 (DROPPED IN N S) and the host drops it after
+    # 10 s of silence; the race goes on with the AI driving that car.
+    "g-gb-timeout10-3p":    dict(peers=3, blackout_client=2, blackout=(22.0, 30.0), victim=1, cc=1, ticks=1400,
+                                 all_env={"TD5RE_NET_DROP_MS": "10000"}, framedump=1,
+                                 expect=["NET DRIVER: slot 2 -> AI"], drop_wait=(9500, 11500),
+                                 expect_log=[(1, "frontend.log", "net wait overlay: WAITING FOR Peer2")]),
+    # ---- round G GB item 3: INPUT DELAY. 40 ms each way on every client link (80 ms round
+    # trip): the host must pick 2 rounds from its lobby pings and the race must stay in sync.
+    "g-gb-delay-auto-2p":   dict(peers=2, delay=40, no_ref=1, delay_auto=80),
+    "g-gb-delay-auto-4p":   dict(peers=4, delay=40, jitter=10, no_ref=1, delay_auto=80),
+    # forced by the host knob, then the same forced delay under 20% burst loss: identical sim
+    "g-gb-delay-forced-4p": dict(peers=4, no_ref=1, host_env={"TD5RE_NET_INPUT_DELAY": "3"},
+                                 expect_log=[(0, "engine.log", "input delay: 3 round(s) (forced")]),
+    "g-gb-delay-forced-burst20-4p": dict(peers=4, loss=20, burst=4, ref="g-gb-delay-forced-4p",
+                                 host_env={"TD5RE_NET_INPUT_DELAY": "3"},
+                                 expect_log=[(0, "engine.log", "input delay: 3 round(s) (forced")]),
+    # a rejoin with input delay 2: the rejoiner submits its first inputs 2 rounds early
+    "g-gb-rejoin-delay2-3p": dict(peers=3, victim=1, cc=1, rejoin=20, ticks=1600, no_ref=1,
+                                 host_env={"TD5RE_NET_TEST_DROP": "2:300", "TD5RE_NET_TEST_REJOIN_ROUND": "1100",
+                                           "TD5RE_NET_INPUT_DELAY": "2"},
+                                 expect=["NET DRIVER: slot 2 -> AI", "NET DRIVER: slot 2 -> player"]),
+    # ---- round G GB item 4: MODS. The host runs a race-affecting mod the client lacks: the client is
+    # refused (JOIN_NAK 6 with a download token), is offered the mod, accepts (dev knob), downloads
+    # it into mods/, reloads, joins again and races in sync. Its mods/ ends with the mod and no .download.
+    "g-gb-mods-dl-2p":      dict(peers=2, host_mods=["example_car_pack"], no_ref=1,
+                                 client_env={"TD5RE_NET_TEST_MODS_ACCEPT": "1"},
+                                 mods_after={1: ["example_car_pack", "example_car_pack/mod.json"]},
+                                 mods_absent={1: [".download"]},
+                                 expect_log=[(1, "engine.log", "mods download: installed example_car_pack"),
+                                             (0, "engine.log", "mods share: download token")]),
+    # the player says NO: refused, nothing downloaded
+    "g-gb-mods-decline-2p": dict(peers=2, host_mods=["example_car_pack"], refuse=6,
+                                 client_env={"TD5RE_NET_TEST_MODS_ACCEPT": "0"},
+                                 mods_empty=[1], expect_log=[(1, "frontend.log", "mods download: the player said NO")]),
+    # the host sends a bad offer / bad bytes (dev tamper): the client refuses the download and
+    # leaves its mods/ exactly as it was (empty; .download removed)
+    "g-gb-mods-bad-traversal-2p": dict(peers=2, host_mods=["example_car_pack"], refuse=6,
+                                 host_env={"TD5RE_NET_TEST_MODS_TAMPER": "traversal"},
+                                 client_env={"TD5RE_NET_TEST_MODS_ACCEPT": "1"}, mods_empty=[1],
+                                 expect_log=[(1, "engine.log", "mods download: refused: example_car_pack: path leaves the mod folder")]),
+    "g-gb-mods-bad-reserved-2p": dict(peers=2, host_mods=["example_car_pack"], refuse=6,
+                                 host_env={"TD5RE_NET_TEST_MODS_TAMPER": "reserved"},
+                                 client_env={"TD5RE_NET_TEST_MODS_ACCEPT": "1"}, mods_empty=[1],
+                                 expect_log=[(1, "engine.log", "mods download: refused: example_car_pack: Windows reserved name")]),
+    "g-gb-mods-bad-ext-2p": dict(peers=2, host_mods=["example_car_pack"], refuse=6,
+                                 host_env={"TD5RE_NET_TEST_MODS_TAMPER": "ext"},
+                                 client_env={"TD5RE_NET_TEST_MODS_ACCEPT": "1"}, mods_empty=[1],
+                                 expect_log=[(1, "engine.log", "mods download: refused: example_car_pack: file type not allowed")]),
+    "g-gb-mods-bad-cap-2p": dict(peers=2, host_mods=["example_car_pack"], refuse=6,
+                                 host_env={"TD5RE_NET_TEST_MODS_TAMPER": "cap"},
+                                 client_env={"TD5RE_NET_TEST_MODS_ACCEPT": "1", "TD5RE_NET_MOD_DL_MAX_MB": "16"}, mods_empty=[1],
+                                 expect_log=[(1, "engine.log", "over the 16 MB limit")]),
+    "g-gb-mods-bad-hash-2p": dict(peers=2, host_mods=["example_car_pack"], refuse=6,
+                                 host_env={"TD5RE_NET_TEST_MODS_TAMPER": "hash"},
+                                 client_env={"TD5RE_NET_TEST_MODS_ACCEPT": "1"}, mods_empty=[1],
+                                 expect_log=[(1, "engine.log", "does not match its checksum")]),
+    # ---- rejoin measurements (orchestrator 2026-12-06): catch-up 5 and 15 minutes into a race
+    # (READY lines give the replay speed; the host's wait_max shows the race did not wait)
+    "g-gb-rejoin-5min-3p":  dict(peers=3, victim=1, cc=1, rejoin=310, ticks=12000, timeout=700,
+                                 host_env={"TD5RE_NET_TEST_DROP": "2:300"},
+                                 all_env={"TD5RE_NET_DROP_AI": "0"},   # parked: the AI would finish 4 laps first
+                                 expect=["NET DRIVER: slot 2 -> player"]),
+    "g-gb-rejoin-15min-3p": dict(peers=3, victim=1, cc=1, rejoin=910, ticks=30000, timeout=1500,
+                                 host_env={"TD5RE_NET_TEST_DROP": "2:300"},
+                                 all_env={"TD5RE_NET_DROP_AI": "0"},   # parked: the AI would finish 4 laps first
+                                 expect=["NET DRIVER: slot 2 -> player"]),
+    # another player is dropped while the rejoiner waits for its takeover round
+    "g-gb-rejoin-otherdrop-4p": dict(peers=4, victim=1, also_dropped=[1], cc=1, rejoin=20, ticks=1600,
+                                 host_env={"TD5RE_NET_TEST_DROP": "3:300,1:900", "TD5RE_NET_TEST_REJOIN_ROUND": "1300"},
+                                 expect=["NET DRIVER: slot 3 -> AI", "NET DRIVER: slot 1 -> AI",
+                                         "NET DRIVER: slot 3 -> player"]),
+    # the rejoined player is dropped a second time: the AI takes the car again
+    "g-gb-rejoin-redrop-3p": dict(peers=3, victim=1, cc=1, rejoin=20, ticks=1700, rj_min_rows=1390,
+                                 host_env={"TD5RE_NET_TEST_DROP": "2:300,2:1400", "TD5RE_NET_TEST_REJOIN_ROUND": "1100"},
+                                 expect=["NET DRIVER: slot 2 -> AI", "NET DRIVER: slot 2 -> player"],
+                                 expect_count=[("NET DRIVER: slot 2 -> AI at", 2)]),
+    # the race ends while the rejoiner still replays it (replay capped at 40 rounds/s, END RACE
+    # at round 1100): it leaves the replay to the lobby like everyone, the host keeps it in the
+    # lobby, the race lists it DNF; its rows equal the host's as far as it got
+    "g-gb-rejoin-raceend-3p": dict(peers=3, victim=1, cc=1, rejoin=30, ticks=1600, rj_ends=1, ends=1, max_wall=110,
+                                 host_env={"TD5RE_NET_TEST_DROP": "2:300"},
+                                 client_env={"TD5RE_NET_TEST_REPLAY_RATE": "40"},
+                                 all_env={"TD5RE_NET_TEST_ACTION": "0:1100:3", "TD5RE_TRACE_CAP_QUIT_ON_FINISH": "0"},
+                                 expect=["NET DRIVER: slot 2 -> AI", "NET ACTION: END RACE", "NET DNF: slot 2"],
+                                 expect_log=[(3, "engine.log", "rejoin: the race ended during the replay"),
+                                             (3, "race.log", "NET ACTION: BACK TO LOBBY"),
+                                             (0, "engine.log", "replayed it: it comes back to the lobby")]),
+    # TD5RE_NET_DROP_AI=0: the old behaviour, the dropped car gets no driver at all
+    "g-gb-drop-noai-3p":    dict(peers=3, kill=1, cc=1, all_env={"TD5RE_NET_DROP_AI": "0"},
+                                 expect_none=["NET DRIVER:"]),
 }
 # The clean run of the same peer count is the reference for the impaired rows.
 REF_OF = {"2": "ffa-ls-clean-2p", "3": None, "4": "ffa-ls-clean-4p"}
@@ -193,6 +316,7 @@ class Impair:
         self.t0 = time.time()
         self.rng = random.Random(seed)
         self.bad = {"up": False, "down": False}
+        self.bad_since = {"up": 0.0, "down": 0.0}
 
     def active(self):
         return self.loss > 0 or self.delay > 0 or self.jitter > 0 or self.dup > 0 or self.blackout
@@ -209,11 +333,17 @@ class Impair:
             # Gilbert-Elliott: everything in BAD is lost; mean bad run = burst; bad share = p.
             p_bg = 1.0 / self.burst
             p_gb = p * p_bg / max(1e-9, 1.0 - p)
+            # round G GB: the burst state moves per datagram, so on a near-idle link (a join
+            # request every 500 ms) one "4-datagram" burst lasted seconds and ate all 12 join
+            # attempts. A burst is capped at 0.5 s of wall time: in a race (30 datagrams/s)
+            # bursts stay ~130 ms as before, an idle link no longer goes dark for seconds.
+            now = time.time()
             if self.bad[d]:
-                if self.rng.random() < p_bg:
+                if self.rng.random() < p_bg or now - self.bad_since[d] > 0.5:
                     self.bad[d] = False
             elif self.rng.random() < p_gb:
                 self.bad[d] = True
+                self.bad_since[d] = now
             return self.bad[d]
         return self.rng.random() < p
 
@@ -333,7 +463,7 @@ PEERS = os.path.join(OUT, "net_peers")
 PEER_COLORS = [0xE03030, 0x2060E0, 0x30B040, 0xE0C020, 0xA040D0, 0xF08020]
 
 
-def write_peer_ini(pdir, ini_src, i):
+def write_peer_ini(pdir, ini_src, i, name_index=None):
     """td5re.ini for peer i: its own nickname (Peer<i>) and car colour, so names and
     colours are distinguishable on every machine (feature 3)."""
     with open(ini_src, "r", encoding="utf-8", errors="replace") as f:
@@ -350,7 +480,7 @@ def write_peer_ini(pdir, ini_src, i):
             continue
         out.append(ln)
         if st == "[Network]":
-            out.append("Nickname=Peer%d" % i)
+            out.append("Nickname=Peer%d" % (i if name_index is None else name_index))
         if st == "[CarSelection]":
             out.append("TD6PaintColor=%d" % PEER_COLORS[i % len(PEER_COLORS)])
     crlf = chr(13) + chr(10)
@@ -425,7 +555,7 @@ def names_log(peerdir):
     return out
 
 
-CC_KEYS = ("NET ACTION:", "NET PAUSE:", "Resume countdown", "RANDOM COP assigned", "net cop roles", "COP CHASE RESULT", "wanted_arrest:",
+CC_KEYS = ("NET DNF:", "NET DRIVER:", "NET ACTION:", "NET PAUSE:", "Resume countdown", "RANDOM COP assigned", "net cop roles", "COP CHASE RESULT", "wanted_arrest:",
            "INFECT: slot=", "Cop chase", "TEST ARREST: tick")
 
 
@@ -447,7 +577,7 @@ def netstat(peerdir):
     try:
         with open(os.path.join(peerdir, "log", "engine.log"), "r", encoding="utf-8", errors="replace") as f:
             for ln in f:
-                if "[NETSTAT]" in ln or "lockstep: dropping" in ln or "connection lost" in ln \
+                if "[NETSTAT]" in ln or "lockstep: dropping" in ln or "connection lost" in ln or "READY" in ln \
                         or "Join rejected" in ln or "JOIN_NAK" in ln or "sim knob hash" in ln                         or "mods:" in ln:
                     out.append(ln.strip())
     except FileNotFoundError:
@@ -482,8 +612,10 @@ def run_once(cfg, tag, k, args):
     host_port = base
     imp_on = any(cfg.get(x, 0) for x in ("loss", "delay", "jitter", "dup", "blackout"))
     relays, procs, titles, pdirs = [], [], [], []
-    ticks = args.ticks
+    lp_of = {}
+    ticks = cfg.get("ticks", args.ticks)
     t0 = time.time()
+    rj_proc, rj_dir, rj_title = None, None, None
     try:
         # FIXED exe folders, the same paths every run (verify/out/net_peers/p0..p5): a new exe
         # path per run is what made Windows ask about the firewall again and again. The run's
@@ -504,12 +636,16 @@ def run_once(cfg, tag, k, args):
             port = host_port
             if role == "client" and imp_on:
                 lp = free_udp_port(host_port + 1 + i)
+                bo = cfg.get("blackout")
+                if cfg.get("blackout_client") and cfg["blackout_client"] != i:
+                    bo = None            # round G GB: only that client's link goes dark
                 imp = Impair(cfg.get("loss", 0), cfg.get("burst", 0), cfg.get("delay", 0),
                              cfg.get("jitter", 0), cfg.get("dup", 0), seed=args.shim_seed * 100 + i,
-                             blackout=cfg.get("blackout"))
+                             blackout=bo)
                 r = Relay(lp, host_port, imp)
                 r.start()
                 relays.append(r)
+                lp_of[i] = lp
                 port = lp
             title = "ffa_%s_r%d_p%d" % (tag, k, i)
             cap = ticks
@@ -524,6 +660,10 @@ def run_once(cfg, tag, k, args):
             if role == "client":
                 extra.update(cfg.get("client_env", {}))
             if role == "host":
+                # round G GB item 3: an impaired link picks an input delay, which changes the
+                # first rounds' inputs; rows compared to the clean run keep the delay at 0
+                if not cfg.get("delay_auto"):
+                    extra.setdefault("TD5RE_NET_INPUT_DELAY", "0")
                 extra.update(cfg.get("host_env", {}))
             extra.update(cfg.get("all_env", {}))
             if cfg.get("framedump"):
@@ -544,12 +684,40 @@ def run_once(cfg, tag, k, args):
                 victim.terminate()
                 killed = peers - 1
         # wait for the first exit (tick cap), then let the rest finish and close them cleanly
-        deadline = t0 + (30 if cfg.get("refuse") else args.timeout)
+        deadline = t0 + (30 if cfg.get("refuse") else cfg.get("timeout", args.timeout))
         first_exit = None
         while time.time() < deadline:
+            if cfg.get("rejoin") and rj_proc is None and time.time() - t0 >= cfg["rejoin"]:
+                # the dropped player restarts the game and joins again under the same nickname
+                v = peers - 1
+                if procs[v].poll() is None:
+                    close_window(titles[v])
+                    end = time.time() + 15
+                    while time.time() < end and procs[v].poll() is None:
+                        time.sleep(0.3)
+                    if procs[v].poll() is None:
+                        procs[v].kill()
+                rj_dir = os.path.join(PEERS, "p%d" % peers)
+                prep = prepare_peer_dir(rj_dir, exe_src, ini_src)
+                if not prep:
+                    write_peer_ini(rj_dir, ini_src, v, name_index=v)
+                    rj_title = "ffa_%s_r%d_rj" % (tag, k)
+                    port = lp_of.get(v, host_port)
+                    argv = [os.path.join(rj_dir, "td5re.exe"), "--Windowed=1", "--Width=480", "--Height=270",
+                            "--SkipIntro=1", "--StartScreen=11", "--GamePort=%d" % port,
+                            "--RaceTraceMaxSimTicks=%d" % ticks] + GFX + MUTE
+                    extra = dict(x.split("=", 1) for x in args.extra if "=" in x)
+                    extra.update(cfg.get("client_env", {}))
+                    extra.update(cfg.get("all_env", {}))
+                    env = peer_env(peers, rj_title, os.path.join(rj_dir, "tickhash.csv"), args.seed, "client", peers, extra)
+                    rj_proc = subprocess.Popen(argv, cwd=WT, env=env)
+                    threading.Thread(target=send_to_back, args=(rj_title, time.time() + 30), daemon=True).start()
             alive = [p.poll() is None for p in procs]
-            live_needed = [a for j, a in enumerate(alive) if j != killed and
-                           not (cfg.get("leave") and j == peers - 1)]
+            live_needed = [a for j, a in enumerate(alive) if j != killed and j not in cfg.get("also_dropped", []) and
+                           not ((cfg.get("leave") or cfg.get("victim")) and j == peers - 1)]
+            if rj_proc is not None:
+                alive.append(rj_proc.poll() is None)
+                live_needed.append(alive[-1])
             if first_exit is None and not all(live_needed):
                 first_exit = time.time()
             if not any(alive):
@@ -560,6 +728,8 @@ def run_once(cfg, tag, k, args):
                 for j, p in enumerate(procs):
                     if p.poll() is None:
                         close_window(titles[j])
+                if rj_proc is not None and rj_proc.poll() is None:
+                    close_window(rj_title)
                 end = time.time() + 20
                 while time.time() < end and any(p.poll() is None for p in procs):
                     time.sleep(0.3)
@@ -572,7 +742,10 @@ def run_once(cfg, tag, k, args):
             end = time.time() + 20
             while time.time() < end and any(p.poll() is None for p in procs):
                 time.sleep(0.3)
-        for p in procs:   # only the PIDs this run started
+        end = time.time() + 20
+        while rj_proc is not None and time.time() < end and rj_proc.poll() is None:
+            time.sleep(0.3)
+        for p in procs + ([rj_proc] if rj_proc is not None else []):   # only the PIDs this run started
             if p.poll() is None:
                 p.kill()
     finally:
@@ -580,13 +753,52 @@ def run_once(cfg, tag, k, args):
             r.close()
     wall = time.time() - t0
 
+    mods_ls = {}
+    for i, d in enumerate(pdirs):
+        md = os.path.join(d, "mods")
+        lst = []
+        for root, dirs, files in os.walk(md):
+            for x in dirs + files:
+                lst.append(os.path.relpath(os.path.join(root, x), md).replace(os.sep, "/"))
+        mods_ls[i] = sorted(lst)
+    if rj_dir:
+        pdirs.append(rj_dir)
     pdirs = [collect_peer_dir(d, os.path.join(rdir, "p%d" % i)) for i, d in enumerate(pdirs)]
     hashes = [read_hash_rows(os.path.join(d, "tickhash.csv")) for d in pdirs]
     stats = [netstat(d) for d in pdirs]
     shim = [dict(r.st) for r in relays]
     cc = [cclog(d) for d in pdirs]
     nm = [names_log(d) for d in pdirs]
-    return dict(names=nm, rdir=rdir, hashes=hashes, stats=stats, shim=shim, wall=wall, killed=killed, cc=cc)
+    return dict(names=nm, rdir=rdir, hashes=hashes, stats=stats, shim=shim, wall=wall, killed=killed, cc=cc,
+                mods_ls=mods_ls)
+
+
+def mods_checks(res, cfg):
+    """round G GB item 4: what each client's mods/ holds after the run, and the expected log lines."""
+    ok, out = True, ""
+    ls = res.get("mods_ls", {})
+    for pi in cfg.get("mods_empty", []):
+        got = ls.get(pi, [])
+        out += "; p%d mods/=%s" % (pi, got if got else "empty")
+        ok = ok and not got
+    for pi, want in cfg.get("mods_after", {}).items():
+        miss = [w for w in want if w not in ls.get(pi, [])]
+        out += "; p%d mods/ has %s=%s" % (pi, want[0], not miss)
+        ok = ok and not miss
+    for pi, bad in cfg.get("mods_absent", {}).items():
+        there = [b for b in bad if any(x == b or x.startswith(b + "/") for x in ls.get(pi, []))]
+        out += "; p%d no %s=%s" % (pi, bad, not there)
+        ok = ok and not there
+    for (pi, fname, needle) in cfg.get("expect_log", []) if cfg.get("refuse") else []:
+        found = False
+        try:
+            with open(os.path.join(res["rdir"], "p%d" % pi, "log", fname), "r", encoding="utf-8", errors="replace") as f:
+                found = any(needle in ln for ln in f)
+        except FileNotFoundError:
+            pass
+        out += "; p%d log '%s'=%s" % (pi, needle[:44], found)
+        ok = ok and found
+    return ok, out
 
 
 def compare(res, cfg, args, ref_rows=None):
@@ -602,13 +814,49 @@ def compare(res, cfg, args, ref_rows=None):
         rows = sum(len(h[0]) for h in res["hashes"])
         nak = "JOIN_NAK: reason=%d" % code
         ok = (want in hostlog) and (nak in clog) and rows == 0
-        return ok, "host refused=%s client NAK%d=%s race rows=%d" % (want in hostlog, code, nak in clog, rows), []
+        msg = "host refused=%s client NAK%d=%s race rows=%d" % (want in hostlog, code, nak in clog, rows)
+        ok2, msg2 = mods_checks(res, cfg)
+        return ok and ok2, msg + msg2, []
     rows = [h[0] for h in res["hashes"]]
     lens = [len(r) for r in rows]
+    if cfg.get("rejoin"):
+        # round G GB item 1: the rejoiner (last entry) replayed from round 0: its rows must equal
+        # the host's, ALL of them, and it must have reached the end of the race in lockstep
+        hostr = rows[0]
+        rj = rows[peers] if len(rows) > peers else []
+        rjr = None   # only its lockstep rows: a rejoiner dropped again ticks on through its exit fade
+        for st in (res["stats"][peers] if len(res["stats"]) > peers else []):
+            m = re.search(r"\[NETSTAT\].*rounds=(\d+)", st)
+            if m:
+                rjr = int(m.group(1))
+        if rjr is not None:
+            rj = rj[:rjr]
+        n = min(len(hostr), len(rj))
+        same = n > 0 and all(hostr[x] == rj[x] for x in range(n))
+        msgs_rj = "rejoiner rows=%d common=%d %s" % (len(rj), n, "== host" if same else "DESYNC")
+        if not same:
+            bad = next((x for x in range(n) if hostr[x] != rj[x]), -1)
+            msgs_rj += " first diff row %d" % bad
+        rj_ok = same and n >= (200 if cfg.get("rj_ends") else cfg.get("rj_min_rows", cfg.get("ticks", args.ticks) - 8))
+        ccrj = res["cc"][peers] if len(res["cc"]) > peers else []
+        key = "NET DRIVER: slot %d -> player" % (peers - 1)
+        took = [x for x in ccrj if key in x]
+        host_took = [x for x in res["cc"][0] if key in x]
+        if cfg.get("rj_ends"):
+            msgs_rj += " (race ended during the replay: no takeover expected)"
+        elif not took or took != host_took:
+            rj_ok = False
+            msgs_rj += " TAKEOVER host=%s rejoiner=%s" % (host_took[:1], took[:1])
+        else:
+            msgs_rj += " takeover same tick (%s)" % took[0][took[0].find("at sim tick"):][:22]
+        res["rj_msg"] = (rj_ok, msgs_rj)
+        rows = rows[:peers]
+        res["hashes"] = res["hashes"][:peers]
+        res["stats"], res["cc"], res["names"] = res["stats"][:peers + 1], res["cc"][:peers], res["names"][:peers]
     msgs = ["rows=%s" % lens]
     ok = True
-    survivors = [j for j in range(peers) if j != res["killed"]]
-    if cfg.get("leave"):
+    survivors = [j for j in range(peers) if j != res["killed"] and j not in cfg.get("also_dropped", [])]
+    if cfg.get("leave") or cfg.get("victim"):
         survivors = [j for j in survivors if j != peers - 1]
     # Only LOCKSTEP ticks are compared: one row per completed round ([NETSTAT] rounds=). A peer
     # whose lockstep ended (the host quit, it was dropped) keeps ticking locally through its exit
@@ -632,7 +880,7 @@ def compare(res, cfg, args, ref_rows=None):
         if rounds[j] is not None:
             rows[j] = rows[j][:rounds[j]]
     # every survivor (a leaver / killed peer is not one) must finish the race IN lockstep
-    need = args.ticks - 4
+    need = cfg.get("ticks", args.ticks) - 4
     if cfg.get("ends"):
         need = 1   # the race ends early (all suspects caught / infected): every peer equally
     for j in survivors:
@@ -679,26 +927,60 @@ def compare(res, cfg, args, ref_rows=None):
                 if any(e in x for x in base):
                     ok = False
                     msgs.append("CC: unexpected '%s'" % e)
-        elif not base or not any("COP" in x or "Cop" in x or "PAUSE" in x or "ACTION" in x for x in base):
+        if cfg.get("expect_none") and not cfg.get("expect"):
+            pass
+        elif not base or not any("COP" in x or "Cop" in x or "PAUSE" in x or "ACTION" in x or "DRIVER" in x
+                                 for x in base):
             ok = False
             msgs.append("CC: host logged no cop-chase decision")
         for j in range(1, peers):
-            if j == res["killed"] or (cfg.get("leave") and j == peers - 1):
-                continue   # a killed / leaving peer stopped logging early
-            if res["cc"][j] != base:
+            if j == res["killed"] or ((cfg.get("leave") or cfg.get("victim")) and j == peers - 1) or j in cfg.get("also_dropped", []):
+                continue   # a killed / leaving / dropped peer stopped logging early
+            # Lines stamped "at sim tick N" are written when the round after tick N completes;
+            # a peer that stopped one round earlier (its trace cap quit first) never writes the
+            # last ones. Compare only what both peers reached in lockstep: drop the stamped
+            # lines at or past the last tick the two share (a mid-race mismatch still fails).
+            lim = min(int(rows[0][-1][1]) if rows[0] else 0, int(rows[j][-1][1]) if rows[j] else 0)
+            def _upto(lines):
+                out = []
+                for x in lines:
+                    m = re.search(r"at sim tick (\d+)", x)
+                    if m and int(m.group(1)) >= lim:
+                        continue
+                    out.append(x)
+                return out
+            bj, oj = _upto(base), _upto(res["cc"][j])
+            if oj != bj:
                 ok = False
-                diff = next((x for x in range(min(len(base), len(res["cc"][j])))
-                             if base[x] != res["cc"][j][x]), min(len(base), len(res["cc"][j])))
+                diff = next((x for x in range(min(len(bj), len(oj))) if bj[x] != oj[x]), min(len(bj), len(oj)))
                 msgs.append("CC MISMATCH p%d at line %d: %s | %s" % (
-                    j, diff, (base[diff] if diff < len(base) else "-")[:90],
-                    (res["cc"][j][diff] if diff < len(res["cc"][j]) else "-")[:90]))
+                    j, diff, (bj[diff] if diff < len(bj) else "-")[:90],
+                    (oj[diff] if diff < len(oj) else "-")[:90]))
         for e in cfg.get("expect", []):
             if not any(e in x for x in base):
                 ok = False
                 msgs.append("CC: missing '%s'" % e)
+        for e, cnt in cfg.get("expect_count", []):
+            got = sum(1 for x in base if e in x)
+            if got != cnt:
+                ok = False
+                msgs.append("CC: '%s' %d times, want %d" % (e, got, cnt))
         res_lines = [x for x in base if "COP CHASE RESULT" in x]
         msgs.append("cc lines=%d results=%d" % (len(base), len(res_lines)))
-    if cfg.get("leave") or cfg.get("kill"):
+    if cfg.get("drop_ai") is not None:
+        # round G GB item 1: the AI keeps the dropped car racing: its span high-water climbs
+        slot = cfg["drop_ai"]
+        spans = []
+        for x in res["cc"][0]:
+            m = re.search(r"NET DRIVER: AI slot %d at sim tick (\d+) span_high_water (-?\d+)" % slot, x)
+            if m:
+                spans.append((int(m.group(1)), int(m.group(2))))
+        gain = spans[-1][1] - spans[0][1] if len(spans) >= 2 else 0
+        msgs.append("ai slot %d samples=%d span gain=%d" % (slot, len(spans), gain))
+        if len(spans) < 2 or gain < 20:
+            ok = False
+            msgs.append("AI DID NOT DRIVE the dropped car")
+    if cfg.get("leave") or cfg.get("kill") or cfg.get("victim"):
         hostlog = " ".join(res["stats"][0])
         dropped = "lockstep: dropping slot %d" % (peers - 1) in hostlog
         msgs.append("host dropped p%d=%s" % (peers - 1, dropped))
@@ -711,6 +993,46 @@ def compare(res, cfg, args, ref_rows=None):
             msgs.append("differs from the clean reference (common %d rows)" % n)
         else:
             msgs.append("== clean ref on %d rows" % n)
+    for (pi, fname, needle) in cfg.get("expect_log", []):
+        found = False
+        try:
+            with open(os.path.join(res["rdir"], "p%d" % pi, "log", fname), "r", encoding="utf-8", errors="replace") as f:
+                found = any(needle in ln for ln in f)
+        except FileNotFoundError:
+            pass
+        msgs.append("p%d log '%s'=%s" % (pi, needle[:40], found))
+        ok = ok and found
+    if cfg.get("delay_auto"):
+        # item 3: the host saw at least the injected round trip and applied the formula to it
+        line = ""
+        try:
+            with open(os.path.join(res["rdir"], "p0", "log", "engine.log"), "r", encoding="utf-8", errors="replace") as f:
+                line = next((ln for ln in f if "input delay:" in ln and "(auto" in ln), "")
+        except FileNotFoundError:
+            pass
+        m = re.search(r"input delay: (\d+) round\(s\) \(auto; worst round trip (\d+) ms", line)
+        if not m:
+            ok = False
+            msgs.append("no auto input delay line")
+        else:
+            d, rtt = int(m.group(1)), int(m.group(2))
+            want = 0 if rtt <= 23 else min(6, max(0, -(-((rtt + 10) * 3) // 100) - 1))
+            good = rtt >= cfg["delay_auto"] and d == want and d >= 2
+            msgs.append("auto delay %d from round trip %d ms (formula %d)%s" % (d, rtt, want, "" if good else " WRONG"))
+            ok = ok and good
+    if cfg.get("drop_wait"):
+        lo, hi = cfg["drop_wait"]
+        hs = [s for s in res["stats"][0] if "[NETSTAT]" in s]
+        wm = int(stat_fields(hs[-1]).get("wait_max", "0").split(".")[0]) if hs else 0
+        msgs.append("host longest round wait %d ms (drop window %d..%d)" % (wm, lo, hi))
+        ok = ok and lo <= wm <= hi
+    if res.get("rj_msg"):
+        ok = ok and res["rj_msg"][0]
+        msgs.append(res["rj_msg"][1])
+    if cfg.get("mods_after") or cfg.get("mods_absent") or cfg.get("mods_empty"):
+        ok2, msg2 = mods_checks(res, cfg)
+        ok = ok and ok2
+        msgs.append(msg2.strip("; "))
     final = host[-1][3] if host else "-"
     msgs.append("final=%s" % final)
     return ok, "; ".join(msgs), host
@@ -774,17 +1096,18 @@ def main():
             if host:
                 finals.append(host)
             all_ok &= ok
-            line = "[%d/%d] %s r%d %s %s (%.0f s)" % (n, total, name, k, "PASS" if ok else "FAIL", msg, res["wall"])
+            line = "[%d/%d] %s r%d %s %s (%.0f s)" % (n, total, name, k, "PASS" if ok else "FAIL", msg, res.get("wall", 0))
             print(line, flush=True)
             for j, st in enumerate(res["stats"]):
                 for s in st:
-                    if "[NETSTAT]" in s or "dropping" in s or "connection lost" in s or "rejected" in s:
+                    if "[NETSTAT]" in s or "dropping" in s or "connection lost" in s or "rejected" in s or "READY" in s:
                         print("      p%d %s" % (j, s[s.find("]") + 1:].strip() if "[NETSTAT]" not in s
                                                     else s[s.find("[NETSTAT]"):]), flush=True)
             for j, sh in enumerate(res["shim"]):
                 print("      shim c%d %s" % (j + 1, sh), flush=True)
             summary.append(line)
         if args.repeat > 1 and not (cfg.get("kill") or cfg.get("leave") or cfg.get("refuse")):
+            # (a "victim" row drops deterministically, so it must repeat too)
             # Compare every run's lockstep rows up to their COMMON length: after a race ends the
             # lockstep ticks on through the results fade until each process quits (wall clock),
             # so the last row differs run to run while every shared row must be identical.

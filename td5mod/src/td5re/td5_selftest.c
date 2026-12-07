@@ -360,6 +360,32 @@ typedef struct {
      *                   the loading screen built them all. TD5RE_PSO_PREWARM=0 + TD5RE_RT_COLD_PREWARM=0 = the
      *                   control (the first frames build them: FAIL). */
     int fc_check;
+    /* [round G GD] free-roam ray tracing + car shadows (0 = none):
+     *   4 gd4-shadow-blob : Edinburgh (OVERCAST sky), RT off, CAR SHADOWS conforming blob. PASS = at least 2 cars
+     *                     measured and every car's 50%-dark shadow is at most 1.10 x the car mesh's length and
+     *                     1.25 x its width (the original's sprite: 1.00 x 1.24), on an overcast sky.
+     *                     TD5RE_SHADOW_CONTACT_SPREAD=175 = the control (1.43 x 1.57: FAIL).
+     *   5 gd4-shadow-quad : the same with CAR SHADOWS = the legacy quad (control 175: 1.74 x 2.16, FAIL).
+     *   3 gd3-roam-rt-shadow  : free roam at LIGHTING HIGH, SUN SHADOWS on, the traffic tour for 15 s
+     *                     (TD5RE_SELFTEST_GD3_SECS). PASS = RT ran, every TLAS frame fed the cars as sun-shadow
+     *                     casters, and not one car blob / quad was drawn while RT was on (some were skipped).
+     *                     TD5RE_ROAM_RT_CAR_SHADOW=0 = the control (blobs drawn under RT, cars not casting: FAIL).
+     *   2 gd3-roam-low-shadow : the same at LIGHTING LOW. PASS = blobs drawn, none under RT, no car cast.
+     *   1 gd1-roam-radius : free roam at LIGHTING HIGH, 30 s tour, frame target pinned at 30 Hz (33 ms: room to
+     *                     spare), start radius 300 m. PASS = the controller judged >= 10 windows, grew the radius at
+     *                     least twice and never shrank it, it stayed inside [min, max], no tier drop, RT on the
+     *                     whole drive (growth stops once every streamed tile is fed: the note's full= count).
+     *                     TD5RE_RT_ROAM_RADIUS_M=700 = the control (fixed radius: no growth, FAIL).
+     *   6 gd2-roam-fallback : the same with the target pinned at 100000 Hz (0.01 ms: never met), 500 ms windows and
+     *                     the STRICT budget (TD5RE_RT_ROAM_BUDGET_STRICT=1: refresh only, the CPU ignored).
+     *                     PASS = the radius went down to the minimum FIRST, then one drop to MEDIUM, then one to LOW
+     *                     (RT off for the session), and the session end put the player's LIGHTING tier back.
+     *                     TD5RE_RT_ROAM_AUTO_TIER=0 = the control (radius at the minimum, no tier drop: FAIL).
+     *   7 gd2-roam-cpu-bound : the 1000 Hz target with the DEFAULT budget (max of refresh, frame cap, CPU frame
+     *                     p90, and only when the GPU paces the presented frames) and the CPU made the limit
+     *                     (TD5RE_RT_ROAM_TEST_CPU_MS=25: a 25 ms spin a frame). PASS = no shrink, no tier drop, the
+     *                     budget followed the CPU (> 20 ms). TD5RE_RT_ROAM_BUDGET_STRICT=1 = the control (FAIL). */
+    int gd_check;
     /* [round Z ZF 2026-12-02] (0 = none):
      *   601 zf1-td6-timer-off         : Rome, RACE OPTIONS CHECKPOINT TIMERS OFF, full AI field, 20 s. PASS = the
      *                                   TD6 checkpoint timer is not armed (no countdown digit: g_special_encounter 0),
@@ -393,7 +419,16 @@ typedef struct {
      *                               round F FF), full field,
      *                               natural finish, default knobs. PASS = the line is on, slot 0 finished under
      *                               ZC_WASH_MAX_TICKS, NO car stalled or spun. Controls: TD5RE_AI_SMART_LINE=0
-     *                               (line off: misses the tick limit) and the planted stop must FAIL. */
+     *                               (line off: misses the tick limit) and the planted stop must FAIL.
+     *   4 g2-rain-*                : [round G GC item 2] a stock RAIN track (LEVELINF weather 0), full field, natural
+     *                               finish, the rain scope forced to "every rain race" for the row: PASS = the race's
+     *                               weather is RAIN, the wet grip is on (td5_weather_grip_pct < 100 on a strip race),
+     *                               slot 0 finished. The note has every car's finish tick, stalls and spins (the dry
+     *                               race stalls too: 6 on Moscow, 3 on Keswick, so stalls are reported, not judged).
+     *                               Control: TD5RE_SELFTEST_G2_CITY_ONLY=1 (grip 100 on a strip race) must FAIL.
+     *   5 g5-smart-line-honolulu   : [round G GC item 5] Honolulu forward (config 8, off the round F FF list), full
+     *                               field, natural finish, default knobs: PASS = the line is on by default and slot 0
+     *                               finished. Control: TD5RE_SELFTEST_G5_SHIPLIST=1 (the old list: line off) must FAIL. */
     int zc_check;
     /* [round F FF] MODS folder rows, 1..5 (see st_ff_arm): ff-mods-order, -override, -broken,
      * -escape, -disabled. The fixture is judged before the race; the race runs with it live. */
@@ -412,6 +447,9 @@ typedef struct {
      *   6 g-ge-tt-reverse      : FINISH to START: another record (another id), FIRST.
      * Run 2..6 after f-fb-tt-first and f-fb-tt-again (they read its record). */
     int ge_check;
+    /* [round G GA] 1 = the row runs only when TD5RE_SELFTEST_ROWS names it (never in the smoke or full suite):
+     * a measuring row for an OPEN problem, which would fail the suite until that problem is fixed. */
+    int named_only;
 } RaceScenario;
 
 /* Plaza Moreno, La Plata (the lawn between the cathedral and the town hall) */
@@ -791,6 +829,35 @@ static const RaceScenario k_races[] = {
     { .name="fc5-warm-psos", .track=0,  .car=-1, .game_type=0, .player_is_ai=1, .traffic=0, .opponents=1,
       .difficulty=0, .checkpoint_timers=0, .car_damage=0, .lane_assist=0, .auto_gearbox=1, .mp_mode=-1, .rt=1, .ff=1,
       .depth=ST_DEPTH_RUN_5S, .fc_check=5 },
+    /* [round G GD item 4] car shadow size on an overcast sky, RT off (see RaceScenario.gd_check) */
+    { .name="gd4-shadow-blob", .track=1,  .car=-1, .game_type=0, .player_is_ai=1, .traffic=1, .opponents=3,
+      .difficulty=0, .checkpoint_timers=0, .car_damage=0, .lane_assist=0, .auto_gearbox=1, .mp_mode=-1,
+      .depth=ST_DEPTH_RUN_5S, .gd_check=4 },
+    { .name="gd4-shadow-quad", .track=1,  .car=-1, .game_type=0, .player_is_ai=1, .traffic=1, .opponents=3,
+      .difficulty=0, .checkpoint_timers=0, .car_damage=0, .lane_assist=0, .auto_gearbox=1, .mp_mode=-1,
+      .depth=ST_DEPTH_RUN_5S, .gd_check=5 },
+    /* [round G GD item 3] free-roam car ground shadows: ray traced with RT on, the blob only with RT off */
+    { .name="gd3-roam-rt-shadow",    .track=0,  .car=-1, .game_type=0, .player_is_ai=0,
+      .traffic=0, .opponents=0, .difficulty=0, .checkpoint_timers=0,
+      .car_damage=0, .lane_assist=0, .auto_gearbox=1,
+      .mp_mode=-1, .rt=1, .ff=1, .roam=11, .depth=ST_DEPTH_ROAM_SOAK, .gd_check=3 },
+    { .name="gd3-roam-low-shadow",   .track=0,  .car=-1, .game_type=0, .player_is_ai=0,
+      .traffic=0, .opponents=0, .difficulty=0, .checkpoint_timers=0,
+      .car_damage=0, .lane_assist=0, .auto_gearbox=1,
+      .mp_mode=-1, .ff=1, .roam=11, .depth=ST_DEPTH_ROAM_SOAK, .gd_check=2 },
+    /* [round G GD items 1 + 2] the free-roam RT radius controller and its fallback */
+    { .name="gd1-roam-radius",       .track=0,  .car=-1, .game_type=0, .player_is_ai=0,
+      .traffic=0, .opponents=0, .difficulty=0, .checkpoint_timers=0,
+      .car_damage=0, .lane_assist=0, .auto_gearbox=1,
+      .mp_mode=-1, .rt=1, .ff=1, .roam=11, .depth=ST_DEPTH_ROAM_SOAK, .gd_check=1 },
+    { .name="gd2-roam-fallback",     .track=0,  .car=-1, .game_type=0, .player_is_ai=0,
+      .traffic=0, .opponents=0, .difficulty=0, .checkpoint_timers=0,
+      .car_damage=0, .lane_assist=0, .auto_gearbox=1,
+      .mp_mode=-1, .rt=1, .ff=1, .roam=11, .depth=ST_DEPTH_ROAM_SOAK, .gd_check=6 },
+    { .name="gd2-roam-cpu-bound",    .track=0,  .car=-1, .game_type=0, .player_is_ai=0,
+      .traffic=0, .opponents=0, .difficulty=0, .checkpoint_timers=0,
+      .car_damage=0, .lane_assist=0, .auto_gearbox=1,
+      .mp_mode=-1, .rt=1, .ff=1, .roam=11, .depth=ST_DEPTH_ROAM_SOAK, .gd_check=7 },
     { .name="fc3-pool-1", .track=0,  .car=-1, .game_type=0, .player_is_ai=1, .traffic=0, .opponents=1, .difficulty=0,
       .checkpoint_timers=0, .car_damage=0, .lane_assist=0, .auto_gearbox=1, .mp_mode=-1, .rt=1, .ff=1,
       .depth=ST_DEPTH_RUN_5S, .fc_check=3 },
@@ -950,6 +1017,20 @@ static const RaceScenario k_races[] = {
       .traffic=0, .opponents=5, .difficulty=1, .checkpoint_timers=0,
       .car_damage=0, .lane_assist=0, .auto_gearbox=1, .mp_mode=-1,
       .natural_finish=1, .depth=ST_DEPTH_RUN_FINISH, .zc_check=3 },
+    /* [round G GC item 2] the wet grip on the stock rain tracks (Moscow level023, Keswick level001: LEVELINF weather 0) */
+    { .name="g2-rain-moscow",              .track=0,  .car=-1, .game_type=0, .player_is_ai=1,
+      .traffic=0, .opponents=5, .difficulty=1, .checkpoint_timers=0,
+      .car_damage=0, .lane_assist=0, .auto_gearbox=1, .mp_mode=-1,
+      .natural_finish=1, .depth=ST_DEPTH_RUN_FINISH, .zc_check=4 },
+    { .name="g2-rain-keswick",             .track=10, .car=-1, .game_type=0, .player_is_ai=1,
+      .traffic=0, .opponents=5, .difficulty=1, .checkpoint_timers=0,
+      .car_damage=0, .lane_assist=0, .auto_gearbox=1, .mp_mode=-1,
+      .natural_finish=1, .depth=ST_DEPTH_RUN_FINISH, .zc_check=4 },
+    /* [round G GC item 5] the line on a configuration it was not on before (Honolulu: -11% with the line, sweep) */
+    { .name="g5-smart-line-honolulu",      .track=8,  .car=-1, .game_type=0, .player_is_ai=1,
+      .traffic=0, .opponents=5, .difficulty=1, .checkpoint_timers=0,
+      .car_damage=0, .lane_assist=0, .auto_gearbox=1, .mp_mode=-1,
+      .natural_finish=1, .depth=ST_DEPTH_RUN_FINISH, .zc_check=5 },
     { .name="zc-line-forced-tokyo",        .track=9,  .car=-1, .game_type=0, .player_is_ai=1,
       .traffic=0, .opponents=0, .difficulty=1, .checkpoint_timers=0,
       .car_damage=0, .lane_assist=0, .auto_gearbox=1, .mp_mode=-1,
@@ -1394,6 +1475,31 @@ static const RaceScenario k_races[] = {
     { .name="za-td6-branch-pelton",        .track=26, .car=-1, .reverse=0, .game_type=0, .player_is_ai=1,
       .traffic=0, .opponents=5, .difficulty=0, .checkpoint_timers=0, .mp_mode=-1,
       .car_damage=0, .lane_assist=0, .auto_gearbox=1, .natural_finish=1, .depth=ST_DEPTH_RUN_FINISH, .u_check=412 },
+    /* [round G GA item 1] full AI field to the natural finish on the TD6 tracks with branch stalls: London forward,
+     * Switzerland and Cape Hatteras both ways. Same branch-stall checker as the za rows (u_check 412). */
+    { .name="g1-branch-london-fwd",        .track=36, .car=-1, .reverse=0, .game_type=0, .player_is_ai=1,
+      .traffic=0, .opponents=5, .difficulty=0, .checkpoint_timers=0, .mp_mode=-1,
+      .car_damage=0, .lane_assist=0, .auto_gearbox=1, .natural_finish=1, .depth=ST_DEPTH_RUN_FINISH, .u_check=412, .named_only=1 },
+    { .name="g1-branch-swiss-fwd",         .track=30, .car=-1, .reverse=0, .game_type=0, .player_is_ai=1,
+      .traffic=0, .opponents=5, .difficulty=0, .checkpoint_timers=0, .mp_mode=-1,
+      .car_damage=0, .lane_assist=0, .auto_gearbox=1, .natural_finish=1, .depth=ST_DEPTH_RUN_FINISH, .u_check=412, .named_only=1 },
+    { .name="g1-branch-swiss-rev",         .track=30, .car=-1, .reverse=1, .game_type=0, .player_is_ai=1,
+      .traffic=0, .opponents=5, .difficulty=0, .checkpoint_timers=0, .mp_mode=-1,
+      .car_damage=0, .lane_assist=0, .auto_gearbox=1, .natural_finish=1, .depth=ST_DEPTH_RUN_FINISH, .u_check=412, .named_only=1 },
+    { .name="g1-branch-cape-fwd",          .track=29, .car=-1, .reverse=0, .game_type=0, .player_is_ai=1,
+      .traffic=0, .opponents=5, .difficulty=0, .checkpoint_timers=0, .mp_mode=-1,
+      .car_damage=0, .lane_assist=0, .auto_gearbox=1, .natural_finish=1, .depth=ST_DEPTH_RUN_FINISH, .u_check=412, .named_only=1 },
+    /* [round G GA item 2] Edinburgh, full AI field run to the natural finish (forward and reverse), judged by the
+     * invariant checker's one-launch airborne rule. */
+    { .name="g2-edinburgh-finish",         .track=1,  .car=-1, .reverse=0, .game_type=0, .player_is_ai=1,
+      .traffic=0, .opponents=5, .difficulty=0, .checkpoint_timers=0, .mp_mode=-1,
+      .car_damage=0, .lane_assist=0, .auto_gearbox=1, .natural_finish=1, .depth=ST_DEPTH_RUN_FINISH },
+    { .name="g2-edinburgh-finish-rev",     .track=1,  .car=-1, .reverse=1, .game_type=0, .player_is_ai=1,
+      .traffic=0, .opponents=5, .difficulty=0, .checkpoint_timers=0, .mp_mode=-1,
+      .car_damage=0, .lane_assist=0, .auto_gearbox=1, .natural_finish=1, .depth=ST_DEPTH_RUN_FINISH },
+    { .name="g1-branch-cape-rev",         .track=29, .car=-1, .reverse=1, .game_type=0, .player_is_ai=1,
+      .traffic=0, .opponents=5, .difficulty=0, .checkpoint_timers=0, .mp_mode=-1,
+      .car_damage=0, .lane_assist=0, .auto_gearbox=1, .natural_finish=1, .depth=ST_DEPTH_RUN_FINISH, .u_check=412, .named_only=1 },
     /* [round Z ZE item 1] per-car update order (TD5RE_ACTOR_ORDER_FAITHFUL): a full AI field WITH traffic run
      * to the natural finish, so every AI reads peers and traffic that already moved this tick. Judged by the
      * invariant checker; the A/B (knob 0 vs 1, --SmartAI=0 vs 1, 3 seeds) reads tick hashes, finish order
@@ -2822,6 +2928,25 @@ static int st_zc_verdict(const RaceScenario *sc, char *out, size_t cap)
         if (s == 0) { fin0 = f; t0 = ft; }
         stalls += st; spins += sp;
     }
+    if (sc->zc_check == 5) {   /* [round G GC item 5] the line on by default on a config off the old list */
+        snprintf(out, cap, "line=%d slot0_fin=%d finish_tick=%d stalls=%d spins=%d (all cars)", line, fin0, t0, stalls, spins);
+        TD5_LOG_I(LOG_TAG, "g5 verdict %s: %s", sc->name, out);
+        return !(line && fin0);
+    }
+    if (sc->zc_check == 4) {   /* [round G GC item 2] rain grip on a stock rain track */
+        const int grip = td5_weather_grip_pct(), wet = (g_td5.weather == TD5_WEATHER_RAIN);
+        int o;
+        o = snprintf(out, cap, "rain=%d grip=%d%% line=%d slot0_fin=%d tick=%d stalls=%d spins=%d |", wet, grip, line, fin0, t0,
+                     stalls, spins);
+        for (s = 0; s < TD5_MAX_RACER_SLOTS && o > 0 && (size_t)o < cap; s++) {
+            int ft = 0, st = 0, sp = 0, f;
+            if (td5_game_get_slot_state(s) == 3) continue;
+            f = td5_ai_line_stats_get(s, &ft, &st, &sp);
+            o += snprintf(out + o, cap - (size_t)o, " %d:%d/%d/%d", s, f ? ft : -1, st, sp);
+        }
+        TD5_LOG_I(LOG_TAG, "g2-rain verdict %s: %s", sc->name, out);
+        return !(wet && grip < 100 && fin0);
+    }
     if (sc->zc_check == 1) {   /* shipped config: no line requirement (off by the list), no stall, no spin */
         snprintf(out, cap, "line=%d laps=%d slot0_fin=%d tick=%d stalls=%d spins=%d (all cars)",
                  line, g_td5.circuit_lap_count, fin0, t0, stalls, spins);
@@ -2839,6 +2964,7 @@ static int st_zc_verdict(const RaceScenario *sc, char *out, size_t cap)
 
 /* [round F FC] fc rows (RaceScenario.fc_check) */
 static int s_fc_rt_ticks, s_fc_ticks;   /* fc1: race ticks with RT active / all race ticks */
+static int s_gd_env;                     /* [round G GD] see st_gd_restore (tentative definition) */
 static unsigned long long s_fc_vram_peak;   /* fc3: peak local VRAM (MB) sampled every 30 race ticks */
 static int s_fc3_pool_set;                   /* fc3: this row set TD5RE_RT_BLAS_POOL=1 (cleared at reset) */
 static int      s_fc5_armed, s_fc5_saved[4];   /* fc5: LIGHTING MEDIUM for the row, put back after */
@@ -2853,8 +2979,9 @@ static void st_fc_arm(const RaceScenario *sc)
 {
     s_fc_rt_ticks = s_fc_ticks = 0;
     s_fc_vram_peak = 0;
-    /* [round F FC] the BLAS pool is opt-in (TD5RE_RT_BLAS_POOL, default 0): the fc3-pool rows turn it on for
-     * themselves and put the knob back at the next row's reset; a value the caller set is left alone */
+    /* [round F FC] the fc3-pool rows turn the BLAS pool on for themselves and put the knob back at the next row's
+     * reset; a value the caller set is left alone. [round G GC item 1] the pool is on by default now (the row still
+     * pins it, so its control TD5RE_RT_BLAS_POOL=0 still FAILS) */
     if (sc->fc_check == 3 && !getenv("TD5RE_RT_BLAS_POOL")) { _putenv("TD5RE_RT_BLAS_POOL=1"); s_fc3_pool_set = 1; }
     td5_plat_rt_alloc_stats_reset();   /* fc3: this race's load + race only */
     if (sc->fc_check == 5) {   /* MEDIUM = half-res shadow + reflection: the upsample PSOs are needed */
@@ -2865,10 +2992,148 @@ static void st_fc_arm(const RaceScenario *sc)
         s_fc5_armed = 1;
     }
     if (sc->fc_check == 1) {
+        /* [round G GD] the RT radius controller would drop the tier on a fast monitor (165 Hz = 6 ms): this row tests
+         * the tile feed, so the frame target is pinned at 30 Hz (st_gd_restore clears it at the next reset) */
+        if (!getenv("TD5RE_RT_ROAM_TARGET_HZ")) { _putenv("TD5RE_RT_ROAM_TARGET_HZ=30"); s_gd_env = 1; }
         td5_rt_roam_stats_reset();
         td5_roam_rebase_force_tiles(1);    /* a rebase every tile: the instance transforms must follow */
         td5_roam_drive_set_tour(2400.0, td5_env_int("TD5RE_SELFTEST_FC1_SECS", 45, 10, 3600));
     }
+}
+
+/* [round G GD] gd rows (RaceScenario.gd_check) */
+static int s_gd_armed, s_gd_saved[3];   /* car_shadows, legacy_shadows, sun_shadows of the suite, put back at reset */
+static int s_gd_env;                     /* gd1 / gd2 set TD5RE_RT_ROAM_TARGET_HZ (+ _WIN_MS): cleared at reset */
+static int s_gd_tier0, s_gd_lq0;         /* gd2: the LIGHTING tier + quality the row started with */
+static void st_gd_restore(void)
+{
+    if (s_gd_env) {
+        _putenv("TD5RE_RT_ROAM_TARGET_HZ="); _putenv("TD5RE_RT_ROAM_RADIUS_WIN_MS=");
+        if (s_gd_env & 2) _putenv("TD5RE_RT_ROAM_BUDGET_STRICT=");
+        if (s_gd_env & 4) _putenv("TD5RE_RT_ROAM_RADIUS_START_M=");
+        if (s_gd_env & 8) _putenv("TD5RE_RT_ROAM_TEST_CPU_MS=");
+        s_gd_env = 0;
+    }
+    if (!s_gd_armed) return;
+    g_td5.ini.car_shadows = s_gd_saved[0]; g_td5.ini.legacy_shadows = s_gd_saved[1];
+    g_td5.ini.sun_shadows = s_gd_saved[2]; td5_light2_set_sun_shadows(s_gd_saved[2]);
+    s_gd_armed = 0;
+}
+/* [round G GD] save ALL the fields st_gd_restore puts back (the full suite caught a gd4 row "restoring" SUN SHADOWS
+ * from a slot it never saved: 0, so the light2 sun-shadow pass and the G-buffer stayed off for every later row) */
+static void st_gd_save(void)
+{
+    if (s_gd_armed) return;
+    s_gd_saved[0] = g_td5.ini.car_shadows; s_gd_saved[1] = g_td5.ini.legacy_shadows;
+    s_gd_saved[2] = g_td5.ini.sun_shadows;
+    s_gd_armed = 1;
+}
+static void st_gd_arm(const RaceScenario *sc)
+{
+    if (sc->gd_check == 4 || sc->gd_check == 5) {   /* pin the shadow path: never the ini's */
+        st_gd_save();
+        g_td5.ini.car_shadows    = (sc->gd_check == 4) ? 2 : 1;
+        g_td5.ini.legacy_shadows = (sc->gd_check == 4) ? 0 : 1;
+        td5_render_shadow_size_stats(1, NULL, NULL, NULL, NULL, NULL);
+    }
+    if (sc->gd_check == 1 || sc->gd_check == 6 || sc->gd_check == 7) {   /* target pinned: not the monitor's */
+        if (!getenv("TD5RE_RT_ROAM_TARGET_HZ")) {
+            /* gd2: 100000 Hz = 0.01 ms, met by no GPU (a 640x480 window does a frame in 0.5 ms: 1000 Hz was met) */
+            _putenv(sc->gd_check == 1 ? "TD5RE_RT_ROAM_TARGET_HZ=30" :
+                    sc->gd_check == 6 ? "TD5RE_RT_ROAM_TARGET_HZ=100000" : "TD5RE_RT_ROAM_TARGET_HZ=1000");
+            if (sc->gd_check != 1) _putenv("TD5RE_RT_ROAM_RADIUS_WIN_MS=500");
+            s_gd_env = 1;
+        }
+        if (sc->gd_check == 7 && !getenv("TD5RE_RT_ROAM_TEST_CPU_MS")) {
+            _putenv("TD5RE_RT_ROAM_TEST_CPU_MS=25");   /* the CPU holds the frame */
+            s_gd_env |= 8;
+        }
+        if (sc->gd_check == 1 && !getenv("TD5RE_RT_ROAM_RADIUS_START_M")) {
+            _putenv("TD5RE_RT_ROAM_RADIUS_START_M=300");   /* below the streamed set: room to grow */
+            s_gd_env |= 4;
+        }
+        if (sc->gd_check == 6 && !getenv("TD5RE_RT_ROAM_BUDGET_STRICT")) {
+            _putenv("TD5RE_RT_ROAM_BUDGET_STRICT=1");
+            s_gd_env |= 2;
+        }
+        s_fc_rt_ticks = s_fc_ticks = 0;
+        s_gd_tier0 = td5_perf_lighting_tier(); s_gd_lq0 = g_td5.ini.lighting_quality;
+        td5_roam_drive_set_tour(2400.0, td5_env_int("TD5RE_SELFTEST_GD1_SECS", 30, 5, 3600));
+    }
+    if (sc->gd_check == 2 || sc->gd_check == 3) {   /* pin the blob path + SUN SHADOWS on: never the ini's */
+        st_gd_save();
+        g_td5.ini.car_shadows = 2; g_td5.ini.legacy_shadows = 0;
+        g_td5.ini.sun_shadows = 1; td5_light2_set_sun_shadows(1);
+        td5_render_car_blob_stats(1, NULL, NULL, NULL);
+        td5_rt_car_shadow_stats(1, NULL, NULL);
+        s_fc_rt_ticks = s_fc_ticks = 0;
+        td5_roam_drive_set_tour(2400.0, td5_env_int("TD5RE_SELFTEST_GD3_SECS", 15, 5, 3600));
+    }
+}
+static int st_gd_verdict(const RaceScenario *sc, char *out, size_t cap)
+{
+    int fail = 0;
+    out[0] = 0;
+    if (sc->gd_check == 4 || sc->gd_check == 5) {
+        int n = 0, rc = -1, sky = 0;
+        float ml = 0.0f, mw = 0.0f;
+        td5_render_shadow_size_stats(0, &n, &ml, &mw, &rc, &sky);
+        fail = !(n >= 2 && ml <= 1.10f && mw <= 1.25f && sky != TD5_SKY_SUNNY && rc == (sc->gd_check == 4));
+        snprintf(out, cap, "cars=%d path=%s sky=%d largest shadow %.2f x %.2f of the car (max 1.10 x 1.25)",
+                 n, rc == 1 ? "blob" : rc == 0 ? "quad" : "none", sky, ml, mw);
+        TD5_LOG_I(LOG_TAG, "gd verdict %s: %s", sc->name, out);
+    }
+    if (sc->gd_check == 2 || sc->gd_check == 3) {
+        unsigned skipped = 0, drawn_rt = 0, drawn_low = 0, cast = 0, roamf = 0;
+        td5_render_car_blob_stats(0, &skipped, &drawn_rt, &drawn_low);
+        td5_rt_car_shadow_stats(0, &cast, &roamf);
+        if (sc->gd_check == 3)
+            fail = !(s_fc_ticks > 0 && s_fc_rt_ticks == s_fc_ticks && roamf > 0 && cast == roamf &&
+                     skipped > 0 && drawn_rt == 0);
+        else
+            fail = !(s_fc_ticks > 0 && s_fc_rt_ticks == 0 && drawn_low > 0 && drawn_rt == 0 && skipped == 0 &&
+                     cast == 0);
+        snprintf(out, cap, "rt=%d/%d tlas frames %u cars cast %u | blobs skipped %u, drawn under RT %u, drawn LOW %u",
+                 s_fc_rt_ticks, s_fc_ticks, roamf, cast, skipped, drawn_rt, drawn_low);
+        TD5_LOG_I(LOG_TAG, "gd verdict %s: %s", sc->name, out);
+    }
+    if (sc->gd_check == 7) {
+        TD5_RTRoamRadiusStats r;
+        td5_rt_roam_radius_stats(&r);
+        fail = !(s_fc_ticks > 0 && s_fc_rt_ticks == s_fc_ticks && r.windows >= 10 && r.shrinks == 0 &&
+                 r.to_medium == 0 && r.to_low == 0 && r.budget_ms > 20.0f);
+        snprintf(out, cap, "rt=%d/%d windows %d shrinks %d grows %d drops %d/%d gpu p90 %.1f cpu p90 %.1f budget %.1f ms "
+                 "frame %.1f", s_fc_rt_ticks, s_fc_ticks, r.windows, r.shrinks, r.grows, r.to_medium, r.to_low,
+                 (double)r.last_gpu_p90, (double)r.last_cpu_p90, (double)r.budget_ms, (double)r.last_wall_p90);
+        TD5_LOG_I(LOG_TAG, "gd verdict %s: %s", sc->name, out);
+    }
+    if (sc->gd_check == 1 || sc->gd_check == 6) {
+        TD5_RTRoamRadiusStats r;
+        td5_rt_roam_radius_stats(&r);
+        if (sc->gd_check == 1) {
+            fail = !(s_fc_ticks > 0 && s_fc_rt_ticks == s_fc_ticks && r.windows >= 10 && r.grows >= 2 &&
+                     r.shrinks == 0 && r.radius_hi > r.radius_lo && r.radius_lo >= r.min_m && r.radius_hi <= r.max_m &&
+                     r.to_medium == 0 && r.to_low == 0);
+            snprintf(out, cap, "rt=%d/%d windows %d grows %d shrinks %d radius %d..%d m full=%d gpu p90 %.1f/%.1f ms "
+                     "target %.1f ms drops %d/%d", s_fc_rt_ticks, s_fc_ticks, r.windows, r.grows, r.shrinks, r.radius_lo,
+                     r.radius_hi, r.full_held, (double)r.last_gpu_p90, (double)r.gpu_p90_max, (double)r.target_ms,
+                     r.to_medium, r.to_low);
+        } else {
+            int back;
+            TD5_RTRoamStats rs;
+            td5_rt_roam_stats(&rs);
+            td5_rt_roam_session_end();     /* what td5_roam_end does at the session end: the tier must come back */
+            back = (td5_perf_lighting_tier() == s_gd_tier0 && g_td5.ini.lighting_quality == s_gd_lq0 && s_gd_lq0 == 1);
+            fail = !(r.radius_lo == r.min_m && r.shrinks >= 1 && r.to_medium == 1 && r.to_low == 1 && rs.fallback &&
+                     back);
+            snprintf(out, cap, "radius %d..%d m (min %d) shrinks %d -> MEDIUM %d -> LOW %d (fb %d) tier back %d "
+                     "gpu p90 max %.1f ms target %.1f ms", r.radius_lo, r.radius_hi, r.min_m, r.shrinks, r.to_medium,
+                     r.to_low, rs.fallback, back, (double)r.gpu_p90_max, (double)r.target_ms);
+        }
+        TD5_LOG_I(LOG_TAG, "gd verdict %s: %s", sc->name, out);
+    }
+    st_gd_restore();
+    return fail;
 }
 
 static int st_fc_verdict(const RaceScenario *sc, char *out, size_t cap)
@@ -3572,7 +3837,9 @@ static void st_reset_scenario_fields(void)
     st_ff_disarm();                                     /* [round F FF] mods fixture -> real mods/ */
     st_yi_disarm();                                     /* [round Y YI] */
     st_fc5_restore();                                   /* [round F FC item 5] */
+    st_gd_restore();                                    /* [round G GD] */
     if (s_fc3_pool_set) { _putenv("TD5RE_RT_BLAS_POOL="); s_fc3_pool_set = 0; }   /* [round F FC] */
+    td5_weather_dev_force_scope(-1);   /* [round G GC item 2] the g2 rows force the rain scope for themselves */
     g_td5.ini.default_car       = s_base.car;
     g_td5.ini.default_game_type = s_base.game_type;
     g_td5.ini.default_reverse   = 0;
@@ -3612,7 +3879,20 @@ static void st_reset_scenario_fields(void)
      *   3. mp_mode_config.mode — nothing else resets it: the AutoRace MP
      *      override only writes it when ini.mp_mode >= 0, which is -1 here. */
     _putenv("TD5RE_CHAOS_FAKE_SEATS=");
-    _putenv("TD5RE_AI_SMART_LINE_TRACKS=");   /* [round Z ZC] zc-line-forced-tokyo + the Newcastle control */
+    {   /* [round Z ZC] zc-line-forced-tokyo + the Newcastle control set it per row. [round G GA] Put back the value the
+         * suite was LAUNCHED with instead of clearing it, so TD5RE_AI_SMART_LINE_TRACKS=all on the command line reaches
+         * every row (it was silently wiped before the first race). */
+        static int s_lt_saved = 0;
+        static char s_lt_launch[256];
+        char buf[300];
+        if (!s_lt_saved) {
+            const char *e = getenv("TD5RE_AI_SMART_LINE_TRACKS");
+            snprintf(s_lt_launch, sizeof s_lt_launch, "%s", e ? e : "");
+            s_lt_saved = 1;
+        }
+        snprintf(buf, sizeof buf, "TD5RE_AI_SMART_LINE_TRACKS=%s", s_lt_launch);
+        _putenv(buf);
+    }
     _putenv("TD5RE_CHAOS_TRIGGER=");
     _putenv("TD5RE_CHAOS_PERIOD=");
     if (s_x12_drag_extra_set) { _putenv("TD5RE_DRAG_EXTRA="); s_x12_drag_extra_set = 0; }   /* [round X item 12] */
@@ -4504,10 +4784,19 @@ static void st_apply_scenario(const RaceScenario *sc)
         /* [round F FD item 2] the zc rows time ONE car (slot 0) against a limit measured with the old fork draw; with
          * the per-car mix (TD5RE_AI_BRANCH_RNG_MIX, default 1) that car's branch picks change its route length, which
          * outweighs the line (Tokyo: line on 8480, line off 8051). Measure the line, not the fork draw: old draw here. */
-        if (!getenv("TD5RE_AI_BRANCH_RNG_MIX")) { _putenv("TD5RE_AI_BRANCH_RNG_MIX=0"); s_zc_mix_by_us = 1; }
+        if (sc->zc_check < 4 && !getenv("TD5RE_AI_BRANCH_RNG_MIX")) { _putenv("TD5RE_AI_BRANCH_RNG_MIX=0"); s_zc_mix_by_us = 1; }
         /* [integ round Z] both rows force the line: Tokyo came off the default list in the check 3
          * re-measure, and the row tests the line itself (its control is TD5RE_AI_SMART_LINE=0) */
         if (sc->zc_check == 2) _putenv("TD5RE_AI_SMART_LINE_TRACKS=all");   /* forced: Tokyo is off the list */
+        /* [round G GC item 2] the g2 rain rows test the wet grip on a strip race: scope "every rain race" for the row
+         * (the default is free roam only until decided); TD5RE_SELFTEST_G2_CITY_ONLY=1 is the control (it must FAIL) */
+        if (sc->zc_check == 4) td5_weather_dev_force_scope(td5_env_int("TD5RE_SELFTEST_G2_CITY_ONLY", 0, 0, 1) ? 0 : 1);
+        /* [round G GC item 5] control of g5-smart-line-honolulu: the per-row reset clears TD5RE_AI_SMART_LINE_TRACKS, so
+         * the old list is asked for here (TD5RE_SELFTEST_G5_SHIPLIST=1): the line is off at Honolulu, the row must FAIL */
+        if (sc->zc_check == 5 && td5_env_int("TD5RE_SELFTEST_G5_SHIPLIST", 0, 0, 1)) {
+            _putenv("TD5RE_AI_SMART_LINE_TRACKS=shiplist");
+            TD5_LOG_I(LOG_TAG, "%s: CONTROL, the round F FF list (TD5RE_SELFTEST_G5_SHIPLIST)", sc->name);
+        }
         /* [integ round Z] control of zc-smart-newcastle-shipped: TD5RE_SELFTEST_ZC1_FORCE_LINE=1 forces the
          * line on at Newcastle (the per-row reset clears TD5RE_AI_SMART_LINE_TRACKS, so it is set here) */
         if (sc->zc_check == 1 && td5_env_flag_off("TD5RE_SELFTEST_ZC1_FORCE_LINE")) {
@@ -5269,9 +5558,31 @@ static void st_rt_bench_rules_verdict(void)
     if (r->status == ST_FAIL) s_exit_code = 1;
 }
 
+/* [round G GC item 6] g6-bench-target: the lighting benchmark aims for the monitor's refresh rate. The budget is
+ * 8.5 ms at 60 Hz scaled by 60 / hz (144 Hz -> 3.54 ms), and with TD5RE_RT_BENCH_TARGET_FPS unset the target is the
+ * refresh td5_plat_display_refresh_hz reads (60 when it reads 0). */
+static void st_rt_bench_target_verdict(void)
+{
+    StepRow *r = st_new_row("g6-bench-target", 'D');
+    const char *e = getenv("TD5RE_RT_BENCH_TARGET_FPS");
+    float b60, b144, b0;
+    int hz, tgt, ok;
+    if (!r) return;
+    b60 = td5_rt_bench_budget_for_hz(60); b144 = td5_rt_bench_budget_for_hz(144); b0 = td5_rt_bench_budget_for_hz(0);
+    hz = td5_plat_display_refresh_hz();
+    tgt = td5_rt_bench_target_hz();
+    ok = b60 > 8.49f && b60 < 8.51f && b144 > 3.53f && b144 < 3.55f && b0 > 8.49f && b0 < 8.51f;
+    if (!(e && e[0])) ok = ok && tgt == (hz > 0 ? hz : 60);
+    snprintf(r->note, sizeof r->note, "budget 60Hz %.2f 144Hz %.2f unknown %.2f ms; monitor %d Hz -> target %d fps%s",
+             (double)b60, (double)b144, (double)b0, hz, tgt, (e && e[0]) ? " (TD5RE_RT_BENCH_TARGET_FPS set)" : "");
+    r->status = ok ? ST_PASS : ST_FAIL;
+    if (r->status == ST_FAIL) s_exit_code = 1;
+}
+
 static void st_write_report(void)
 {
     FILE *f;
+    char rpath[600];
     int i, n_pass = 0, n_warn = 0, n_fail = 0;
 
     CreateDirectoryA("log", NULL);
@@ -5279,6 +5590,7 @@ static void st_write_report(void)
     st_degradation_verdicts();
     st_rt_options_verdict();   /* [round UA] u1-rt-options */
     st_rt_bench_rules_verdict();   /* [round F FC item 4] fc4-bench-rules */
+    st_rt_bench_target_verdict();   /* [round G GC item 6] g6-bench-target */
     st_i18n_verdict();
     st_chaos_pad_fold_verdict();   /* [CHAOS CO-OP] pad-seat input fold (no pads needed) */
     st_saveload_roundtrip_verdict();
@@ -5296,7 +5608,13 @@ static void st_write_report(void)
         else n_fail++;
     }
 
-    f = fopen("log/selftest_report.csv", "w");
+    /* [round G GA] the report goes to the log folder next to the exe (td5_plat_log_dir), like every other log:
+     * a copy of the exe run with the worktree as its cwd (parallel launches) wrote into the worktree's log/ */
+    {
+        const char *ld = td5_plat_log_dir();
+        snprintf(rpath, sizeof rpath, "%sselftest_report.csv", ld && ld[0] ? ld : "log/");
+    }
+    f = fopen(rpath, "w");
     if (f) {
         fprintf(f, "idx,kind,name,status,note,load_ms,run_ms,frames,avg_ms,"
                    "p95_ms,max_ms,sim_ticks,buttons,nav_reached,nav_navigable,"
@@ -5316,7 +5634,11 @@ static void st_write_report(void)
         fclose(f);
     }
 
-    f = fopen("log/selftest_report.md", "w");
+    {
+        const char *ld = td5_plat_log_dir();
+        snprintf(rpath, sizeof rpath, "%sselftest_report.md", ld && ld[0] ? ld : "log/");
+    }
+    f = fopen(rpath, "w");
     if (f) {
         fprintf(f, "# TD5RE self-test report\n\n");
         fprintf(f, "Suite: **%s** — %d steps: **%d PASS / %d WARN / %d FAIL** "
@@ -5479,6 +5801,13 @@ void td5_selftest_boot(void)
                 while (q && !((q == only || q[-1] == ',') && (q[ln] == ',' || q[ln] == 0))) q = strstr(q + 1, k_races[i].name);
                 if (q) s_row_map[n++] = i;
             }
+            {   /* [round G GC item 1] DEV soak: TD5RE_SELFTEST_ROWS_REPEAT=N runs the filtered rows N times in this one
+                 * process (free roam RT, then the races, again and again: the order the BLAS pool hang needed) */
+                const int rep = td5_env_int("TD5RE_SELFTEST_ROWS_REPEAT", 1, 1, 64);
+                int r, k, n0 = n;
+                for (r = 1; r < rep; r++)
+                    for (k = 0; k < n0 && n < ST_RACE_COUNT; k++) s_row_map[n++] = s_row_map[k];
+            }
             s_row_map_on = 1;
             s_n_races = n;
             s_n_screens = 0;
@@ -5500,6 +5829,17 @@ void td5_selftest_boot(void)
             if (n == 0)
                 snprintf(s_no_rows_why, sizeof s_no_rows_why,
                          "TD5RE_SELFTEST_ROWS=%.100s matches no race row", only);
+        } else {   /* [round G GA] the suites skip named_only rows */
+            int i, n = 0, skipped = 0;
+            for (i = 0; i < s_n_races; i++) {
+                if (k_races[i].named_only) { skipped++; continue; }
+                s_row_map[n++] = i;
+            }
+            if (skipped > 0) {
+                s_row_map_on = 1;
+                s_n_races = n;
+                TD5_LOG_I(LOG_TAG, "suite: %d named-only row(s) skipped (run them with TD5RE_SELFTEST_ROWS)", skipped);
+            }
         }
     }
     {   /* [round X item 3] TD5RE_SELFTEST_ONLY that matches no row: same clean fail */
@@ -6211,7 +6551,9 @@ static void st_sim_sample(const RaceScenario *sc, int tick)
     /* [round F FC] fc1: one forced world-origin rebase at a fixed race tick (deterministic), on top of the
      * every-tile threshold, so the tiles already fed to the ray tracer must follow the shift */
     if (sc->fc_check == 1 && tick - s_race_start_tick == 300) td5_roam_rebase_force();
-    if (sc->fc_check) { s_fc_ticks++; s_fc_rt_ticks += td5_rt_active() ? 1 : 0; }   /* render-only query */
+    if (sc->fc_check || (sc->gd_check >= 1 && sc->gd_check <= 3) || sc->gd_check >= 6) {   /* render-only query */
+        s_fc_ticks++; s_fc_rt_ticks += td5_rt_active() ? 1 : 0;
+    }
     if (sc->fc_check == 3 && (tick % 30) == 0) {   /* render-side query only, no sim state */
         unsigned long long use = 0, bud = 0;
         if (td5_plat_vram_info(&use, &bud) && (use >> 20) > s_fc_vram_peak) s_fc_vram_peak = use >> 20;
@@ -6533,6 +6875,7 @@ static void st_tick_races(uint32_t now)
         if (sc->human_drive > 0) st_drive_arm(sc);   /* [R1026 K] after apply: it forces auto_throttle OFF */
         if (sc->roam > 0) st_roam_arm(sc);           /* [roam F2-D] after apply: auto_throttle OFF + roam session */
         if (sc->fc_check) st_fc_arm(sc);             /* [round F FC] after the roam arm (tour + rebase knobs) */
+        if (sc->gd_check) st_gd_arm(sc);             /* [round G GD] */
         if (sc->laps_menu > 0 && !sc->roam)          /* [round TA] t3-laps-shipped laps a circuit: the AI drives it */
             g_td5.ini.auto_throttle = 0;
         if (sc->police > 0) {                        /* [round H HH] slot 0 a human; the police test drives */
@@ -6905,7 +7248,7 @@ static void st_tick_races(uint32_t now)
                 }
                 /* [round Z ZC] zc-smart-line-* */
                 if (sc->zc_check && status < ST_FAIL) {
-                    char zn[150];
+                    char zn[200];
                     if (st_zc_verdict(sc, zn, sizeof zn)) status = ST_FAIL;
                     int w = snprintf(note, sizeof(note), "%s%.110s", status == ST_FAIL ? "zc FAIL: " : "", zn);
                     (void)w;   /* return used: a long note is cut, never a warning */
@@ -6915,6 +7258,13 @@ static void st_tick_races(uint32_t now)
                     char fn[200];
                     if (st_fc_verdict(sc, fn, sizeof fn)) status = ST_FAIL;
                     int w = snprintf(note, sizeof(note), "%s%.110s", status == ST_FAIL ? "fc FAIL: " : "", fn);
+                    (void)w;   /* return used: a long note is cut, never a warning */
+                }
+                /* [round G GD] gd rows */
+                if (sc->gd_check && status < ST_FAIL) {
+                    char gn[200];
+                    if (st_gd_verdict(sc, gn, sizeof gn)) status = ST_FAIL;
+                    int w = snprintf(note, sizeof(note), "%s%.110s", status == ST_FAIL ? "gd FAIL: " : "", gn);
                     (void)w;   /* return used: a long note is cut, never a warning */
                 }
                 /* [round Y YI] y-rows */

@@ -280,6 +280,12 @@ const void *td5_asset_get_checkpoint_data(int *out_size);
 /* paint = colour/paint scheme 0..3 (carskin%d.tga / carhub%d.tga); clamped
  * to 0 if out of range. Mirrors the original CARSKIN%d.TGA build at 0x00442949. */
 int td5_asset_load_vehicle(int car_index, int slot, int paint);
+/* [round G GC item 3] parts of a car: the visuals (himodel mesh + skin/hub pages) and the carparam (physics).
+ * A free-roam session loads only the carparam of opponents it parks past TD5RE_ROAM_AI_SESSION_CARS and their
+ * visuals when a race asks for them (td5_game_roam_load_deferred_cars). */
+#define TD5_VEH_LOAD_VISUALS  1
+#define TD5_VEH_LOAD_CARPARAM 2
+int td5_asset_load_vehicle_ex(int car_index, int slot, int paint, int parts);
 
 /** Get the ZIP archive path for a car by index (0-36). Returns NULL if out of range. */
 const char *td5_asset_get_car_zip_path(int car_index);

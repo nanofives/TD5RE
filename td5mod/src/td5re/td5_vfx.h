@@ -181,11 +181,12 @@ int  td5_vfx_get_weather_type(void);
  * wet-road sheen always used: strip rain and snow tracks, and a free-roam session in RAIN). The ray tracer's roam
  * feed gets it through the wet term td5_render_mesh.c hands the shader. */
 int  td5_weather_roads_wet(void);
-/* [round F FB item 5] the share of grip a wet road keeps, percent: TD5RE_RAIN_GRIP (50..100, 85) in a free-roam
- * session in RAIN, 100 everywhere else (strip rain tracks stay byte-faithful). Physics, the roam AI, traffic and
- * cops scale by it. */
+/* [round F FB item 5] the share of grip a wet road keeps, percent: TD5RE_RAIN_GRIP (50..100, 85) in a free-roam session
+ * in RAIN; [round G GC item 2] in every race in RAIN with TD5RE_RAIN_GRIP_CITY_ONLY=0 (default 1 until decided: strip
+ * races byte-faithful); 100 everywhere else. Physics, the roam AI, traffic, cops and the SMART AI's rain knobs scale by it. */
 int  td5_weather_grip_pct(void);
 void td5_weather_dev_force_grip(int pct);   /* [round F FB item 5] DEV (selftest): -1 = the knob, else 50..100 */
+void td5_weather_dev_force_scope(int everywhere);   /* [round G GC item 2] DEV (selftest): -1 = the knob, 0 city only, 1 all */
 
 /* [GEO FREE ROAM F9b] World-origin rebase: the roam world frame moved by (-sx, -sz) world units,
  * so every stored WORLD position gets (sx, sz) added (24.8 values FP_SCALE(sx)). Called only by

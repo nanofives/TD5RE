@@ -3764,16 +3764,26 @@ int td5_weather_roads_wet(void)
 
 static int s_wx_force_grip = -1;
 void td5_weather_dev_force_grip(int pct) { s_wx_force_grip = pct < 50 || pct > 100 ? -1 : pct; }
+static int s_wx_force_scope = -1;   /* [round G GC item 2] DEV: -1 = the knob, 0 = free roam only, 1 = every rain race */
+void td5_weather_dev_force_scope(int everywhere) { s_wx_force_scope = everywhere < 0 ? -1 : (everywhere ? 1 : 0); }
 
 int td5_weather_grip_pct(void)
 {
-    static int s_pct = -1;
+    static int s_pct = -1, s_city_only = -1;
     if (s_pct < 0) {
         s_pct = td5_env_int("TD5RE_RAIN_GRIP", 85, 50, 100);
-        TD5_LOG_I(LOG_TAG, "weather: rain_grip: TD5RE_RAIN_GRIP=%d%% (the grip a wet city road keeps; 100 = wet looks "
-                  "only; free roam in RAIN only)", s_pct);
+        /* [round G GC item 2] Mariano 2026-12-06 asked for the wet grip on every race in RAIN (the stock rain tracks:
+         * Moscow, Keswick, the drag strip; a generated track in rain). Measured: as it stands it slows only the human
+         * (the AI never drives at its grip limit), so until the defaults are decided the scope stays round F FB's
+         * (TD5RE_RAIN_GRIP_CITY_ONLY=1, strip races at 100: byte-faithful grip); =0 = every rain race. See
+         * TD5RE_RAIN_GRIP_LATERAL (td5_physics.c), TD5RE_RAIN_AI_CORNER and TD5RE_RAIN_AI_PACE (td5_ai.c). */
+        s_city_only = td5_env_int("TD5RE_RAIN_GRIP_CITY_ONLY", 1, 0, 1);
+        TD5_LOG_I(LOG_TAG, "weather: rain_grip: TD5RE_RAIN_GRIP=%d%% (the grip a wet road keeps; 100 = wet looks "
+                  "only) scope=%s (TD5RE_RAIN_GRIP_CITY_ONLY=%d)", s_pct,
+                  s_city_only ? "free roam only" : "every race in RAIN", s_city_only);
     }
-    if (g_td5.weather != TD5_WEATHER_RAIN || !td5_roam_active()) return 100;
+    if (g_td5.weather != TD5_WEATHER_RAIN) return 100;
+    if ((s_wx_force_scope >= 0 ? !s_wx_force_scope : s_city_only) && !td5_roam_active()) return 100;
     return s_wx_force_grip >= 0 ? s_wx_force_grip : s_pct;
 }
 

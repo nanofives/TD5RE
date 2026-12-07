@@ -52,6 +52,10 @@
 /* ---- session ------------------------------------------------------------------ */
 int  td5_roam_ai_max(void);                  /* [round F FB item 4] the OPPONENTS rows' top value (TD5RE_ROAM_AI_MAX 5..9, 9) */
 int  td5_roam_ai_preload(void);              /* opponents a roam session loads (TD5RE_ROAM_AI_PRELOAD, 0..max, max) */
+/* [round G GC item 3] opponents whose mesh + skins load with the session (TD5RE_ROAM_AI_SESSION_CARS 0..9, 5; 9 = every
+ * preloaded car at once, as before round G). The rest are parked with their carparam only and get their visuals when a
+ * race asks for them (td5_roam_ai_race_start -> td5_game_roam_load_deferred_cars). */
+int  td5_roam_ai_session_cars(void);
 int  td5_roam_ai_default_opponents(void);    /* the setup's default (TD5RE_ROAM_AI_OPPONENTS, 3) */
 void td5_roam_ai_session_init(void);         /* end of race init: park every AI slot */
 int  td5_roam_ai_available(void);            /* opponents loaded this session (0 = none) */
@@ -115,6 +119,7 @@ typedef struct {
     double max_lateral_m;        /* farthest any opponent got from the route polyline          */
     long   brake_ticks;          /* ticks with the brake on, before a bend (profile braking)   */
     int    grid_rows, grid_single;
+    int    late_loaded, late_load_ms;   /* [round G GC item 3] parked opponents whose mesh + skins loaded at this race start, ms */
     long   lap_jumps;            /* [F9a] ticks an opponent's lap count rose by more than 1 (must be 0) */
     int    circuit_laps;         /* [F9a] laps of this race (0 = sprint)                                 */
     long   respawns;             /* [F8b] put back on the path after 4 recoveries at one spot (pinned)   */

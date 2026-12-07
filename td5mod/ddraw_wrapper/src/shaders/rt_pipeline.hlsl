@@ -301,6 +301,11 @@ void rgen_ao()
     float3 world = rt_world_from_depth(D, float2(lpx), sh_camPosFocal, sh_rightCx, sh_upCy, sh_fwdDepthScale, sh_misc.x);
     float3 N = rt_gbuf_normal(gb);
     float dist = length(world - sh_camPosFocal.xyz);
+    /* [round G GA item 4] A visible surface faces the camera, so a normal pointing away from it is wrong-signed
+     * in this frame: the car's G-buffer normals do (measured, Moscow grid at LIGHTING HIGH: the hemisphere went
+     * into the body and down into the world, the roof sat at 0.56 of its MEDIUM brightness). Turn it toward the
+     * camera before building the hemisphere. sun.x = 1 (TD5RE_RT_GI_FACE, default 1); 0 = the old hemisphere. */
+    if (sh_sun.x > 0.5f && dot(N, sh_camPosFocal.xyz - world) < 0.0f) N = -N;
     float3 origin = world + N * (16.0f + dist * 0.004f);   /* normal-offset bias */
 
     int   K      = max(1, (int)(sh_params2.z + 0.5f));

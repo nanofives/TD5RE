@@ -410,6 +410,7 @@ comment — regenerate after adding/splitting modules with
 | `td5_assetsrc.c` | Editable-source "pack-on-load" asset layer. |
 | `td5_carbalance.c` | tracked per-car carparam corrections (PORT-ONLY). |
 | `td5_mods.c` | the MODS folder: drop-in mods with a manifest and a load order (PORT-ONLY). |
+| `td5_mods_share.c` | netplay MOD DOWNLOAD (PORT-ONLY, round G GB item 4). |
 | `td5_script.c` | MOD SCRIPTING: sandboxed Lua 5.4 per mod, run at sim ticks (PORT-ONLY). |
 | `td5_lua_vendor.c` | (vendored third-party) Lua 5.4.7 compiled as ONE translation unit |
 | `td5_customcar.c` | drop-in custom-car discovery (see td5_customcar.h). |

@@ -1061,7 +1061,7 @@ static void dxr_ra_free(struct DxrRangeAlloc *a, UINT off, UINT size)
  * it (the same rule d3d12_priv_retire applies to a whole resource). A request larger than a chunk, or with
  * every chunk full and DXR_*_CHUNKS_MAX reached, falls back to the old committed resource, so the pool
  * never refuses a mesh the old code would have built. No new resource state, transition, dispatch or root
- * signature. TD5RE_RT_BLAS_POOL=0 = the old per-mesh committed resources (A/B). */
+ * signature. TD5RE_RT_BLAS_POOL=0 = the old per-mesh committed resources (A/B); on by default since round G GC. */
 #define DXR_BLAS_CHUNK_BYTES   (16u * 1024u * 1024u)
 #define DXR_BLAS_CHUNKS_MAX    32
 #define DXR_STAGE_CHUNK_BYTES  (16u * 1024u * 1024u)
@@ -1097,17 +1097,20 @@ static double dxr_now_ms(void)
     return (double)t.QuadPart * 1000.0 / (double)f.QuadPart;
 }
 
-/* [round F FC, Mariano 2026-12-03] OFF by default: the pool exposed a GPU hang (a fixed descriptor slot rewritten
- * while a recorded list could still read it let a TLAS reach reused BLAS memory). TD5RE_RT_BLAS_POOL=1 turns it on.
- * Read on every call (cheap) so a selftest row can turn it on for itself; ranges already placed keep their kind. */
+/* [round F FC, Mariano 2026-12-03] was OFF by default: the pool exposed a GPU hang (a fixed descriptor slot rewritten
+ * while a recorded list could still read it let a TLAS reach reused BLAS memory), fixed by the per-buffer TLAS table
+ * (TD5RE_RT_TLAS_TABLE_PER_BUFFER). [round G GC item 1, Mariano 2026-12-06] ON by default after a soak in the order that
+ * hung (free roam RT, then 5 RT races, 4 rounds in one process): 24/24 rows, no hang, no device removed, no TABLE
+ * HAZARD. TD5RE_RT_BLAS_POOL=0 = one committed resource per mesh (before). Read on every call (cheap) so a selftest row
+ * can switch it for itself; ranges already placed keep their kind. */
 static int dxr_pool_on(void)
 {
     static int s_last = -1;
     const char *e = getenv("TD5RE_RT_BLAS_POOL");
-    int v = (e && e[0] == '1') ? 1 : 0;
+    int v = (e && e[0] == '0') ? 0 : 1;
     if (v != s_last) {
         s_last = v;
-        dxr_log("BLAS/staging pool: %s (TD5RE_RT_BLAS_POOL)", v ? "ON" : "OFF (one committed resource per mesh, default)");
+        dxr_log("BLAS/staging pool: %s (TD5RE_RT_BLAS_POOL)", v ? "ON (default)" : "OFF (one committed resource per mesh)");
     }
     return v;
 }

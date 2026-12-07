@@ -1118,6 +1118,7 @@ struct TG_TileCtx {
     /* [round F FE] the set pieces this tile stamped in its parks (td5_roam_setpiece.c): footprints + pad, 4 corners
      * x then z, tile-local; the plaza trees of the same park keep off them */
     double   sp_rect[16][8];
+    double   sp_bare[8];                 /* [round G GC item 4] the last stamped piece, no pad (the audit) */
     int      nsp;
     /* [G5] every pavement slab / island quad this tile emitted (x y z per corner, tile-local), so a footpath
      * laid after the pavement stands on top of one it crosses */
@@ -4137,7 +4138,10 @@ static int sc_lcov_build(TG_TileCtx *c, const ScArea *ar, int nar, int *map)
 
 /* [round F FE] is a set piece footprint (4 corners, tile-local) blocked by a mapped footway / path of the 3x3 or a
  * plaza furniture item? (td5_roam_setpiece.c asks for every candidate spot) */
-typedef struct { TD5_RoamScnSource *s; TG_TileCtx *c; ScCache **fc; int nfc; ScCache **bc; int nbc; } ScSpU;
+typedef struct { TD5_RoamScnSource *s; TG_TileCtx *c; ScCache **fc; int nfc; ScCache **bc; int nbc;
+                 /* [round G GC item 4] the buildings / footways of the 3x3 that reach the park's box (the only ones a spot
+                  * inside the park can meet), when pre is set: (cache, index) pairs */
+                 int pre, nbl, nfl; int *bl, *fl; } ScSpU;
 
 static int sc_sp_in_quad(const double *x, const double *z, double px, double pz, double pad)
 {
@@ -4153,6 +4157,37 @@ static int sc_sp_in_quad(const double *x, const double *z, double px, double pz,
         }
     }
     return !(pos && neg);
+}
+
+/* [round G GC item 4] a quad (tile-local) over drawn water: 5 x 5 points across it, the water raster's bilinear wetness
+ * >= 0.5 or a wet height sample (the lot-shore rule). With every park hosting a piece, a park with a lake (the Bosque)
+ * must not get one on the water. */
+static int sc_sp_wet(const TG_TileCtx *c, const double *x, const double *z)
+{
+    int a, b;
+    if (!c->hc) return 0;
+    for (b = 0; b <= 4; b++) for (a = 0; a <= 4; a++) {
+        const double u = a / 4.0, v = b / 4.0;
+        const double px = x[0] + (x[1] - x[0]) * u + (x[3] - x[0]) * v + (double)c->org_x;
+        const double pz = z[0] + (z[1] - z[0]) * u + (z[3] - z[0]) * v + (double)c->org_z;
+        double f = 0.0, h;
+        int wt = 0;
+        if (td5_roam_height_wetfrac(c->hc, px, pz, &f) && f >= 0.5) return 1;
+        if (td5_roam_height_sample(c->hc, px, pz, &h, &wt) && wt) return 1;
+    }
+    return 0;
+}
+
+/* [round G GC item 4] two quads overlap (a corner of one inside the other, or the centres) */
+static int sc_sp_quads_meet(const double *ax, const double *az, const double *bx, const double *bz)
+{
+    int k;
+    double cx = 0.0, cz = 0.0;
+    for (k = 0; k < 4; k++) {
+        if (sc_sp_in_quad(ax, az, bx[k], bz[k], 0.0) || sc_sp_in_quad(bx, bz, ax[k], az[k], 0.0)) return 1;
+        cx += 0.25 * ax[k]; cz += 0.25 * az[k];
+    }
+    return sc_sp_in_quad(bx, bz, cx, cz, 0.0);
 }
 
 static int sc_sp_blocked(void *uv, const double *x, const double *z)
@@ -4171,9 +4206,10 @@ static int sc_sp_blocked(void *uv, const double *x, const double *z)
     }
     for (k = 0; k < 4; k++) { const double d = hypot(x[k] - mx, z[k] - mz); if (d > r) r = d; }
     if (u->s->plaza && td5_roam_plaza_item_near(u->s->plaza, mx + ox, mz + oz, r + 3.0 * SC_UPM)) return 1;
-    for (l = 0; l < u->nbc; l++) {          /* a real footprint of the 3x3 (the building pass runs after the plazas) */
-        const ScCache *bcc = u->bc[l];
-        for (j = 0; j < bcc->n; j++) {
+    for (l = 0; l < (u->pre ? u->nbl : u->nbc); l++) {   /* a real footprint of the 3x3 (the building pass runs after the plazas) */
+        const ScCache *bcc = u->bc[u->pre ? u->bl[2 * l] : l];
+        const int j0 = u->pre ? u->bl[2 * l + 1] : 0, j1 = u->pre ? j0 + 1 : bcc->n;
+        for (j = j0; j < j1; j++) {
             const TD5_GeoBuilding *b = &bcc->b[j];
             const double *bx = &bcc->px[b->first], *bz = &bcc->pz[b->first];
             const double cx = b->cx - ox, cz = b->cz - oz;
@@ -4184,9 +4220,10 @@ static int sc_sp_blocked(void *uv, const double *x, const double *z)
             for (q = 0; q < b->n; q++) if (sc_sp_in_quad(x, z, bx[q] - ox, bz[q] - oz, 0.0)) return 1;
         }
     }
-    for (l = 0; l < u->nfc; l++) {
-        const ScCache *fc = u->fc[l];
-        for (j = 0; j < fc->n; j++) {
+    for (l = 0; l < (u->pre ? u->nfl : u->nfc); l++) {
+        const ScCache *fc = u->fc[u->pre ? u->fl[2 * l] : l];
+        const int j0 = u->pre ? u->fl[2 * l + 1] : 0, j1 = u->pre ? j0 + 1 : fc->n;
+        for (j = j0; j < j1; j++) {
             const ScFoot *f = &fc->f[j];
             const double hw = 0.5 * (f->width_m > 0.0 ? f->width_m : 1.6) * SC_UPM;
             int q;
@@ -4204,7 +4241,55 @@ static int sc_sp_blocked(void *uv, const double *x, const double *z)
             }
         }
     }
+    {   /* [round G GC item 4] TD5RE_ROAM_SETPIECE_GUARD (1): no piece on drawn water or over another piece of this tile */
+        static int s_guard = -1;
+        int q;
+        if (s_guard < 0) s_guard = td5_env_int("TD5RE_ROAM_SETPIECE_GUARD", 1, 0, 1);
+        if (s_guard) {
+            for (q = 0; q < c->nsp; q++) if (sc_sp_quads_meet(x, z, c->sp_rect[q], c->sp_rect[q] + 4)) return 1;
+            if (sc_sp_wet(c, x, z)) return 1;
+        }
+    }
     return 0;
+}
+
+/* [round G GC item 4] keep only the buildings / footways of the 3x3 that reach the park's box (tile-local rx/rz): every
+ * spot the set-piece search tests lies inside the park outline (all 4 corners in the ring), so an item outside that
+ * box can never block one and sc_sp_blocked answers the same. With a piece in every park the search tested ~7600 spots
+ * against every building and footway of 9 tiles (1.1 s for tile 12,46). TD5RE_ROAM_SETPIECE_PREFILTER=0: all items. */
+static void sc_sp_prefilter(ScSpU *u, const double *rx, const double *rz, int n)
+{
+    const double ox = (double)u->c->org_x, oz = (double)u->c->org_z;
+    double x0 = rx[0], x1 = rx[0], z0 = rz[0], z1 = rz[0];
+    int k, l, j, cb = 0, cf = 0;
+    u->pre = 0; u->nbl = u->nfl = 0; u->bl = u->fl = NULL;
+    if (!td5_env_flag_on("TD5RE_ROAM_SETPIECE_PREFILTER")) return;
+    for (k = 1; k < n; k++) {
+        if (rx[k] < x0) x0 = rx[k];
+        if (rx[k] > x1) x1 = rx[k];
+        if (rz[k] < z0) z0 = rz[k];
+        if (rz[k] > z1) z1 = rz[k];
+    }
+    for (l = 0; l < u->nbc; l++) cb += u->bc[l]->n;
+    for (l = 0; l < u->nfc; l++) cf += u->fc[l]->n;
+    u->bl = (int *)malloc((size_t)(cb > 0 ? cb : 1) * 2 * sizeof(int));
+    u->fl = (int *)malloc((size_t)(cf > 0 ? cf : 1) * 2 * sizeof(int));
+    if (!u->bl || !u->fl) { free(u->bl); free(u->fl); u->bl = u->fl = NULL; return; }
+    for (l = 0; l < u->nbc; l++)
+        for (j = 0; j < u->bc[l]->n; j++) {
+            const TD5_GeoBuilding *b = &u->bc[l]->b[j];
+            const double cx = b->cx - ox, cz = b->cz - oz, rr = b->radius + 1.0;
+            if (b->n < 3 || cx + rr < x0 || cx - rr > x1 || cz + rr < z0 || cz - rr > z1) continue;
+            u->bl[2 * u->nbl] = l; u->bl[2 * u->nbl + 1] = j; u->nbl++;
+        }
+    for (l = 0; l < u->nfc; l++)
+        for (j = 0; j < u->fc[l]->n; j++) {
+            const ScFoot *f = &u->fc[l]->f[j];
+            const double hw = 0.5 * (f->width_m > 0.0 ? f->width_m : 1.6) * SC_UPM + 1.0;
+            if (f->maxx - ox < x0 - hw || f->minx - ox > x1 + hw || f->maxz - oz < z0 - hw || f->minz - oz > z1 + hw) continue;
+            u->fl[2 * u->nfl] = l; u->fl[2 * u->nfl + 1] = j; u->nfl++;
+        }
+    u->pre = 1;
 }
 
 static int sc_emit_plazas(TD5_RoamScnSource *s, TG_TileCtx *c, const ScArea *ar, int nar, ScCache **fc, int nfc,
@@ -4214,6 +4299,7 @@ static int sc_emit_plazas(TD5_RoamScnSource *s, TG_TileCtx *c, const ScArea *ar,
     ScSpU spu;
     c->nsp = 0;
     spu.s = s; spu.c = c; spu.fc = fc; spu.nfc = nfc; spu.bc = bc; spu.nbc = nbc;
+    spu.pre = 0; spu.nbl = spu.nfl = 0; spu.bl = spu.fl = NULL;
     if (!td5_env_flag_on("TD5RE_GEO_PLAZAS")) return 1;
     c->lcov_self = -1;
     if (c->lawn_dedup && c->lawn_dg) {   /* [roam QB] */
@@ -4253,10 +4339,23 @@ static int sc_emit_plazas(TD5_RoamScnSource *s, TG_TileCtx *c, const ScArea *ar,
             !(s->plaza && td5_roam_plaza_monument_in(s->plaza, ar[i].px, ar[i].pz, n) && (c->st.setp.square++, 1))) {
             const int no = a->n_outer ? a->n_outer : n;
             const double m2 = fabs(td5_geob_ring_area(rx, rz, no)) / (SC_UPM * SC_UPM);
-            const int r = td5_roam_setpiece_area(c, ar[i].id, m2, rx, rz, n, sc_sp_blocked, &spu, &c->st.setp,
-                                                 c->sp_rect[c->nsp]);
+            int r;
+            sc_sp_prefilter(&spu, rx, rz, n);   /* [round G GC item 4] */
+            r = td5_roam_setpiece_area(c, ar[i].id, m2, rx, rz, n, sc_sp_blocked, &spu, &c->st.setp,
+                                       c->sp_rect[c->nsp], c->sp_bare);
+            free(spu.bl); free(spu.fl); spu.bl = spu.fl = NULL; spu.pre = 0;   /* the audit below checks every item */
             if (r < 0) { free(lmap); free(c->lcov); c->lcov = NULL; return 0; }
             if (r > 0) {
+                {   /* [round G GC item 4] audit of the stamped footprint (bare, no margin): on a road, on a footway / plaza
+                     * item / building, on water, over another piece. Each must stay 0 (the census prints them). */
+                    double *bx = c->sp_bare, *bz = c->sp_bare + 4;
+                    int q;
+                    if (roam_ctx_on_road(c, bx, bz, 4)) c->st.setp.audit_road++;
+                    if (sc_sp_wet(c, bx, bz)) c->st.setp.audit_water++;
+                    for (q = 0; q < c->nsp; q++)
+                        if (sc_sp_quads_meet(bx, bz, c->sp_rect[q], c->sp_rect[q] + 4)) { c->st.setp.audit_piece++; break; }
+                    if (sc_sp_blocked(&spu, bx, bz)) c->st.setp.audit_blocked++;
+                }
                 if (!st_push_ring(c, c->sp_rect[c->nsp], c->sp_rect[c->nsp] + 4, 4)) { free(lmap); return 0; }   /* street + lot trees */
                 c->nsp++;
             }
@@ -10983,14 +11082,20 @@ int td5_roam_scn_dev_cli(const char *cmdline)
             if (!j.ok[q]) continue;
             P.parks += r->parks; P.eligible += r->eligible; P.gated += r->gated; P.no_fit += r->no_fit;
             P.placed += r->placed; P.tree_skip += r->tree_skip; P.square += r->square; P.faced += r->faced; P.turned += r->turned;
+            P.audit_road += r->audit_road; P.audit_water += r->audit_water; P.audit_piece += r->audit_piece;
+            P.audit_blocked += r->audit_blocked;
             for (k = 0; k < 32; k++) P.by_piece[k] += r->by_piece[k];
         }
         bp[0] = '\0';
         for (q = 0; q < 32 && q < TD5_TG_PREFAB_N; q++)
             if (P.by_piece[q] && w < (int)sizeof bp - 24) w += snprintf(bp + w, sizeof bp - (size_t)w, " %s x%d", tg_prefab_name(q), P.by_piece[q]);
         snprintf(ln, sizeof ln, "roam set pieces [round F FE]: designed squares left out %d, parks %d, >= 1200 m2 %d, gated in %d, "
-                 "no spot %d, placed %d (%s ), faced to their street %d (turned round %d), plaza trees left out under them %d (TD5RE_ROAM_SETPIECES=%d)",
-                 P.square, P.parks, P.eligible, P.gated, P.no_fit, P.placed, bp, P.faced, P.turned, P.tree_skip, td5_roam_setpiece_enabled());
+                 "no spot %d, placed %d (%s ), faced to their street %d (turned round %d), plaza trees left out under them %d (TD5RE_ROAM_SETPIECES=%d "
+                 "PCT=%d) | audit [round G GC]: on a road %d, on a footway/plaza item/building/water/piece %d, on water %d, over a piece %d "
+                 "(TD5RE_ROAM_SETPIECE_GUARD=%d)",
+                 P.square, P.parks, P.eligible, P.gated, P.no_fit, P.placed, bp, P.faced, P.turned, P.tree_skip, td5_roam_setpiece_enabled(),
+                 td5_env_int("TD5RE_ROAM_SETPIECE_PCT", 100, 0, 100), P.audit_road, P.audit_blocked, P.audit_water, P.audit_piece,
+                 td5_env_int("TD5RE_ROAM_SETPIECE_GUARD", 1, 0, 1));
         TD5_LOG_I(LOG_TAG, "%s", ln);
         if (f) fprintf(f, "# %s\n", ln);
         fprintf(stderr, "%s\n", ln);

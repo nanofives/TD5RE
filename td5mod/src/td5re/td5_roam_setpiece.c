@@ -6,6 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
+#include <stdint.h>
 
 #include "td5_trackgen_internal.h"   /* TG_Buf, TD5_TG_PREFAB_N, tg_prefab_half_width / _depth, tg_prefab_name */
 #include "td5_tg_geo_bld.h"          /* tg_prefab_write_piece, tg_prefab_city_ok                               */
@@ -118,11 +119,22 @@ static double sp_fit(const double *rx, const double *rz, int n, const double *x,
     return cl;
 }
 
+/* [round G GC item 4] one grid spot of the best-first search */
+typedef struct { double cl, gx, gz, ca, sa; int idx; } SpCand;
+static int sp_cand_cmp(const void *a, const void *b)
+{
+    const SpCand *p = (const SpCand *)a, *q = (const SpCand *)b;
+    if (p->cl > q->cl) return -1;
+    if (p->cl < q->cl) return 1;
+    return p->idx - q->idx;
+}
+
 int td5_roam_setpiece_area(TG_TileCtx *c, double area_id, double area_m2, const double *rx, const double *rz, int n,
-                           TD5_RoamSpBlockFn blocked, void *u, TD5_RoamSetpieceStats *st, double rect[8])
+                           TD5_RoamSpBlockFn blocked, void *u, TD5_RoamSetpieceStats *st, double rect[8], double bare[8])
 {
     const unsigned int h = sp_hash(area_id);
-    const int pct = td5_env_int("TD5RE_ROAM_SETPIECE_PCT", 35, 0, 100);
+    /* [round G GC item 4] Mariano 2026-12-06: a set piece in EVERY park with room (100); 35 = round F FE's one in three */
+    const int pct = td5_env_int("TD5RE_ROAM_SETPIECE_PCT", 100, 0, 100);
     int pool[TD5_TG_PREFAB_N], np = 0, i, pi;
     double step = SP_STEP;
     double x0 = rx[0], x1 = rx[0], z0 = rz[0], z1 = rz[0];
@@ -151,6 +163,9 @@ int td5_roam_setpiece_area(TG_TileCtx *c, double area_id, double area_m2, const 
         double sbest[TD5_TG_PREFAB_N], sx[TD5_TG_PREFAB_N], sz[TD5_TG_PREFAB_N], sca[TD5_TG_PREFAB_N], ssa[TD5_TG_PREFAB_N];
         double amax = 0.0;
         int nc = 0, pick, chosen = -1;
+        SpCand *cand = (SpCand *)malloc((size_t)(2 * SP_GRID_MAX) * sizeof(SpCand));   /* [round G GC item 4] best-first */
+        uint64_t us_score = 0, us_test = 0, tq;   /* [round G GC item 4] where the search spends its time */
+        long n_score = 0, n_test = 0;
         for (pi = 0; pi < np; pi++) {
             const int pf = pool[pi];
             const double hx = tg_prefab_half_width(pf), hz = tg_prefab_half_depth(pf);
@@ -158,6 +173,49 @@ int td5_roam_setpiece_area(TG_TileCtx *c, double area_id, double area_m2, const 
             int q;
             sbest[pi] = -1.0;
             if (!(hx > 0.0) || !(hz > 0.0)) continue;
+            if (td5_env_int("TD5RE_ROAM_SETPIECE_BESTFIRST", 1, 0, 1) && cand) {
+                /* [round G GC item 4] the same choice, cheaper: every grid spot's clearance first (cheap), then the
+                 * blocked / road tests (expensive: every footway, building and plaza item of the 3x3) best-first,
+                 * stopping at the first that passes. The scan below keeps the spot of greatest clearance that passes,
+                 * the earliest in scan order among equals: so does this order (clearance down, scan index up). With
+                 * every park hosting a piece the scan cost up to 1.4 s on a tile; =0 = the scan. */
+                int ncand = 0, ci;
+                tq = td5_plat_time_us();
+                for (q = 0; q < 2; q++) {
+                    const double yaw = axis + (double)q * (SP_PI * 0.5) + (double)((h >> 4) & 1u) * SP_PI;
+                    const double ca = cos(yaw), sa = sin(yaw);
+                    double gx, gz;
+                    int ng = 0;
+                    for (gz = z0 + step * 0.5; gz < z1 && ng < SP_GRID_MAX; gz += step)
+                        for (gx = x0 + step * 0.5; gx < x1 && ng < SP_GRID_MAX; gx += step) {
+                            double x[4], z[4], cl;
+                            ng++;
+                            if (!td5_geob_point_in_ring(rx, rz, n, gx, gz)) continue;
+                            sp_rect(gx, gz, ca, sa, hx, hz, SP_MARGIN, x, z);
+                            cl = sp_fit(rx, rz, n, x, z);
+                            if (cl <= -1.0) continue;
+                            cand[ncand].cl = cl; cand[ncand].gx = gx; cand[ncand].gz = gz; cand[ncand].ca = ca; cand[ncand].sa = sa;
+                            cand[ncand].idx = ncand;
+                            ncand++;
+                        }
+                }
+                qsort(cand, (size_t)ncand, sizeof cand[0], sp_cand_cmp);
+                n_score += ncand;
+                us_score += td5_plat_time_us() - tq;
+                tq = td5_plat_time_us();
+                for (ci = 0; ci < ncand; ci++) {
+                    double x[4], z[4];
+                    const SpCand *k = &cand[ci];
+                    n_test++;
+                    sp_rect(k->gx, k->gz, k->ca, k->sa, hx, hz, SP_MARGIN, x, z);
+                    if (blocked && blocked(u, x, z)) continue;
+                    sp_rect(k->gx, k->gz, k->ca, k->sa, hx, hz, 0.0, x, z);
+                    if (roam_ctx_on_road(c, x, z, 4)) continue;
+                    best = k->cl; bx = k->gx; bz = k->gz; bca = k->ca; bsa = k->sa;
+                    break;
+                }
+                us_test += td5_plat_time_us() - tq;
+            } else
             for (q = 0; q < 2; q++) {           /* a rectangle fits the same turned 180 deg: two yaws, the flip by the hash */
                 const double yaw = axis + (double)q * (SP_PI * 0.5) + (double)((h >> 4) & 1u) * SP_PI;
                 const double ca = cos(yaw), sa = sin(yaw);
@@ -218,20 +276,33 @@ int td5_roam_setpiece_area(TG_TileCtx *c, double area_id, double area_m2, const 
                 if (y < oy) oy = y;
             }
             b = (TG_Buf *)roam_ctx_mesh_begin(c, roam_ctx_sb_of(c, bx, bz));
+            free(cand); cand = NULL;
             if (!b) return -1;
             if (!tg_prefab_write_piece_park(b, pf, bx, oy, bz, bca, bsa) || b->oom) return -1;
             st->placed++;
             if (pf < 32) st->by_piece[pf]++;
+            sp_rect(bx, bz, bca, bsa, hx, hz, 0.0, x, z);
+            for (k = 0; k < 4; k++) { bare[k] = x[k]; bare[4 + k] = z[k]; }
             sp_rect(bx, bz, bca, bsa, hx, hz, SP_TREE_PAD, x, z);
             for (k = 0; k < 4; k++) { rect[k] = x[k]; rect[4 + k] = z[k]; }
             {
                 int tx, tz; int32_t ox, oz;
                 roam_ctx_origin(c, &tx, &tz, &ox, &oz);
                 TD5_LOG_I(LOG_TAG, "[ROAM SETPIECE] tile %d,%d park %.0f (%.0f m2) -> %s at place (%.0f,%.0f) yaw %.0f deg, "
-                          "clearance %.1f m, %d candidate(s)", tx, tz, area_id, area_m2, tg_prefab_name(pf), bx + (double)ox,
-                          bz + (double)oz, atan2(bsa, bca) * 180.0 / SP_PI, (best + SP_MARGIN) / SP_UPM, nc);
+                          "clearance %.1f m, %d candidate(s); search %d piece(s) score %ld spots %.1f ms, tested %ld %.1f ms",
+                          tx, tz, area_id, area_m2, tg_prefab_name(pf), bx + (double)ox,
+                          bz + (double)oz, atan2(bsa, bca) * 180.0 / SP_PI, (best + SP_MARGIN) / SP_UPM, nc, np, n_score,
+                          (double)us_score / 1000.0, n_test, (double)us_test / 1000.0);
             }
             return 1;
+        }
+        free(cand);
+        {
+            int tx, tz; int32_t ox, oz;
+            roam_ctx_origin(c, &tx, &tz, &ox, &oz);
+            TD5_LOG_I(LOG_TAG, "[ROAM SETPIECE] tile %d,%d park %.0f (%.0f m2): no spot; search %d piece(s) score %ld spots %.1f ms, "
+                      "tested %ld %.1f ms", tx, tz, area_id, area_m2, np, n_score, (double)us_score / 1000.0, n_test,
+                      (double)us_test / 1000.0);
         }
     }
     st->no_fit++;

@@ -411,6 +411,9 @@ unsigned Backend_PsoCreateCount(void);
 void     Backend_PsoMark(void);
 void     Backend_PsoSinceMark(unsigned *creates, unsigned *midframe);
 int  Backend_RTBenchStats(float *rt_p50, float *rt_p95, float *total_p95);
+/* [round G GD item 1] whole-frame GPU span: timing on/off (mode 3), and the spans read back since the last take */
+void Backend_GpuFrameTiming(int on);
+int  Backend_GpuFrameMsTake(float *out, int max);
 
 /* [RT lighting P2b] HIGH mode: the deferred shadow/light passes run the RT
  * dispatch + composite instead of the screen-space march. Set per frame by the
