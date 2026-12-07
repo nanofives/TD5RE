@@ -1043,6 +1043,9 @@ static float td5_game_normalized_dt_to_seconds(float dt_normalized);
 /* Per-racer car archive, cached at InitRace so the engine voice pool can reload
  * a bank mid-race without re-deriving the TD6-player-override logic. */
 static char s_racer_car_zip[TD5_MAX_RACER_SLOTS][260];
+/* [round G GC item 3] free-roam opponents whose mesh + skins wait for a race (carparam loaded) */
+static uint8_t s_roam_deferred[TD5_MAX_RACER_SLOTS];
+static int     s_roam_deferred_car[TD5_MAX_RACER_SLOTS], s_roam_deferred_paint[TD5_MAX_RACER_SLOTS];
 
 TD5_Actor *td5_game_get_actor(int slot)
 {
@@ -4027,6 +4030,7 @@ static void init_race_level_and_assets(void)
     /* ---- Step 5: Load vehicle assets and sound banks for all active slots ---- */
     loadscreen_phase(6, "Loading cars and engine sounds");
     td5_physics_reset_carparam_cache();   /* [round Y YJ item 2] no carparam row survives from the last race */
+    memset(s_roam_deferred, 0, sizeof s_roam_deferred);   /* [round G GC item 3] nothing parked from the last session */
     for (int i = 0; i < TD5_MAX_RACER_SLOTS; i++) {
         if (s_slot_state[i].state != 3) {
             /* [S31] Net race: slot 0 must come from the replicated schedule
@@ -4042,6 +4046,20 @@ static void init_race_level_and_assets(void)
              * AI variants. Committed in InitializeRaceSeriesSchedule. Without this
              * the loader always used carskin0 (the default colour). */
             int paint_for_slot = g_td5.ai_car_variants[i];
+            /* [round G GC item 3] a free-roam session parks its opponents: past the first
+             * TD5RE_ROAM_AI_SESSION_CARS (5) only the carparam loads now (the physics state is the same as a full
+             * load), the mesh + skins load when a race asks for that many (td5_game_roam_load_deferred_cars) */
+            s_roam_deferred[i] = 0;
+            if (td5_roam_active() && i >= td5_roam_humans() + td5_roam_ai_session_cars()) {
+                td5_asset_load_vehicle_ex(car_for_slot, i, paint_for_slot, TD5_VEH_LOAD_CARPARAM);
+                td5_render_set_vehicle_mesh(i, NULL);
+                s_roam_deferred[i] = 1;
+                s_roam_deferred_car[i] = car_for_slot;
+                s_roam_deferred_paint[i] = paint_for_slot;
+                TD5_LOG_I(LOG_TAG, "roam: opponent slot %d car %d parked without its mesh + skins "
+                          "(TD5RE_ROAM_AI_SESSION_CARS=%d): they load when a race needs it", i, car_for_slot,
+                          td5_roam_ai_session_cars());
+            } else
             td5_asset_load_vehicle(car_for_slot, i, paint_for_slot);
 
             /* The player's TD6 paint colour is baked into the BODY texels of the
@@ -14459,6 +14477,41 @@ int td5_game_is_wanted_mode(void) { return g_td5.wanted_mode_enabled; }
 int td5_game_is_pause_menu_active(void) { return s_pause_menu_active; }
 /* [GEO FREE ROAM F6-B] sim ticks left in the resume / roam-sprint 3-2-1 freeze (0 = none) */
 int td5_game_resume_countdown_ticks(void) { return s_resume_countdown_ticks; }
+
+/* [round G GC item 3] Load the mesh + skins of the parked roam opponents in slots < upto_slot that the session left
+ * without them, then their mesh-derived collision envelope (td5_physics_compute_suspension_envelope, the same call
+ * the spawn ran: it found no mesh then and left the slot on its cardef box). The cars are parked (state 3) until
+ * the race places them, so no sim tick saw the difference. Returns the number of cars loaded. */
+int td5_game_roam_load_deferred_cars(int upto_slot)
+{
+    int s, n = 0;
+    uint32_t t0 = td5_plat_time_ms();
+    if (!td5_roam_active() || !g_actor_table_base) return 0;
+    if (upto_slot > TD5_MAX_RACER_SLOTS) upto_slot = TD5_MAX_RACER_SLOTS;
+    for (s = 0; s < upto_slot; s++) {
+        TD5_Actor *a;
+        if (!s_roam_deferred[s]) continue;
+        s_roam_deferred[s] = 0;
+        if (!td5_asset_load_vehicle_ex(s_roam_deferred_car[s], s, s_roam_deferred_paint[s], TD5_VEH_LOAD_VISUALS)) {
+            TD5_LOG_W(LOG_TAG, "roam: opponent slot %d car %d: mesh + skins failed to load", s, s_roam_deferred_car[s]);
+            continue;
+        }
+        a = (TD5_Actor *)(g_actor_table_base + (size_t)s * TD5_ACTOR_STRIDE);
+        td5_physics_compute_suspension_envelope(a, s);
+        n++;
+    }
+    if (n > 0)
+        TD5_LOG_I(LOG_TAG, "roam: %d parked opponent car(s) loaded for the race in %u ms", n,
+                  (unsigned)(td5_plat_time_ms() - t0));
+    return n;
+}
+
+int td5_game_roam_deferred_cars(void)
+{
+    int s, n = 0;
+    for (s = 0; s < TD5_MAX_RACER_SLOTS; s++) n += s_roam_deferred[s];
+    return n;
+}
 
 /* [GEO FREE ROAM F7] The roam racer field: slot 0 (the player) plus `n_ai` AI racers in slots
  * 1..n_ai. A roam session loads its opponents' cars at race init (td5_roam_apply_overrides asks for

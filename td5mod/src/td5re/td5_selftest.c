@@ -392,7 +392,16 @@ typedef struct {
      *                               round F FF), full field,
      *                               natural finish, default knobs. PASS = the line is on, slot 0 finished under
      *                               ZC_WASH_MAX_TICKS, NO car stalled or spun. Controls: TD5RE_AI_SMART_LINE=0
-     *                               (line off: misses the tick limit) and the planted stop must FAIL. */
+     *                               (line off: misses the tick limit) and the planted stop must FAIL.
+     *   4 g2-rain-*                : [round G GC item 2] a stock RAIN track (LEVELINF weather 0), full field, natural
+     *                               finish, the rain scope forced to "every rain race" for the row: PASS = the race's
+     *                               weather is RAIN, the wet grip is on (td5_weather_grip_pct < 100 on a strip race),
+     *                               slot 0 finished. The note has every car's finish tick, stalls and spins (the dry
+     *                               race stalls too: 6 on Moscow, 3 on Keswick, so stalls are reported, not judged).
+     *                               Control: TD5RE_SELFTEST_G2_CITY_ONLY=1 (grip 100 on a strip race) must FAIL.
+     *   5 g5-smart-line-honolulu   : [round G GC item 5] Honolulu forward (config 8, off the round F FF list), full
+     *                               field, natural finish, default knobs: PASS = the line is on by default and slot 0
+     *                               finished. Control: TD5RE_SELFTEST_G5_SHIPLIST=1 (the old list: line off) must FAIL. */
     int zc_check;
     /* [round F FF] MODS folder rows, 1..5 (see st_ff_arm): ff-mods-order, -override, -broken,
      * -escape, -disabled. The fixture is judged before the race; the race runs with it live. */
@@ -938,6 +947,20 @@ static const RaceScenario k_races[] = {
       .traffic=0, .opponents=5, .difficulty=1, .checkpoint_timers=0,
       .car_damage=0, .lane_assist=0, .auto_gearbox=1, .mp_mode=-1,
       .natural_finish=1, .depth=ST_DEPTH_RUN_FINISH, .zc_check=3 },
+    /* [round G GC item 2] the wet grip on the stock rain tracks (Moscow level023, Keswick level001: LEVELINF weather 0) */
+    { .name="g2-rain-moscow",              .track=0,  .car=-1, .game_type=0, .player_is_ai=1,
+      .traffic=0, .opponents=5, .difficulty=1, .checkpoint_timers=0,
+      .car_damage=0, .lane_assist=0, .auto_gearbox=1, .mp_mode=-1,
+      .natural_finish=1, .depth=ST_DEPTH_RUN_FINISH, .zc_check=4 },
+    { .name="g2-rain-keswick",             .track=10, .car=-1, .game_type=0, .player_is_ai=1,
+      .traffic=0, .opponents=5, .difficulty=1, .checkpoint_timers=0,
+      .car_damage=0, .lane_assist=0, .auto_gearbox=1, .mp_mode=-1,
+      .natural_finish=1, .depth=ST_DEPTH_RUN_FINISH, .zc_check=4 },
+    /* [round G GC item 5] the line on a configuration it was not on before (Honolulu: -11% with the line, sweep) */
+    { .name="g5-smart-line-honolulu",      .track=8,  .car=-1, .game_type=0, .player_is_ai=1,
+      .traffic=0, .opponents=5, .difficulty=1, .checkpoint_timers=0,
+      .car_damage=0, .lane_assist=0, .auto_gearbox=1, .mp_mode=-1,
+      .natural_finish=1, .depth=ST_DEPTH_RUN_FINISH, .zc_check=5 },
     { .name="zc-line-forced-tokyo",        .track=9,  .car=-1, .game_type=0, .player_is_ai=1,
       .traffic=0, .opponents=0, .difficulty=1, .checkpoint_timers=0,
       .car_damage=0, .lane_assist=0, .auto_gearbox=1, .mp_mode=-1,
@@ -2815,6 +2838,25 @@ static int st_zc_verdict(const RaceScenario *sc, char *out, size_t cap)
         if (s == 0) { fin0 = f; t0 = ft; }
         stalls += st; spins += sp;
     }
+    if (sc->zc_check == 5) {   /* [round G GC item 5] the line on by default on a config off the old list */
+        snprintf(out, cap, "line=%d slot0_fin=%d finish_tick=%d stalls=%d spins=%d (all cars)", line, fin0, t0, stalls, spins);
+        TD5_LOG_I(LOG_TAG, "g5 verdict %s: %s", sc->name, out);
+        return !(line && fin0);
+    }
+    if (sc->zc_check == 4) {   /* [round G GC item 2] rain grip on a stock rain track */
+        const int grip = td5_weather_grip_pct(), wet = (g_td5.weather == TD5_WEATHER_RAIN);
+        int o;
+        o = snprintf(out, cap, "rain=%d grip=%d%% line=%d slot0_fin=%d tick=%d stalls=%d spins=%d |", wet, grip, line, fin0, t0,
+                     stalls, spins);
+        for (s = 0; s < TD5_MAX_RACER_SLOTS && o > 0 && (size_t)o < cap; s++) {
+            int ft = 0, st = 0, sp = 0, f;
+            if (td5_game_get_slot_state(s) == 3) continue;
+            f = td5_ai_line_stats_get(s, &ft, &st, &sp);
+            o += snprintf(out + o, cap - (size_t)o, " %d:%d/%d/%d", s, f ? ft : -1, st, sp);
+        }
+        TD5_LOG_I(LOG_TAG, "g2-rain verdict %s: %s", sc->name, out);
+        return !(wet && grip < 100 && fin0);
+    }
     if (sc->zc_check == 1) {   /* shipped config: no line requirement (off by the list), no stall, no spin */
         snprintf(out, cap, "line=%d laps=%d slot0_fin=%d tick=%d stalls=%d spins=%d (all cars)",
                  line, g_td5.circuit_lap_count, fin0, t0, stalls, spins);
@@ -2846,8 +2888,9 @@ static void st_fc_arm(const RaceScenario *sc)
 {
     s_fc_rt_ticks = s_fc_ticks = 0;
     s_fc_vram_peak = 0;
-    /* [round F FC] the BLAS pool is opt-in (TD5RE_RT_BLAS_POOL, default 0): the fc3-pool rows turn it on for
-     * themselves and put the knob back at the next row's reset; a value the caller set is left alone */
+    /* [round F FC] the fc3-pool rows turn the BLAS pool on for themselves and put the knob back at the next row's
+     * reset; a value the caller set is left alone. [round G GC item 1] the pool is on by default now (the row still
+     * pins it, so its control TD5RE_RT_BLAS_POOL=0 still FAILS) */
     if (sc->fc_check == 3 && !getenv("TD5RE_RT_BLAS_POOL")) { _putenv("TD5RE_RT_BLAS_POOL=1"); s_fc3_pool_set = 1; }
     td5_plat_rt_alloc_stats_reset();   /* fc3: this race's load + race only */
     if (sc->fc_check == 5) {   /* MEDIUM = half-res shadow + reflection: the upsample PSOs are needed */
@@ -3566,6 +3609,7 @@ static void st_reset_scenario_fields(void)
     st_yi_disarm();                                     /* [round Y YI] */
     st_fc5_restore();                                   /* [round F FC item 5] */
     if (s_fc3_pool_set) { _putenv("TD5RE_RT_BLAS_POOL="); s_fc3_pool_set = 0; }   /* [round F FC] */
+    td5_weather_dev_force_scope(-1);   /* [round G GC item 2] the g2 rows force the rain scope for themselves */
     g_td5.ini.default_car       = s_base.car;
     g_td5.ini.default_game_type = s_base.game_type;
     g_td5.ini.default_reverse   = 0;
@@ -4507,10 +4551,19 @@ static void st_apply_scenario(const RaceScenario *sc)
         /* [round F FD item 2] the zc rows time ONE car (slot 0) against a limit measured with the old fork draw; with
          * the per-car mix (TD5RE_AI_BRANCH_RNG_MIX, default 1) that car's branch picks change its route length, which
          * outweighs the line (Tokyo: line on 8480, line off 8051). Measure the line, not the fork draw: old draw here. */
-        if (!getenv("TD5RE_AI_BRANCH_RNG_MIX")) { _putenv("TD5RE_AI_BRANCH_RNG_MIX=0"); s_zc_mix_by_us = 1; }
+        if (sc->zc_check < 4 && !getenv("TD5RE_AI_BRANCH_RNG_MIX")) { _putenv("TD5RE_AI_BRANCH_RNG_MIX=0"); s_zc_mix_by_us = 1; }
         /* [integ round Z] both rows force the line: Tokyo came off the default list in the check 3
          * re-measure, and the row tests the line itself (its control is TD5RE_AI_SMART_LINE=0) */
         if (sc->zc_check == 2) _putenv("TD5RE_AI_SMART_LINE_TRACKS=all");   /* forced: Tokyo is off the list */
+        /* [round G GC item 2] the g2 rain rows test the wet grip on a strip race: scope "every rain race" for the row
+         * (the default is free roam only until decided); TD5RE_SELFTEST_G2_CITY_ONLY=1 is the control (it must FAIL) */
+        if (sc->zc_check == 4) td5_weather_dev_force_scope(td5_env_int("TD5RE_SELFTEST_G2_CITY_ONLY", 0, 0, 1) ? 0 : 1);
+        /* [round G GC item 5] control of g5-smart-line-honolulu: the per-row reset clears TD5RE_AI_SMART_LINE_TRACKS, so
+         * the old list is asked for here (TD5RE_SELFTEST_G5_SHIPLIST=1): the line is off at Honolulu, the row must FAIL */
+        if (sc->zc_check == 5 && td5_env_int("TD5RE_SELFTEST_G5_SHIPLIST", 0, 0, 1)) {
+            _putenv("TD5RE_AI_SMART_LINE_TRACKS=shiplist");
+            TD5_LOG_I(LOG_TAG, "%s: CONTROL, the round F FF list (TD5RE_SELFTEST_G5_SHIPLIST)", sc->name);
+        }
         /* [integ round Z] control of zc-smart-newcastle-shipped: TD5RE_SELFTEST_ZC1_FORCE_LINE=1 forces the
          * line on at Newcastle (the per-row reset clears TD5RE_AI_SMART_LINE_TRACKS, so it is set here) */
         if (sc->zc_check == 1 && td5_env_flag_off("TD5RE_SELFTEST_ZC1_FORCE_LINE")) {
@@ -5272,6 +5325,27 @@ static void st_rt_bench_rules_verdict(void)
     if (r->status == ST_FAIL) s_exit_code = 1;
 }
 
+/* [round G GC item 6] g6-bench-target: the lighting benchmark aims for the monitor's refresh rate. The budget is
+ * 8.5 ms at 60 Hz scaled by 60 / hz (144 Hz -> 3.54 ms), and with TD5RE_RT_BENCH_TARGET_FPS unset the target is the
+ * refresh td5_plat_display_refresh_hz reads (60 when it reads 0). */
+static void st_rt_bench_target_verdict(void)
+{
+    StepRow *r = st_new_row("g6-bench-target", 'D');
+    const char *e = getenv("TD5RE_RT_BENCH_TARGET_FPS");
+    float b60, b144, b0;
+    int hz, tgt, ok;
+    if (!r) return;
+    b60 = td5_rt_bench_budget_for_hz(60); b144 = td5_rt_bench_budget_for_hz(144); b0 = td5_rt_bench_budget_for_hz(0);
+    hz = td5_plat_display_refresh_hz();
+    tgt = td5_rt_bench_target_hz();
+    ok = b60 > 8.49f && b60 < 8.51f && b144 > 3.53f && b144 < 3.55f && b0 > 8.49f && b0 < 8.51f;
+    if (!(e && e[0])) ok = ok && tgt == (hz > 0 ? hz : 60);
+    snprintf(r->note, sizeof r->note, "budget 60Hz %.2f 144Hz %.2f unknown %.2f ms; monitor %d Hz -> target %d fps%s",
+             (double)b60, (double)b144, (double)b0, hz, tgt, (e && e[0]) ? " (TD5RE_RT_BENCH_TARGET_FPS set)" : "");
+    r->status = ok ? ST_PASS : ST_FAIL;
+    if (r->status == ST_FAIL) s_exit_code = 1;
+}
+
 static void st_write_report(void)
 {
     FILE *f;
@@ -5283,6 +5357,7 @@ static void st_write_report(void)
     st_degradation_verdicts();
     st_rt_options_verdict();   /* [round UA] u1-rt-options */
     st_rt_bench_rules_verdict();   /* [round F FC item 4] fc4-bench-rules */
+    st_rt_bench_target_verdict();   /* [round G GC item 6] g6-bench-target */
     st_i18n_verdict();
     st_chaos_pad_fold_verdict();   /* [CHAOS CO-OP] pad-seat input fold (no pads needed) */
     st_saveload_roundtrip_verdict();
@@ -5492,6 +5567,13 @@ void td5_selftest_boot(void)
                 const size_t ln = strlen(k_races[i].name);
                 while (q && !((q == only || q[-1] == ',') && (q[ln] == ',' || q[ln] == 0))) q = strstr(q + 1, k_races[i].name);
                 if (q) s_row_map[n++] = i;
+            }
+            {   /* [round G GC item 1] DEV soak: TD5RE_SELFTEST_ROWS_REPEAT=N runs the filtered rows N times in this one
+                 * process (free roam RT, then the races, again and again: the order the BLAS pool hang needed) */
+                const int rep = td5_env_int("TD5RE_SELFTEST_ROWS_REPEAT", 1, 1, 64);
+                int r, k, n0 = n;
+                for (r = 1; r < rep; r++)
+                    for (k = 0; k < n0 && n < ST_RACE_COUNT; k++) s_row_map[n++] = s_row_map[k];
             }
             s_row_map_on = 1;
             s_n_races = n;
@@ -6854,7 +6936,7 @@ static void st_tick_races(uint32_t now)
                 }
                 /* [round Z ZC] zc-smart-line-* */
                 if (sc->zc_check && status < ST_FAIL) {
-                    char zn[150];
+                    char zn[200];
                     if (st_zc_verdict(sc, zn, sizeof zn)) status = ST_FAIL;
                     int w = snprintf(note, sizeof(note), "%s%.110s", status == ST_FAIL ? "zc FAIL: " : "", zn);
                     (void)w;   /* return used: a long note is cut, never a warning */

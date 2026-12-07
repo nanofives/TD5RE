@@ -176,6 +176,11 @@ def one_run(job):
             f"--TraceFastForward={ff}"]
     if laps is not None:
         args.append(f"--Laps={laps}")
+    if os.environ.get("ZC_HUMAN") == "1":
+        # [round G GC item 2] slot 0 a scripted "human": human physics (UpdatePlayerVehicleDynamics), AutoThrottle
+        # holds the gas, lane assist steers (the race-r7-lane-assist recipe)
+        args = [x for x in args if x not in ("--PlayerIsAI=1", "--AutoThrottle=0")]
+        args += ["--PlayerIsAI=0", "--AutoThrottle=1", "--LaneAssist=1"]
     args += GFX
     cmd = [sys.executable, SLOT] + args
     t0 = time.time()

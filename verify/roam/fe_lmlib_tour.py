@@ -77,6 +77,7 @@ def main():
         k, v = kv.split("=", 1)
         env[k.strip()] = v.strip()
     args = [exe, "--Roam=1", "--RoamSpawn=" + ll, "--SkipIntro=1", "--CarDamage=0", "--Windowed=1", "--VSync=0",
+            "--TutorialOverlay=0",   # [round G GC] the first-race controls card covered every frame of a fresh tree
             "--Width=%d" % a.width, "--Height=%d" % a.height] + GFX + MUTE
     for f in ("race.log", "engine.log", "frontend.log"):
         try:

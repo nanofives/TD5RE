@@ -51,6 +51,9 @@ int  td5_game_resume_countdown_ticks(void);   /* [GEO FREE ROAM F6-B] resume / r
 /* [GEO FREE ROAM F7] the one roam-only MUTATOR here: slot 0 + n_ai opponents live, the rest parked.
  * No-op (0) outside a roam session. Returns the field size set. */
 int  td5_game_roam_set_racer_field(int n_ai);
+/* [round G GC item 3] mesh + skins of parked roam opponents below upto_slot that the session deferred; count */
+int  td5_game_roam_load_deferred_cars(int upto_slot);
+int  td5_game_roam_deferred_cars(void);   /* how many are still deferred */
 void td5_game_roam_cop_chase(int on, int mp);   /* [round F FB item 3] the city cop chase mode switch (td5_game.c) */
 int  td5_game_cop_chase_is_cop(int slot);
 int  td5_game_cop_chase_is_suspect(int slot);

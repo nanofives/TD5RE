@@ -198,6 +198,26 @@ static inline int32_t phys_td6_grass_slide(int32_t grip, int surface)
     return (int32_t)(FP_TRUNC(((int64_t)grip * (int64_t)q8)));    /* scale by the surface ratio */
 }
 
+/* [round G GC item 2] RAIN on the lateral grip. The wet factor (td5_weather_grip_pct) scales the surface coefficient
+ * in phys_surface_grip, but the slip-circle grip is then clamped to [MIN, MAX] (player 56..80, AI 112..160), and a road
+ * sits at the clamp: the factor never reached cornering, and on an all-AI race it changed nothing at all (same tick
+ * hash). TD5RE_RAIN_GRIP_LATERAL=1 applies it again AFTER the clamp, as the TD6 grass slide does, to every car (player
+ * and AI). 0 (default until decided) = round F FB's physics: the wet factor reaches the drive/brake force only. */
+static inline int32_t phys_wet_lateral(int32_t grip)
+{
+    static int s_on = -1;
+    int pct;
+    if (s_on < 0) {
+        s_on = td5_env_int("TD5RE_RAIN_GRIP_LATERAL", 0, 0, 1);
+        TD5_LOG_I(LOG_TAG, "phys_wet_lateral: TD5RE_RAIN_GRIP_LATERAL=%d (1 = the wet grip also scales the clamped "
+                  "cornering grip of every car)", s_on);
+    }
+    if (!s_on) return grip;
+    pct = td5_weather_grip_pct();
+    if (pct >= 100) return grip;
+    return (int32_t)(((int64_t)grip * pct) / 100);
+}
+
 /* --- Globals matching original binary layout --- */
 int32_t g_gravity_constant = TD5_GRAVITY_NORMAL;   /* shared w/ drivetrain TU (surface gravity) */
 
@@ -2044,6 +2064,7 @@ static void td5_physics_player_phase_grip(TD5_Actor *actor,
         if (grip[i] < TD5_PLAYER_GRIP_MIN) grip[i] = TD5_PLAYER_GRIP_MIN;
         if (grip[i] > TD5_PLAYER_GRIP_MAX) grip[i] = TD5_PLAYER_GRIP_MAX;
         grip[i] = phys_td6_grass_slide(grip[i], surface_wheel[i]);  /* [#15] verge slide */
+        grip[i] = phys_wet_lateral(grip[i]);                          /* [round G GC item 2] */
     }
     {   /* [round F FF item 2] MOD SCRIPT grip(): 1.0 unless a live script set one */
         int32_t gq = td5_script_grip_q8((int)actor->slot_index);
@@ -3599,6 +3620,8 @@ void td5_physics_update_ai(TD5_Actor *actor)
     if (grip_rear > TD5_AI_GRIP_MAX) grip_rear = TD5_AI_GRIP_MAX;
     grip_front = phys_td6_grass_slide(grip_front, surface);  /* [#15] verge slide */
     grip_rear  = phys_td6_grass_slide(grip_rear,  surface);
+    grip_front = phys_wet_lateral(grip_front);   /* [round G GC item 2] */
+    grip_rear  = phys_wet_lateral(grip_rear);
     {   /* [round F FF item 2] MOD SCRIPT grip(): 1.0 unless a live script set one */
         int32_t gq = td5_script_grip_q8((int)actor->slot_index);
         if (gq != 0x100) {
