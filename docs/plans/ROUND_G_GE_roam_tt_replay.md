@@ -16,8 +16,9 @@ Mariano's decisions of 2026-12-06, plus the orchestrator's answers to the open c
 1. **TV camera** (`td5_roam_tvcam.c`, `TD5RE_ROAM_REPLAY_CAM=2` default; 1 = round F FB, 0 = chase only).
    Shot search when the chase spell ends: CORNER candidates = junction nodes (3+ arms) of the planner graph within 40 m
    of where the car will be 2..5 s later; the eye sits on the bisector of two neighbouring arms, as far out (16 to 6.5 m)
-   as the drivable surface goes, i.e. at the kerb of the corner, 5 m up. KERB candidates = the last drivable metre beside
-   the recorded path 2.5 and 4 s ahead. An eye must stand over the street (buildings never do), under no deck, on no
+   as the drivable surface goes, i.e. at the kerb of the corner, 5 m up. KERB candidates = 2 m in from the kerb beside
+   the recorded path 2.5 and 4 s ahead, 3 m up (under the kerbside canopies; a kerb with a median past it scores lower).
+   The car must be within 60 m at the cut. An eye must stand over the street (buildings never do), under no deck, on no
    tunnel / building-passage edge. Scoring: how long the line eye -> car stays over the streets (every 3 m a drivable
    test; a block breaks it), above the street and below any deck, within 90 m, sampled every 6 ticks; at least 2 s from
    the cut; corners preferred. Shot ends: car 90 m away, past and 35 m away, 0.3 s out of sight, or 12 s. Three shots,
@@ -43,6 +44,15 @@ lines, read by people only). No wire or config change.
 `g-ge-roam-tvcam` (replay field row + camera verdict, 5 frames), `g-ge-tt-menu-only`, `g-ge-tt-traffic`,
 `g-ge-tt-traffic-again`, `g-ge-tt-via` (same points, detour round the block east), `g-ge-tt-reverse`.
 Run the tt rows after `f-fb-tt-first,f-fb-tt-again`.
+
+## Measured (dev TD5RE_ROAM_SPRINT_WP moves the row to another route)
+| route | replay | street shots (corner/kerb) | searches with no eye | car in sight on street shots | eye off street |
+|---|---|---|---|---|---|
+| smoke sprint, Diagonal 74 | 30 s | 3 / 2 | 1 of 6 | 681 / 681 ticks | 0 |
+| Calle 15, narrow one-way | 37 s | 1 / 5 | 0 of 6 | 829 / 829 | 0 |
+| Avenida 7 through Plaza Italia | 88 s | 5 / 6 | 4 of 15 | 1964 / 1964 | 0 |
+
+Known limit: no tree / pole positions at runtime, so a tree can stand at the frame edge of a kerb shot.
 
 ## Out of scope
 Authored camera points, camera collision with props / trees, several ghosts, online records.

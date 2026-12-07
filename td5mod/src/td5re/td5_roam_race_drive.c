@@ -266,9 +266,9 @@ static void sd_dump_route(void)
 }
 
 /* TD5RE_ROAM_CIRCUIT_WP="lat,lon;lat,lon;..." replaces the circuit's waypoints (START first, FINISH last) */
-static int sd_env_wp(double (*ll)[2], int max)
+static int sd_env_wp_named(const char *name, double (*ll)[2], int max)
 {
-    const char *e = getenv("TD5RE_ROAM_CIRCUIT_WP");
+    const char *e = getenv(name);
     int n = 0;
     while (e && *e && n < max) {
         char *end;
@@ -282,6 +282,7 @@ static int sd_env_wp(double (*ll)[2], int max)
     }
     return n;
 }
+static int sd_env_wp(double (*ll)[2], int max) { return sd_env_wp_named("TD5RE_ROAM_CIRCUIT_WP", ll, max); }
 
 static int s_variant;   /* [round G GE item 4] the smoke route variant (td5_roam_sprint_test_set_route_variant) */
 int td5_roam_sprint_route_waypoints(int mode, double (*ll)[2], int max)
@@ -313,6 +314,10 @@ int td5_roam_sprint_route_waypoints(int mode, double (*ll)[2], int max)
                 : mode == TD5_RSPRINT_FULL_AI ? (int)(sizeof k_full_ai_wp / sizeof k_full_ai_wp[0])
                                               : (int)(sizeof k_full_wp / sizeof k_full_wp[0]);
     int i;
+    if (SD_IS_SMOKE(mode)) {   /* [round G GE] DEV TD5RE_ROAM_SPRINT_WP="lat,lon;lat,lon[;...]": the smoke rows on another route */
+        const int ne = sd_env_wp_named("TD5RE_ROAM_SPRINT_WP", ll, max);
+        if (ne >= 2) return ne;
+    }
     if (SD_IS_SMOKE(mode) && s_variant == 1 && max >= 3) {
         /* [round G GE item 4] the same two points round a block to the east: Calle 56 out, Calle 55 back */
         ll[0][0] = src[0][0]; ll[0][1] = src[0][1];

@@ -1,0 +1,28 @@
+# [round G GE items 2 + 3] the city TIME TRIAL from the menu: SPRINT / CIRCUIT screen (--StartScreen=56) with
+# the smoke sprint's pins seeded (TD5RE_GEO_SEED_LATLON) and RACE TYPE focused (TD5RE_GEO_PANEL_FOCUS=5):
+# RACE TYPE SPRINT -> CIRCUIT -> SPRINT TIME TRIAL, down to TRAFFIC, OFF -> LOW, RACE ROUTE, car select OK,
+# the time trial starts in the city with traffic. Check engine.log: "race setting RACE TYPE -> SPRINT TIME TRIAL",
+# "TRAFFIC -> LOW", "HANDOFF: the race is a TIME TRIAL", "TIME TRIAL key ... traffic ON", "START ... traffic=1".
+sync menu
+900 log GEO_SETTLED
++8 key enter press
++40 key enter press
++40 key down press
++40 key down press
++40 key down press
++40 key enter press
++180 log TT_SET
++10 focus RACE ROUTE
++10 key enter press
++1500 log AT_CARSELECT
++30 key down press
++60 key down press
++60 key down press
++60 key down press
++60 key enter press
++2400 log AFTER_LAUNCH
+sync race
+900 log RACING
++10 throttle 1
++600 log DRIVEN
++10 quit
