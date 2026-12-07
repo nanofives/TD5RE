@@ -331,7 +331,9 @@ typedef enum TD5_NetMsgType {
     TD5_DXPRESYNCREQ        = 10,
     TD5_DXPRESYNC           = 11,
     TD5_DXPRESYNCACK        = 12,
-    TD5_DXPHEARTBEAT        = 13   /* [round F FA, proto v3] lockstep liveness + host wait mask */
+    TD5_DXPHEARTBEAT        = 13,  /* [round F FA, proto v3] lockstep liveness + host wait mask */
+    TD5_DXPHIST             = 14,  /* [round G GB, proto v8] host -> rejoiner: merged rounds */
+    TD5_DXPHISTREQ          = 15   /* [round G GB, proto v8] rejoiner -> host: send rounds from N */
 } TD5_NetMsgType;
 
 /** Render state presets */
@@ -1068,8 +1070,18 @@ typedef struct TD5_NetFrame {
      * for a restart. Rides the lockstep, so it is re-sent until delivered. */
     uint32_t action;
     uint32_t action_arg;
-    uint8_t  _reserved[76];
+    /* [round G GB, proto v8] host->all: slots catching up to rejoin the race (HUD only). */
+    uint32_t rejoin_mask;
+    /* [round G GB, proto v8] client->host: this player's inputs for rounds in_first ..
+     * in_first + in_count - 1 (input delay: an input sampled at round R is for round
+     * R + delay, so up to delay + 1 rounds are unconfirmed and ride every re-send).
+     * sync_sequence stays the round whose broadcast the client waits for. */
+    uint32_t in_first;
+    uint32_t in_count;
+    uint32_t in_bits[8];
+    uint8_t  _reserved[32];
 } TD5_NetFrame;
+#define TD5_NETFRAME_IN_MAX    8u   /* in_bits capacity: input delay <= 7 */
 #define TD5_NETFRAME_F_RESEND  0x1u /* this datagram is a retransmission (stats only) */
 
 /** DXPROSTER message (56 bytes on wire) */

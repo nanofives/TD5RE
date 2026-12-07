@@ -4210,7 +4210,7 @@ int td5_asset_car_paint_bake(int car_index)
     #undef TD5_PAINT_BAKE_CACHE
 }
 
-int td5_asset_load_vehicle(int car_index, int slot, int paint)
+int td5_asset_load_vehicle_ex(int car_index, int slot, int paint, int parts)
 {
     char zip_path[256];
     char skin_tga[32];
@@ -4233,286 +4233,290 @@ int td5_asset_load_vehicle(int car_index, int slot, int paint)
     }
 
     /* --- Load himodel.dat ------------------------------------------------ */
-    int mesh_size = 0;
-    void *mesh_data = td5_asset_open_and_read("himodel.dat", zip_path, &mesh_size);
-    if (!mesh_data) {
-        TD5_LOG_W(LOG_TAG, "vehicle slot=%d car=%d: himodel.dat not found in %s",
-                  slot, car_index, zip_path);
-        return 0;
-    }
+    if (parts & TD5_VEH_LOAD_VISUALS) {
+        int mesh_size = 0;
+        void *mesh_data = td5_asset_open_and_read("himodel.dat", zip_path, &mesh_size);
+        if (!mesh_data) {
+            TD5_LOG_W(LOG_TAG, "vehicle slot=%d car=%d: himodel.dat not found in %s",
+                      slot, car_index, zip_path);
+            return 0;
+        }
 
-    if (mesh_size < (int)sizeof(TD5_MeshHeader)) {
-        TD5_LOG_W(LOG_TAG, "vehicle slot=%d car=%d: himodel.dat too small (%d bytes)",
-                  slot, car_index, mesh_size);
-        free(mesh_data);
-        return 0;
-    }
-
-    /* TD6 cars ship a render_type 0x104 indexed mesh — transcode it to the
-     * TD5 expanded-vertex format the renderer consumes. A non-TD6 mesh
-     * (render_type 0x103) returns NULL here and is used as-is. */
-    int is_td6_mesh = 0;
-    {
-        int td6_size = 0;
-        void *td6_mesh = td5_asset_transcode_td6_mesh(mesh_data, mesh_size, &td6_size);
-        if (td6_mesh) {
+        if (mesh_size < (int)sizeof(TD5_MeshHeader)) {
+            TD5_LOG_W(LOG_TAG, "vehicle slot=%d car=%d: himodel.dat too small (%d bytes)",
+                      slot, car_index, mesh_size);
             free(mesh_data);
-            mesh_data = td6_mesh;
-            mesh_size = td6_size;
-            is_td6_mesh = 1;
-            TD5_LOG_I(LOG_TAG,
-                      "vehicle slot=%d car=%d: transcoded TD6 mesh (%d expanded verts)",
-                      slot, car_index, ((TD5_MeshHeader *)mesh_data)->total_vertex_count);
+            return 0;
         }
-    }
 
-    /* The buffer is kept alive -- the render system holds a pointer to it.
-     * [x64 Stage 3] Wrapped so the head is a RUNTIME header followed by the
-     * file bytes, instead of casting the file bytes to a runtime struct and
-     * rebasing them in place (wrong on x86_64, where the struct is larger than
-     * the 0x38 record). Still one allocation, so the free path is unchanged. */
-    mesh_data = td5_track_wrap_disk_mesh(mesh_data, (size_t)mesh_size);
-    if (!mesh_data) {
-        TD5_LOG_W(LOG_TAG, "vehicle slot=%d car=%d: mesh wrap failed", slot, car_index);
-        return 0;
-    }
-    TD5_MeshHeader *mesh = (TD5_MeshHeader *)mesh_data;
-
-    /* Vehicle mesh data is in integer-coord float space, same as
-     * MODELS.DAT and the camera/render coordinate system.
-     * No rescaling needed. */
-
-    /* Register mesh with render system */
-    td5_render_set_vehicle_mesh(slot, mesh);
-    /* Flag TD6 cars so the renderer skips the chrome/projection reflection
-     * overlay (misrenders as a "lights shader" on their grayscale body). Must
-     * follow set_vehicle_mesh, which resets the flag. */
-    td5_render_set_vehicle_is_td6(slot, is_td6_mesh);
-
-    /* [S23] Install the authored TD6 rear/brake-light positions for this slot.
-     * The binary carparam.dat the converter copied has the WRONG values at
-     * +0x60/+0x68 for TD6 cars (that is not TD6's CAR_LIGHTS field), which buried
-     * the lights inside the body. Use the authored :CAR_LIGHTS0/1: from the code
-     * table; TD5 cars and donor-param TD6 cars (no .scr) fall back to the cardef
-     * hardpoint (set_vehicle_mesh already cleared the override). */
-    if (is_td6_mesh) {
-        const struct td6_car_lights *cl = td6_lookup_car_lights(zip_path);
-        if (cl) {
-            td5_render_set_vehicle_taillights(slot, cl->l0, cl->l1);
-            TD5_LOG_I(LOG_TAG,
-                      "vehicle slot=%d: TD6 CAR_LIGHTS %s -> (%d,%d,%d)/(%d,%d,%d)",
-                      slot, cl->code, cl->l0[0], cl->l0[1], cl->l0[2],
-                      cl->l1[0], cl->l1[1], cl->l1[2]);
-        }
-    }
-
-    TD5_LOG_I(LOG_TAG,
-              "vehicle slot=%d car=%d: himodel.dat loaded (%d bytes, %d verts, %d cmds)",
-              slot, car_index, mesh_size,
-              mesh->total_vertex_count, mesh->command_count);
-
-    /* --- Car textures ---------------------------------------------------- */
-    /* All car meshes use exactly 2 PrimitiveCmd page IDs:
-     *   7 → carskin0.tga  (body/paint)
-     *   8 → carhub0.tga   (wheel hub)
-     * These are track-relative indices in himodel.dat and must be patched to
-     * dedicated car texture pages so they don't show track geometry textures.
-     *
-     * Allocation: pages 800 + slot*2 = skin, 800 + slot*2 + 1 = hub.
-     * 6 slots → pages 800-811, well above any track's page_count (<600). */
-/* TD5_CAR_TEXTURE_PAGE_BASE now lives in td5_page_map.h. */
-#define TD5_CAR_MESH_HUB_ID   8
-    {
-        int skin_page = TD5_CAR_TEXTURE_PAGE_BASE + slot * 2;
-        int hub_page  = TD5_CAR_TEXTURE_PAGE_BASE + slot * 2 + 1;
-
-        /* Car skin */
+        /* TD6 cars ship a render_type 0x104 indexed mesh — transcode it to the
+         * TD5 expanded-vertex format the renderer consumes. A non-TD6 mesh
+         * (render_type 0x103) returns NULL here and is used as-is. */
+        int is_td6_mesh = 0;
         {
-            char png_skin[256];
-            int skin_ok = 0;
-            if (td5_asset_resolve_png_path(skin_tga, zip_path, png_skin, sizeof(png_skin))) {
-                /* TD6 cars: bake a paint colour into the body texels only
-                 * (carmask.png), leaving glass/lights/chrome/tyres untouched.
-                 *   slot 0 (player)  -> the chosen INI colour (white = leave grey)
-                 *   slot >=1 (AI)     -> a per-car colour so the TD6 opponent
-                 *                        field isn't all white/grey (the carskin
-                 *                        variants are identical grey base art).
-                 * The booth (photo-booth) is skipped so its carpic keeps the grey
-                 * body. Non-TD6 cars have no carmask -> plain load with their own
-                 * pre-painted carskinN. */
-                char png_mask[256];
-                /* [TD5 CAR PAINT 2026-09-29] An original TD5 car has no grey
-                 * body to tint — it ships four FINISHED paints. When the offline
-                 * baker produced one (carskinpaint0.png = the same skin with the
-                 * primary body neutralised to greyscale), paint THAT instead of
-                 * the pre-painted carskinN, and the very same mask multiply used
-                 * for TD6 cars applies. See td5_asset_car_paint_bake(). */
-                char png_neutral[256];
-                int  has_bake = td5_asset_resolve_png_path("carskinpaint0.tga", zip_path,
-                                                           png_neutral, sizeof(png_neutral));
-                const char *paint_src = has_bake ? png_neutral : png_skin;
-                /* [PAINT MODEL SPACE 2026-09-26] Booth pattern-map pass. */
-                const char *pb_pm = td5_render_photobooth_active() ? getenv("TD5RE_PB_PATTERN_MAP") : NULL;
-                if (pb_pm && pb_pm[0] == '1' && slot == 0 &&
-                    td5_asset_resolve_png_path("carmask.png", zip_path, png_mask, sizeof(png_mask))) {
-                    skin_ok = td5_asset_load_vehicle_skin_painted(skin_page, paint_src, png_mask,
-                                                                 0xFFFFFFu, 0xFFFFFFu, 0, mesh, 1, NULL);
-                    TD5_LOG_I(LOG_TAG, "vehicle slot=0: photobooth PATTERN MAP skin ok=%d", skin_ok);
-                } else
-                if (!td5_render_photobooth_active() &&
-                    td5_asset_resolve_png_path("carmask.png", zip_path, png_mask, sizeof(png_mask))) {
-                    uint32_t paint_rgb;
-                    /* [SECONDARY PAINT 2026-06-29] secondary colour + pattern.
-                     * Default = solid (paint2 unused, pattern SOLID). The full
-                     * picker only drives slot 0 via the INI; per-slot MP overrides
-                     * stay solid unless set via td5_asset_set_human_td6_paint. */
-                    uint32_t paint_rgb2 = 0x00FFFFFFu;
-                    int      paint_pat  = 0;
-                    if (s_human_td6_color_init && slot >= 0 &&
-                        slot < TD5_MAX_RACER_SLOTS && s_human_td6_color[slot] >= 0) {
-                        /* Per-player chosen colour (simultaneous-MP car select). */
-                        paint_rgb = (uint32_t)s_human_td6_color[slot] & 0x00FFFFFFu;
-                        if (s_human_td6_color2[slot] >= 0) {
-                            paint_rgb2 = (uint32_t)s_human_td6_color2[slot] & 0x00FFFFFFu;
-                            paint_pat  = s_human_td6_pattern[slot];
-                        }
-                    } else if (slot == 0 && (!has_bake || g_td5.ini.paint_active)) {
-                        paint_rgb  = (uint32_t)g_td5.ini.td6_paint_color  & 0x00FFFFFFu;
-                        paint_rgb2 = (uint32_t)g_td5.ini.td6_paint_color2 & 0x00FFFFFFu;
-                        paint_pat  = g_td5.ini.td6_paint_pattern;
-                    } else if (has_bake) {
-                        /* A TD5 car with a bake repaints ONLY on a colour the
-                         * player actually chose: an explicit per-slot override
-                         * (multiplayer pane / profile accent), or slot 0 once
-                         * [CarSelection] PaintActive is set. Two reasons not to
-                         * fall through to the branches above:
-                         *   - the INI colour defaults to RED, not "unpainted",
-                         *     so slot 0 would repaint every such car before the
-                         *     player has touched the picker (hence PaintActive);
-                         *   - the hashed AI palette exists because every TD6
-                         *     carskin is the same grey art, which is not true
-                         *     here — it would throw away the four factory paints
-                         *     the game already picks between for opponents.
-                         * White = keep the factory carskin (see the gate below). */
-                        paint_rgb = 0x00FFFFFFu;
-                    } else {
-                        paint_rgb = td5_asset_pick_ai_td6_color(car_index, slot, paint);
-                    }
-                    /* Bake when the body actually changes: a non-white primary,
-                     * OR a non-SOLID pattern with a distinct secondary. */
-                    if (paint_rgb != 0x00FFFFFFu ||
-                        (paint_pat != 0 && paint_rgb2 != paint_rgb)) {
-                        /* [CAR REFL] Painted TD5 cars keep their per-texel
-                         * material ids (mirror glass, matte lights); without
-                         * this the paint path would flatten the skin alpha and
-                         * a repainted car would reflect differently from the
-                         * same car unpainted. */
-                        char png_matmask[256];
-                        const char *matmask =
-                            (has_bake && td5_asset_resolve_png_path("carmatmask0.png", zip_path,
-                                                                    png_matmask, sizeof(png_matmask)))
-                            ? png_matmask : NULL;
-                        skin_ok = td5_asset_load_vehicle_skin_painted(skin_page, paint_src,
-                                                                     png_mask, paint_rgb,
-                                                                     paint_rgb2, paint_pat,
-                                                                     mesh, 0, matmask);
-                        if (skin_ok)
-                            TD5_LOG_I(LOG_TAG,
-                                      "vehicle slot=%d: %s body painted %06X/%06X pat=%d (mask)",
-                                      slot, has_bake ? "TD5" : "TD6",
-                                      paint_rgb, paint_rgb2, paint_pat);
-                    }
-                }
-                if (!skin_ok) {
-                    /* [CAR REFL 2026-08-04] Non-TD6 (pre-painted) skins: bake the
-                     * offline material-mask matid into the skin alpha so the car
-                     * shader gets per-texel reflectivity. Plain load if no mask. */
-                    char png_matmask[256];
-                    if (td5_asset_resolve_png_path("carmatmask0.png", zip_path,
-                                                   png_matmask, sizeof(png_matmask)))
-                        skin_ok = td5_asset_load_vehicle_skin_matid(skin_page, png_skin, png_matmask);
-                    if (!skin_ok)
-                        skin_ok = td5_asset_load_png_texture(skin_page, png_skin, TD5_COLORKEY_NONE);
-                }
+            int td6_size = 0;
+            void *td6_mesh = td5_asset_transcode_td6_mesh(mesh_data, mesh_size, &td6_size);
+            if (td6_mesh) {
+                free(mesh_data);
+                mesh_data = td6_mesh;
+                mesh_size = td6_size;
+                is_td6_mesh = 1;
+                TD5_LOG_I(LOG_TAG,
+                          "vehicle slot=%d car=%d: transcoded TD6 mesh (%d expanded verts)",
+                          slot, car_index, ((TD5_MeshHeader *)mesh_data)->total_vertex_count);
             }
-            if (!skin_ok)
-                TD5_LOG_W(LOG_TAG, "vehicle slot=%d: %s PNG not found in %s", slot, skin_tga, zip_path);
         }
 
-        /* Hub-cap: Pitbull's carhubN.png is ALREADY a 4-frame motion-blur
-         * sheet — 64×64 RGBA containing four 32×32 sub-frames in a 2×2 layout.
-         * carhub0..carhub3.png are byte-identical (md5 verified) — likely 4
-         * file aliases for the 4 wheels. Load carhub0.png as a single 64×64
-         * page and the renderer samples one 32×32 sub-tile per spin frame.
+        /* The buffer is kept alive -- the render system holds a pointer to it.
+         * [x64 Stage 3] Wrapped so the head is a RUNTIME header followed by the
+         * file bytes, instead of casting the file bytes to a runtime struct and
+         * rebasing them in place (wrong on x86_64, where the struct is larger than
+         * the 0x38 record). Still one allocation, so the free path is unchanged. */
+        mesh_data = td5_track_wrap_disk_mesh(mesh_data, (size_t)mesh_size);
+        if (!mesh_data) {
+            TD5_LOG_W(LOG_TAG, "vehicle slot=%d car=%d: mesh wrap failed", slot, car_index);
+            return 0;
+        }
+        TD5_MeshHeader *mesh = (TD5_MeshHeader *)mesh_data;
+
+        /* Vehicle mesh data is in integer-coord float space, same as
+         * MODELS.DAT and the camera/render coordinate system.
+         * No rescaling needed. */
+
+        /* Register mesh with render system */
+        td5_render_set_vehicle_mesh(slot, mesh);
+        /* Flag TD6 cars so the renderer skips the chrome/projection reflection
+         * overlay (misrenders as a "lights shader" on their grayscale body). Must
+         * follow set_vehicle_mesh, which resets the flag. */
+        td5_render_set_vehicle_is_td6(slot, is_td6_mesh);
+
+        /* [S23] Install the authored TD6 rear/brake-light positions for this slot.
+         * The binary carparam.dat the converter copied has the WRONG values at
+         * +0x60/+0x68 for TD6 cars (that is not TD6's CAR_LIGHTS field), which buried
+         * the lights inside the body. Use the authored :CAR_LIGHTS0/1: from the code
+         * table; TD5 cars and donor-param TD6 cars (no .scr) fall back to the cardef
+         * hardpoint (set_vehicle_mesh already cleared the override). */
+        if (is_td6_mesh) {
+            const struct td6_car_lights *cl = td6_lookup_car_lights(zip_path);
+            if (cl) {
+                td5_render_set_vehicle_taillights(slot, cl->l0, cl->l1);
+                TD5_LOG_I(LOG_TAG,
+                          "vehicle slot=%d: TD6 CAR_LIGHTS %s -> (%d,%d,%d)/(%d,%d,%d)",
+                          slot, cl->code, cl->l0[0], cl->l0[1], cl->l0[2],
+                          cl->l1[0], cl->l1[1], cl->l1[2]);
+            }
+        }
+
+        TD5_LOG_I(LOG_TAG,
+                  "vehicle slot=%d car=%d: himodel.dat loaded (%d bytes, %d verts, %d cmds)",
+                  slot, car_index, mesh_size,
+                  mesh->total_vertex_count, mesh->command_count);
+
+        /* --- Car textures ---------------------------------------------------- */
+        /* All car meshes use exactly 2 PrimitiveCmd page IDs:
+         *   7 → carskin0.tga  (body/paint)
+         *   8 → carhub0.tga   (wheel hub)
+         * These are track-relative indices in himodel.dat and must be patched to
+         * dedicated car texture pages so they don't show track geometry textures.
          *
-         * Commit 259c57b incorrectly composited all 4 (identical) PNGs into
-         * 128×128 treating each PNG as ONE frame — each "tile" then contained
-         * the whole 4-frame sheet, rendering as "4 wheels in one" with golden
-         * tint from LINEAR sampling across sub-frame boundaries. */
+         * Allocation: pages 800 + slot*2 = skin, 800 + slot*2 + 1 = hub.
+         * 6 slots → pages 800-811, well above any track's page_count (<600). */
+    /* TD5_CAR_TEXTURE_PAGE_BASE now lives in td5_page_map.h. */
+    #define TD5_CAR_MESH_HUB_ID   8
         {
-            char png_hub[256];
-            int hub_ok = 0;
-            /* carhub0..3 are byte-identical per car (md5-verified) — the hub is
-             * paint-independent — so carhub%d resolves to the same pixels as
-             * carhub0; building %d here matches the original's "CARHUB%d.TGA"
-             * [CONFIRMED @ 0x00442B12] without changing the rendered result. */
-            if (td5_asset_resolve_png_path(hub_tga, zip_path,
-                                           png_hub, sizeof(png_hub))) {
-                hub_ok = td5_asset_load_png_texture(hub_page, png_hub, TD5_COLORKEY_NONE);
-            }
-            if (!hub_ok)
-                TD5_LOG_W(LOG_TAG, "vehicle slot=%d: %s load failed for %s",
-                          slot, hub_tga, zip_path);
-            else
-                TD5_LOG_I(LOG_TAG, "vehicle slot=%d: %s page=%d (64x64, 2x2 sub-frames)",
-                          slot, hub_tga, hub_page);
-        }
+            int skin_page = TD5_CAR_TEXTURE_PAGE_BASE + slot * 2;
+            int hub_page  = TD5_CAR_TEXTURE_PAGE_BASE + slot * 2 + 1;
 
-        /* Patch PrimitiveCmd page IDs: cmd[0]→skin, cmd[1]→chassis underside.
-         * [CONFIRMED @ 0x443280 LoadRaceVehicleAssets] original patches cmd[0]
-         * and cmd[1] by INDEX, not by existing page_id — cmd[0] gets the skin
-         * atlas page (`uVar2 + slot/2`), cmd[1] gets the CHASSIS sprite page
-         * via PatchModelUVCoordsForTrackLighting @ 0x44374D. The ss1 (Shelby
-         * Series 1) himodel.dat ships with cmd[0].page_id=36 instead of the
-         * usual 7 — an index-based patch handles it, a page_id==7 check does
-         * not (body would render with track texture 36 instead of carskin0). */
-        mesh->texture_page_id = (int16_t)skin_page;
-        TD5_PrimitiveCmd *cmds = mesh->commands;
-        TD5_MeshVertex *base_verts = mesh->vertices;
-        int vert_cursor = 0;
-        for (int c = 0; c < mesh->command_count; c++) {
-            int vert_count = cmds[c].triangle_count * 3 + cmds[c].quad_count * 4;
-            if (cmds[c].texture_page_id == TD5_CAR_MESH_HUB_ID) {
-                /* Underside polygons → CHASSIS sprite on static atlas page
-                 * [CONFIRMED @ 0x44374D, 0x443794-0x4437B9] */
-                cmds[c].texture_page_id = (int16_t)s_chassis_page;
-
-                /* Remap vertex UVs into the CHASSIS sub-region.
-                 * vertex_data_ptr is 0 at load time (relocated by renderer),
-                 * so we walk base_verts with a running cursor. */
-                TD5_MeshVertex *cmd_verts = base_verts + vert_cursor;
-                for (int v = 0; v < vert_count; v++) {
-                    cmd_verts[v].tex_u = s_chassis_uv_w * cmd_verts[v].tex_u + s_chassis_uv_x;
-                    cmd_verts[v].tex_v = s_chassis_uv_h * cmd_verts[v].tex_v + s_chassis_uv_y;
+            /* Car skin */
+            {
+                char png_skin[256];
+                int skin_ok = 0;
+                if (td5_asset_resolve_png_path(skin_tga, zip_path, png_skin, sizeof(png_skin))) {
+                    /* TD6 cars: bake a paint colour into the body texels only
+                     * (carmask.png), leaving glass/lights/chrome/tyres untouched.
+                     *   slot 0 (player)  -> the chosen INI colour (white = leave grey)
+                     *   slot >=1 (AI)     -> a per-car colour so the TD6 opponent
+                     *                        field isn't all white/grey (the carskin
+                     *                        variants are identical grey base art).
+                     * The booth (photo-booth) is skipped so its carpic keeps the grey
+                     * body. Non-TD6 cars have no carmask -> plain load with their own
+                     * pre-painted carskinN. */
+                    char png_mask[256];
+                    /* [TD5 CAR PAINT 2026-09-29] An original TD5 car has no grey
+                     * body to tint — it ships four FINISHED paints. When the offline
+                     * baker produced one (carskinpaint0.png = the same skin with the
+                     * primary body neutralised to greyscale), paint THAT instead of
+                     * the pre-painted carskinN, and the very same mask multiply used
+                     * for TD6 cars applies. See td5_asset_car_paint_bake(). */
+                    char png_neutral[256];
+                    int  has_bake = td5_asset_resolve_png_path("carskinpaint0.tga", zip_path,
+                                                               png_neutral, sizeof(png_neutral));
+                    const char *paint_src = has_bake ? png_neutral : png_skin;
+                    /* [PAINT MODEL SPACE 2026-09-26] Booth pattern-map pass. */
+                    const char *pb_pm = td5_render_photobooth_active() ? getenv("TD5RE_PB_PATTERN_MAP") : NULL;
+                    if (pb_pm && pb_pm[0] == '1' && slot == 0 &&
+                        td5_asset_resolve_png_path("carmask.png", zip_path, png_mask, sizeof(png_mask))) {
+                        skin_ok = td5_asset_load_vehicle_skin_painted(skin_page, paint_src, png_mask,
+                                                                     0xFFFFFFu, 0xFFFFFFu, 0, mesh, 1, NULL);
+                        TD5_LOG_I(LOG_TAG, "vehicle slot=0: photobooth PATTERN MAP skin ok=%d", skin_ok);
+                    } else
+                    if (!td5_render_photobooth_active() &&
+                        td5_asset_resolve_png_path("carmask.png", zip_path, png_mask, sizeof(png_mask))) {
+                        uint32_t paint_rgb;
+                        /* [SECONDARY PAINT 2026-06-29] secondary colour + pattern.
+                         * Default = solid (paint2 unused, pattern SOLID). The full
+                         * picker only drives slot 0 via the INI; per-slot MP overrides
+                         * stay solid unless set via td5_asset_set_human_td6_paint. */
+                        uint32_t paint_rgb2 = 0x00FFFFFFu;
+                        int      paint_pat  = 0;
+                        if (s_human_td6_color_init && slot >= 0 &&
+                            slot < TD5_MAX_RACER_SLOTS && s_human_td6_color[slot] >= 0) {
+                            /* Per-player chosen colour (simultaneous-MP car select). */
+                            paint_rgb = (uint32_t)s_human_td6_color[slot] & 0x00FFFFFFu;
+                            if (s_human_td6_color2[slot] >= 0) {
+                                paint_rgb2 = (uint32_t)s_human_td6_color2[slot] & 0x00FFFFFFu;
+                                paint_pat  = s_human_td6_pattern[slot];
+                            }
+                        } else if (slot == 0 && (!has_bake || g_td5.ini.paint_active)) {
+                            paint_rgb  = (uint32_t)g_td5.ini.td6_paint_color  & 0x00FFFFFFu;
+                            paint_rgb2 = (uint32_t)g_td5.ini.td6_paint_color2 & 0x00FFFFFFu;
+                            paint_pat  = g_td5.ini.td6_paint_pattern;
+                        } else if (has_bake) {
+                            /* A TD5 car with a bake repaints ONLY on a colour the
+                             * player actually chose: an explicit per-slot override
+                             * (multiplayer pane / profile accent), or slot 0 once
+                             * [CarSelection] PaintActive is set. Two reasons not to
+                             * fall through to the branches above:
+                             *   - the INI colour defaults to RED, not "unpainted",
+                             *     so slot 0 would repaint every such car before the
+                             *     player has touched the picker (hence PaintActive);
+                             *   - the hashed AI palette exists because every TD6
+                             *     carskin is the same grey art, which is not true
+                             *     here — it would throw away the four factory paints
+                             *     the game already picks between for opponents.
+                             * White = keep the factory carskin (see the gate below). */
+                            paint_rgb = 0x00FFFFFFu;
+                        } else {
+                            paint_rgb = td5_asset_pick_ai_td6_color(car_index, slot, paint);
+                        }
+                        /* Bake when the body actually changes: a non-white primary,
+                         * OR a non-SOLID pattern with a distinct secondary. */
+                        if (paint_rgb != 0x00FFFFFFu ||
+                            (paint_pat != 0 && paint_rgb2 != paint_rgb)) {
+                            /* [CAR REFL] Painted TD5 cars keep their per-texel
+                             * material ids (mirror glass, matte lights); without
+                             * this the paint path would flatten the skin alpha and
+                             * a repainted car would reflect differently from the
+                             * same car unpainted. */
+                            char png_matmask[256];
+                            const char *matmask =
+                                (has_bake && td5_asset_resolve_png_path("carmatmask0.png", zip_path,
+                                                                        png_matmask, sizeof(png_matmask)))
+                                ? png_matmask : NULL;
+                            skin_ok = td5_asset_load_vehicle_skin_painted(skin_page, paint_src,
+                                                                         png_mask, paint_rgb,
+                                                                         paint_rgb2, paint_pat,
+                                                                         mesh, 0, matmask);
+                            if (skin_ok)
+                                TD5_LOG_I(LOG_TAG,
+                                          "vehicle slot=%d: %s body painted %06X/%06X pat=%d (mask)",
+                                          slot, has_bake ? "TD5" : "TD6",
+                                          paint_rgb, paint_rgb2, paint_pat);
+                        }
+                    }
+                    if (!skin_ok) {
+                        /* [CAR REFL 2026-08-04] Non-TD6 (pre-painted) skins: bake the
+                         * offline material-mask matid into the skin alpha so the car
+                         * shader gets per-texel reflectivity. Plain load if no mask. */
+                        char png_matmask[256];
+                        if (td5_asset_resolve_png_path("carmatmask0.png", zip_path,
+                                                       png_matmask, sizeof(png_matmask)))
+                            skin_ok = td5_asset_load_vehicle_skin_matid(skin_page, png_skin, png_matmask);
+                        if (!skin_ok)
+                            skin_ok = td5_asset_load_png_texture(skin_page, png_skin, TD5_COLORKEY_NONE);
+                    }
                 }
-                TD5_LOG_I(LOG_TAG, "vehicle slot=%d cmd[%d]: remapped %d verts to chassis page=%d uv=(%.3f,%.3f)+(%.3f,%.3f)",
-                          slot, c, vert_count, s_chassis_page,
-                          s_chassis_uv_x, s_chassis_uv_y, s_chassis_uv_w, s_chassis_uv_h);
-            } else {
-                /* Every non-chassis command is the body skin. Most cars ship
-                 * with page_id=7 here; ss1 ships with 36. Patch unconditionally
-                 * so the mesh always points at the per-slot skin page. */
-                cmds[c].texture_page_id = (int16_t)skin_page;
+                if (!skin_ok)
+                    TD5_LOG_W(LOG_TAG, "vehicle slot=%d: %s PNG not found in %s", slot, skin_tga, zip_path);
             }
-            vert_cursor += vert_count;
+
+            /* Hub-cap: Pitbull's carhubN.png is ALREADY a 4-frame motion-blur
+             * sheet — 64×64 RGBA containing four 32×32 sub-frames in a 2×2 layout.
+             * carhub0..carhub3.png are byte-identical (md5 verified) — likely 4
+             * file aliases for the 4 wheels. Load carhub0.png as a single 64×64
+             * page and the renderer samples one 32×32 sub-tile per spin frame.
+             *
+             * Commit 259c57b incorrectly composited all 4 (identical) PNGs into
+             * 128×128 treating each PNG as ONE frame — each "tile" then contained
+             * the whole 4-frame sheet, rendering as "4 wheels in one" with golden
+             * tint from LINEAR sampling across sub-frame boundaries. */
+            {
+                char png_hub[256];
+                int hub_ok = 0;
+                /* carhub0..3 are byte-identical per car (md5-verified) — the hub is
+                 * paint-independent — so carhub%d resolves to the same pixels as
+                 * carhub0; building %d here matches the original's "CARHUB%d.TGA"
+                 * [CONFIRMED @ 0x00442B12] without changing the rendered result. */
+                if (td5_asset_resolve_png_path(hub_tga, zip_path,
+                                               png_hub, sizeof(png_hub))) {
+                    hub_ok = td5_asset_load_png_texture(hub_page, png_hub, TD5_COLORKEY_NONE);
+                }
+                if (!hub_ok)
+                    TD5_LOG_W(LOG_TAG, "vehicle slot=%d: %s load failed for %s",
+                              slot, hub_tga, zip_path);
+                else
+                    TD5_LOG_I(LOG_TAG, "vehicle slot=%d: %s page=%d (64x64, 2x2 sub-frames)",
+                              slot, hub_tga, hub_page);
+            }
+
+            /* Patch PrimitiveCmd page IDs: cmd[0]→skin, cmd[1]→chassis underside.
+             * [CONFIRMED @ 0x443280 LoadRaceVehicleAssets] original patches cmd[0]
+             * and cmd[1] by INDEX, not by existing page_id — cmd[0] gets the skin
+             * atlas page (`uVar2 + slot/2`), cmd[1] gets the CHASSIS sprite page
+             * via PatchModelUVCoordsForTrackLighting @ 0x44374D. The ss1 (Shelby
+             * Series 1) himodel.dat ships with cmd[0].page_id=36 instead of the
+             * usual 7 — an index-based patch handles it, a page_id==7 check does
+             * not (body would render with track texture 36 instead of carskin0). */
+            mesh->texture_page_id = (int16_t)skin_page;
+            TD5_PrimitiveCmd *cmds = mesh->commands;
+            TD5_MeshVertex *base_verts = mesh->vertices;
+            int vert_cursor = 0;
+            for (int c = 0; c < mesh->command_count; c++) {
+                int vert_count = cmds[c].triangle_count * 3 + cmds[c].quad_count * 4;
+                if (cmds[c].texture_page_id == TD5_CAR_MESH_HUB_ID) {
+                    /* Underside polygons → CHASSIS sprite on static atlas page
+                     * [CONFIRMED @ 0x44374D, 0x443794-0x4437B9] */
+                    cmds[c].texture_page_id = (int16_t)s_chassis_page;
+
+                    /* Remap vertex UVs into the CHASSIS sub-region.
+                     * vertex_data_ptr is 0 at load time (relocated by renderer),
+                     * so we walk base_verts with a running cursor. */
+                    TD5_MeshVertex *cmd_verts = base_verts + vert_cursor;
+                    for (int v = 0; v < vert_count; v++) {
+                        cmd_verts[v].tex_u = s_chassis_uv_w * cmd_verts[v].tex_u + s_chassis_uv_x;
+                        cmd_verts[v].tex_v = s_chassis_uv_h * cmd_verts[v].tex_v + s_chassis_uv_y;
+                    }
+                    TD5_LOG_I(LOG_TAG, "vehicle slot=%d cmd[%d]: remapped %d verts to chassis page=%d uv=(%.3f,%.3f)+(%.3f,%.3f)",
+                              slot, c, vert_count, s_chassis_page,
+                              s_chassis_uv_x, s_chassis_uv_y, s_chassis_uv_w, s_chassis_uv_h);
+                } else {
+                    /* Every non-chassis command is the body skin. Most cars ship
+                     * with page_id=7 here; ss1 ships with 36. Patch unconditionally
+                     * so the mesh always points at the per-slot skin page. */
+                    cmds[c].texture_page_id = (int16_t)skin_page;
+                }
+                vert_cursor += vert_count;
+            }
         }
+
+        /* --- carparam.dat ---------------------------------------------------- */
+        /* Layout (0x10C = 268 bytes):
+         *   0x00..0x8B: car definition table (bounding box, collision geometry)
+         *   0x8C..0x10B: physics tuning table (torque curve, gear ratios, damping, etc.)
+         * See re/analysis/archive-and-asset-loading.md for full layout docs. */
     }
 
-    /* --- carparam.dat ---------------------------------------------------- */
-    /* Layout (0x10C = 268 bytes):
-     *   0x00..0x8B: car definition table (bounding box, collision geometry)
-     *   0x8C..0x10B: physics tuning table (torque curve, gear ratios, damping, etc.)
-     * See re/analysis/archive-and-asset-loading.md for full layout docs. */
+    if (parts & TD5_VEH_LOAD_CARPARAM)
     {
         int cp_size = 0;
         void *cp_data = td5_asset_open_and_read("carparam.dat", zip_path, &cp_size);
@@ -4529,6 +4533,12 @@ int td5_asset_load_vehicle(int car_index, int slot, int paint)
     }
 
     return 1;
+}
+
+/* [round G GC item 3] the whole car: mesh + skins + carparam (every caller before round G) */
+int td5_asset_load_vehicle(int car_index, int slot, int paint)
+{
+    return td5_asset_load_vehicle_ex(car_index, slot, paint, TD5_VEH_LOAD_VISUALS | TD5_VEH_LOAD_CARPARAM);
 }
 
 const char *td5_asset_get_car_zip_path(int car_index)

@@ -203,6 +203,18 @@ int td5_roam_ai_preload(void)
     return td5_env_int("TD5RE_ROAM_AI_PRELOAD", m, 0, m);
 }
 
+int td5_roam_ai_session_cars(void)
+{
+    static int logged;
+    const int v = td5_env_int("TD5RE_ROAM_AI_SESSION_CARS", 5, 0, TD5_ROAM_AI_MAX);
+    if (!logged) {
+        logged = 1;
+        TD5_LOG_I(LOG_TAG, "ROAM_AI: session_cars: TD5RE_ROAM_AI_SESSION_CARS=%d (opponents drawn from the session start; "
+                  "the rest load their mesh + skins when a race needs them; %d = all at once)", v, TD5_ROAM_AI_MAX);
+    }
+    return v;
+}
+
 int td5_roam_ai_default_opponents(void)
 {
     int n = td5_env_int("TD5RE_ROAM_AI_OPPONENTS", 3, 0, TD5_ROAM_AI_MAX);
@@ -803,6 +815,12 @@ int td5_roam_ai_race_start(const double *px, const double *pz, const double *dis
         for (h = 1; h < nh; h++)
             TD5_LOG_I(LOG_TAG, "ROAM_AI: human %d grid spot %d of %d%s", h + 1, A.hspot[h] + 1, placed + 1,
                       td5_roam_human_ai_driven(h) ? " (a simulated test player: this driver steers it)" : "");
+    }
+    {   /* [round G GC item 3] the parked opponents this race fields but the session left without mesh + skins */
+        const uint32_t tl = td5_plat_time_ms();
+        const int nl = td5_game_roam_load_deferred_cars(nh + A.n);
+        if (nl > 0) A.stats.late_load_ms = (int)(td5_plat_time_ms() - tl);
+        A.stats.late_loaded = nl;
     }
     td5_game_roam_set_racer_field(A.n);
     A.nfin = 0;

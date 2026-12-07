@@ -929,7 +929,11 @@ void td5_ini_persist_options(void)
             }
         }
     }
-    td5_ini_persist_options_body();
+    {   /* [round G GD item 2] a free-roam tier drop is for the session: the player's LIGHTING tier is saved */
+        const int tier_swapped = td5_rt_roam_tier_swap(1);
+        td5_ini_persist_options_body();
+        if (tier_swapped) td5_rt_roam_tier_swap(0);
+    }
     for (i = 0; i < s_cli_pin_n; i++)
         if (swapped[i]) *s_cli_pins[i].target = s_cli_pins[i].cli_value;
     if (s_cli_pin_n)

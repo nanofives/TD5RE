@@ -114,6 +114,8 @@ static void ui_toast(const char *fmt, ...)
     TD5_LOG_I(LOG_TAG, "ROUTE_UI: %s", u.toast);
 }
 
+void td5_roam_route_ui_toast(const char *msg) { if (msg) ui_toast("%s", msg); }
+
 static int ke(int sc) { return u.cur[sc] && !u.prev[sc]; }
 static int kd(int sc) { return u.cur[sc]; }
 

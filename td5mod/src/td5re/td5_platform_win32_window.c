@@ -199,6 +199,32 @@ void td5_plat_set_idle_frame_cap(int fps) { s_idle_frame_cap = (fps > 0) ? fps :
  * dmDisplayFrequency returns 0 or 1 for "hardware default" on some drivers;
  * both are meaningless as a rate, so they are reported as 0 (unknown). */
 #define TD5_REFRESH_TTL_MS 1000u
+
+/* [round G GD] CPU-only frame times (see td5_plat_present) and the frame cap the last present paced to (0 = none):
+ * the free-roam RT radius controller's budget is the slowest of refresh, cap and CPU. */
+#define CPUF_RING 256
+static float    s_cpuf[CPUF_RING];
+static unsigned s_cpuf_head, s_cpuf_tail;
+static uint64_t s_cpuf_exit_us;
+static int      s_cap_applied_fps;
+int td5_plat_cpu_frame_ms_take(float *out, int max)
+{
+    int n = 0;
+    while (s_cpuf_tail != s_cpuf_head && n < max) out[n++] = s_cpuf[s_cpuf_tail++ % CPUF_RING];
+    s_cpuf_tail = s_cpuf_head;
+    return n;
+}
+int td5_plat_frame_cap_applied_fps(void) { return s_cap_applied_fps; }
+static float    s_wallf[CPUF_RING];
+static unsigned s_wallf_head, s_wallf_tail;
+static uint64_t s_wallf_last_us;
+int td5_plat_wall_frame_ms_take(float *out, int max)
+{
+    int n = 0;
+    while (s_wallf_tail != s_wallf_head && n < max) out[n++] = s_wallf[s_wallf_tail++ % CPUF_RING];
+    s_wallf_tail = s_wallf_head;
+    return n;
+}
 int td5_plat_display_refresh_hz(void)
 {
     static int      s_hz = 0;
@@ -695,6 +721,7 @@ static void plat_present_swapchain(int sync)
     }
 #endif
     Backend_PresentSwapChain(sync);
+    s_cpuf_exit_us = td5_plat_time_us();   /* [round G GD] the CPU's next frame starts here */
 }
 
 void td5_plat_set_diag_context(const char *ctx)
@@ -848,6 +875,19 @@ static void plat_try_recover_device(void)
 void td5_plat_present(int vsync)
 {
     static int s_present_log_count = 0;
+    {   /* [round G GD] CPU-only frame time: previous swap-chain present returned -> this present entered.
+         * Excludes the frame-cap wait, Present and the frame-slot fence wait (all inside the present). */
+        const uint64_t now = td5_plat_time_us();
+        if (s_cpuf_exit_us && now > s_cpuf_exit_us && now - s_cpuf_exit_us < 1000000u) {
+            s_cpuf[s_cpuf_head++ % CPUF_RING] = (float)(now - s_cpuf_exit_us) / 1000.0f;
+            if (s_cpuf_head - s_cpuf_tail > CPUF_RING) s_cpuf_tail = s_cpuf_head - CPUF_RING;
+        }
+        if (s_wallf_last_us && now > s_wallf_last_us && now - s_wallf_last_us < 1000000u) {   /* present to present */
+            s_wallf[s_wallf_head++ % CPUF_RING] = (float)(now - s_wallf_last_us) / 1000.0f;
+            if (s_wallf_head - s_wallf_tail > CPUF_RING) s_wallf_tail = s_wallf_head - CPUF_RING;
+        }
+        s_wallf_last_us = now;
+    }
     float fallback_rgba[4] = { 0.20f, 0.32f, 0.46f, 1.0f };
     int empty_scene_fallback = 0;
 
@@ -922,6 +962,7 @@ void td5_plat_present(int vsync)
                 if (hz <= 0 || idle < (hz * 19) / 20) pace_even_with_vsync = 1;
             }
         }
+        s_cap_applied_fps = (eff_cap > 0 && (pace_even_with_vsync || !(vsync && g_backend.vsync))) ? eff_cap : 0;
         if (eff_cap > 0 && (pace_even_with_vsync || !(vsync && g_backend.vsync))) {
             uint64_t min_dt = 1000000ULL / (uint64_t)eff_cap;
             uint64_t now = td5_plat_time_us();

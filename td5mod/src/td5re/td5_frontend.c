@@ -9761,7 +9761,8 @@ static void frontend_render_race_results_overlay(float sx, float sy) {
         }
         case LBL_FINISH_POSITION: {
             int fp = td5_game_get_finish_position(focus_slot);
-            if (fp >= 0 && td5_game_slot_is_finished(focus_slot))
+            if (fp >= 0 && td5_game_slot_is_finished(focus_slot) &&
+                !td5_game_net_slot_dnf(focus_slot))   /* [round G GB item 1] */
                 snprintf(val_buf, sizeof(val_buf), "%d", fp + 1);
             else
                 snprintf(val_buf, sizeof(val_buf), "DNF");

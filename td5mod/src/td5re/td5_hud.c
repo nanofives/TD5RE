@@ -2295,6 +2295,9 @@ void td5_hud_draw_net_wait_overlay(void)
     static uint32_t s_seen_dropped;
     static uint32_t s_dropped_note_ms;
     static int      s_dropped_note_slot = -1;
+    static int      s_wait_logged_slot = -1; /* [round G GB item 2] one log line per wait */
+    static uint32_t s_back_note_ms;          /* [round G GB item 1] "<name> IS BACK" */
+    static int      s_back_note_slot = -1;
     const TD5_HudViewLayout *vl;
     float L, T, R, B, w, h, ts, cx, cy, line_h;
     uint32_t who = 0, stall, dropped;
@@ -2304,6 +2307,7 @@ void td5_hud_draw_net_wait_overlay(void)
     if (!g_td5.network_active || !td5_net_is_active()) {
         s_seen_dropped = 0;
         s_dropped_note_slot = -1;
+        s_back_note_slot = -1;
         return;
     }
     vl = &s_view_layout[0];   /* net races: 1 pane */
@@ -2318,8 +2322,54 @@ void td5_hud_draw_net_wait_overlay(void)
     cy = (T + B) * 0.5f;
     line_h = 26.0f * ts;
 
+    /* [round G GB item 1] This machine is rejoining a running race: the replay
+     * (fast-forward behind a dim overlay with the progress), then the takeover
+     * countdown at normal speed while the AI still drives the car. */
+    {
+        uint32_t backlog = 0;
+        int pct = 0, tin = -1;
+        if (td5_net_rejoin_status(&backlog, &pct, &tin)) {
+            if (tin < 0 || tin > 100) {
+                td5_vui_quad(L, T, w, h, 0xA0000000u, -1, 0.0f, 0.0f, 0.0f, 0.0f);
+                td5_vui_text_centered(cx, cy - line_h * 0.5f, TR("REJOINING THE RACE"), 0xFFFFFFFFu, ts, ts);
+                snprintf(l1, sizeof l1, TR("CATCHING UP %d%%"), pct);
+                td5_vui_text_centered(cx, cy + line_h * 0.6f, l1, 0xFFFFC050u, ts * 0.8f, ts * 0.8f);
+            } else {
+                snprintf(l1, sizeof l1, TR("YOUR CAR IN %d"), (tin + 29) / 30 > 0 ? (tin + 29) / 30 : 1);
+                td5_vui_text_centered(cx, T + h * 0.30f, l1, 0xFFFFFFFFu, ts * 1.3f, ts * 1.3f);
+            }
+            return;
+        }
+    }
+
     /* A newly dropped slot: name it for 5 s near the top of the view. */
     dropped = td5_net_dropped_mask();
+    if (s_seen_dropped & ~dropped) {   /* [round G GB item 1] a dropped player took their car back */
+        uint32_t back = s_seen_dropped & ~dropped;
+        for (slot = 0; slot < TD5_NET_MAX_PLAYERS; slot++)
+            if (back & (1u << slot)) break;
+        s_back_note_slot = slot;
+        s_back_note_ms = td5_plat_time_ms();
+        s_seen_dropped = dropped;
+        if (s_dropped_note_slot == slot) s_dropped_note_slot = -1;
+    }
+    if (s_back_note_slot >= 0 && td5_plat_time_ms() - s_back_note_ms < 4000u) {
+        const char *nm = td5_net_get_slot_name(s_back_note_slot);
+        snprintf(l1, sizeof l1, TR("%s IS BACK"), (nm && nm[0]) ? nm : TR("A PLAYER"));
+        td5_vui_text_centered(cx, T + h * 0.18f, l1, 0xFF60FF60u, ts * 0.8f, ts * 0.8f);
+    }
+    {   /* players replaying the race to rejoin (every peer sees it) */
+        uint32_t rj = td5_net_rejoin_mask();
+        for (slot = 0; slot < TD5_NET_MAX_PLAYERS && rj; slot++) {
+            if (!(rj & (1u << slot))) continue;
+            {
+                const char *nm = td5_net_get_slot_name(slot);
+                snprintf(l1, sizeof l1, TR("%s IS REJOINING"), (nm && nm[0]) ? nm : TR("A PLAYER"));
+            }
+            td5_vui_text_centered(cx, T + h * 0.24f, l1, 0xFFFFC050u, ts * 0.7f, ts * 0.7f);
+            break;
+        }
+    }
     if (dropped & ~s_seen_dropped) {
         uint32_t fresh = dropped & ~s_seen_dropped;
         for (slot = 0; slot < TD5_NET_MAX_PLAYERS; slot++)
@@ -2335,13 +2385,18 @@ void td5_hud_draw_net_wait_overlay(void)
     }
 
     stall = td5_net_stall_info(&who);
-    if (!who || stall < (uint32_t)td5_net_wait_show_ms()) return;
+    if (!who || stall < (uint32_t)td5_net_wait_show_ms()) { s_wait_logged_slot = -1; return; }
     for (slot = 0; slot < TD5_NET_MAX_PLAYERS; slot++)
         if (who & (1u << slot)) break;
     if (slot >= TD5_NET_MAX_PLAYERS) return;
     {
         const char *nm = td5_net_get_slot_name(slot);
         snprintf(l1, sizeof l1, TR("WAITING FOR %s"), (nm && nm[0]) ? nm : TR("A PLAYER"));
+        if (slot != s_wait_logged_slot) {   /* once per wait (the harness reads it) */
+            s_wait_logged_slot = slot;
+            TD5_LOG_I(LOG_TAG, "net wait overlay: WAITING FOR %s (slot %d, round waits %u ms, drop after %d ms)",
+                      (nm && nm[0]) ? nm : "?", slot, (unsigned)stall, td5_net_drop_ms());
+        }
     }
     td5_vui_quad(L, T, w, h, 0x90000000u, -1, 0.0f, 0.0f, 0.0f, 0.0f);
     {
@@ -2355,6 +2410,12 @@ void td5_hud_draw_net_wait_overlay(void)
     td5_vui_text_centered(cx, cy - line_h * 0.5f, l1, 0xFFFFFFFFu, ts, ts);
     td5_vui_text_centered(cx, cy + line_h * 0.6f, TR("CONNECTION PROBLEM - ESC TO LEAVE"),
                           0xFFFFC050u, ts * 0.7f, ts * 0.7f);
+    {   /* [round G GB item 2] how long until that player is dropped (the AI takes the car) */
+        int left = (td5_net_drop_ms() - (int)stall + 999) / 1000;
+        if (left < 0) left = 0;
+        snprintf(l1, sizeof l1, TR("DROPPED IN %d S"), left);
+        td5_vui_text_centered(cx, cy + line_h * 1.5f, l1, 0xFFB0B0B0u, ts * 0.6f, ts * 0.6f);
+    }
 }
 
 /* [PAUSED-BY INDICATOR 2026-08-05] Local split-screen MP: label above the
