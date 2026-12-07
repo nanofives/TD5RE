@@ -370,6 +370,12 @@ typedef struct RaceSlotState {
 } RaceSlotState;
 
 static RaceSlotState s_slot_state[TD5_MAX_RACER_SLOTS];
+/* [round G GB item 1] net slots handed to the AI after a drop (see net_apply_slot_drivers) */
+static uint32_t s_net_ai_slots;
+static uint32_t s_net_fin_at_drop;   /* slots that had already finished when they dropped */
+static void net_apply_slot_drivers(uint32_t dropped, const char *why);
+static int  net_slot_dnf(int slot);
+static void net_dnf_to_back(void);
 static int   s_last_race_span_offset;       /* [integ V] StartSpanOffset the last race started with */
 
 /* Per-actor metrics */
@@ -2464,6 +2470,7 @@ void td5_game_sort_results(void)
 {
     if (td5_game_battle_mode_active()) {   /* [TRAFFIC BATTLE 2026-06-28] by WRECKS */
         sort_results_by_score_desc();
+        net_dnf_to_back();   /* [round G GB item 1] */
         return;
     }
     switch (g_td5.game_type) {
@@ -2475,6 +2482,7 @@ void td5_game_sort_results(void)
         sort_results_by_time_asc();
         break;
     }
+    net_dnf_to_back();   /* [round G GB item 1] */
 }
 
 #ifndef TD5RE_RELEASE
@@ -5629,6 +5637,12 @@ static void init_race_viewports_and_hud(void)
     #undef DBG_WRITE
     td5_camera_set_preset(0);
     TD5_LOG_I(LOG_TAG, "InitRace step 19/19: HUD and pause menu initialized");
+    /* [round G GB item 1] A race RESTARTed after a drop starts with the dropped
+     * slots already on the AI (the lockstep and its dropped mask carry over). */
+    s_net_ai_slots = 0;
+    s_net_fin_at_drop = 0;
+    if (g_td5.network_active)
+        net_apply_slot_drivers(td5_net_dropped_mask(), "race init");
 
     /* ---- Load sky texture ---- */
     loadscreen_phase(18, "Preparing sky");
@@ -7210,6 +7224,7 @@ static int td5_game_net_sync_frame(int apply_dt_correction) {
     }
 
     /* Push host-merged authoritative input into every racer slot. */
+    net_apply_slot_drivers(td5_net_dropped_mask(), "round");   /* [round G GB item 1] */
     for (i = 0; i < TD5_NET_MAX_PLAYERS; i++)
         td5_input_set_control_bits(i, bits[i]);
 
@@ -7231,6 +7246,118 @@ static int td5_game_net_sync_frame(int apply_dt_correction) {
     }
 
     return 0;
+}
+
+/* [round G GB item 1] Who drives a net slot. A player dropped from the lockstep
+ * (feature FA: dropped_mask, identical on every peer for the same round) hands
+ * the car to the AI from that round on, and gets it back when they rejoin (the
+ * host clears the bit at the takeover round). The three slot tables (this
+ * module's s_slot_state, the AI's g_slot_state, the physics dispatch) flip
+ * together, on every peer, at the same sim tick. A finished car stays finished.
+ * TD5RE_NET_DROP_AI=0: the old behaviour (a dropped car gets no input and coasts). */
+
+static int net_drop_ai_on(void)
+{
+    static int v = -1;
+    if (v < 0) v = td5_env_int("TD5RE_NET_DROP_AI", 1, 0, 1);
+    return v;
+}
+
+static void net_apply_slot_drivers(uint32_t dropped, const char *why)
+{
+    int i;
+    if (!g_td5.network_active || !net_drop_ai_on()) return;
+    if (s_net_ai_slots && (g_td5.simulation_tick_counter % 150u) == 0u &&
+        g_td5.race_end_fade_state == 0) {   /* the race's tail rounds differ per peer */
+        for (i = 0; i < TD5_NET_MAX_PLAYERS && i < TD5_MAX_RACER_SLOTS; i++) {
+            TD5_Actor *a = (s_net_ai_slots >> i) & 1u ? td5_game_get_actor(i) : NULL;
+            if (a)
+                TD5_LOG_I(LOG_TAG, "NET DRIVER: AI slot %d at sim tick %d span_high_water %d",
+                          i, (int)g_td5.simulation_tick_counter, (int)a->track_span_high_water);
+        }
+    }
+    for (i = 0; i < TD5_NET_MAX_PLAYERS && i < TD5_MAX_RACER_SLOTS; i++) {
+        uint32_t bit = 1u << i;
+        int want_ai = (dropped & bit) && td5_net_is_slot_active(i);
+        int is_ai = (s_net_ai_slots & bit) != 0;
+        int gs = s_slot_state[i].state;
+        if (want_ai == is_ai || gs == 3) continue;
+        if (want_ai) {
+            int old_ai = td5_ai_set_slot_driver(i, 0);
+            if (gs == 1) s_slot_state[i].state = 0;
+            td5_physics_set_race_slot_state(i, 0);
+            s_net_ai_slots |= bit;
+            if (s_slot_state[i].companion_1) s_net_fin_at_drop |= bit;   /* a result from before the drop stays */
+            {   /* name plate: "<name> (AI)" while the AI drives (presentation only) */
+                char nm[48];
+                const char *base = td5_net_get_race_slot_name(i);
+                snprintf(nm, sizeof nm, "%s (AI)", (base && base[0]) ? base : "PLAYER");
+                td5_hud_set_player_identity(i, nm, td5_net_get_slot_display_rgb(i));
+            }
+            TD5_LOG_I(LOG_TAG, "NET DRIVER: slot %d -> AI at sim tick %d (%s; game state %d, ai state %d)",
+                      i, (int)g_td5.simulation_tick_counter, why, gs, old_ai);
+        } else {
+            int old_ai = td5_ai_set_slot_driver(i, 1);
+            if (gs == 0) s_slot_state[i].state = 1;
+            td5_physics_set_race_slot_state(i, 1);
+            s_net_ai_slots &= ~bit;
+            s_net_fin_at_drop &= ~bit;
+            td5_hud_set_player_identity(i, td5_net_get_race_slot_name(i), td5_net_get_slot_display_rgb(i));
+            TD5_LOG_I(LOG_TAG, "NET DRIVER: slot %d -> player at sim tick %d (%s; game state %d, ai state %d)",
+                      i, (int)g_td5.simulation_tick_counter, why, gs, old_ai);
+        }
+    }
+}
+
+/* 1 when net slot `slot` is driven by the AI after its player dropped (HUD / results). */
+int td5_game_net_slot_is_ai(int slot)
+{
+    if (slot < 0 || slot >= 32) return 0;
+    return g_td5.network_active && ((s_net_ai_slots >> slot) & 1u);
+}
+
+/* [round G GB item 1, Mariano 2026-12-06] A player who dropped and is not back
+ * is DNF from the drop on: the AI keeps the car racing (so a rejoin is
+ * possible), but the standings and the results rank it behind every other
+ * racer and its result reads DNF. A finish from BEFORE the drop stays; a player
+ * who rejoined gets their real result. TD5RE_NET_DROP_RESULT=1: the AI's
+ * finish counts for the slot instead. Lockstep-safe: every input is replicated. */
+static int net_drop_result_ai(void)
+{
+    static int v = -1;
+    if (v < 0) v = td5_env_int("TD5RE_NET_DROP_RESULT", 0, 0, 1);
+    return v;
+}
+
+static int net_slot_dnf(int slot)
+{
+    if (slot < 0 || slot >= 32 || !g_td5.network_active || net_drop_result_ai()) return 0;
+    return ((s_net_ai_slots & ~s_net_fin_at_drop) >> slot) & 1u;
+}
+
+int td5_game_net_slot_dnf(int slot) { return net_slot_dnf(slot); }
+
+/* Results: a DNF slot sits behind every other racer (stable for the rest). */
+static void net_dnf_to_back(void)
+{
+    int n = active_racer_count(), i, k = 0, moved = 0;
+    uint8_t keep[TD5_MAX_RACER_SLOTS], back[TD5_MAX_RACER_SLOTS];
+    int nk = 0, nb = 0;
+    if (!(s_net_ai_slots & ~s_net_fin_at_drop) || !g_td5.network_active || net_drop_result_ai()) return;
+    for (i = 0; i < n; i++) {
+        if (net_slot_dnf(s_race_order[i])) back[nb++] = s_race_order[i];
+        else keep[nk++] = s_race_order[i];
+    }
+    for (i = 0; i < nk; i++) s_race_order[k++] = keep[i];
+    for (i = 0; i < nb; i++) { s_race_order[k++] = back[i]; moved++; }
+    for (i = 0; i < n; i++) s_results[s_race_order[i]].final_position = (int16_t)i;
+    for (i = 0; i < n; i++)
+        if (net_slot_dnf(s_race_order[i])) {
+            s_slot_state[s_race_order[i]].companion_2 = 2;   /* DNF */
+            TD5_LOG_I(LOG_TAG, "NET DNF: slot %d dropped and not back -> DNF, final position %d of %d",
+                      s_race_order[i], i + 1, n);
+        }
+    (void)moved;
 }
 
 /* [#5 2026-06-19] Non-blocking per-tick lockstep for the DECOUPLED render path.
@@ -7343,6 +7470,7 @@ static int td5_game_net_try_sync(void) {
     }
 
     /* Round complete: push host-merged authoritative input into every slot. */
+    net_apply_slot_drivers(td5_net_dropped_mask(), "round");   /* [round G GB item 1] */
     for (i = 0; i < TD5_NET_MAX_PLAYERS; i++)
         td5_input_set_control_bits(i, bits[i]);
     /* Derive this round's synced pause state from the merged bits. */
@@ -12417,6 +12545,19 @@ static void update_race_order(void) {
             int a = s_race_order[i];
             int b = s_race_order[i + 1];
 
+            /* [round G GB item 1] a dropped player who is not back (DNF) ranks
+             * behind every other racer, finished or not */
+            if (s_net_ai_slots) {
+                int da = net_slot_dnf(a), db = net_slot_dnf(b);
+                if (da != db) {
+                    if (da) {
+                        s_race_order[i]     = (uint8_t)b;
+                        s_race_order[i + 1] = (uint8_t)a;
+                        swapped = 1;
+                    }
+                    continue;
+                }
+            }
             /* Skip already-finished actors in span comparison */
             if (s_metrics[a].post_finish_metric_base != 0) continue;
             if (s_metrics[b].post_finish_metric_base != 0) continue;

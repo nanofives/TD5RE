@@ -137,8 +137,12 @@ int  td5_net_get_enum_session_info(int index, int *player_count, int *max_player
  *        datagram limit is now 1024 bytes); RosterInfoMsg.color[6] (each
  *        player's car colour for the lobby).
  *   7 -- [round F FA] TD5_NetFrame.action/.action_arg: RESTART / BACK TO LOBBY /
- *        END RACE ride the lockstep (were one-shot DXPDATA 0x19/0x17/0x1A). */
-#define TD5_NET_PROTO_VERSION 7
+ *        END RACE ride the lockstep (were one-shot DXPDATA 0x19/0x17/0x1A).
+ *   8 -- [round G GB] rejoin a running race + input delay: TD5_NetFrame
+ *        .rejoin_mask/.in_first/.in_count/.in_bits[8]; TD5_NetRaceConfig.input_delay
+ *        (680 -> 684); DXPHIST (14) / DXPHISTREQ (15) carry the race's merged
+ *        rounds to a rejoining player; JOIN_ACK.game_type = WS2_ACK_REJOIN. */
+#define TD5_NET_PROTO_VERSION 8
 
 /* [round F FA] Pause-menu race actions carried in the lockstep frames. */
 #define TD5_NET_ACTION_RESTART 1   /* host only; action_arg = the new race seed */
@@ -168,6 +172,25 @@ uint32_t td5_net_dropped_mask(void);
 int      td5_net_wait_show_ms(void);
 /* Log the per-race lockstep statistics line ([NETSTAT]) once. */
 void     td5_net_log_stats(const char *why);
+
+/* --- [round G GB] rejoin a running race + input delay (TD5RE-only) --------
+ * Input delay of this race in rounds (0 = none). */
+int      td5_net_input_delay(void);
+/* The round the input sampled now is for (current round + input delay). */
+uint32_t td5_net_input_round(void);
+/* Rejoining client: 1 while it replays the race's rounds to catch up (no input
+ * of its own yet). *backlog = rounds already received and not yet simulated,
+ * *progress_pct = how far through the race so far, *takeover_in = rounds until
+ * it takes its car back (-1 = not scheduled yet). */
+int      td5_net_rejoin_status(uint32_t *backlog, int *progress_pct, int *takeover_in);
+/* Slots catching up to rejoin, as of the last completed round (every peer, HUD). */
+uint32_t td5_net_rejoin_mask(void);
+/* Host, game thread, once per completed round: what a rejoin request is checked
+ * against (the race-end trigger fired; slots whose car already finished). */
+void     td5_net_set_race_flags(int ending, uint32_t finished_mask);
+/* Last rejoin refusal shown to a player who tried (0 none, 1 race ending,
+ * 2 car finished, 3 no history, 4 rejoin off); cleared on read. */
+int      td5_net_take_rejoin_refusal(void);
 
 /* --- S31 network race config (2026-06-10) -------------------------------
  * Host-authoritative race parameters broadcast in the DXPSTART payload so
@@ -254,6 +277,11 @@ typedef struct TD5_NetRaceConfig {
      * the positions list and the results read THIS copy, so every peer shows the
      * same names even if a lobby ROSTER_INFO was lost. NUL-terminated, "" = empty. */
     char     names[6][32];
+    /* [round G GB item 3, proto v8] Input delay in lockstep rounds, chosen by the
+     * host at START from the worst client round trip it measured in the lobby
+     * (TD5RE_NET_INPUT_DELAY forces it). An input sampled at round R is applied at
+     * round R + input_delay on every peer; rounds 0 .. input_delay-1 carry no input. */
+    int32_t  input_delay;
 } TD5_NetRaceConfig;
 /* WIRE CONTRACT -- host->client race setup, exchanged by whole-struct memcpy
  * of sizeof(TD5_NetRaceConfig). All-int32 layout by design (see note above),
@@ -261,8 +289,9 @@ typedef struct TD5_NetRaceConfig {
  * protocol; bump BOTH this number and TD5_NET_PROTO_VERSION deliberately and
  * in step with both endpoints. 428 -> 436 at proto version 1; 436 -> 484 at
  * proto version 2 (td6_color2[6] + td6_pattern[6]); 484 -> 488 at proto
- * version 5 (roster_mask); 488 -> 680 at proto version 6 (names[6][32]). */
-_Static_assert(sizeof(TD5_NetRaceConfig) == 680, "TD5_NetRaceConfig is a wire format -- size must not change");
+ * version 5 (roster_mask); 488 -> 680 at proto version 6 (names[6][32]);
+ * 680 -> 684 at proto version 8 (input_delay). */
+_Static_assert(sizeof(TD5_NetRaceConfig) == 684, "TD5_NetRaceConfig is a wire format -- size must not change");
 
 void td5_net_set_local_car(int car_index, int paint_index, int td6_color,
                            int td6_color2, int td6_pattern);

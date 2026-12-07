@@ -287,6 +287,10 @@ int  td5_game_cop_chase_field(void);
  * is active — gates the dedicated COPS/SUSPECTS results layout and the "CHASE
  * RESULTS" title. SP wanted mode and net play keep the normal results table. */
 int  td5_game_mp_cop_chase_active(void);
+/* [round G GB item 1] 1 when net slot `slot` is driven by the AI because its player dropped. */
+int  td5_game_net_slot_is_ai(int slot);
+/* [round G GB item 1] 1 when that dropped player is not back and counts as DNF (TD5RE_NET_DROP_RESULT=0). */
+int  td5_game_net_slot_dnf(int slot);
 /* [MP COP CHASE INFECT 2026-06-25] INFECT mode: an arrested suspect is converted
  * into a cop (random police car) instead of being parked. infect_enabled() gates
  * the whole feature; infect_request() (called from the arrest path) queues a

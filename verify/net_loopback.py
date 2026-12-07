@@ -145,6 +145,28 @@ ROWS = {
                                            "TD5RE_NET_FORCE_INFECT": "1"},
                                  all_env={"TD5RE_TEST_ARREST": "300:1,360:2,420:3", "TD5RE_TRACE_CAP_QUIT_ON_FINISH": "0"}, cc=1, ends=1, max_wall=75,
                                  expect=["INFECT: slot=3 converted", "all suspects converted to cops -> race end"]),
+    # ---- round G GB item 1: a dropped player's car is driven by the AI from the drop round on,
+    # on every peer at the same sim tick, and keeps racing (its span high-water climbs).
+    "g-gb-drop-ai-3p":      dict(peers=3, kill=1, cc=1, drop_ai=2,
+                                 expect=["NET DRIVER: slot 2 -> AI"]),
+    "g-gb-drop-ai-burst20-3p": dict(peers=3, kill=1, loss=20, burst=4, no_ref=1, cc=1, drop_ai=2,
+                                 expect=["NET DRIVER: slot 2 -> AI"]),
+    # deterministic drop (host drops slot 2 at round 300: TD5RE_NET_TEST_DROP), so 3 runs repeat;
+    # the host then ends the race (END RACE at round 900): the dropped player who never came
+    # back is DNF (Mariano 2026-12-06), the AI's run does not count
+    "g-gb-drop-dnf-3p":     dict(peers=3, victim=1, cc=1, drop_ai=2, ends=1, max_wall=90,
+                                 host_env={"TD5RE_NET_TEST_DROP": "2:300"},
+                                 all_env={"TD5RE_NET_TEST_ACTION": "0:900:3", "TD5RE_TRACE_CAP_QUIT_ON_FINISH": "0"},
+                                 expect=["NET DRIVER: slot 2 -> AI", "NET ACTION: END RACE", "NET DNF: slot 2"]),
+    # TD5RE_NET_DROP_RESULT=1: the AI's run counts for the slot (no DNF)
+    "g-gb-drop-airesult-3p": dict(peers=3, victim=1, cc=1, drop_ai=2, ends=1, max_wall=90,
+                                 host_env={"TD5RE_NET_TEST_DROP": "2:300"},
+                                 all_env={"TD5RE_NET_TEST_ACTION": "0:900:3", "TD5RE_TRACE_CAP_QUIT_ON_FINISH": "0",
+                                          "TD5RE_NET_DROP_RESULT": "1"},
+                                 expect=["NET DRIVER: slot 2 -> AI", "NET ACTION: END RACE"], expect_none=["NET DNF:"]),
+    # TD5RE_NET_DROP_AI=0: the old behaviour, the dropped car gets no driver at all
+    "g-gb-drop-noai-3p":    dict(peers=3, kill=1, cc=1, all_env={"TD5RE_NET_DROP_AI": "0"},
+                                 expect_none=["NET DRIVER:"]),
 }
 # The clean run of the same peer count is the reference for the impaired rows.
 REF_OF = {"2": "ffa-ls-clean-2p", "3": None, "4": "ffa-ls-clean-4p"}
@@ -425,7 +447,7 @@ def names_log(peerdir):
     return out
 
 
-CC_KEYS = ("NET ACTION:", "NET PAUSE:", "Resume countdown", "RANDOM COP assigned", "net cop roles", "COP CHASE RESULT", "wanted_arrest:",
+CC_KEYS = ("NET DNF:", "NET DRIVER:", "NET ACTION:", "NET PAUSE:", "Resume countdown", "RANDOM COP assigned", "net cop roles", "COP CHASE RESULT", "wanted_arrest:",
            "INFECT: slot=", "Cop chase", "TEST ARREST: tick")
 
 
@@ -549,7 +571,7 @@ def run_once(cfg, tag, k, args):
         while time.time() < deadline:
             alive = [p.poll() is None for p in procs]
             live_needed = [a for j, a in enumerate(alive) if j != killed and
-                           not (cfg.get("leave") and j == peers - 1)]
+                           not ((cfg.get("leave") or cfg.get("victim")) and j == peers - 1)]
             if first_exit is None and not all(live_needed):
                 first_exit = time.time()
             if not any(alive):
@@ -608,7 +630,7 @@ def compare(res, cfg, args, ref_rows=None):
     msgs = ["rows=%s" % lens]
     ok = True
     survivors = [j for j in range(peers) if j != res["killed"]]
-    if cfg.get("leave"):
+    if cfg.get("leave") or cfg.get("victim"):
         survivors = [j for j in survivors if j != peers - 1]
     # Only LOCKSTEP ticks are compared: one row per completed round ([NETSTAT] rounds=). A peer
     # whose lockstep ended (the host quit, it was dropped) keeps ticking locally through its exit
@@ -679,12 +701,15 @@ def compare(res, cfg, args, ref_rows=None):
                 if any(e in x for x in base):
                     ok = False
                     msgs.append("CC: unexpected '%s'" % e)
-        elif not base or not any("COP" in x or "Cop" in x or "PAUSE" in x or "ACTION" in x for x in base):
+        if cfg.get("expect_none") and not cfg.get("expect"):
+            pass
+        elif not base or not any("COP" in x or "Cop" in x or "PAUSE" in x or "ACTION" in x or "DRIVER" in x
+                                 for x in base):
             ok = False
             msgs.append("CC: host logged no cop-chase decision")
         for j in range(1, peers):
-            if j == res["killed"] or (cfg.get("leave") and j == peers - 1):
-                continue   # a killed / leaving peer stopped logging early
+            if j == res["killed"] or ((cfg.get("leave") or cfg.get("victim")) and j == peers - 1):
+                continue   # a killed / leaving / dropped peer stopped logging early
             if res["cc"][j] != base:
                 ok = False
                 diff = next((x for x in range(min(len(base), len(res["cc"][j])))
@@ -698,7 +723,20 @@ def compare(res, cfg, args, ref_rows=None):
                 msgs.append("CC: missing '%s'" % e)
         res_lines = [x for x in base if "COP CHASE RESULT" in x]
         msgs.append("cc lines=%d results=%d" % (len(base), len(res_lines)))
-    if cfg.get("leave") or cfg.get("kill"):
+    if cfg.get("drop_ai") is not None:
+        # round G GB item 1: the AI keeps the dropped car racing: its span high-water climbs
+        slot = cfg["drop_ai"]
+        spans = []
+        for x in res["cc"][0]:
+            m = re.search(r"NET DRIVER: AI slot %d at sim tick (\d+) span_high_water (-?\d+)" % slot, x)
+            if m:
+                spans.append((int(m.group(1)), int(m.group(2))))
+        gain = spans[-1][1] - spans[0][1] if len(spans) >= 2 else 0
+        msgs.append("ai slot %d samples=%d span gain=%d" % (slot, len(spans), gain))
+        if len(spans) < 2 or gain < 20:
+            ok = False
+            msgs.append("AI DID NOT DRIVE the dropped car")
+    if cfg.get("leave") or cfg.get("kill") or cfg.get("victim"):
         hostlog = " ".join(res["stats"][0])
         dropped = "lockstep: dropping slot %d" % (peers - 1) in hostlog
         msgs.append("host dropped p%d=%s" % (peers - 1, dropped))
@@ -785,6 +823,7 @@ def main():
                 print("      shim c%d %s" % (j + 1, sh), flush=True)
             summary.append(line)
         if args.repeat > 1 and not (cfg.get("kill") or cfg.get("leave") or cfg.get("refuse")):
+            # (a "victim" row drops deterministically, so it must repeat too)
             # Compare every run's lockstep rows up to their COMMON length: after a race ends the
             # lockstep ticks on through the results fade until each process quits (wall clock),
             # so the last row differs run to run while every shared row must be identical.
