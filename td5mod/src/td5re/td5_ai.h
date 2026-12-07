@@ -100,6 +100,11 @@ void td5_ai_compute_rubber_band(void);
  * Resolves the td5re.ini override (>=0 wins) else the persisted S05 toggle
  * value (default 1). [S06 2026-06-04 catchup restore] */
 int  td5_ai_get_catchup_level(void);
+/* [round G GB item 1] Netplay: hand a racer slot to the AI driver (human=0) or
+ * back to its player (human=1) mid-race. Called on every peer at the same
+ * lockstep round. A finished AI slot (2) stays finished when the AI takes over;
+ * a player taking the car back always gets 1. Returns the old value. */
+int  td5_ai_set_slot_driver(int slot, int human);
 
 /* --- Initialization --- */
 void td5_ai_bind_actor_table(void *actor_base);

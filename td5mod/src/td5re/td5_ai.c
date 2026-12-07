@@ -2648,6 +2648,16 @@ static int catchup_boost_pct_for_level(int level) {
     }
 }
 
+int td5_ai_set_slot_driver(int slot, int human) {
+    int old;
+    if (slot < 0 || slot >= TD5_MAX_RACER_SLOTS) return -1;
+    old = g_slot_state[slot];
+    if (old == 3) return old;                 /* disabled slot: nothing drives it */
+    if (human) g_slot_state[slot] = 1;
+    else if (old == 1) g_slot_state[slot] = 0;
+    return old;
+}
+
 int td5_ai_get_catchup_level(void) {
     int ini = g_td5.ini.catchup_assist;     /* -1 = use persisted; 0..9 override */
     if (ini >= 0) return ini;
