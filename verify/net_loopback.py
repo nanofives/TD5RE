@@ -316,6 +316,7 @@ class Impair:
         self.t0 = time.time()
         self.rng = random.Random(seed)
         self.bad = {"up": False, "down": False}
+        self.bad_since = {"up": 0.0, "down": 0.0}
 
     def active(self):
         return self.loss > 0 or self.delay > 0 or self.jitter > 0 or self.dup > 0 or self.blackout
@@ -332,11 +333,17 @@ class Impair:
             # Gilbert-Elliott: everything in BAD is lost; mean bad run = burst; bad share = p.
             p_bg = 1.0 / self.burst
             p_gb = p * p_bg / max(1e-9, 1.0 - p)
+            # round G GB: the burst state moves per datagram, so on a near-idle link (a join
+            # request every 500 ms) one "4-datagram" burst lasted seconds and ate all 12 join
+            # attempts. A burst is capped at 0.5 s of wall time: in a race (30 datagrams/s)
+            # bursts stay ~130 ms as before, an idle link no longer goes dark for seconds.
+            now = time.time()
             if self.bad[d]:
-                if self.rng.random() < p_bg:
+                if self.rng.random() < p_bg or now - self.bad_since[d] > 0.5:
                     self.bad[d] = False
             elif self.rng.random() < p_gb:
                 self.bad[d] = True
+                self.bad_since[d] = now
             return self.bad[d]
         return self.rng.random() < p
 
@@ -929,13 +936,26 @@ def compare(res, cfg, args, ref_rows=None):
         for j in range(1, peers):
             if j == res["killed"] or ((cfg.get("leave") or cfg.get("victim")) and j == peers - 1) or j in cfg.get("also_dropped", []):
                 continue   # a killed / leaving / dropped peer stopped logging early
-            if res["cc"][j] != base:
+            # Lines stamped "at sim tick N" are written when the round after tick N completes;
+            # a peer that stopped one round earlier (its trace cap quit first) never writes the
+            # last ones. Compare only what both peers reached in lockstep: drop the stamped
+            # lines at or past the last tick the two share (a mid-race mismatch still fails).
+            lim = min(int(rows[0][-1][1]) if rows[0] else 0, int(rows[j][-1][1]) if rows[j] else 0)
+            def _upto(lines):
+                out = []
+                for x in lines:
+                    m = re.search(r"at sim tick (\d+)", x)
+                    if m and int(m.group(1)) >= lim:
+                        continue
+                    out.append(x)
+                return out
+            bj, oj = _upto(base), _upto(res["cc"][j])
+            if oj != bj:
                 ok = False
-                diff = next((x for x in range(min(len(base), len(res["cc"][j])))
-                             if base[x] != res["cc"][j][x]), min(len(base), len(res["cc"][j])))
+                diff = next((x for x in range(min(len(bj), len(oj))) if bj[x] != oj[x]), min(len(bj), len(oj)))
                 msgs.append("CC MISMATCH p%d at line %d: %s | %s" % (
-                    j, diff, (base[diff] if diff < len(base) else "-")[:90],
-                    (res["cc"][j][diff] if diff < len(res["cc"][j]) else "-")[:90]))
+                    j, diff, (bj[diff] if diff < len(bj) else "-")[:90],
+                    (oj[diff] if diff < len(oj) else "-")[:90]))
         for e in cfg.get("expect", []):
             if not any(e in x for x in base):
                 ok = False
