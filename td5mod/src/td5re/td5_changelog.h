@@ -32,6 +32,8 @@ static const TD5_ChangelogLine k_changelog_lines[] = {
     { CL_SECTION, "LAST 7 DAYS" },
     { CL_BLANK,   "" },
     { CL_DATE,    "December 6 (round G)" },
+    { CL_ITEM,    "FREE ROAM: 5 opponent cars load with the city." },
+    { CL_ITEM,    "  A race with more loads the rest at its start." },
     { CL_ITEM,    "LIGHTING AUTO-SELECT aims for your monitor's" },
     { CL_ITEM,    "  refresh rate (144 Hz needs a faster GPU for" },
     { CL_ITEM,    "  HIGH than 60 Hz)." },
