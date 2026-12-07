@@ -199,6 +199,13 @@ def proof_wait(procs, titles, t0, secs, proof_dir):
         for fn in sorted(os.listdir(proof_dir)):
             if fn.endswith(".png"):
                 f.write("%s %.1f\n" % (fn, os.path.getmtime(os.path.join(proof_dir, fn)) - t0))
+    # the run's own logs beside its frames (game folder log/, and each netplay peer's log/)
+    for src, tag in [(os.path.join(ROOT, "log"), "")] + [
+            (os.path.join(NET_DIR, d, "log"), d + "_") for d in (os.listdir(NET_DIR) if os.path.isdir(NET_DIR) else [])]:
+        for name in ("race.log", "engine.log", "frontend.log"):
+            fp = os.path.join(src, name)
+            if os.path.exists(fp) and os.path.getmtime(fp) >= t0:
+                shutil.copy2(fp, os.path.join(proof_dir, tag + name))
     print("proof frames in %s (times.txt = seconds after launch)" % proof_dir, flush=True)
     return 0
 
@@ -346,15 +353,15 @@ def at(seed, span, extra=(), env=None):
 
 # ---- auto track, seed 99991 (one build, reused by all three)
 entry("at-landmarks", proof=13, **at(99991, 876, WATCH + ["--CheckpointTimers=1"]))
-entry("at-roundabout", proof=15, **at(99991, 930, WATCH))
+entry("at-roundabout", proof=17, **at(99991, 930, WATCH))
 entry("at-shortcut", proof=15, **at(99991, 1350, WATCH, {"TD5RE_AI_SHORTCUT": "2"}))
 # ---- auto track, seed 2001 (one build)
-entry("at-divided", proof=15, **at(2001, 1372, WATCH))
-entry("at-builtpiece", proof=14, **at(2001, 1440, WATCH))
-entry("at-arch", proof=14, **at(2001, 1615, WATCH))
+entry("at-divided", proof=13, **at(2001, 1372, WATCH))
+entry("at-builtpiece", proof=10, **at(2001, 1405, WATCH))
+entry("at-arch", proof=10, **at(2001, 1595, WATCH))
 # ---- wreck (Moscow): racer 2 is knocked out 25 m ahead of you right after the countdown
-entry("wreck-push", proof=12, args=["--DefaultTrack=0", "--DefaultOpponents=1", "--Traffic=0", "--CarDamage=1"] + RACE + NO_TUT,
-      env={"TD5RE_DEV_WRECK_AHEAD": "25"})
+entry("wreck-push", proof=8, args=["--DefaultTrack=0", "--DefaultOpponents=1", "--Traffic=0", "--CarDamage=1"] + RACE + NO_TUT,
+      env={"TD5RE_DEV_WRECK_AHEAD": "15"})
 # ---- shipped tracks
 entry("rain-moscow", proof=12, args=["--DefaultTrack=0", "--DefaultOpponents=5", "--DefaultReverse=0"] + RACE + NO_TUT)
 entry("smart-blueridge", proof=18, args=["--DefaultTrack=3", "--DefaultOpponents=5", "--StartSpanOffset=290",
@@ -404,8 +411,8 @@ entry("roam-rt-notice", proof=18, **roam(PLAZA_MORENO, HIGH, {"TD5RE_RT_ROAM_TAR
                                                             "TD5RE_RT_ROAM_RADIUS_WIN_MS": "500",
                                                             "TD5RE_RT_ROAM_BUDGET_STRICT": "1"}))
 entry("roam-shadow-low", proof=12, **roam(PLAZA_MORENO, LOW, {"TD5RE_RT": "0"}))
-entry("roam-park-sw", proof=14, **roam("-34.90790,-57.94020", yaw=None))
-entry("roam-park-church", proof=14, **roam("-34.93290,-57.96700", yaw=None))
+entry("roam-park-sw", proof=14, **roam("-34.90941,-57.94307", yaw=1595))
+entry("roam-park-church", proof=14, **roam("-34.93290,-57.96700", yaw=2102))
 entry("roam-rain", proof=12, **roam(PLAZA_MORENO, (), {"TD5RE_ROAM_WEATHER": "1"}))
 
 
@@ -424,10 +431,10 @@ def tt_setup(proof):
         shutil.copy2(os.path.join(src, f), os.path.join(dst, f))
 
 
-entry("roam-opp9", proof=12, **sprint({"TD5RE_ROAM_SPRINT_OPP": "9"}))
-entry("roam-replay", proof=22, **sprint({"TD5RE_ROAM_SPRINT_NATURAL": "1", "TD5RE_DEV_AUTO_REPLAY": "1",
+entry("roam-opp9", proof=12, **sprint({"TD5RE_ROAM_SPRINT_TEST": "ai_smoke", "TD5RE_ROAM_SPRINT_OPP": "9"}))
+entry("roam-replay", proof=20, **sprint({"TD5RE_ROAM_SPRINT_NATURAL": "1", "TD5RE_DEV_AUTO_REPLAY": "1",
                                           "TD5RE_DEV_FF_RACE_ONLY": "1", "TD5RE_ROAM_SPRINT_COPS": "1"},
-                                         ["--TraceFastForward=4"]))
+                                         ["--TraceFastForward=6"]))
 entry("roam-tt-ghost", proof=14, setup=tt_setup,
       **sprint({"TD5RE_ROAM_SPRINT_TT": "1", "TD5RE_ROAM_SPRINT_TT_TRAFFIC": "1", "TD5RE_ROAM_TT_GHOST_LEAD": "45"}))
 
@@ -464,15 +471,17 @@ def act_rejoin(at_s):
     return f
 
 
-entry("net-drop", proof=45, wait=True, multi=[("host", NET_COMMON, NET_HOST_ENV), ("client", NET_COMMON, NET_JOIN_ENV)],
-      actions=[act_kill_client(25)])
-entry("net-rejoin", proof=75, wait=True, multi=[("host", NET_COMMON, NET_HOST_ENV), ("client", NET_COMMON, NET_JOIN_ENV)],
-      actions=[act_kill_client(25), act_rejoin(45)])
-entry("net-mods", proof=25, wait=True, mods={0: ["example_car_pack"]},
+entry("net-drop", proof=18, wait=True, multi=[("host", NET_COMMON, NET_HOST_ENV), ("client", NET_COMMON, NET_JOIN_ENV)],
+      actions=[act_kill_client(14)])
+# the rejoin follows a drop, so the host drops after 3 s of silence here (entry 24 tests the real 10 s)
+entry("net-rejoin", proof=24, proof_win="w1r", wait=True,
+      multi=[("host", NET_COMMON, dict(NET_HOST_ENV, TD5RE_NET_DROP_MS="3000")), ("client", NET_COMMON, NET_JOIN_ENV)],
+      actions=[act_kill_client(11), act_rejoin(15)])
+entry("net-mods", proof=10, proof_win="w1", wait=True, mods={0: ["example_car_pack"]},
       multi=[("host", NET_COMMON, NET_HOST_ENV), ("client", NET_COMMON, NET_JOIN_ENV)])
 # two PCs: the same lobby hooks without the loopback bind; the joiner dials TD5RE_NET_LOBBY_IP.
 # The proof (one PC) runs both roles through that same IP path, on 127.0.0.1.
-entry("net-lan", proof=25, lan=True, args=NET_COMMON,
+entry("net-lan", proof=14, lan=True, args=NET_COMMON,
       lan_host_env={"TD5RE_NET_LOBBY": "1", "TD5RE_NET_AUTOSTART": "2"},
       lan_join_env={"TD5RE_NET_LOBBY": "join"},
       multi=[("host", NET_COMMON, NET_HOST_ENV),

@@ -20,15 +20,15 @@ import hand_test  # noqa: E402
 SLOT = r"C:\Users\maria\Desktop\Proyectos\.claude\scripts\testslot\proyectos_test_slot.py"
 
 
-def pick(edir, secs):
+def pick(edir, secs, win="w0"):
     rows = []
     tp = os.path.join(edir, "times.txt")
     if not os.path.exists(tp):
         return None, []
     for ln in open(tp):
         f, t = ln.split()
-        if f.startswith("w") and not f.startswith("w0_"):
-            continue   # netplay: the proof frame is the host's window (w0); the others stay in the folder
+        if f.startswith("w") and not f.startswith(win + "_"):
+            continue   # netplay: the proof frame is the entry's proof_win window (default the host, w0)
         rows.append((float(t), f))
     rows.sort()
     best = None
@@ -61,12 +61,15 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--only", default="")
     ap.add_argument("--out", default=os.path.join(WT, "verify", "out", "hand_test_proof"))
+    ap.add_argument("--sheet-only", action="store_true", help="rebuild the contact sheet from the frames already there")
     a = ap.parse_args()
     doc = hand_test.parse_doc()
     specs = list(hand_test.ENTRIES.values())
     todo = [n for n, _, _ in doc if n <= len(specs)]
     if a.only:
         todo = [int(x) for x in a.only.split(",")]
+    if a.sheet_only:
+        todo = []
     os.makedirs(a.out, exist_ok=True)
     for k, n in enumerate(todo, 1):
         edir = os.path.join(a.out, "e%02d" % n)
@@ -75,7 +78,7 @@ def main():
                 os.remove(os.path.join(edir, f))
         cmd = [sys.executable, SLOT, sys.executable, "-u", os.path.join(WT, "hand_test.py"), str(n), "--proof", edir]
         subprocess.run(cmd, cwd=WT)
-        best, rows = pick(edir, specs[n - 1].get("proof", 20))
+        best, rows = pick(edir, specs[n - 1].get("proof", 20), specs[n - 1].get("proof_win", "w0"))
         print("[%d/%d] %d %s DONE t=%s frames=%d" % (k, len(todo), n, doc[n - 1][1].split("   (")[0],
                                                     "%.1f" % best[0] if best else "-", len(rows)), flush=True)
     items = []
@@ -83,7 +86,7 @@ def main():
         if n > len(specs):
             continue
         edir = os.path.join(a.out, "e%02d" % n)
-        best, _ = pick(edir, specs[n - 1].get("proof", 20))
+        best, _ = pick(edir, specs[n - 1].get("proof", 20), specs[n - 1].get("proof_win", "w0"))
         label = "%d. %s  @%ss" % (n, head.split("   (")[0], "%.0f" % best[0] if best else "?")
         items.append((label, os.path.join(edir, best[1]) if best else None))
     sheet(items, os.path.join(a.out, "contact_sheet.png"))

@@ -55,13 +55,13 @@ If wrong: TD5RE_TG_DIVIDED=0
 
 ### A generator-built set piece   (about 1 min)
 Launch: hand_test.bat 5
-Do: watch; a water tower stands beside the road at span 1453.
+Do: watch; a water tower stands on the right just past the start (span 1453).
 Expect: the water tower stands whole on its own ground at least 8 m off the road, nothing cut through it, no floating parts.
 If wrong: TD5RE_TG_SETPIECES=0
 
 ### Road-through arch   (about 1 min)
 Launch: hand_test.bat 6
-Do: watch; the road narrows to 2 lanes and runs through an arch at span 1630.
+Do: watch; the road narrows from 6 to 4 lanes and runs through an arch at span 1630.
 Expect: the arch's piers stand outside the road edges, the cars pass under it without touching, and the lanes narrow and widen again smoothly.
 If wrong: TD5RE_TG_ARCH=0
 
@@ -69,7 +69,7 @@ If wrong: TD5RE_TG_ARCH=0
 
 ### Push a wreck   (about 1 min)
 Launch: hand_test.bat 7
-Do: after the countdown your one rival is knocked out 25 m ahead of you; drive into it and keep pushing.
+Do: after the countdown your one rival is knocked out 15 m ahead of you; drive into it and keep pushing.
 Expect: the wreck slides ahead of you, heavier than a car, and stays on the road (no launch, no sinking).
 If wrong: TD5RE_WRECK_PUSHABLE=0
 
@@ -137,16 +137,16 @@ Do: drive past a few cars.
 Expect: the soft shadow patch is back under each car and no car looks like it floats.
 If wrong: TD5RE_SHADOW_CONTACT_SPREAD=175
 
-### Park set pieces, north-west parks   (about 1 min)
+### Park set piece, a small park   (about 1 min)
 Launch: hand_test.bat 18
-Do: look around (the parks at Calles 15-16 / 37-40: a Moscow piece, a water tower, a windmill nearby).
-Expect: each piece stands on the lawn with the trees cleared round it, none on a path, a plaza centre or the street.
+Do: look across the street ahead (a small park, tile 15,59); drive round the block if you like (a windmill and a Moscow piece are a few blocks north).
+Expect: the water tower stands on the lawn with the trees cleared round it, not on a path, a plaza centre or the street.
 If wrong: TD5RE_ROAM_SETPIECES=0
 
 ### Park set piece, the big park at Avenida 25   (about 1 min)
 Launch: hand_test.bat 19
-Do: look into the park beside you.
-Expect: the domed church stands clean on the lawn, no dark ground patch, no loose wall.
+Do: look across the lawn ahead (Calle 50 / Avenida 25, tile 15,46).
+Expect: the Moscow piece (a long grey wall with a red-roofed tower) stands clean on the lawn, no dark ground patch, no loose wall.
 If wrong: TD5RE_ROAM_SETPIECES=0
 
 ### Rain in the city   (about 1 min)
@@ -163,7 +163,7 @@ If wrong: TD5RE_ROAM_AI_MAX=5
 
 ### TV replay of a city race   (about 2 min)
 Launch: hand_test.bat 22
-Do: the race runs at 4x (a bot drives), then VIEW REPLAY starts by itself; watch it.
+Do: the race runs at 6x (a bot drives), then VIEW REPLAY starts by itself; watch it.
 Expect: street cameras at corners and kerbs, about 5 m up, pan to follow your car and cut when it gets far or goes behind a building; no camera inside a building or under the ground.
 If wrong: TD5RE_ROAM_REPLAY_CAM=1 (old side shots)
 
@@ -177,13 +177,13 @@ If wrong: TD5RE_ROAM_TT_GHOST=0
 
 ### Dropped player: the AI takes the car   (about 2 min)
 Launch: hand_test.bat 24
-Do: drive in window 1 (the host); at 25 s the launcher kills window 2 (Peer1).
-Expect: window 1 shows WAITING FOR Peer1 with DROPPED IN 9 S counting down to 0, then the race goes on and Peer1's car drives by itself.
+Do: drive in window 1 (the host); at 14 s the launcher kills window 2 (Peer1).
+Expect: window 1 shows WAITING FOR PEER1, CONNECTION PROBLEM, DROPPED IN 9 S counting down to 0, then the race goes on and Peer1's car drives by itself.
 If wrong: TD5RE_NET_DROP_AI=0
 
 ### Rejoin and take the car back   (about 2 min)
 Launch: hand_test.bat 25
-Do: as entry 24; at 45 s the launcher starts Peer1 again; click its window and drive once it counts down.
+Do: drive in window 1; at 11 s the launcher kills Peer1 (the host drops it after 3 s here), at 15 s starts it again; click its window and drive once it counts down.
 Expect: Peer1 catches up behind an overlay, counts 3-2-1 with the AI still driving, then obeys your keys, and both windows show the cars in the same places.
 If wrong: TD5RE_NET_REJOIN=0
 
