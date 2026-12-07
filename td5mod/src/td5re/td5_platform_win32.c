@@ -4535,6 +4535,17 @@ void td5_plat_render_apply_gi(const float cam_pos[3], const float basis9[9],
     cb.params[3]  = pane_w;                                                               /* pane rect      */
     cb.params2[0] = pane_h;
     cb.params2[2] = (float)(rays < 1 ? 1 : (rays > 16 ? 16 : rays));                      /* params2.z = K  */
+    {   /* [round G GA item 4] sun.x = 1: the AO hemisphere uses the normal turned toward the camera. The car's
+         * G-buffer normals face AWAY from the camera in the ray frame, so its sky rays went into the body and down
+         * into the world and the body sat near the 0.45 floor at LIGHTING HIGH (Moscow grid, roof RGB 44,46,75 vs
+         * 78,79,136 at MEDIUM). TD5RE_RT_GI_FACE=0 = the old hemisphere (A/B). */
+        static int s_face = -1;
+        if (s_face < 0) {
+            s_face = td5_env_int("TD5RE_RT_GI_FACE", 1, 0, 1);
+            TD5_LOG_I("rt", "GI hemisphere faces the camera: %d (TD5RE_RT_GI_FACE)", s_face);
+        }
+        cb.sun[0] = (float)s_face;                                                        /* sun.x = face   */
+    }
     Backend_ApplyGIPass(&cb);
 }
 

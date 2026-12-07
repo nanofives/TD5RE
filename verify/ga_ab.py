@@ -36,6 +36,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--tag", required=True); ap.add_argument("--rows", required=True)
     ap.add_argument("--seeds", default="0,11,22"); ap.add_argument("--env", action="append", default=[])
+    ap.add_argument("--lane", default=None, help="run each seed from its own exe copy (lane <lane>_s<seed>)")
     a = ap.parse_args()
     tot_b = tot_m = fails = 0
     for sd in a.seeds.split(","):
@@ -44,6 +45,7 @@ def main():
                "--env", "TD5RE_PROGRESS_WATCH=1"]
         for e in a.env: cmd += ["--env", e]
         if sd != "0": cmd += ["--env", f"TD5RE_RACE_SEED={sd}"]
+        if a.lane: cmd += ["--lane", f"{a.lane}_s{sd}"]
         subprocess.run(cmd, cwd=WT, stdout=subprocess.DEVNULL)
         res = rows_of(os.path.join(OUT, tag))
         for row in a.rows.split(","):
