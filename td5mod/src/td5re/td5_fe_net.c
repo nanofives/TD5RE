@@ -108,11 +108,11 @@ static void frontend_net_build_join_fail(int nak) {
     /* [round G GB item 1] a race runs and this player cannot rejoin it */
     case 7:
         switch (td5_net_take_rejoin_refusal()) {
-        case 1:  why = TR("THE RACE IS ENDING, JOIN AFTER IT"); break;
-        case 2:  why = TR("YOUR CAR ALREADY FINISHED"); break;
-        case 3:  why = TR("THE RACE IS TOO LONG TO REJOIN"); break;
-        case 4:  why = TR("THE HOST DOES NOT ALLOW REJOINING"); break;
-        default: why = TR("A RACE IS RUNNING"); break;
+        case 1:  why = TR("THE RACE IS ENDING: JOIN AFTER IT"); break;
+        case 2:  why = TR("YOUR CAR FINISHED: JOIN AFTER THIS RACE"); break;
+        case 3:  why = TR("RACE TOO LONG TO REJOIN: JOIN AFTER IT"); break;
+        case 4:  why = TR("HOST ALLOWS NO REJOIN: JOIN AFTER THIS RACE"); break;
+        default: why = TR("A RACE IS RUNNING: JOIN AFTER IT"); break;
         }
         break;
     default: why = TR("HOST UNREACHABLE (NO RESPONSE)"); break;

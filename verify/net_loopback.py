@@ -172,7 +172,9 @@ ROWS = {
     "g-gb-rejoin-3p":       dict(peers=3, victim=1, cc=1, rejoin=20, ticks=1600,
                                  host_env={"TD5RE_NET_TEST_DROP": "2:300", "TD5RE_NET_TEST_REJOIN_ROUND": "1100"},
                                  expect=["NET DRIVER: slot 2 -> AI", "NET DRIVER: slot 2 -> player"]),
-    "g-gb-rejoin-burst20-3p": dict(peers=3, victim=1, cc=1, rejoin=20, ticks=1600, loss=20, burst=4, no_ref=1,
+    # (rejoin at 30 s: under loss the race starts later, and the victim must be past its
+    #  pinned drop round 300 before the harness closes it, or the drop round varies by run)
+    "g-gb-rejoin-burst20-3p": dict(peers=3, victim=1, cc=1, rejoin=30, ticks=1600, loss=20, burst=4, no_ref=1,
                                  host_env={"TD5RE_NET_TEST_DROP": "2:300", "TD5RE_NET_TEST_REJOIN_ROUND": "1100"},
                                  expect=["NET DRIVER: slot 2 -> AI", "NET DRIVER: slot 2 -> player"]),
     # ---- round G GB item 2: the DEFAULT 10 s drop. Client 2 loses every datagram both ways from
