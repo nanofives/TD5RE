@@ -375,7 +375,7 @@ typedef struct {
      *                     least twice and never shrank it, it stayed inside [min, max], no tier drop, RT on the
      *                     whole drive (growth stops once every streamed tile is fed: the note's full= count).
      *                     TD5RE_RT_ROAM_RADIUS_M=700 = the control (fixed radius: no growth, FAIL).
-     *   6 gd2-roam-fallback : the same with the target pinned at 1000 Hz (1 ms: never met), 500 ms windows and
+     *   6 gd2-roam-fallback : the same with the target pinned at 100000 Hz (0.01 ms: never met), 500 ms windows and
      *                     the STRICT budget (TD5RE_RT_ROAM_BUDGET_STRICT=1: refresh only, the CPU ignored).
      *                     PASS = the radius went down to the minimum FIRST, then one drop to MEDIUM, then one to LOW
      *                     (RT off for the session), and the session end put the player's LIGHTING tier back.
@@ -2913,18 +2913,28 @@ static void st_gd_restore(void)
     g_td5.ini.sun_shadows = s_gd_saved[2]; td5_light2_set_sun_shadows(s_gd_saved[2]);
     s_gd_armed = 0;
 }
+/* [round G GD] save ALL the fields st_gd_restore puts back (the full suite caught a gd4 row "restoring" SUN SHADOWS
+ * from a slot it never saved: 0, so the light2 sun-shadow pass and the G-buffer stayed off for every later row) */
+static void st_gd_save(void)
+{
+    if (s_gd_armed) return;
+    s_gd_saved[0] = g_td5.ini.car_shadows; s_gd_saved[1] = g_td5.ini.legacy_shadows;
+    s_gd_saved[2] = g_td5.ini.sun_shadows;
+    s_gd_armed = 1;
+}
 static void st_gd_arm(const RaceScenario *sc)
 {
     if (sc->gd_check == 4 || sc->gd_check == 5) {   /* pin the shadow path: never the ini's */
-        s_gd_saved[0] = g_td5.ini.car_shadows; s_gd_saved[1] = g_td5.ini.legacy_shadows;
+        st_gd_save();
         g_td5.ini.car_shadows    = (sc->gd_check == 4) ? 2 : 1;
         g_td5.ini.legacy_shadows = (sc->gd_check == 4) ? 0 : 1;
-        s_gd_armed = 1;
         td5_render_shadow_size_stats(1, NULL, NULL, NULL, NULL, NULL);
     }
     if (sc->gd_check == 1 || sc->gd_check == 6 || sc->gd_check == 7) {   /* target pinned: not the monitor's */
         if (!getenv("TD5RE_RT_ROAM_TARGET_HZ")) {
-            _putenv(sc->gd_check == 1 ? "TD5RE_RT_ROAM_TARGET_HZ=30" : "TD5RE_RT_ROAM_TARGET_HZ=1000");
+            /* gd2: 100000 Hz = 0.01 ms, met by no GPU (a 640x480 window does a frame in 0.5 ms: 1000 Hz was met) */
+            _putenv(sc->gd_check == 1 ? "TD5RE_RT_ROAM_TARGET_HZ=30" :
+                    sc->gd_check == 6 ? "TD5RE_RT_ROAM_TARGET_HZ=100000" : "TD5RE_RT_ROAM_TARGET_HZ=1000");
             if (sc->gd_check != 1) _putenv("TD5RE_RT_ROAM_RADIUS_WIN_MS=500");
             s_gd_env = 1;
         }
@@ -2945,11 +2955,9 @@ static void st_gd_arm(const RaceScenario *sc)
         td5_roam_drive_set_tour(2400.0, td5_env_int("TD5RE_SELFTEST_GD1_SECS", 30, 5, 3600));
     }
     if (sc->gd_check == 2 || sc->gd_check == 3) {   /* pin the blob path + SUN SHADOWS on: never the ini's */
-        s_gd_saved[0] = g_td5.ini.car_shadows; s_gd_saved[1] = g_td5.ini.legacy_shadows;
-        s_gd_saved[2] = g_td5.ini.sun_shadows;
+        st_gd_save();
         g_td5.ini.car_shadows = 2; g_td5.ini.legacy_shadows = 0;
         g_td5.ini.sun_shadows = 1; td5_light2_set_sun_shadows(1);
-        s_gd_armed = 1;
         td5_render_car_blob_stats(1, NULL, NULL, NULL);
         td5_rt_car_shadow_stats(1, NULL, NULL);
         s_fc_rt_ticks = s_fc_ticks = 0;

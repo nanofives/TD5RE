@@ -1190,7 +1190,7 @@ static void rr_init(void)
     s_rr.grow_pct   = td5_env_int("TD5RE_RT_ROAM_GROW_PCT", 75, 10, 100);
     s_rr.shrink_pct = td5_env_int("TD5RE_RT_ROAM_SHRINK_PCT", 92, s_rr.grow_pct, 300);
     s_rr.win_ms     = td5_env_int("TD5RE_RT_ROAM_RADIUS_WIN_MS", 1000, 200, 10000);
-    s_rr.target_hz  = td5_env_int("TD5RE_RT_ROAM_TARGET_HZ", 0, 0, 1000);
+    s_rr.target_hz  = td5_env_int("TD5RE_RT_ROAM_TARGET_HZ", 0, 0, 100000);
     s_rr.auto_tier  = td5_env_int("TD5RE_RT_ROAM_AUTO_TIER", 1, 0, 1);
     e = getenv("TD5RE_RT_ROAM_RADIUS_M");
     if (e && e[0]) s_rr.fixed = td5_env_int("TD5RE_RT_ROAM_RADIUS_M", 700, 100, 4000);
@@ -1207,7 +1207,7 @@ static int rt_roam_radius_units(void) { rr_init(); return s_rr.radius_m * 430; }
 static float rr_target_ms(int *hz_out)
 {
     int hz;
-    s_rr.target_hz = td5_env_int("TD5RE_RT_ROAM_TARGET_HZ", 0, 0, 1000);   /* live: read once a window */
+    s_rr.target_hz = td5_env_int("TD5RE_RT_ROAM_TARGET_HZ", 0, 0, 100000);   /* live: read once a window */
     hz = s_rr.target_hz > 0 ? s_rr.target_hz : td5_plat_display_refresh_hz();
     if (hz <= 0) hz = 60;
     if (hz_out) *hz_out = hz;
@@ -1330,8 +1330,10 @@ static void rr_frame(void)
          * Stepping down only helps when the GPU is what holds the frame back; strict = refresh only. */
         const int cap = td5_plat_frame_cap_applied_fps();
         float floor_ms = target;
-        if (cap > 0 && 1000.0f / (float)cap > floor_ms) floor_ms = 1000.0f / (float)cap;
         s_rr.strict = td5_env_int("TD5RE_RT_ROAM_BUDGET_STRICT", 0, 0, 1);
+        /* the frame cap counts only in the default budget: strict is the refresh rate alone (a suite run with VSync
+         * off paced at the 144 fps cap and the strict row never saw an over window) */
+        if (!s_rr.strict && cap > 0 && 1000.0f / (float)cap > floor_ms) floor_ms = 1000.0f / (float)cap;
         s_rr.over_ms = floor_ms * (float)s_rr.shrink_pct / 100.0f;
         s_rr.grow_ms = floor_ms * (float)s_rr.grow_pct / 100.0f;
         if (!s_rr.strict && cp > 0.0f) {
