@@ -1639,8 +1639,13 @@ void Screen_NetworkLobby(void) {
             td5_net_init();
             td5_net_set_mode(TD5_NET_MODE_DIRECT);
             if (nl[0] == 'j' || nl[0] == 'J') {
-                /* dev: join a loopback host (2-instance lockstep testing) */
-                td5_net_join_direct("127.0.0.1", g_td5.ini.net_game_port,
+                /* dev: join a loopback host (2-instance lockstep testing);
+                 * [round H HD] TD5RE_NET_LOBBY_IP=<host ip> joins that host instead
+                 * (the two-machine hand test, hand_test.py) */
+                const char *ip = getenv("TD5RE_NET_LOBBY_IP");
+                if (!ip || !ip[0]) ip = "127.0.0.1";
+                TD5_LOG_I(LOG_TAG, "dev lobby: joining %s:%d (TD5RE_NET_LOBBY=join)", ip, g_td5.ini.net_game_port);
+                td5_net_join_direct(ip, g_td5.ini.net_game_port,
                                     frontend_net_player_name());
             } else {
                 td5_net_create_session_ex("DevLobby", frontend_net_player_name(), 6,
