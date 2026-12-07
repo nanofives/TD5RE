@@ -620,6 +620,9 @@ static volatile LONG s_rj_refusal;            /* client: last rejoin refusal (sh
 static volatile LONG s_cl_rj;                 /* joined a running race: replay before input */
 static volatile LONG s_cl_rj_latest;          /* rounds the host has merged (last report) */
 static volatile LONG s_cl_rj_takeover;        /* takeover round, -1 = not scheduled yet */
+static volatile LONG s_cl_rj_over;            /* the host's race ended during the replay */
+static volatile LONG s_ls_rj_over_mask;       /* host: slots whose replay the race end cut short */
+#define LS_HIST_RACE_OVER 0xFFFFFFFEu         /* DXPHIST takeover word: the race is over */
 static uint32_t      s_cl_rj_req_ms;          /* game thread: last DXPHISTREQ */
 static uint32_t      s_cl_rj_req_from;
 static uint32_t      s_cl_rj_contig;          /* game thread: first round not in the store */
@@ -734,6 +737,8 @@ static void ls_begin_lockstep(void)
     InterlockedExchange(&s_ls_finished_mask, 0);
     InterlockedExchange(&s_cl_rj_latest, 0);
     InterlockedExchange(&s_cl_rj_takeover, -1);
+    InterlockedExchange(&s_cl_rj_over, 0);
+    InterlockedExchange(&s_ls_rj_over_mask, 0);
     s_cl_rj_req_ms = 0;
     s_cl_rj_req_from = 0;
     s_cl_rj_contig = 0;
@@ -2089,9 +2094,17 @@ static void handle_hist_req(uint32_t sender, const void *data, int size)
     uint32_t from, latest, t;
     int slot, b;
     LONG st;
-    if (!s_is_host || size < 16 || !s_active) return;
+    if (!s_is_host || size < 16) return;
     slot = find_slot_by_id(sender);
     if (slot <= 0 || slot >= TD5_NET_MAX_PLAYERS || slot == s_local_slot) return;
+    if (!s_active) {   /* [round G GB] the race ended while this player replayed it: say so */
+        if ((uint32_t)s_ls_rj_over_mask & (1u << slot)) {
+            uint32_t hdr[6] = { TD5_DXPHIST, 0, 0, 0, LS_HIST_RACE_OVER, 0 };
+            hdr[3] = s_sync_sequence;
+            if (s_transport_send) s_transport_send(sender, hdr, (int)sizeof(hdr));
+        }
+        return;
+    }
     st = s_ls_rj_state[slot];
     /* a rejoiner, or a slot that took its car back while it still fills a gap in
      * its replay (under loss the takeover round can come first; it must not hang) */
@@ -2143,6 +2156,13 @@ static void handle_hist(uint32_t sender, const void *data, int size)
     first = h[1];
     n = h[2];
     if (n > LS_HIST_PER_DGRAM || size < (int)(24 + n * sizeof(LsRound))) return;
+    if (h[4] == LS_HIST_RACE_OVER) {
+        if (!s_cl_rj_over)
+            TD5_LOG_W(NET_LOG, "lockstep: rejoin: the host says the race is over (it merged %u rounds)", (unsigned)h[3]);
+        InterlockedExchange(&s_cl_rj_over, 1);
+        SetEvent(s_evt_frame_ack);
+        return;
+    }
     if ((LONG)h[3] > s_cl_rj_latest) InterlockedExchange(&s_cl_rj_latest, (LONG)h[3]);
     if (h[4] != 0xFFFFFFFFu && s_cl_rj_takeover < 0) {
         InterlockedExchange(&s_cl_rj_takeover, (LONG)h[4]);
@@ -5250,7 +5270,32 @@ int td5_net_client_frame_nb(uint32_t *control_bits, float *frame_dt)
         if (s_cl_rj) {
             LONG t = s_cl_rj_takeover;
             if (!s_cl_rj_started) s_cl_rj_started = 1;
+            if (s_cl_rj_over) {
+                /* [round G GB] the race ended before the replay caught up: leave it the
+                 * way everyone leaves a race (BACK TO LOBBY); the others list the slot DNF */
+                InterlockedExchange(&s_cl_rj, 0);
+                InterlockedExchange(&s_cl_rj_over, 0);
+                TD5_LOG_W(NET_LOG, "lockstep: rejoin: the race ended during the replay (at my round %u) -> back to the lobby",
+                          (unsigned)cur);
+                for (i = 0; i < TD5_NET_MAX_PLAYERS; i++) control_bits[i] = 0;
+                s_ls_round_action = TD5_NET_ACTION_LOBBY;
+                s_ls_round_action_arg = 0;
+                return 1;
+            }
             ls_rj_pull(now, cur);
+#ifndef TD5RE_RELEASE
+            {   /* DEV: TD5RE_NET_TEST_REPLAY_RATE=N caps the replay at N rounds/s, so a
+                 * harness row can end the race while the replay still runs */
+                static int rate = -2;
+                static uint32_t rt0;
+                if (rate == -2) rate = td5_env_int("TD5RE_NET_TEST_REPLAY_RATE", 0, 0, 100000);
+                if (rate > 0) {
+                    if (!rt0) rt0 = now;
+                    if (cur > (uint32_t)((uint64_t)ls_since(now, rt0) * (uint32_t)rate / 1000u))
+                        return 0;
+                }
+            }
+#endif
             if (t >= 0 && cur + (uint32_t)s_ls_delay >= (uint32_t)t) {
                 InterlockedExchange(&s_cl_rj, 0);
                 s_ls_cl_in_floor = (uint32_t)t;
@@ -5843,6 +5888,25 @@ void td5_net_race_done(void)
     if (!s_active)
         return;
     td5_net_log_stats("race_done");
+    if (s_is_host) {   /* [round G GB] a replay the race end cut short: keep that player, tell it */
+        uint32_t over = 0;
+        for (i = 0; i < TD5_NET_MAX_PLAYERS; i++) {
+            if (s_ls_rj_state[i] < RJ_STARTING) continue;
+            over |= 1u << i;
+            InterlockedAnd(&s_ls_leave_deferred, ~(LONG)(1u << i));   /* it is here: stays in the lobby */
+            InterlockedAnd(&s_ls_dropped, ~(LONG)(1u << i));         /* lobby broadcasts reach it again */
+            InterlockedExchange(&s_ls_rj_state[i], RJ_NONE);
+            TD5_LOG_I(NET_LOG, "lockstep: the race ended while slot %d (%s) replayed it: it comes back to the lobby",
+                      i, s_roster[i].name);
+        }
+        InterlockedExchange(&s_ls_rj_over_mask, (LONG)over);
+        for (i = 0; i < TD5_NET_MAX_PLAYERS && s_transport_send; i++)
+            if (over & (1u << i)) {
+                uint32_t hdr[6] = { TD5_DXPHIST, 0, 0, 0, LS_HIST_RACE_OVER, 0 };
+                hdr[3] = s_sync_sequence;
+                s_transport_send(s_roster[i].id, hdr, (int)sizeof(hdr));
+            }
+    }
     s_active = 0;
     /* [round F FA] reliable mode keeps the round counter: a peer that missed the
      * last merged round (e.g. the one carrying BACK TO LOBBY) keeps re-sending its

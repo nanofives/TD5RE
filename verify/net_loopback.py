@@ -254,6 +254,17 @@ ROWS = {
                                  host_env={"TD5RE_NET_TEST_DROP": "2:300,2:1400", "TD5RE_NET_TEST_REJOIN_ROUND": "1100"},
                                  expect=["NET DRIVER: slot 2 -> AI", "NET DRIVER: slot 2 -> player"],
                                  expect_count=[("NET DRIVER: slot 2 -> AI at", 2)]),
+    # the race ends while the rejoiner still replays it (replay capped at 40 rounds/s, END RACE
+    # at round 1100): it leaves the replay to the lobby like everyone, the host keeps it in the
+    # lobby, the race lists it DNF; its rows equal the host's as far as it got
+    "g-gb-rejoin-raceend-3p": dict(peers=3, victim=1, cc=1, rejoin=30, ticks=1600, rj_ends=1, ends=1, max_wall=110,
+                                 host_env={"TD5RE_NET_TEST_DROP": "2:300"},
+                                 client_env={"TD5RE_NET_TEST_REPLAY_RATE": "40"},
+                                 all_env={"TD5RE_NET_TEST_ACTION": "0:1100:3", "TD5RE_TRACE_CAP_QUIT_ON_FINISH": "0"},
+                                 expect=["NET DRIVER: slot 2 -> AI", "NET ACTION: END RACE", "NET DNF: slot 2"],
+                                 expect_log=[(3, "engine.log", "rejoin: the race ended during the replay"),
+                                             (3, "race.log", "NET ACTION: BACK TO LOBBY"),
+                                             (0, "engine.log", "replayed it: it comes back to the lobby")]),
     # TD5RE_NET_DROP_AI=0: the old behaviour, the dropped car gets no driver at all
     "g-gb-drop-noai-3p":    dict(peers=3, kill=1, cc=1, all_env={"TD5RE_NET_DROP_AI": "0"},
                                  expect_none=["NET DRIVER:"]),
@@ -819,12 +830,14 @@ def compare(res, cfg, args, ref_rows=None):
         if not same:
             bad = next((x for x in range(n) if hostr[x] != rj[x]), -1)
             msgs_rj += " first diff row %d" % bad
-        rj_ok = same and n >= cfg.get("rj_min_rows", cfg.get("ticks", args.ticks) - 8)
+        rj_ok = same and n >= (200 if cfg.get("rj_ends") else cfg.get("rj_min_rows", cfg.get("ticks", args.ticks) - 8))
         ccrj = res["cc"][peers] if len(res["cc"]) > peers else []
         key = "NET DRIVER: slot %d -> player" % (peers - 1)
         took = [x for x in ccrj if key in x]
         host_took = [x for x in res["cc"][0] if key in x]
-        if not took or took != host_took:
+        if cfg.get("rj_ends"):
+            msgs_rj += " (race ended during the replay: no takeover expected)"
+        elif not took or took != host_took:
             rj_ok = False
             msgs_rj += " TAKEOVER host=%s rejoiner=%s" % (host_took[:1], took[:1])
         else:
