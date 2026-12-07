@@ -106,6 +106,12 @@ void td5_plat_set_idle_frame_cap(int fps);
  * rate is unknown or the driver reports a meaningless value (0/1 Hz) -- callers
  * must handle 0 by keeping their own default. */
 int  td5_plat_display_refresh_hz(void);
+/* [round G GD] CPU-only frame times since the last take (previous present returned -> this present entered:
+ * no cap wait, no Present, no fence wait), and the frame cap the last present paced to (0 = vsync / none). */
+int  td5_plat_cpu_frame_ms_take(float *out, int max);
+int  td5_plat_frame_cap_applied_fps(void);
+/* [round G GD] wall-clock present-to-present intervals since the last take (the presented frame time) */
+int  td5_plat_wall_frame_ms_take(float *out, int max);
 
 /* [PAUSE RENDER CACHE 2026-09-29] Scene freeze-frame, for the paused race.
  * capture() copies the frame drawn so far into a private backend texture;

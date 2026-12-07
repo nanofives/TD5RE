@@ -371,13 +371,19 @@ typedef struct {
      *                     TD5RE_ROAM_RT_CAR_SHADOW=0 = the control (blobs drawn under RT, cars not casting: FAIL).
      *   2 gd3-roam-low-shadow : the same at LIGHTING LOW. PASS = blobs drawn, none under RT, no car cast.
      *   1 gd1-roam-radius : free roam at LIGHTING HIGH, 30 s tour, frame target pinned at 30 Hz (33 ms: room to
-     *                     spare). PASS = the controller judged >= 10 windows, grew the radius at least twice and
-     *                     never shrank it, it stayed inside [min, max], no tier drop, RT on the whole drive.
+     *                     spare), start radius 300 m. PASS = the controller judged >= 10 windows, grew the radius at
+     *                     least twice and never shrank it, it stayed inside [min, max], no tier drop, RT on the
+     *                     whole drive (growth stops once every streamed tile is fed: the note's full= count).
      *                     TD5RE_RT_ROAM_RADIUS_M=700 = the control (fixed radius: no growth, FAIL).
-     *   6 gd2-roam-fallback : the same with the target pinned at 1000 Hz (1 ms: never met), 500 ms windows.
+     *   6 gd2-roam-fallback : the same with the target pinned at 1000 Hz (1 ms: never met), 500 ms windows and
+     *                     the STRICT budget (TD5RE_RT_ROAM_BUDGET_STRICT=1: refresh only, the CPU ignored).
      *                     PASS = the radius went down to the minimum FIRST, then one drop to MEDIUM, then one to LOW
      *                     (RT off for the session), and the session end put the player's LIGHTING tier back.
-     *                     TD5RE_RT_ROAM_AUTO_TIER=0 = the control (radius at the minimum, no tier drop: FAIL). */
+     *                     TD5RE_RT_ROAM_AUTO_TIER=0 = the control (radius at the minimum, no tier drop: FAIL).
+     *   7 gd2-roam-cpu-bound : the 1000 Hz target with the DEFAULT budget (max of refresh, frame cap, CPU frame
+     *                     p90, and only when the GPU paces the presented frames) and the CPU made the limit
+     *                     (TD5RE_RT_ROAM_TEST_CPU_MS=25: a 25 ms spin a frame). PASS = no shrink, no tier drop, the
+     *                     budget followed the CPU (> 20 ms). TD5RE_RT_ROAM_BUDGET_STRICT=1 = the control (FAIL). */
     int gd_check;
     /* [round Z ZF 2026-12-02] (0 = none):
      *   601 zf1-td6-timer-off         : Rome, RACE OPTIONS CHECKPOINT TIMERS OFF, full AI field, 20 s. PASS = the
@@ -821,6 +827,10 @@ static const RaceScenario k_races[] = {
       .traffic=0, .opponents=0, .difficulty=0, .checkpoint_timers=0,
       .car_damage=0, .lane_assist=0, .auto_gearbox=1,
       .mp_mode=-1, .rt=1, .ff=1, .roam=11, .depth=ST_DEPTH_ROAM_SOAK, .gd_check=6 },
+    { .name="gd2-roam-cpu-bound",    .track=0,  .car=-1, .game_type=0, .player_is_ai=0,
+      .traffic=0, .opponents=0, .difficulty=0, .checkpoint_timers=0,
+      .car_damage=0, .lane_assist=0, .auto_gearbox=1,
+      .mp_mode=-1, .rt=1, .ff=1, .roam=11, .depth=ST_DEPTH_ROAM_SOAK, .gd_check=7 },
     { .name="fc3-pool-1", .track=0,  .car=-1, .game_type=0, .player_is_ai=1, .traffic=0, .opponents=1, .difficulty=0,
       .checkpoint_timers=0, .car_damage=0, .lane_assist=0, .auto_gearbox=1, .mp_mode=-1, .rt=1, .ff=1,
       .depth=ST_DEPTH_RUN_5S, .fc_check=3 },
@@ -2891,7 +2901,13 @@ static int s_gd_env;                     /* gd1 / gd2 set TD5RE_RT_ROAM_TARGET_H
 static int s_gd_tier0, s_gd_lq0;         /* gd2: the LIGHTING tier + quality the row started with */
 static void st_gd_restore(void)
 {
-    if (s_gd_env) { _putenv("TD5RE_RT_ROAM_TARGET_HZ="); _putenv("TD5RE_RT_ROAM_RADIUS_WIN_MS="); s_gd_env = 0; }
+    if (s_gd_env) {
+        _putenv("TD5RE_RT_ROAM_TARGET_HZ="); _putenv("TD5RE_RT_ROAM_RADIUS_WIN_MS=");
+        if (s_gd_env & 2) _putenv("TD5RE_RT_ROAM_BUDGET_STRICT=");
+        if (s_gd_env & 4) _putenv("TD5RE_RT_ROAM_RADIUS_START_M=");
+        if (s_gd_env & 8) _putenv("TD5RE_RT_ROAM_TEST_CPU_MS=");
+        s_gd_env = 0;
+    }
     if (!s_gd_armed) return;
     g_td5.ini.car_shadows = s_gd_saved[0]; g_td5.ini.legacy_shadows = s_gd_saved[1];
     g_td5.ini.sun_shadows = s_gd_saved[2]; td5_light2_set_sun_shadows(s_gd_saved[2]);
@@ -2906,11 +2922,23 @@ static void st_gd_arm(const RaceScenario *sc)
         s_gd_armed = 1;
         td5_render_shadow_size_stats(1, NULL, NULL, NULL, NULL, NULL);
     }
-    if (sc->gd_check == 1 || sc->gd_check == 6) {   /* the frame target pinned: the row must not depend on the monitor */
+    if (sc->gd_check == 1 || sc->gd_check == 6 || sc->gd_check == 7) {   /* target pinned: not the monitor's */
         if (!getenv("TD5RE_RT_ROAM_TARGET_HZ")) {
             _putenv(sc->gd_check == 1 ? "TD5RE_RT_ROAM_TARGET_HZ=30" : "TD5RE_RT_ROAM_TARGET_HZ=1000");
-            if (sc->gd_check == 6) _putenv("TD5RE_RT_ROAM_RADIUS_WIN_MS=500");
+            if (sc->gd_check != 1) _putenv("TD5RE_RT_ROAM_RADIUS_WIN_MS=500");
             s_gd_env = 1;
+        }
+        if (sc->gd_check == 7 && !getenv("TD5RE_RT_ROAM_TEST_CPU_MS")) {
+            _putenv("TD5RE_RT_ROAM_TEST_CPU_MS=25");   /* the CPU holds the frame */
+            s_gd_env |= 8;
+        }
+        if (sc->gd_check == 1 && !getenv("TD5RE_RT_ROAM_RADIUS_START_M")) {
+            _putenv("TD5RE_RT_ROAM_RADIUS_START_M=300");   /* below the streamed set: room to grow */
+            s_gd_env |= 4;
+        }
+        if (sc->gd_check == 6 && !getenv("TD5RE_RT_ROAM_BUDGET_STRICT")) {
+            _putenv("TD5RE_RT_ROAM_BUDGET_STRICT=1");
+            s_gd_env |= 2;
         }
         s_fc_rt_ticks = s_fc_ticks = 0;
         s_gd_tier0 = td5_perf_lighting_tier(); s_gd_lq0 = g_td5.ini.lighting_quality;
@@ -2955,6 +2983,16 @@ static int st_gd_verdict(const RaceScenario *sc, char *out, size_t cap)
                  s_fc_rt_ticks, s_fc_ticks, roamf, cast, skipped, drawn_rt, drawn_low);
         TD5_LOG_I(LOG_TAG, "gd verdict %s: %s", sc->name, out);
     }
+    if (sc->gd_check == 7) {
+        TD5_RTRoamRadiusStats r;
+        td5_rt_roam_radius_stats(&r);
+        fail = !(s_fc_ticks > 0 && s_fc_rt_ticks == s_fc_ticks && r.windows >= 10 && r.shrinks == 0 &&
+                 r.to_medium == 0 && r.to_low == 0 && r.budget_ms > 20.0f);
+        snprintf(out, cap, "rt=%d/%d windows %d shrinks %d grows %d drops %d/%d gpu p90 %.1f cpu p90 %.1f budget %.1f ms "
+                 "frame %.1f", s_fc_rt_ticks, s_fc_ticks, r.windows, r.shrinks, r.grows, r.to_medium, r.to_low,
+                 (double)r.last_gpu_p90, (double)r.last_cpu_p90, (double)r.budget_ms, (double)r.last_wall_p90);
+        TD5_LOG_I(LOG_TAG, "gd verdict %s: %s", sc->name, out);
+    }
     if (sc->gd_check == 1 || sc->gd_check == 6) {
         TD5_RTRoamRadiusStats r;
         td5_rt_roam_radius_stats(&r);
@@ -2962,9 +3000,9 @@ static int st_gd_verdict(const RaceScenario *sc, char *out, size_t cap)
             fail = !(s_fc_ticks > 0 && s_fc_rt_ticks == s_fc_ticks && r.windows >= 10 && r.grows >= 2 &&
                      r.shrinks == 0 && r.radius_hi > r.radius_lo && r.radius_lo >= r.min_m && r.radius_hi <= r.max_m &&
                      r.to_medium == 0 && r.to_low == 0);
-            snprintf(out, cap, "rt=%d/%d windows %d grows %d shrinks %d radius %d..%d m (now %d) gpu p90 %.1f/%.1f ms "
+            snprintf(out, cap, "rt=%d/%d windows %d grows %d shrinks %d radius %d..%d m full=%d gpu p90 %.1f/%.1f ms "
                      "target %.1f ms drops %d/%d", s_fc_rt_ticks, s_fc_ticks, r.windows, r.grows, r.shrinks, r.radius_lo,
-                     r.radius_hi, r.radius_m, (double)r.last_gpu_p90, (double)r.gpu_p90_max, (double)r.target_ms,
+                     r.radius_hi, r.full_held, (double)r.last_gpu_p90, (double)r.gpu_p90_max, (double)r.target_ms,
                      r.to_medium, r.to_low);
         } else {
             int back;
@@ -6246,7 +6284,7 @@ static void st_sim_sample(const RaceScenario *sc, int tick)
     /* [round F FC] fc1: one forced world-origin rebase at a fixed race tick (deterministic), on top of the
      * every-tile threshold, so the tiles already fed to the ray tracer must follow the shift */
     if (sc->fc_check == 1 && tick - s_race_start_tick == 300) td5_roam_rebase_force();
-    if (sc->fc_check || (sc->gd_check >= 1 && sc->gd_check <= 3) || sc->gd_check == 6) {   /* render-only query */
+    if (sc->fc_check || (sc->gd_check >= 1 && sc->gd_check <= 3) || sc->gd_check >= 6) {   /* render-only query */
         s_fc_ticks++; s_fc_rt_ticks += td5_rt_active() ? 1 : 0;
     }
     if (sc->fc_check == 3 && (tick % 30) == 0) {   /* render-side query only, no sim state */

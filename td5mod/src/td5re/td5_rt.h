@@ -37,7 +37,9 @@ int td5_rt_car_shadow_traced(void);
 typedef struct {
     int   radius_m, min_m, max_m, radius_lo, radius_hi;   /* now, bounds, lowest / highest this session */
     int   windows, grows, shrinks, to_medium, to_low, tier_blocked, dropped, hz;
-    float last_gpu_p90, last_cpu_p90, gpu_p90_max, target_ms;
+    float last_gpu_p90, last_cpu_p90, last_wall_p90, gpu_p90_max, target_ms, budget_ms;
+    int   vram_held;                                      /* windows a growth was held for VRAM */
+    int   full_held;                                      /* windows a growth was held: every resident tile fed */
 } TD5_RTRoamRadiusStats;
 void td5_rt_roam_radius_stats(TD5_RTRoamRadiusStats *out);
 /* the free-roam session ended (td5_roam_end): a tier the controller dropped comes back */

@@ -1166,12 +1166,16 @@ typedef struct {
     int      radius_m, good, bad, settle;
     float    gpu[512], cpu[512];
     int      gn, cn;
-    uint64_t win_t0, cpu_last;
+    uint64_t win_t0;
     uint32_t sum_ms;
     int      dropped, saved_tier, saved[8];
+    int      strict, gpu_paces;
+    float    over_ms, grow_ms, wall[512];
+    int      wn;
     TD5_RTRoamRadiusStats st;
 } RTRadius;
 static RTRadius s_rr;
+static int s_rr_beyond;   /* resident roam tiles outside the radius at the last update (none = growing feeds nothing) */
 
 static void rr_init(void)
 {
@@ -1299,12 +1303,20 @@ static void rr_frame(void)
     int n, i, hz;
     const uint64_t now = td5_plat_time_us();
     rr_init();
+#ifndef TD5RE_RELEASE
+    {   /* DEV (row gd2-roam-cpu-bound): TD5RE_RT_ROAM_TEST_CPU_MS=<ms> spins the CPU that long every frame, so the
+         * CPU, not the GPU, holds the frame (render side only, nothing of the sim). */
+        const int spin = td5_env_int("TD5RE_RT_ROAM_TEST_CPU_MS", 0, 0, 200);
+        if (spin > 0) { const uint64_t t0 = td5_plat_time_us(); while (td5_plat_time_us() - t0 < (uint64_t)spin * 1000u) { } }
+    }
+#endif
     td5_plat_gpu_frame_timing(1);          /* idempotent: re-asserted after a benchmark window restored the env mode */
     n = td5_plat_gpu_frame_ms_take(buf, 256);
     for (i = 0; i < n && s_rr.gn < 512; i++) s_rr.gpu[s_rr.gn++] = buf[i];
-    if (s_rr.cpu_last && now > s_rr.cpu_last && now - s_rr.cpu_last < 1000000u && s_rr.cn < 512)
-        s_rr.cpu[s_rr.cn++] = (float)(now - s_rr.cpu_last) / 1000.0f;
-    s_rr.cpu_last = now;
+    n = td5_plat_cpu_frame_ms_take(buf, 256);   /* CPU-only frame time: no cap / Present / fence wait */
+    for (i = 0; i < n && s_rr.cn < 512; i++) s_rr.cpu[s_rr.cn++] = buf[i];
+    n = td5_plat_wall_frame_ms_take(buf, 256);  /* the presented frame time */
+    for (i = 0; i < n && s_rr.wn < 512; i++) s_rr.wall[s_rr.wn++] = buf[i];
     if (!s_rr.win_t0) { s_rr.win_t0 = now; return; }
     s_rr.win_ms = td5_env_int("TD5RE_RT_ROAM_RADIUS_WIN_MS", 1000, 200, 10000);   /* live (cheap getenv) */
     if (now - s_rr.win_t0 < (uint64_t)s_rr.win_ms * 1000u || s_rr.gn < 20) return;
@@ -1312,24 +1324,45 @@ static void rr_frame(void)
     target = rr_target_ms(&hz);
     gp = rr_p90(s_rr.gpu, s_rr.gn);
     cp = rr_p90(s_rr.cpu, s_rr.cn);
+    s_rr.st.last_wall_p90 = rr_p90(s_rr.wall, s_rr.wn);
+    s_rr.wn = 0;
+    {   /* [parent, round G] the BUDGET: the slowest of refresh, the frame cap the present paces to, and the CPU.
+         * Stepping down only helps when the GPU is what holds the frame back; strict = refresh only. */
+        const int cap = td5_plat_frame_cap_applied_fps();
+        float floor_ms = target;
+        if (cap > 0 && 1000.0f / (float)cap > floor_ms) floor_ms = 1000.0f / (float)cap;
+        s_rr.strict = td5_env_int("TD5RE_RT_ROAM_BUDGET_STRICT", 0, 0, 1);
+        s_rr.over_ms = floor_ms * (float)s_rr.shrink_pct / 100.0f;
+        s_rr.grow_ms = floor_ms * (float)s_rr.grow_pct / 100.0f;
+        if (!s_rr.strict && cp > 0.0f) {
+            if (cp * 1.05f > s_rr.over_ms) s_rr.over_ms = cp * 1.05f;   /* the GPU clearly slower than the CPU */
+            if (cp > floor_ms) s_rr.grow_ms = cp * (float)s_rr.grow_pct / 100.0f;
+        }
+        s_rr.st.budget_ms = s_rr.over_ms;
+        /* ...and the GPU must be what PACES the presented frames: the present-to-present p90 within one refresh
+         * period (+1 ms) of the GPU time. Frames paced by something else (an occluded window, a harness, a frame
+         * cap, a sleeping loop) would not come faster with less GPU work. Strict ignores it. */
+        s_rr.gpu_paces = s_rr.strict || s_rr.st.last_wall_p90 < 0.0f ||
+                         s_rr.st.last_wall_p90 <= gp + (target > 2.0f ? target : 2.0f) + 1.0f;
+    }
     s_rr.gn = s_rr.cn = 0;
     s_rr.win_t0 = now;
     s_rr.st.windows++;
     s_rr.st.last_gpu_p90 = gp; s_rr.st.last_cpu_p90 = cp; s_rr.st.target_ms = target; s_rr.st.hz = hz;
     if (gp > s_rr.st.gpu_p90_max) s_rr.st.gpu_p90_max = gp;
     if (s_rr.settle > 0) { s_rr.settle--; return; }
-    if (s_rr.fixed) return;   /* a FIXED radius is today's behaviour: measured and logged, never changed, no tier drop */
+    if (s_rr.fixed) { s_rr.good = s_rr.bad = 0; }   /* a FIXED radius is today's behaviour: logged, never changed, no tier drop */
 
-    if (gp > target * (float)s_rr.shrink_pct / 100.0f)      { s_rr.bad++;  s_rr.good = 0; }
-    else if (gp < target * (float)s_rr.grow_pct / 100.0f)   { s_rr.good++; s_rr.bad = 0; }
-    else                                                    { s_rr.good = 0; s_rr.bad = 0; }
+    if (gp > s_rr.over_ms && s_rr.gpu_paces) { s_rr.bad++;  s_rr.good = 0; }
+    else if (gp < s_rr.grow_ms) { s_rr.good++; s_rr.bad = 0; }
+    else                        { s_rr.good = 0; s_rr.bad = 0; }
 
     if (s_rr.bad >= 2) {
         char why[112];
         s_rr.bad = 0;
         if (!s_rr.fixed && s_rr.radius_m > s_rr.min_m) {
-            snprintf(why, sizeof why, "GPU p90 %.1f ms over %d%% of the %.1f ms target (%d Hz), cpu p90 %.1f ms",
-                     (double)gp, s_rr.shrink_pct, (double)target, hz, (double)cp);
+            snprintf(why, sizeof why, "GPU p90 %.1f ms over the %.1f ms budget (%d Hz, cpu p90 %.1f ms%s)",
+                     (double)gp, (double)s_rr.over_ms, hz, (double)cp, s_rr.strict ? ", strict" : "");
             rr_set_radius(s_rr.radius_m - s_rr.down_m, why);
             s_rr.settle = 1;
         } else {
@@ -1339,20 +1372,42 @@ static void rr_frame(void)
     } else if (s_rr.good >= 3) {
         s_rr.good = 0;
         if (!s_rr.fixed && s_rr.radius_m < s_rr.max_m) {
-            char why[112];
-            snprintf(why, sizeof why, "GPU p90 %.1f ms under %d%% of the %.1f ms target (%d Hz), cpu p90 %.1f ms",
-                     (double)gp, s_rr.grow_pct, (double)target, hz, (double)cp);
-            rr_set_radius(s_rr.radius_m + s_rr.up_m, why);
-            s_rr.settle = 2;               /* the new ring's tiles feed + BLAS builds over the next frames */
+            /* the radius's real cost is memory (BLAS + vertex pools, VRAM): never grow near the VRAM budget */
+            unsigned long long use = 0, bud = 0;
+            const int vpct = td5_env_int("TD5RE_RT_ROAM_GROW_VRAM_PCT", 85, 10, 100);
+            if (s_rr_beyond == 0) {
+                /* every tile the streamer holds is already fed: a bigger radius feeds nothing (the stream's
+                 * scenery ring, TD5RE_ROAM_STREAM_VIEW_R, bounds it, about 700 m in La Plata) */
+                s_rr.st.full_held++;
+            } else if (td5_plat_vram_info(&use, &bud) && bud && use * 100ull > bud * (unsigned long long)vpct) {
+                if (!s_rr.st.vram_held++)
+                    TD5_LOG_I("rt", "free roam RT radius held at %d m: VRAM %llu of %llu MB is over %d%% "
+                              "(TD5RE_RT_ROAM_GROW_VRAM_PCT)", s_rr.radius_m, use >> 20, bud >> 20, vpct);
+            } else {
+                char why[112];
+                snprintf(why, sizeof why, "GPU p90 %.1f ms under %.1f ms (%d Hz, cpu p90 %.1f ms), VRAM %llu MB",
+                         (double)gp, (double)s_rr.grow_ms, hz, (double)cp, use >> 20);
+                rr_set_radius(s_rr.radius_m + s_rr.up_m, why);
+                s_rr.settle = 2;           /* the new ring's tiles feed + BLAS builds over the next frames */
+            }
         }
     }
     {   /* a summary line every 10 s (not per frame) */
         const uint32_t ms = (uint32_t)(now / 1000u);
         if (!s_rr.sum_ms || ms - s_rr.sum_ms >= 10000u) {
             s_rr.sum_ms = ms;
-            TD5_LOG_I("rt", "free roam RT radius %d m: GPU p90 %.1f ms, cpu frame p90 %.1f ms, target %.1f ms (%d Hz), "
-                      "tiles %d, tier %d", s_rr.radius_m, (double)gp, (double)cp, (double)target, hz, s_roam_n,
-                      td5_perf_lighting_tier());
+            unsigned long long use = 0, bud = 0;
+            unsigned vbu = 0, vbc = 0, ibu = 0, ibc = 0, nm = 0;
+            td5_plat_vram_info(&use, &bud);
+            td5_plat_rt_pool_stats(&vbu, &vbc, &ibu, &ibc, &nm);
+            TD5_LOG_I("rt", "free roam RT radius %d m: GPU p90 %.1f ms, CPU p90 %.1f ms, frame p90 %.1f ms, budget %.1f ms "
+                      "(%d Hz, cap %d), "
+                      "tiles %d, verts %u, VRAM %llu/%llu MB, RT pools vb %u ib %u MB, meshes %u, feed max %.1f ms "
+                      "(%u feeds), tier %d",
+                      s_rr.radius_m, (double)gp, (double)cp, (double)s_rr.st.last_wall_p90, (double)s_rr.over_ms, hz,
+                      td5_plat_frame_cap_applied_fps(),
+                      s_roam_n, s_rs.verts_fed, use >> 20, bud >> 20, vbu >> 20, ibu >> 20, nm, s_rs.feed_ms_max,
+                      s_rs.feed_frames, td5_perf_lighting_tier());
         }
     }
 }
@@ -1375,11 +1430,14 @@ static void rr_session_reset(void)
 {
     rr_init();
     rr_restore_tier("a new race");
+    s_rr.start_m  = td5_env_int("TD5RE_RT_ROAM_RADIUS_START_M", 700, s_rr.min_m, s_rr.max_m);   /* live per session */
     s_rr.radius_m = s_rr.fixed ? s_rr.fixed : s_rr.start_m;
     s_rr.good = s_rr.bad = 0;
     s_rr.settle = 2;                       /* the session's first windows hold the load wave */
-    s_rr.gn = s_rr.cn = 0;
-    s_rr.win_t0 = 0; s_rr.cpu_last = 0; s_rr.sum_ms = 0;
+    s_rr.gn = s_rr.cn = s_rr.wn = 0;
+    s_rr.win_t0 = 0; s_rr.sum_ms = 0;
+    { float t[256]; (void)td5_plat_cpu_frame_ms_take(t, 256); (void)td5_plat_gpu_frame_ms_take(t, 256);
+      (void)td5_plat_wall_frame_ms_take(t, 256); }   /* drop the load's */
     memset(&s_rr.st, 0, sizeof s_rr.st);
     s_rr.st.radius_lo = s_rr.st.radius_hi = s_rr.radius_m;
 }
@@ -1643,7 +1701,7 @@ static double rt_roam_dist(float x, float z, float tr)
 static void rt_roam_update(int unbounded)
 {
     static struct { int i; double d; } cand[RT_ROAM_MAX_TILES];
-    int n, i, j, nc = 0, budget = rt_roam_feed_verts(), fed_verts = 0, fed_tiles = 0, chunks = 0;
+    int n, i, j, nc = 0, budget = rt_roam_feed_verts(), fed_verts = 0, fed_tiles = 0, chunks = 0, beyond = 0;
     const double R = (double)rt_roam_radius_units(), margin = 150.0 * 430.0;
     int32_t sdx, sdz;
     uint64_t t0;
@@ -1668,8 +1726,11 @@ static void rt_roam_update(int unbounded)
             if (d <= R + margin) s_roam[fed].seen = 1;     /* else: left the range -> evicted below */
         } else if (d <= R && nc < RT_ROAM_MAX_TILES) {
             cand[nc].i = i; cand[nc].d = d; nc++;
+        } else if (d > R) {
+            beyond++;                                       /* [round G GD] resident, outside the radius */
         }
     }
+    s_rr_beyond = beyond;   /* [round G GD] growing the radius only helps while a resident tile lies past it */
     /* evict: out of range, dropped by the stream, or replaced (new serial) */
     for (j = 0; j < s_roam_n; ) {
         if (s_roam[j].seen) { j++; continue; }
