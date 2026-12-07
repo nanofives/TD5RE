@@ -35,8 +35,8 @@ If wrong: TD5RE_AUTOTRACK_STAGE_BANNERS=0 (no gantry), TD5RE_AUTOTRACK_CP_SIZED=
 
 ### Roundabout with a monument island   (about 1 min)
 Launch: hand_test.bat 2
-Do: watch; the car passes a set piece (span 966) and enters the 25 m town ring at span 977.
-Expect: a round island with a monument, both halves drivable, side arms with give-way, no scenery standing on the ring road or inside the island.
+Do: watch; your car (alone, no rivals) enters the 25 m town ring at span 977.
+Expect: a round grass island with the obelisk in the middle, the ring road all round it with side arms, and no scenery standing on the ring road or inside the island.
 If wrong: TD5RE_TG_ROUNDABOUTS=0
 
 ### Shortcut across a detour   (about 1 min)
@@ -45,7 +45,7 @@ Do: watch; every AI car (yours too) takes the shortcut at the fork at span 1372.
 Expect: a blue sign and a gap in the rail at the mouth, then a one-lane dirt road with grass on both sides and no pavement, ground filled inside the bend (no pale holes), rejoining the main road at span 1429.
 If wrong: TD5RE_TG_SHORTCUTS=0 (no shortcuts); TD5RE_TG_SHORTCUT_PAVED=1 (paved verge)
 
-## Auto track, seed 2001 (built once, reused by the next three)
+## Auto track, seed 2001 (built once, reused by the next two), then seed 2004
 
 ### Divided stretch   (about 1 min)
 Launch: hand_test.bat 4
@@ -53,17 +53,17 @@ Do: watch; from span 1383 to 1432 the road splits into two carriageways.
 Expect: the oncoming carriageway runs apart behind a median with its own scenery beyond it, traffic on it comes towards you, and both mouths are open (no wall closing either end).
 If wrong: TD5RE_TG_DIVIDED=0
 
-### A generator-built set piece   (about 1 min)
-Launch: hand_test.bat 5
-Do: watch; about 5 s after the start a water tower stands on the left (span 1453).
-Expect: the water tower stands whole on its own ground at least 8 m off the road, nothing cut through it, no floating parts.
-If wrong: TD5RE_TG_SETPIECES=0
-
 ### Road-through arch   (about 1 min)
-Launch: hand_test.bat 6
+Launch: hand_test.bat 5
 Do: watch; the road narrows from 6 to 4 lanes and runs through an arch at span 1630.
 Expect: the arch's piers stand outside the road edges, the cars pass under it without touching, and the lanes narrow and widen again smoothly.
 If wrong: TD5RE_TG_ARCH=0
+
+### A generator-built set piece   (about 1 min)
+Launch: hand_test.bat 6
+Do: watch; on seed 2004 (built once, a few seconds) a lighthouse stands on the right of the coast road at span 1081.
+Expect: the lighthouse stands whole on its own ground, about 8 m off the road on the right, nothing cut through it, no floating parts.
+If wrong: TD5RE_TG_SETPIECES=0
 
 ## Wrecks (Moscow)
 
@@ -113,8 +113,8 @@ If wrong: TD5RE_SHADOW_CONTACT_SPREAD=175
 
 ### Lighting benchmark aims at your monitor   (about 1 min)
 Launch: hand_test.bat 14
-Do: let it drive two short Moscow runs (MEDIUM, then HIGH); close the window when the menu is back.
-Expect: the console prints "lighting benchmark: target N fps" with N = your monitor's refresh rate (60, 144, ...); your td5re.ini is put back afterwards.
+Do: let it drive two short Moscow runs (MEDIUM, then HIGH); it lands on OPTIONS > PERFORMANCE; close the window.
+Expect: under the rows, LIGHTING MEASURED: <tier> FOR N FPS, with N = your monitor's refresh rate (60, 144, ...); your td5re.ini is put back afterwards.
 If wrong: TD5RE_RT_BENCH_TARGET_FPS=60
 
 ## City (free roam on La Plata)
@@ -122,25 +122,25 @@ If wrong: TD5RE_RT_BENCH_TARGET_FPS=60
 ### Free roam at HIGH: radius and car shadows   (about 2 min)
 Launch: hand_test.bat 15
 Do: drive around Plaza Moreno for a minute, past traffic.
-Expect: no stutter when the ray-traced radius changes, and each car has one dark soft shadow under it with no lighter patch around it.
+Expect: look under each car: one dark soft shadow, no lighter patch around it; and no stutter while you drive.
 If wrong: TD5RE_RT_ROAM_RADIUS_AUTO=0 (fixed radius); TD5RE_ROAM_RT_CAR_SHADOW=0 (old shadows)
 
 ### Free roam steps the lighting down with a notice   (about 1 min)
 Launch: hand_test.bat 16
 Do: drive a few seconds (the frame-rate target is forced out of reach).
-Expect: the notice LIGHTING LOWERED TO MEDIUM TO KEEP THE FRAME RATE shows once, then RAY TRACING TURNED OFF TO KEEP THE FRAME RATE once, and the game keeps running.
+Expect: look at the notice line at the top of the screen: LIGHTING LOWERED TO MEDIUM TO KEEP THE FRAME RATE once, then RAY TRACING TURNED OFF TO KEEP THE FRAME RATE once.
 If wrong: TD5RE_RT_ROAM_AUTO_TIER=0
 
 ### Free roam at LOW: the old shadow   (about 1 min)
 Launch: hand_test.bat 17
 Do: drive past a few cars.
-Expect: the soft shadow patch is back under each car and no car looks like it floats.
+Expect: look under your car: the dark soft blob is back, no bigger than the car, and the car does not look like it floats.
 If wrong: TD5RE_SHADOW_CONTACT_SPREAD=175
 
 ### Park set piece in a park   (about 1 min)
 Launch: hand_test.bat 18
-Do: look across the lawn ahead (Calle 50 / Avenida 25, tile 15,46).
-Expect: the Moscow piece (a long grey wall with a red-roofed tower) stands clean on the lawn, no dark ground patch, no loose wall.
+Do: look across the lawn ahead (Calle 50 / Avenida 25, tile 15,46); the launcher switches to the close chase camera.
+Expect: the Moscow piece (a red-roofed brick tower and a long grey wall) stands clean on the open lawn, no dark ground patch, no loose wall.
 If wrong: TD5RE_ROAM_SETPIECES=0
 
 ### Rain in the city   (about 1 min)
@@ -203,7 +203,7 @@ If wrong: TD5RE_NET_REJOIN=0
 | 2 | 34 roundabouts |
 | 3 | 28 ground inside a shortcut's bend, 29 shortcuts |
 | 4 | 33 divided stretches |
-| 5, 6 | 31 set pieces, built pieces, arch |
+| 5, 6 | 31 arch, built pieces |
 | 7 | 30 pushable wrecks |
 | 8 | 9 rain grip everywhere |
 | 9, 10 | 12 SMART line kept off on 7 configs |

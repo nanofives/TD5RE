@@ -352,13 +352,14 @@ def at(seed, span, extra=(), env=None):
 
 
 # ---- auto track, seed 99991 (one build, reused by all three)
-entry("at-landmarks", proof=13, **at(99991, 876, WATCH + ["--CheckpointTimers=1"]))
-entry("at-roundabout", proof=17, **at(99991, 930, WATCH))
+entry("at-landmarks", proof=13.5, **at(99991, 876, WATCH + ["--CheckpointTimers=1"]))
+entry("at-roundabout", proof=10.5, **at(99991, 950, WATCH + ["--DefaultOpponents=0"]))   # alone: a field piles up at the ring mouth
 entry("at-shortcut", proof=15, **at(99991, 1350, WATCH, {"TD5RE_AI_SHORTCUT": "2"}))
 # ---- auto track, seed 2001 (one build)
 entry("at-divided", proof=18, **at(2001, 1372, WATCH))
-entry("at-builtpiece", proof=12, **at(2001, 1405, WATCH))
 entry("at-arch", proof=10, **at(2001, 1595, WATCH))
+# ---- auto track, seed 2004: a generator-built lighthouse on the coast, in the open (2001's water tower hides in trees)
+entry("at-builtpiece", proof=9.5, **at(2004, 1050, WATCH))
 # ---- wreck (Moscow): racer 2 is knocked out 25 m ahead of you right after the countdown
 entry("wreck-push", proof=8, args=["--DefaultTrack=0", "--DefaultOpponents=1", "--Traffic=0", "--CarDamage=1"] + RACE + NO_TUT,
       env={"TD5RE_DEV_WRECK_AHEAD": "15"})
@@ -394,8 +395,8 @@ def bench_after():
         pass
 
 
-entry("bench-target", proof=20, setup=bench_setup, after=bench_after, wait=True, args=NO_TUT,
-      env={"TD5RE_RT_BENCH_FORCE": "1"})
+entry("bench-target", proof=19, setup=bench_setup, after=bench_after, wait=True, args=NO_TUT,
+      env={"TD5RE_RT_BENCH_FORCE": "2"})   # 2 = land on OPTIONS > PERFORMANCE (the result line)
 
 
 # ---- city (free roam on La Plata)
@@ -411,7 +412,7 @@ entry("roam-rt-notice", proof=12, **roam(PLAZA_MORENO, HIGH, {"TD5RE_RT_ROAM_TAR
                                                             "TD5RE_RT_ROAM_RADIUS_WIN_MS": "500",
                                                             "TD5RE_RT_ROAM_BUDGET_STRICT": "1"}))
 entry("roam-shadow-low", proof=12, **roam(PLAZA_MORENO, LOW, {"TD5RE_RT": "0"}))
-entry("roam-park", proof=14, **roam("-34.93290,-57.96700", yaw=2102))
+entry("roam-park", proof=14, **roam("-34.93290,-57.96700", ["--InputScript=inputscripts/ht_park.txt"], yaw=2102))
 entry("roam-rain", proof=12, **roam(PLAZA_MORENO, (), {"TD5RE_ROAM_WEATHER": "1"}))
 
 

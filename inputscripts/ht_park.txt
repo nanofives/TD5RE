@@ -1,0 +1,4 @@
+# hand test 18: two CAMERA presses (the closer, lower chase view) so the park piece stands clear above the lawn
+sync race
+30 camera press
++20 camera press
