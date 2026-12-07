@@ -359,6 +359,13 @@ typedef struct {
      *                   the loading screen built them all. TD5RE_PSO_PREWARM=0 + TD5RE_RT_COLD_PREWARM=0 = the
      *                   control (the first frames build them: FAIL). */
     int fc_check;
+    /* [round G GD] free-roam ray tracing + car shadows (0 = none):
+     *   4 gd4-shadow-blob : Edinburgh (OVERCAST sky), RT off, CAR SHADOWS conforming blob. PASS = at least 2 cars
+     *                     measured and every car's 50%-dark shadow is at most 1.10 x the car mesh's length and
+     *                     1.25 x its width (the original's sprite: 1.00 x 1.24), on an overcast sky.
+     *                     TD5RE_SHADOW_CONTACT_SPREAD=175 = the control (1.43 x 1.57: FAIL).
+     *   5 gd4-shadow-quad : the same with CAR SHADOWS = the legacy quad (control 175: 1.74 x 2.16, FAIL). */
+    int gd_check;
     /* [round Z ZF 2026-12-02] (0 = none):
      *   601 zf1-td6-timer-off         : Rome, RACE OPTIONS CHECKPOINT TIMERS OFF, full AI field, 20 s. PASS = the
      *                                   TD6 checkpoint timer is not armed (no countdown digit: g_special_encounter 0),
@@ -776,6 +783,13 @@ static const RaceScenario k_races[] = {
     { .name="fc5-warm-psos", .track=0,  .car=-1, .game_type=0, .player_is_ai=1, .traffic=0, .opponents=1,
       .difficulty=0, .checkpoint_timers=0, .car_damage=0, .lane_assist=0, .auto_gearbox=1, .mp_mode=-1, .rt=1, .ff=1,
       .depth=ST_DEPTH_RUN_5S, .fc_check=5 },
+    /* [round G GD item 4] car shadow size on an overcast sky, RT off (see RaceScenario.gd_check) */
+    { .name="gd4-shadow-blob", .track=1,  .car=-1, .game_type=0, .player_is_ai=1, .traffic=1, .opponents=3,
+      .difficulty=0, .checkpoint_timers=0, .car_damage=0, .lane_assist=0, .auto_gearbox=1, .mp_mode=-1,
+      .depth=ST_DEPTH_RUN_5S, .gd_check=4 },
+    { .name="gd4-shadow-quad", .track=1,  .car=-1, .game_type=0, .player_is_ai=1, .traffic=1, .opponents=3,
+      .difficulty=0, .checkpoint_timers=0, .car_damage=0, .lane_assist=0, .auto_gearbox=1, .mp_mode=-1,
+      .depth=ST_DEPTH_RUN_5S, .gd_check=5 },
     { .name="fc3-pool-1", .track=0,  .car=-1, .game_type=0, .player_is_ai=1, .traffic=0, .opponents=1, .difficulty=0,
       .checkpoint_timers=0, .car_damage=0, .lane_assist=0, .auto_gearbox=1, .mp_mode=-1, .rt=1, .ff=1,
       .depth=ST_DEPTH_RUN_5S, .fc_check=3 },
@@ -2836,6 +2850,41 @@ static void st_fc_arm(const RaceScenario *sc)
     }
 }
 
+/* [round G GD] gd rows (RaceScenario.gd_check) */
+static int s_gd_armed, s_gd_saved[2];   /* car_shadows, legacy_shadows of the suite, put back at reset */
+static void st_gd_restore(void)
+{
+    if (!s_gd_armed) return;
+    g_td5.ini.car_shadows = s_gd_saved[0]; g_td5.ini.legacy_shadows = s_gd_saved[1];
+    s_gd_armed = 0;
+}
+static void st_gd_arm(const RaceScenario *sc)
+{
+    if (sc->gd_check == 4 || sc->gd_check == 5) {   /* pin the shadow path: never the ini's */
+        s_gd_saved[0] = g_td5.ini.car_shadows; s_gd_saved[1] = g_td5.ini.legacy_shadows;
+        g_td5.ini.car_shadows    = (sc->gd_check == 4) ? 2 : 1;
+        g_td5.ini.legacy_shadows = (sc->gd_check == 4) ? 0 : 1;
+        s_gd_armed = 1;
+        td5_render_shadow_size_stats(1, NULL, NULL, NULL, NULL, NULL);
+    }
+}
+static int st_gd_verdict(const RaceScenario *sc, char *out, size_t cap)
+{
+    int fail = 0;
+    out[0] = 0;
+    if (sc->gd_check == 4 || sc->gd_check == 5) {
+        int n = 0, rc = -1, sky = 0;
+        float ml = 0.0f, mw = 0.0f;
+        td5_render_shadow_size_stats(0, &n, &ml, &mw, &rc, &sky);
+        fail = !(n >= 2 && ml <= 1.10f && mw <= 1.25f && sky != TD5_SKY_SUNNY && rc == (sc->gd_check == 4));
+        snprintf(out, cap, "cars=%d path=%s sky=%d largest shadow %.2f x %.2f of the car (max 1.10 x 1.25)",
+                 n, rc == 1 ? "blob" : rc == 0 ? "quad" : "none", sky, ml, mw);
+        TD5_LOG_I(LOG_TAG, "gd verdict %s: %s", sc->name, out);
+    }
+    st_gd_restore();
+    return fail;
+}
+
 static int st_fc_verdict(const RaceScenario *sc, char *out, size_t cap)
 {
     TD5_RTRoamStats r;
@@ -3537,6 +3586,7 @@ static void st_reset_scenario_fields(void)
     st_ff_disarm();                                     /* [round F FF] mods fixture -> real mods/ */
     st_yi_disarm();                                     /* [round Y YI] */
     st_fc5_restore();                                   /* [round F FC item 5] */
+    st_gd_restore();                                    /* [round G GD] */
     if (s_fc3_pool_set) { _putenv("TD5RE_RT_BLAS_POOL="); s_fc3_pool_set = 0; }   /* [round F FC] */
     g_td5.ini.default_car       = s_base.car;
     g_td5.ini.default_game_type = s_base.game_type;
@@ -6419,6 +6469,7 @@ static void st_tick_races(uint32_t now)
         if (sc->human_drive > 0) st_drive_arm(sc);   /* [R1026 K] after apply: it forces auto_throttle OFF */
         if (sc->roam > 0) st_roam_arm(sc);           /* [roam F2-D] after apply: auto_throttle OFF + roam session */
         if (sc->fc_check) st_fc_arm(sc);             /* [round F FC] after the roam arm (tour + rebase knobs) */
+        if (sc->gd_check) st_gd_arm(sc);             /* [round G GD] */
         if (sc->laps_menu > 0 && !sc->roam)          /* [round TA] t3-laps-shipped laps a circuit: the AI drives it */
             g_td5.ini.auto_throttle = 0;
         if (sc->police > 0) {                        /* [round H HH] slot 0 a human; the police test drives */
@@ -6801,6 +6852,13 @@ static void st_tick_races(uint32_t now)
                     char fn[200];
                     if (st_fc_verdict(sc, fn, sizeof fn)) status = ST_FAIL;
                     int w = snprintf(note, sizeof(note), "%s%.110s", status == ST_FAIL ? "fc FAIL: " : "", fn);
+                    (void)w;   /* return used: a long note is cut, never a warning */
+                }
+                /* [round G GD] gd rows */
+                if (sc->gd_check && status < ST_FAIL) {
+                    char gn[200];
+                    if (st_gd_verdict(sc, gn, sizeof gn)) status = ST_FAIL;
+                    int w = snprintf(note, sizeof(note), "%s%.110s", status == ST_FAIL ? "gd FAIL: " : "", gn);
                     (void)w;   /* return used: a long note is cut, never a warning */
                 }
                 /* [round Y YI] y-rows */

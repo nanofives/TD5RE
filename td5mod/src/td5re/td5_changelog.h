@@ -31,6 +31,11 @@ static const TD5_ChangelogLine k_changelog_lines[] = {
 
     { CL_SECTION, "LAST 7 DAYS" },
     { CL_BLANK,   "" },
+    { CL_DATE,    "December 6 (round G)" },
+    { CL_ITEM,    "Car shadows are car-sized again on cloudy and" },
+    { CL_ITEM,    "  night tracks and in FREE ROAM: they had" },
+    { CL_ITEM,    "  spread to about twice the car." },
+    { CL_BLANK,   "" },
     { CL_DATE,    "December 6 (round F)" },
     { CL_ITEM,    "AUTO TRACK: shortcuts. On some seeds the road" },
     { CL_ITEM,    "  swings out in a big detour and a narrow dirt" },

@@ -218,6 +218,10 @@ void td5_render_prepared_mesh(TD5_MeshHeader *mesh);
 void td5_render_actors_for_view(int view_index);
 void td5_render_set_vehicle_mesh(int slot, TD5_MeshHeader *mesh);
 TD5_MeshHeader *td5_render_get_vehicle_mesh(int slot);
+/* [round G GD item 4] DEV: the car-shadow size reports since the last reset (one per car per race):
+ * how many, the largest 50%-dark shadow length / width over the car mesh's length / width, the
+ * path (1 blob, 0 quad) and sky class of the last report. reset=1 clears first. Dev builds only. */
+void td5_render_shadow_size_stats(int reset, int *n, float *max_len, float *max_wid, int *raycast, int *sky);
 /* [POLICE rewrite] Dedicated police mesh drawn over cop slots (NULL = none). */
 void td5_render_set_cop_mesh(TD5_MeshHeader *mesh);
 

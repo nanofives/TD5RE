@@ -608,7 +608,8 @@ static float shadow_lift_slope_gain(void)
  * the body is new). Sun-lit tracks keep the faithful footprint (they also get
  * directional cues) unless the spread knob is forced.
  *   TD5RE_SHADOW_CONTACT        1 = soft overcast contact (default), 0 = faithful
- *   TD5RE_SHADOW_CONTACT_SPREAD footprint multiplier on OVERCAST/NIGHT (def 1.75)
+ *   TD5RE_SHADOW_CONTACT_SPREAD footprint multiplier on OVERCAST/NIGHT (def 1.00
+ *                               since round G GD item 4; was 1.75, see below)
  *   TD5RE_SHADOW_CONTACT_ALPHA  centre alpha on OVERCAST/NIGHT, percent (def 82) */
 static int shadow_contact_enabled(void)
 {
@@ -620,8 +621,17 @@ static float shadow_contact_spread(void)
 {
     static float f = -1.0f;
     if (f < 0.0f) {
-        int pct = td5_env_int("TD5RE_SHADOW_CONTACT_SPREAD", 175, 100, 300);
+        /* [round G GD item 4, 2026-12-06] default 100 (was 175). Mariano: "the old
+         * shadows are bigger than the car". Measured (shadow size log, RT off):
+         * at 175 the blob's 50%-dark edge was 1.43 x 1.57 of the car mesh (length x
+         * width) and the legacy quad 1.74 x 2.16, on every OVERCAST / NIGHT track
+         * and in ALL of free roam (its sky reads OVERCAST). At 100 both match the
+         * sunny footprint: blob 0.98 x 1.07, the original's sprite size (quad
+         * 1.25 x body corners, blob 0.82 x 0.93 of the sprite @ 0x0040C120). The
+         * dark softer core (TD5RE_SHADOW_CONTACT_ALPHA) stays. 175 = the old size. */
+        int pct = td5_env_int("TD5RE_SHADOW_CONTACT_SPREAD", 100, 100, 300);
         f = (float)pct / 100.0f;
+        TD5_LOG_I(LOG_TAG, "car shadow overcast spread %.2f (TD5RE_SHADOW_CONTACT_SPREAD, 175 = the old size)", f);
     }
     return f;
 }
@@ -664,6 +674,25 @@ static int shadow_fit_wheel_plane(const float xz[4][2], const float y[4],
     return 1;
 }
 
+/* [OVERCAST CONTACT SHADOW 2026-09-12] With no directional sun, spread the
+ * footprint past the body so a soft contact shadow is visible, and pull the
+ * alpha plateau inward by the same factor so the DARK CORE stays ~car-sized
+ * while the extra spread becomes a feathered penumbra. Sun-lit tracks keep
+ * the faithful 1.25x footprint / 0.62 plateau / 0.86 core. One place for the
+ * grid build and the round G GD size report. */
+static void shadow_footprint_params(float *spread, float *plateau, float *alpha)
+{
+    *spread  = 1.0f;
+    *plateau = SHADOW_FALLOFF_PLATEAU;
+    *alpha   = SHADOW_CENTRE_ALPHA;
+    if (shadow_contact_enabled() && td5_render_sky_sun(NULL, NULL) != TD5_SKY_SUNNY) {
+        *spread = shadow_contact_spread();
+        if (*spread > 1.0f)
+            *plateau = SHADOW_FALLOFF_PLATEAU / *spread;
+        *alpha = shadow_contact_alpha();
+    }
+}
+
 static void shadow_build_grid(const TD5_Actor *actor, ShadowGrid *g)
 {
     const float inv256 = 1.0f / 256.0f;
@@ -699,20 +728,8 @@ static void shadow_build_grid(const TD5_Actor *actor, ShadowGrid *g)
         }
     }
 
-    /* [OVERCAST CONTACT SHADOW 2026-09-12] With no directional sun, spread the
-     * footprint past the body so a soft contact shadow is visible, and pull the
-     * alpha plateau inward by the same factor so the DARK CORE stays ~car-sized
-     * while the extra spread becomes a feathered penumbra. Sun-lit tracks keep
-     * the faithful 1.25x footprint / 0.62 plateau / 0.86 core. */
-    float contact_spread  = 1.0f;
-    float contact_plateau = SHADOW_FALLOFF_PLATEAU;
-    float contact_alpha   = SHADOW_CENTRE_ALPHA;
-    if (shadow_contact_enabled() && td5_render_sky_sun(NULL, NULL) != TD5_SKY_SUNNY) {
-        contact_spread = shadow_contact_spread();
-        if (contact_spread > 1.0f)
-            contact_plateau = SHADOW_FALLOFF_PLATEAU / contact_spread;
-        contact_alpha = shadow_contact_alpha();
-    }
+    float contact_spread, contact_plateau, contact_alpha;
+    shadow_footprint_params(&contact_spread, &contact_plateau, &contact_alpha);
 
     /* Scale the footprint outward from the centroid (body overhang past the
      * wheels) — same footprint as the legacy SHADOW_CORNER_SCALE quad, times the
@@ -1241,6 +1258,106 @@ void render_td6_props(const TD5_Actor *ref)
     }
 }
 
+#ifndef TD5RE_RELEASE
+/* [round G GD item 4] DEV: one line per car per race comparing the drawn shadow
+ * with the car. Car = the body mesh's model-space bounding box (length along z,
+ * width along x) and the body-corner box the probes come from. Shadow = the
+ * visible extent along the car's two axes, at 50% and at 10% of the centre
+ * darkness: for the conforming blob from its own falloff (shadow_footprint_params
+ * + SHADOW_CORNER_SCALE), for the legacy quad from the SHADOW sprite, whose
+ * blob covers 0.82 of the sampled U (along the car) and 0.93 of V (across), hard
+ * edged at alpha 181 (measured on re/assets/static/tpage1.png, atlas 128,64,
+ * the original's UV 130..254 x 66..126 @ 0x0040BB70). Off the per-frame path:
+ * a slot logs once, again only when its tick counter goes back (a new race). */
+static float shadow_falloff_extent(float plateau, float thr)
+{   /* x in [plateau,1] where 1 - smoothstep(plateau,1,x) == thr (bisection) */
+    float lo = plateau, hi = 1.0f;
+    for (int i = 0; i < 40; i++) {
+        float mid = 0.5f * (lo + hi);
+        if (1.0f - shadow_smoothstep(plateau, SHADOW_FALLOFF_EDGE, mid) > thr) lo = mid; else hi = mid;
+    }
+    return 0.5f * (lo + hi);
+}
+
+static struct { int n, raycast, sky; float max_len, max_wid; } s_shadow_size;
+
+void td5_render_shadow_size_stats(int reset, int *n, float *max_len, float *max_wid, int *raycast, int *sky)
+{
+    if (reset) memset(&s_shadow_size, 0, sizeof s_shadow_size);
+    if (n) *n = s_shadow_size.n;
+    if (max_len) *max_len = s_shadow_size.max_len;
+    if (max_wid) *max_wid = s_shadow_size.max_wid;
+    if (raycast) *raycast = s_shadow_size.raycast;
+    if (sky) *sky = s_shadow_size.sky;
+}
+
+static void shadow_size_report(const TD5_Actor *actor, int raycast)
+{
+    static uint32_t s_last_tick[TD5_MAX_TOTAL_ACTORS];
+    static uint8_t  s_done[TD5_MAX_TOTAL_ACTORS];
+    static int      s_on = -1;
+    if (s_on < 0) s_on = td5_env_int("TD5RE_SHADOW_SIZE_LOG", 1, 0, 1);
+    if (!s_on || !actor) return;
+    int slot = (int)actor->slot_index;
+    if (slot < 0 || slot >= TD5_MAX_TOTAL_ACTORS) return;
+    uint32_t tick = (uint32_t)g_td5.simulation_tick_counter;
+    if (tick < s_last_tick[slot]) s_done[slot] = 0;   /* the tick counter went back: a new race */
+    s_last_tick[slot] = tick;
+    if (s_done[slot]) return;
+    if (tick < 2) return;   /* probes are settled after the first ticks */
+    s_done[slot] = 1;
+
+    const float inv256 = 1.0f / 256.0f;
+    float FLx = actor->probe_FL.x * inv256, FLz = actor->probe_FL.z * inv256;
+    float FRx = actor->probe_FR.x * inv256, FRz = actor->probe_FR.z * inv256;
+    float RLx = actor->probe_RL.x * inv256, RLz = actor->probe_RL.z * inv256;
+    float RRx = actor->probe_RR.x * inv256, RRz = actor->probe_RR.z * inv256;
+    float box_len = hypotf(0.5f * (FLx + FRx - RLx - RRx), 0.5f * (FLz + FRz - RLz - RRz));
+    float box_wid = hypotf(0.5f * (FLx + RLx - FRx - RRx), 0.5f * (FLz + RLz - FRz - RRz));
+
+    float mesh_len = 0.0f, mesh_wid = 0.0f;
+    const TD5_MeshHeader *m = td5_render_get_vehicle_mesh(slot);
+    if (m && m->vertices && m->total_vertex_count > 0) {
+        float x0 = 1e30f, x1 = -1e30f, z0 = 1e30f, z1 = -1e30f;
+        for (int i = 0; i < m->total_vertex_count; i++) {
+            const TD5_MeshVertex *v = &m->vertices[i];
+            if (v->pos_x < x0) x0 = v->pos_x;
+            if (v->pos_x > x1) x1 = v->pos_x;
+            if (v->pos_z < z0) z0 = v->pos_z;
+            if (v->pos_z > z1) z1 = v->pos_z;
+        }
+        mesh_len = z1 - z0; mesh_wid = x1 - x0;
+    }
+
+    float spread, plateau, alpha;
+    shadow_footprint_params(&spread, &plateau, &alpha);
+    float full = SHADOW_CORNER_SCALE * spread;   /* footprint / body-corner box */
+    float l50, w50, l10, w10;
+    if (raycast) {
+        float e50 = shadow_falloff_extent(plateau, 0.5f), e10 = shadow_falloff_extent(plateau, 0.1f);
+        l50 = box_len * full * e50; w50 = box_wid * full * e50;
+        l10 = box_len * full * e10; w10 = box_wid * full * e10;
+    } else {
+        l50 = l10 = box_len * full * 0.82f;
+        w50 = w10 = box_wid * full * 0.93f;
+    }
+    if (mesh_len > 0.0f && mesh_wid > 0.0f) {
+        s_shadow_size.n++;
+        if (l50 / mesh_len > s_shadow_size.max_len) s_shadow_size.max_len = l50 / mesh_len;
+        if (w50 / mesh_wid > s_shadow_size.max_wid) s_shadow_size.max_wid = w50 / mesh_wid;
+        s_shadow_size.raycast = raycast;
+        s_shadow_size.sky = td5_render_sky_sun(NULL, NULL);
+    }
+    TD5_LOG_I(LOG_TAG,
+              "shadow size: slot=%d path=%s sky=%d spread=%.2f | car mesh %.0fx%.0f, body box %.0fx%.0f "
+              "| shadow 50%% %.0fx%.0f (%.2fx%.2f of mesh), 10%% %.0fx%.0f (%.2fx%.2f of mesh) [length x width]",
+              slot, raycast ? "blob" : "quad", td5_render_sky_sun(NULL, NULL), spread,
+              mesh_len, mesh_wid, box_len, box_wid,
+              l50, w50, mesh_len > 0 ? l50 / mesh_len : 0.0f, mesh_wid > 0 ? w50 / mesh_wid : 0.0f,
+              l10, w10, mesh_len > 0 ? l10 / mesh_len : 0.0f, mesh_wid > 0 ? w10 / mesh_wid : 0.0f);
+}
+#endif
+
 /* Dispatcher (keeps the name the per-view shadow pre-pass calls): the new
  * conforming raycast mesh by default, the legacy textured quad when the A/B
  * env knob TD5RE_SHADOW_RAYCAST=0 is set. */
@@ -1266,6 +1383,9 @@ void render_vehicle_shadow_quad(const TD5_Actor *actor)
         return;
     if (td5_rt_active() && td5_rt_car_cast_shadow())
         return;
+#ifndef TD5RE_RELEASE
+    shadow_size_report(actor, shadow_raycast_enabled());
+#endif
     if (shadow_raycast_enabled())
         render_vehicle_shadow_conforming(actor);
     else
