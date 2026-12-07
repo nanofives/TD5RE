@@ -20,6 +20,7 @@
  *                                round G GC), or "shiplist" = the round F FF
  *                                measured list k_line_tracks_shiplist below
  *   TD5RE_AI_SMART_LINE_EXCLUDE  comma list of tracks kept off on top of that
+ *                                (default k_line_exclude_default, "none" = none)
  *   TD5RE_AI_SMART_LINE_SPEED    0 = the line speed is an extra cap on top of
  *                                SMART's own corner slow-in (default), 1 = it
  *                                replaces the authored coast gate and the slow-in
@@ -136,6 +137,10 @@ static const char *k_line_tracks_shiplist = "1r,2r,3r,4,5,6,10r,11,12r,13,15,16,
  * track). TD5RE_AI_SMART_LINE_TRACKS=shiplist gives the round F FF list above back; any other list or "all" as before.
  * The per-configuration evidence of the switch: docs/plans/ROUND_G_GC_smart_line_everywhere.md. */
 static const char *k_line_tracks_default = "all";
+/* [round G GC item 5] ...except where the sweep measured the line clearly worse (docs/plans/ROUND_G_GC_smart_line_everywhere.md):
+ * 3 Blue Ridge (stall episodes 14 -> 54 / 17 -> 60), 9r Tokyo reverse (+3.7%, stalls 15 -> 26), 26 Pelton (+12 / +14%),
+ * 35 / 35r Hong Kong (+6 .. +16%). TD5RE_AI_SMART_LINE_EXCLUDE replaces this list ("none" = no exclusion). */
+static const char *k_line_exclude_default = "3,9r,26,35,35r";
 
 static int list_has(const char *list, const char *key)
 {
@@ -167,8 +172,10 @@ int td5_ai_line_wanted(int track_index, int reverse, int td6_level)
         return 0;
     }
     ex = getenv("TD5RE_AI_SMART_LINE_EXCLUDE");
-    if (ex && list_has(ex, key)) {
-        TD5_LOG_I(LOG_TAG, "smart_line: track %s is on TD5RE_AI_SMART_LINE_EXCLUDE -> off", key);
+    if (!ex || !*ex) ex = k_line_exclude_default;   /* [round G GC item 5] */
+    if (strcmp(ex, "none") != 0 && list_has(ex, key)) {
+        TD5_LOG_I(LOG_TAG, "smart_line: track %s is on the exclude list (%s) -> off", key,
+                  ex == k_line_exclude_default ? "default: measured worse, round G GC" : "TD5RE_AI_SMART_LINE_EXCLUDE");
         return 0;
     }
     return 1;

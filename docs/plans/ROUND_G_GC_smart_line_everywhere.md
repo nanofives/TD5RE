@@ -70,7 +70,33 @@ Whole sweep: mean time +0.76%, stall episodes 1486 -> 990, spins 862 -> 431 (A -
 - GA's tracks (London fwd, Switzerland, Cape Hatteras): the line REDUCES their stalls (82 -> 35, 21 -> 4, 11 -> 3
   with traffic 0); no new stall there.
 
-## Proposal (Mariano decides)
+## Shipped (orchestrator 2026-12-06)
+
+"all" with a default exclude list of the five clearly worse configurations, `k_line_exclude_default` =
+`3,9r,26,35,35r` in td5_ai_line.c (`TD5RE_AI_SMART_LINE_EXCLUDE` replaces it, `none` = no exclusion). The TD6 city
+sprints and Moscow forward stay ON (fewer stalls and spins for a few percent of time). RREF is not tuned per family.
+
+## The five kept off, and what the line needs before they can come back
+
+Where they lose, from the sweep's own logs (stall / spin episodes by track span, line on vs off, 3 seeds x traffic
+0/3; "progress" = spans from the launch point). [INFERRED from these counts: no frame was taken of the spots.]
+
+- **Blue Ridge (3)**: a pile-up at spans 310-329: 100 stall episodes with the line, none without (the rest of the
+  lap is the same: 1250s 17 vs 7). The line leads the field into something there (a narrowing, a fork mouth or a
+  wall the authored line avoids). Fix: look at the line's lateral u and the road width over spans 300-330 (a lane
+  or width step the PAD does not cover), then re-run config 3.
+- **Tokyo reverse (9r)**: stalls at spans 2150-2169 (23 vs 5); otherwise small losses. Same kind of local fix at
+  that stretch.
+- **Pelton (26)**: no hotspot (1-2 stalls either way); it is 12-14% slower all round the 450-span circuit. The line's
+  corner speed (v from radius with TD5RE_AI_SMART_LINE_RREF 80000, one value for every track) caps this fast, wide
+  circuit below what the authored speeds allow. Fix: a speed rule that lets a wide circuit run faster (per-track or
+  width-aware RREF), then re-measure.
+- **Hong Kong (35)**: stalls and spins at spans 830-839 (9 stalls, 7 spins with the line, none without) and time
+  lost around progress 780-790 and 1730-1740: a corner whose line apex puts the car into a spin. Fix the line there.
+- **Hong Kong reverse (35r)**: spins at spans 1270-1279 (4 vs 0) and time lost around progress 1410-1420 and
+  1810-1820. Same.
+
+## Proposal as sent (Mariano decides)
 
 1. Ship "all" as decided, with a default exclude list for the clearly worse ones:
    `3,9r,26,35,35r` (Blue Ridge, Tokyo rev, Pelton, Hong Kong both ways). Knob: TD5RE_AI_SMART_LINE_EXCLUDE.
