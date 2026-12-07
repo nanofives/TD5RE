@@ -2351,8 +2351,9 @@ void frontend_render_performance_options_overlay(float sx, float sy)
         int bt = -1; float bm = -1.0f, bh = -1.0f;
         if (td5_rt_bench_last(&bt, &bm, &bh) && bt >= 0) {
             char line[96];
-            snprintf(line, sizeof line, "%s: %s  (%.1f / %.1f MS)", td5_tr("LIGHTING MEASURED"),
-                     td5_tr(td5_perf_tier_name(bt)), (double)bm, (double)bh);
+            /* [round H HD] + the frame rate it aimed at (the monitor's refresh, td5_rt_bench_target_hz) */
+            snprintf(line, sizeof line, "%s: %s  %s %d FPS  (%.1f / %.1f MS)", td5_tr("LIGHTING MEASURED"),
+                     td5_tr(td5_perf_tier_name(bt)), td5_tr("FOR"), td5_rt_bench_target_hz(), (double)bm, (double)bh);
             fe_draw_text((float)FE_MENU_BTN_X * sx, (float)(PP_BASE_Y + PP_STEP_Y * (PP_ROWS + 1) + 6) * sy,
                          line, 0xFF8890A0u, sx * PERF_VALUE_SCALE, sy * PERF_VALUE_SCALE);
         }

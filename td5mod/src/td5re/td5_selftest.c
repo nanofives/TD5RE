@@ -6809,10 +6809,74 @@ static void st_fb_park_tick(const RaceScenario *sc, int rel)
     }
 }
 
+/* [round H HD] DEV hand-test knobs (hand_test.py / docs/HAND_TESTS.md), live outside the suite too.
+ * TD5RE_DEV_WRECK_AHEAD=M: once per race, at sim tick TD5RE_DEV_WRECK_TICK (default 150, just after the
+ * countdown), racer slot 1 is knocked out and parked M metres ahead of the player's nose on its line
+ * (td5_physics_wreck_dev_plant_racer, the fdw2 row's planter): a wreck to push. Needs 1+ opponents. */
+static void st_handtest_sim_tick(void)
+{
+    static int s_m = -2, s_at = 150, s_done;
+    static unsigned s_last_tick;
+    unsigned t;
+    if (s_m == -2) {
+        s_m = td5_env_int("TD5RE_DEV_WRECK_AHEAD", 0, 0, 200);
+        s_at = td5_env_int("TD5RE_DEV_WRECK_TICK", 150, 1, 100000);
+    }
+    if (s_m <= 0 || g_td5.game_state != TD5_GAMESTATE_RACE) return;
+    t = (unsigned)g_td5.simulation_tick_counter;
+    if (t < s_last_tick) s_done = 0;   /* a new race (restart): plant again */
+    s_last_tick = t;
+    if (s_done || (int)t < s_at) return;
+    s_done = 1;
+    {
+        const int sp = td5_physics_wreck_dev_plant_racer(1, 0, -s_m);
+        TD5_LOG_I(LOG_TAG, "hand test: TD5RE_DEV_WRECK_AHEAD=%d -> racer 1 wrecked %d m ahead (span %d) at tick %u",
+                  s_m, s_m, sp, t);
+    }
+}
+
+/* [round H HD] DEV: TD5RE_DEV_AUTO_REPLAY=1 walks the RACE RESULTS screen to VIEW REPLAY (the f-fb-roam-replay
+ * row's presses, without the suite): OK on the results table, then VIEW REPLAY on the post-race menu, each once
+ * the screen has settled ~0.75 s. Per frame, outside the suite only. */
+static void st_handtest_frame(void)
+{
+    static int s_on = -1, s_ff_race = -1, s_settle, s_rel, s_pressed;
+    if (s_on < 0) s_on = td5_env_int("TD5RE_DEV_AUTO_REPLAY", 0, 0, 1);
+    /* TD5RE_DEV_FF_RACE_ONLY=1: --TraceFastForward speeds the race only; back to 1x on the results screen,
+     * so the replay after it plays at normal speed */
+    if (s_ff_race < 0) s_ff_race = td5_env_int("TD5RE_DEV_FF_RACE_ONLY", 0, 0, 1);
+    if (s_ff_race && !s_active && g_td5.ini.trace_fast_forward > 1.0f &&
+        td5_frontend_get_screen() == TD5_SCREEN_RACE_RESULTS && g_td5.game_state != TD5_GAMESTATE_RACE) {
+        g_td5.ini.trace_fast_forward = 1.0f;
+        TD5_LOG_I(LOG_TAG, "hand test: TD5RE_DEV_FF_RACE_ONLY -> fast forward back to 1x at the results");
+    }
+    if (!s_on || s_active) return;
+    if (s_rel > 0 && --s_rel == 0) td5_plat_input_inject_key(0x1C, 0);
+    if (td5_frontend_get_screen() != TD5_SCREEN_RACE_RESULTS || g_td5.game_state == TD5_GAMESTATE_RACE) {
+        s_settle = 0;
+        if (g_td5.game_state == TD5_GAMESTATE_RACE) s_pressed = 0;
+        return;
+    }
+    if (s_pressed || s_rel > 0 || !td5_frontend_harness_ready() || ++s_settle < 45) return;
+    td5_frontend_harness_force_input(1);
+    if (td5_frontend_harness_select_label("VIEW REPLAY") >= 0) {
+        td5_plat_input_inject_key(0x1C, 1);
+        s_rel = 3;
+        s_pressed = 1;
+        TD5_LOG_I(LOG_TAG, "hand test: TD5RE_DEV_AUTO_REPLAY pressed VIEW REPLAY");
+    } else if (td5_frontend_harness_select_label("OK") >= 0) {
+        td5_plat_input_inject_key(0x1C, 1);   /* the results table: OK -> the post-race menu */
+        s_rel = 3;
+        s_settle = 0;
+        TD5_LOG_I(LOG_TAG, "hand test: TD5RE_DEV_AUTO_REPLAY pressed OK on the results");
+    }
+}
+
 void td5_selftest_sim_tick(void)
 {
     const RaceScenario *sc;
     int tick;
+    st_handtest_sim_tick();
     st_fb_forced_rebase();
     if (!s_active || s_phase != PH_RACES || s_sub != SS_RACE_RUNNING || !st_tick_sample_on()) return;
     if (g_td5.game_state != TD5_GAMESTATE_RACE) return;
@@ -7622,6 +7686,7 @@ static void st_vb_frame(void)
 void td5_selftest_tick(void)
 {
     uint32_t now;
+    st_handtest_frame();   /* [round H HD] DEV hand-test knobs */
     if (!s_active || s_phase == PH_DONE) return;
     now = td5_plat_time_ms();
 

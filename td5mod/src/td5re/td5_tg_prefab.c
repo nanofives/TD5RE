@@ -735,7 +735,9 @@ int tg_prefab_place(const TG_NodeList *nl, int nspans, int si, int pf,
     tx = n->tx; tz = n->tz;
     if (!(tx * tx + tz * tz > 0.0)) return 0;
 
-    /* Left normal. side +1 puts the piece left of the direction of travel. */
+    /* (-tz, tx): the road frame's +lateral (LEFT of travel) is (tz, -tx) (td5_tg_bridge.c "+lateral = LEFT of
+     * travel"), so side +1 here puts the piece RIGHT of the direction of travel, -1 left. [round H HD: verified on
+     * screen, seed 2001's water tower (side -1) stands left of the car; the old comment and log said the reverse] */
     nx = -tz * (double)side;
     nz =  tx * (double)side;
 
@@ -1169,7 +1171,7 @@ void tg_setpieces_place(const TG_NodeList *nl, int nspans)
                 placed = 1;
                 admitted++;
                 TD5_LOG_I(LOG_TAG, "[SETPIECE] %s at span %d side %c (%s run %d-%d) gap %.1f m%s", k_tg_prefabs[pf].name,
-                          at, side > 0 ? 'L' : 'R', k_biomes[tg_biome_cell_index(ra[rr])].name, ra[rr], rb[rr],
+                          at, side > 0 ? 'R' : 'L', k_biomes[tg_biome_cell_index(ra[rr])].name, ra[rr], rb[rr],
                           clr / SP_UPM, lift > 0.0 ? " floating" : "");
             }
         }

@@ -1035,10 +1035,15 @@ void Screen_DirectConnect(void) {
             b = frontend_create_button(lines[i], 80, y, 480, 0x1C);
             if (b >= 0 && b < FE_MAX_BUTTONS) s_buttons[b].disabled = 1;
         }
-        if (td5_modshare_client_needs_download())
-            snprintf(buf, sizeof buf, TR("DOWNLOAD %.1f MB OF MODS FROM THE HOST?"),
-                     (double)td5_modshare_client_download_bytes() / (1024.0 * 1024.0));
-        else
+        if (td5_modshare_client_needs_download()) {
+            /* [round H HD] under 0.1 MB the size reads in KB ("0.0 MB" for a 1.5 KB mod said nothing) */
+            const double bytes = (double)td5_modshare_client_download_bytes();
+            if (bytes < 0.1 * 1024.0 * 1024.0)
+                snprintf(buf, sizeof buf, TR("DOWNLOAD %.0f KB OF MODS FROM THE HOST?"),
+                         bytes < 1024.0 ? 1.0 : (bytes + 512.0) / 1024.0);
+            else
+                snprintf(buf, sizeof buf, TR("DOWNLOAD %.1f MB OF MODS FROM THE HOST?"), bytes / (1024.0 * 1024.0));
+        } else
             snprintf(buf, sizeof buf, "%s", TR("TURN YOUR OTHER MODS OFF AND JOIN?"));
         y += 44;
         i = frontend_create_button(buf, 80, y, 480, 0x20);
@@ -1639,8 +1644,13 @@ void Screen_NetworkLobby(void) {
             td5_net_init();
             td5_net_set_mode(TD5_NET_MODE_DIRECT);
             if (nl[0] == 'j' || nl[0] == 'J') {
-                /* dev: join a loopback host (2-instance lockstep testing) */
-                td5_net_join_direct("127.0.0.1", g_td5.ini.net_game_port,
+                /* dev: join a loopback host (2-instance lockstep testing);
+                 * [round H HD] TD5RE_NET_LOBBY_IP=<host ip> joins that host instead
+                 * (the two-machine hand test, hand_test.py) */
+                const char *ip = getenv("TD5RE_NET_LOBBY_IP");
+                if (!ip || !ip[0]) ip = "127.0.0.1";
+                TD5_LOG_I(LOG_TAG, "dev lobby: joining %s:%d (TD5RE_NET_LOBBY=join)", ip, g_td5.ini.net_game_port);
+                td5_net_join_direct(ip, g_td5.ini.net_game_port,
                                     frontend_net_player_name());
             } else {
                 td5_net_create_session_ex("DevLobby", frontend_net_player_name(), 6,
