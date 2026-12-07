@@ -40,6 +40,8 @@ static const TD5_ChangelogLine k_changelog_lines[] = {
     { CL_ITEM,    "LIGHTING AUTO-SELECT aims for your monitor's" },
     { CL_ITEM,    "  refresh rate (144 Hz needs a faster GPU for" },
     { CL_ITEM,    "  HIGH than 60 Hz)." },
+    { CL_ITEM,    "Ray tracing keeps its shapes in pooled GPU" },
+    { CL_ITEM,    "  memory (on since a 4-round soak with no hang)." },
     { CL_BLANK,   "" },
     { CL_DATE,    "December 6 (round F)" },
     { CL_ITEM,    "AUTO TRACK: shortcuts. On some seeds the road" },

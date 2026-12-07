@@ -2818,8 +2818,9 @@ static void st_fc_arm(const RaceScenario *sc)
 {
     s_fc_rt_ticks = s_fc_ticks = 0;
     s_fc_vram_peak = 0;
-    /* [round F FC] the BLAS pool is opt-in (TD5RE_RT_BLAS_POOL, default 0): the fc3-pool rows turn it on for
-     * themselves and put the knob back at the next row's reset; a value the caller set is left alone */
+    /* [round F FC] the fc3-pool rows turn the BLAS pool on for themselves and put the knob back at the next row's
+     * reset; a value the caller set is left alone. [round G GC item 1] the pool is on by default now (the row still
+     * pins it, so its control TD5RE_RT_BLAS_POOL=0 still FAILS) */
     if (sc->fc_check == 3 && !getenv("TD5RE_RT_BLAS_POOL")) { _putenv("TD5RE_RT_BLAS_POOL=1"); s_fc3_pool_set = 1; }
     td5_plat_rt_alloc_stats_reset();   /* fc3: this race's load + race only */
     if (sc->fc_check == 5) {   /* MEDIUM = half-res shadow + reflection: the upsample PSOs are needed */
@@ -5462,6 +5463,13 @@ void td5_selftest_boot(void)
                 const size_t ln = strlen(k_races[i].name);
                 while (q && !((q == only || q[-1] == ',') && (q[ln] == ',' || q[ln] == 0))) q = strstr(q + 1, k_races[i].name);
                 if (q) s_row_map[n++] = i;
+            }
+            {   /* [round G GC item 1] DEV soak: TD5RE_SELFTEST_ROWS_REPEAT=N runs the filtered rows N times in this one
+                 * process (free roam RT, then the races, again and again: the order the BLAS pool hang needed) */
+                const int rep = td5_env_int("TD5RE_SELFTEST_ROWS_REPEAT", 1, 1, 64);
+                int r, k, n0 = n;
+                for (r = 1; r < rep; r++)
+                    for (k = 0; k < n0 && n < ST_RACE_COUNT; k++) s_row_map[n++] = s_row_map[k];
             }
             s_row_map_on = 1;
             s_n_races = n;
