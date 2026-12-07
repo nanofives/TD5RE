@@ -34,6 +34,7 @@
 #include "td5_trackgen.h"
 #include "td5_roam_tile.h"
 #include "td5_roam_locate.h"
+#include "td5_rt.h"   /* [round G GD item 2] td5_rt_roam_session_end */
 #include "td5_roam_mode.h"
 #include "deps/cjson/cJSON.h"
 #include "../../../re/include/td5_actor_struct.h"
@@ -308,6 +309,7 @@ void td5_roam_end(void)
     td5_roam_cops_session_end();        /* [F10] the cop slots too (and their g_cop_is_cop marks go) */
     td5_roam_route_ui_session_end();    /* [F8b] the route, its type + laps and the planner graph end with the session */
     td5_roam_handoff_clear();           /* [F11a] a route the frontend handed over and the session never planted */
+    td5_rt_roam_session_end();          /* [round G GD item 2] a lighting tier the RT radius controller dropped comes back */
 }
 
 void td5_roam_cancel(void) { td5_roam_end(); }

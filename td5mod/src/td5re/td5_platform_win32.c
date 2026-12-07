@@ -4422,6 +4422,8 @@ unsigned td5_plat_pso_midframe_count(void) { return Backend_PsoMidframeCount(); 
 unsigned td5_plat_pso_create_count(void) { return Backend_PsoCreateCount(); }
 void     td5_plat_pso_mark(void) { Backend_PsoMark(); }
 void     td5_plat_pso_since_mark(unsigned *c, unsigned *m) { Backend_PsoSinceMark(c, m); }
+void td5_plat_gpu_frame_timing(int on) { Backend_GpuFrameTiming(on); }
+int  td5_plat_gpu_frame_ms_take(float *out, int max) { return Backend_GpuFrameMsTake(out, max); }
 int  td5_plat_rt_bench_stats(float *rt_p50, float *rt_p95, float *total_p95)
 { return Backend_RTBenchStats(rt_p50, rt_p95, total_p95); }
 

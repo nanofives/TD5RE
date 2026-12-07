@@ -37,6 +37,8 @@ void td5_roam_route_ui_close_map(void);
 void td5_roam_route_ui_fit(void);             /* [F9a] frame the whole route in the map (DEV shots) */
 void td5_roam_route_ui_draw_overlay(void);
 void td5_roam_route_ui_draw_hud(void);
+/* [round G GD item 2] a short notice on the drive HUD's message line (3 s), e.g. a lighting tier drop */
+void td5_roam_route_ui_toast(const char *msg);
 void td5_roam_route_ui_draw_world(int view);
 /* x,y,w,h: the minimap pane, screen pixels. Draws a heading-up street map + the route. */
 void td5_roam_route_ui_draw_minimap(float x, float y, float w, float h);

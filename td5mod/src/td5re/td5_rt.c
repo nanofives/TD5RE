@@ -28,6 +28,8 @@
 #include "td5_roam_mode.h"  /* [round UA] td5_roam_active: no RT world feed in roam */
 #include "td5_roam_render.h" /* [round F FC] the resident roam tiles feed the TLAS */
 #include "td5_rt_bench.h"   /* [round F FC item 4] the lighting benchmark rides the RT frame */
+#include "td5_roam_route_ui.h" /* [round G GD item 2] the drive HUD's notice line */
+#include "td5_i18n.h"         /* [round G GD item 2] TR() for that notice */
 #include "../../../re/include/td5_actor_struct.h"
 
 #include <math.h>
@@ -1116,8 +1118,7 @@ int td5_rt_roam_wanted(void)
     }
     return v;
 }
-static int rt_roam_radius_units(void)
-{   static int v = -1; if (v < 0) v = td5_env_int("TD5RE_RT_ROAM_RADIUS_M", 700, 100, 4000); return v * 430; }
+static int rt_roam_radius_units(void);   /* [round G GD item 1] the controller's radius, below */
 static int rt_roam_feed_verts(void)
 {   static int v = -1; if (v < 0) v = td5_env_int("TD5RE_RT_ROAM_FEED_VERTS", 160000, 1000, 4000000); return v; }
 static int rt_roam_ground_mask(void)
@@ -1128,6 +1129,7 @@ static double rt_roam_feed_ms_max(void)
 static int rt_roam_vram_pct(void)
 {   static int v = -1; if (v < 0) v = td5_env_int("TD5RE_RT_ROAM_VRAM_PCT", 92, 10, 100); return v; }
 
+static void rt_roam_destroy_all(void);
 static void rt_roam_trigger_fallback(const char *why)
 {
     if (s_roam_fallback) return;
@@ -1135,6 +1137,266 @@ static void rt_roam_trigger_fallback(const char *why)
     s_rs.fallback = 1;
     snprintf(s_rs.fallback_why, sizeof s_rs.fallback_why, "%s", why);
     TD5_LOG_W("rt", "free roam RT FALLBACK to LIGHTING LOW for this session: %s", why);
+    td5_roam_route_ui_toast(TR("RAY TRACING TURNED OFF TO KEEP THE FRAME RATE"));
+}
+
+/* ======================================================================== *
+ *  [round G GD items 1 + 2, 2026-12-06] FREE ROAM RT RADIUS CONTROLLER + FALLBACK
+ * ======================================================================== *
+ * Mariano 2026-12-06:
+ *  1. the ray-traced radius around the car grows as far as the GPU holds the frame-rate target (the monitor's
+ *     refresh rate, td5_plat_display_refresh_hz, 60 when unknown) and no further; slowly, with hysteresis,
+ *     never per frame, never touching sim state;
+ *  2. when the PC cannot keep up: shrink the radius first, down to the minimum; only then drop a lighting tier
+ *     (HIGH -> MEDIUM -> off), with a short notice on screen; a knob turns the automatic changes off.
+ * Measure: the WHOLE-FRAME GPU span (two timestamps a frame, Backend_GpuFrameTiming mode 3), not the wall clock
+ * (vsync / the selftest's pacing hide the headroom). Every TD5RE_RT_ROAM_RADIUS_WIN_MS (1000) the window's p90
+ * is compared with the target frame time: over TD5RE_RT_ROAM_SHRINK_PCT (92%) twice in a row -> shrink
+ * TD5RE_RT_ROAM_STEP_DOWN_M (100 m); under TD5RE_RT_ROAM_GROW_PCT (75%) three times in a row -> grow
+ * TD5RE_RT_ROAM_STEP_UP_M (50 m); in between: hold. After a change the next window(s) are skipped (the tiles
+ * coming in / going out settle). Over at the minimum -> the tier drop (item 2). VRAM over its budget or a
+ * failed BLAS allocation shrinks the radius too, and only falls back to LOW at the minimum.
+ * Knobs: TD5RE_RT_ROAM_RADIUS_M=<m> = a FIXED radius (today's behaviour, 700 before), TD5RE_RT_ROAM_RADIUS_AUTO=0
+ * (fixed at TD5RE_RT_ROAM_RADIUS_START_M), _MIN_M (200), _MAX_M (1600), _START_M (700),
+ * TD5RE_RT_ROAM_TARGET_HZ (0 = the monitor), TD5RE_RT_ROAM_AUTO_TIER=0 = no tier drops.
+ * The tier drop is for the SESSION only: the player's LIGHTING fields are restored at the session end and kept
+ * out of any td5re.ini save meanwhile (td5_rt_roam_tier_swap). Rendering only: nothing here touches sim state. */
+typedef struct {
+    int      init, fixed, auto_tier, min_m, max_m, start_m, up_m, down_m, grow_pct, shrink_pct, win_ms, target_hz;
+    int      radius_m, good, bad, settle;
+    float    gpu[512], cpu[512];
+    int      gn, cn;
+    uint64_t win_t0, cpu_last;
+    uint32_t sum_ms;
+    int      dropped, saved_tier, saved[8];
+    TD5_RTRoamRadiusStats st;
+} RTRadius;
+static RTRadius s_rr;
+
+static void rr_init(void)
+{
+    const char *e;
+    if (s_rr.init) return;
+    s_rr.init       = 1;
+    s_rr.min_m      = td5_env_int("TD5RE_RT_ROAM_RADIUS_MIN_M", 200, 50, 4000);
+    s_rr.max_m      = td5_env_int("TD5RE_RT_ROAM_RADIUS_MAX_M", 1600, s_rr.min_m, 6000);
+    s_rr.start_m    = td5_env_int("TD5RE_RT_ROAM_RADIUS_START_M", 700, s_rr.min_m, s_rr.max_m);
+    s_rr.up_m       = td5_env_int("TD5RE_RT_ROAM_STEP_UP_M", 50, 10, 1000);
+    s_rr.down_m     = td5_env_int("TD5RE_RT_ROAM_STEP_DOWN_M", 100, 10, 2000);
+    s_rr.grow_pct   = td5_env_int("TD5RE_RT_ROAM_GROW_PCT", 75, 10, 100);
+    s_rr.shrink_pct = td5_env_int("TD5RE_RT_ROAM_SHRINK_PCT", 92, s_rr.grow_pct, 300);
+    s_rr.win_ms     = td5_env_int("TD5RE_RT_ROAM_RADIUS_WIN_MS", 1000, 200, 10000);
+    s_rr.target_hz  = td5_env_int("TD5RE_RT_ROAM_TARGET_HZ", 0, 0, 1000);
+    s_rr.auto_tier  = td5_env_int("TD5RE_RT_ROAM_AUTO_TIER", 1, 0, 1);
+    e = getenv("TD5RE_RT_ROAM_RADIUS_M");
+    if (e && e[0]) s_rr.fixed = td5_env_int("TD5RE_RT_ROAM_RADIUS_M", 700, 100, 4000);
+    else if (!td5_env_int("TD5RE_RT_ROAM_RADIUS_AUTO", 1, 0, 1)) s_rr.fixed = s_rr.start_m;
+    s_rr.radius_m = s_rr.fixed ? s_rr.fixed : s_rr.start_m;
+    TD5_LOG_I("rt", "free roam RT radius: %s %d m (min %d, max %d, +%d / -%d m, grow under %d%%, shrink over %d%% "
+              "of the frame target, %d ms windows), tier drops %s",
+              s_rr.fixed ? "FIXED" : "AUTO from", s_rr.radius_m, s_rr.min_m, s_rr.max_m, s_rr.up_m, s_rr.down_m,
+              s_rr.grow_pct, s_rr.shrink_pct, s_rr.win_ms, s_rr.auto_tier ? "on" : "OFF (TD5RE_RT_ROAM_AUTO_TIER=0)");
+}
+
+static int rt_roam_radius_units(void) { rr_init(); return s_rr.radius_m * 430; }
+
+static float rr_target_ms(int *hz_out)
+{
+    int hz;
+    s_rr.target_hz = td5_env_int("TD5RE_RT_ROAM_TARGET_HZ", 0, 0, 1000);   /* live: read once a window */
+    hz = s_rr.target_hz > 0 ? s_rr.target_hz : td5_plat_display_refresh_hz();
+    if (hz <= 0) hz = 60;
+    if (hz_out) *hz_out = hz;
+    return 1000.0f / (float)hz;
+}
+
+static int rr_cmpf(const void *a, const void *b)
+{ const float x = *(const float *)a, y = *(const float *)b; return (x > y) - (x < y); }
+static float rr_p90(float *v, int n)
+{
+    if (n <= 0) return -1.0f;
+    qsort(v, (size_t)n, sizeof(float), rr_cmpf);
+    return v[(int)(0.90f * (float)(n - 1) + 0.5f)];
+}
+
+static void rr_set_radius(int m, const char *why)
+{
+    if (m < s_rr.min_m) m = s_rr.min_m;
+    if (m > s_rr.max_m) m = s_rr.max_m;
+    if (m == s_rr.radius_m) return;
+    TD5_LOG_I("rt", "free roam RT radius %d -> %d m: %s", s_rr.radius_m, m, why);
+    if (m > s_rr.radius_m) s_rr.st.grows++; else s_rr.st.shrinks++;
+    s_rr.radius_m = m;
+    if (m < s_rr.st.radius_lo) s_rr.st.radius_lo = m;
+    if (m > s_rr.st.radius_hi) s_rr.st.radius_hi = m;
+}
+
+/* the player's LIGHTING fields (the eight td5_perf_apply_lighting_tier writes) */
+static void rr_fields_get(int *f)
+{
+    f[0] = g_td5.ini.lighting_quality; f[1] = g_td5.ini.rt_shadow_rays; f[2] = g_td5.ini.rt_shadow_res;
+    f[3] = g_td5.ini.rt_reflection_q;  f[4] = g_td5.ini.rt_reflection_rng; f[5] = g_td5.ini.rt_gi_quality;
+    f[6] = g_td5.ini.rt_sun_probe;     f[7] = g_td5.ini.rt_light_quality;
+}
+static void rr_fields_set(const int *f)
+{
+    g_td5.ini.lighting_quality = f[0]; g_td5.ini.rt_shadow_rays = f[1]; g_td5.ini.rt_shadow_res = f[2];
+    g_td5.ini.rt_reflection_q  = f[3]; g_td5.ini.rt_reflection_rng = f[4]; g_td5.ini.rt_gi_quality = f[5];
+    g_td5.ini.rt_sun_probe     = f[6]; g_td5.ini.rt_light_quality = f[7];
+}
+
+int td5_rt_roam_tier_swap(int to_user)
+{
+    static int s_hold[8];
+    if (!s_rr.dropped) return 0;
+    if (to_user) { rr_fields_get(s_hold); rr_fields_set(s_rr.saved); }
+    else rr_fields_set(s_hold);
+    return 1;
+}
+
+static void rr_restore_tier(const char *when)
+{
+    if (!s_rr.dropped) return;
+    rr_fields_set(s_rr.saved);
+    td5_rt_set_quality(g_td5.ini.lighting_quality);
+    td5_rt_apply_lighting_options();
+    s_rr.dropped = 0;
+    TD5_LOG_I("rt", "free roam RT: the player's LIGHTING tier %d is back (%s)", s_rr.saved_tier, when);
+}
+
+/* [item 2] the frame target is still missed at the minimum radius: one lighting tier down */
+static void rr_tier_drop(float p90, float target, int hz)
+{
+    const int tier = td5_perf_lighting_tier();
+    s_rr.auto_tier = td5_env_int("TD5RE_RT_ROAM_AUTO_TIER", 1, 0, 1);   /* live */
+    if (!s_rr.auto_tier) {
+        if (!s_rr.st.tier_blocked++)
+            TD5_LOG_I("rt", "free roam RT: GPU p90 %.1f ms over the %.1f ms target at the minimum radius; "
+                      "no tier drop (TD5RE_RT_ROAM_AUTO_TIER=0)", (double)p90, (double)target);
+        return;
+    }
+    if (g_td5.ini.lighting_quality && tier != TD5_QTIER_MEDIUM && tier != TD5_QTIER_LOW) {
+        /* HIGH, ULTRA or a CUSTOM ray-traced set -> MEDIUM */
+        if (!s_rr.dropped) { rr_fields_get(s_rr.saved); s_rr.saved_tier = tier; s_rr.dropped = 1; }
+        td5_perf_apply_lighting_tier(TD5_QTIER_MEDIUM, 1);
+        s_rr.st.to_medium++;
+        TD5_LOG_W("rt", "free roam RT: GPU p90 %.1f ms over the %.1f ms target (%d Hz) at the minimum radius %d m: "
+                  "LIGHTING %d -> MEDIUM for this session", (double)p90, (double)target, hz, s_rr.radius_m, tier);
+        td5_roam_route_ui_toast(TR("LIGHTING LOWERED TO MEDIUM TO KEEP THE FRAME RATE"));
+    } else {
+        char why[112];
+        snprintf(why, sizeof why, "GPU p90 %.1f ms over the %.1f ms target (%d Hz) at the minimum radius %d m",
+                 (double)p90, (double)target, hz, s_rr.radius_m);
+        s_rr.st.to_low++;
+        rt_roam_trigger_fallback(why);
+    }
+}
+
+/* Once a frame from rt_roam_update (bounded feeds only); decisions only at window ends. */
+static void rr_frame(void)
+{
+    float buf[256], target, gp, cp;
+    int n, i, hz;
+    const uint64_t now = td5_plat_time_us();
+    rr_init();
+    td5_plat_gpu_frame_timing(1);          /* idempotent: re-asserted after a benchmark window restored the env mode */
+    n = td5_plat_gpu_frame_ms_take(buf, 256);
+    for (i = 0; i < n && s_rr.gn < 512; i++) s_rr.gpu[s_rr.gn++] = buf[i];
+    if (s_rr.cpu_last && now > s_rr.cpu_last && now - s_rr.cpu_last < 1000000u && s_rr.cn < 512)
+        s_rr.cpu[s_rr.cn++] = (float)(now - s_rr.cpu_last) / 1000.0f;
+    s_rr.cpu_last = now;
+    if (!s_rr.win_t0) { s_rr.win_t0 = now; return; }
+    s_rr.win_ms = td5_env_int("TD5RE_RT_ROAM_RADIUS_WIN_MS", 1000, 200, 10000);   /* live (cheap getenv) */
+    if (now - s_rr.win_t0 < (uint64_t)s_rr.win_ms * 1000u || s_rr.gn < 20) return;
+
+    target = rr_target_ms(&hz);
+    gp = rr_p90(s_rr.gpu, s_rr.gn);
+    cp = rr_p90(s_rr.cpu, s_rr.cn);
+    s_rr.gn = s_rr.cn = 0;
+    s_rr.win_t0 = now;
+    s_rr.st.windows++;
+    s_rr.st.last_gpu_p90 = gp; s_rr.st.last_cpu_p90 = cp; s_rr.st.target_ms = target; s_rr.st.hz = hz;
+    if (gp > s_rr.st.gpu_p90_max) s_rr.st.gpu_p90_max = gp;
+    if (s_rr.settle > 0) { s_rr.settle--; return; }
+    if (s_rr.fixed) return;   /* a FIXED radius is today's behaviour: measured and logged, never changed, no tier drop */
+
+    if (gp > target * (float)s_rr.shrink_pct / 100.0f)      { s_rr.bad++;  s_rr.good = 0; }
+    else if (gp < target * (float)s_rr.grow_pct / 100.0f)   { s_rr.good++; s_rr.bad = 0; }
+    else                                                    { s_rr.good = 0; s_rr.bad = 0; }
+
+    if (s_rr.bad >= 2) {
+        char why[112];
+        s_rr.bad = 0;
+        if (!s_rr.fixed && s_rr.radius_m > s_rr.min_m) {
+            snprintf(why, sizeof why, "GPU p90 %.1f ms over %d%% of the %.1f ms target (%d Hz), cpu p90 %.1f ms",
+                     (double)gp, s_rr.shrink_pct, (double)target, hz, (double)cp);
+            rr_set_radius(s_rr.radius_m - s_rr.down_m, why);
+            s_rr.settle = 1;
+        } else {
+            rr_tier_drop(gp, target, hz);
+            s_rr.settle = 3;               /* the new tier's first frames are not representative */
+        }
+    } else if (s_rr.good >= 3) {
+        s_rr.good = 0;
+        if (!s_rr.fixed && s_rr.radius_m < s_rr.max_m) {
+            char why[112];
+            snprintf(why, sizeof why, "GPU p90 %.1f ms under %d%% of the %.1f ms target (%d Hz), cpu p90 %.1f ms",
+                     (double)gp, s_rr.grow_pct, (double)target, hz, (double)cp);
+            rr_set_radius(s_rr.radius_m + s_rr.up_m, why);
+            s_rr.settle = 2;               /* the new ring's tiles feed + BLAS builds over the next frames */
+        }
+    }
+    {   /* a summary line every 10 s (not per frame) */
+        const uint32_t ms = (uint32_t)(now / 1000u);
+        if (!s_rr.sum_ms || ms - s_rr.sum_ms >= 10000u) {
+            s_rr.sum_ms = ms;
+            TD5_LOG_I("rt", "free roam RT radius %d m: GPU p90 %.1f ms, cpu frame p90 %.1f ms, target %.1f ms (%d Hz), "
+                      "tiles %d, tier %d", s_rr.radius_m, (double)gp, (double)cp, (double)target, hz, s_roam_n,
+                      td5_perf_lighting_tier());
+        }
+    }
+}
+
+/* [item 2] VRAM over its budget / a failed BLAS allocation: shrink first, fall back only at the minimum */
+static void rr_pressure(const char *why)
+{
+    rr_init();
+    if (!s_rr.fixed && s_rr.radius_m > s_rr.min_m) {
+        char w[128];
+        snprintf(w, sizeof w, "%s", why);
+        rr_set_radius(s_rr.radius_m - 2 * s_rr.down_m, w);
+        s_rr.settle = 2; s_rr.good = 0;
+        return;
+    }
+    rt_roam_trigger_fallback(why);
+}
+
+static void rr_session_reset(void)
+{
+    rr_init();
+    rr_restore_tier("a new race");
+    s_rr.radius_m = s_rr.fixed ? s_rr.fixed : s_rr.start_m;
+    s_rr.good = s_rr.bad = 0;
+    s_rr.settle = 2;                       /* the session's first windows hold the load wave */
+    s_rr.gn = s_rr.cn = 0;
+    s_rr.win_t0 = 0; s_rr.cpu_last = 0; s_rr.sum_ms = 0;
+    memset(&s_rr.st, 0, sizeof s_rr.st);
+    s_rr.st.radius_lo = s_rr.st.radius_hi = s_rr.radius_m;
+}
+
+void td5_rt_roam_session_end(void)
+{
+    rr_restore_tier("the free-roam session ended");
+    td5_plat_gpu_frame_timing(0);
+}
+
+void td5_rt_roam_radius_stats(TD5_RTRoamRadiusStats *out)
+{
+    if (!out) return;
+    *out = s_rr.st;
+    out->radius_m = s_rr.radius_m;
+    out->min_m = s_rr.min_m; out->max_m = s_rr.max_m;
+    out->dropped = s_rr.dropped;
 }
 
 static void rt_roam_release(RTRoamTile *T)
@@ -1191,7 +1453,7 @@ static void rt_roam_flush(RTRoamTile *T, int layer)
         s_rs.fail++;
         TD5_LOG_W("rt", "RT ROAM: tile %d,%d chunk mesh_create FAILED (verts=%d tris=%d ranges=%d)",
                   T->tx, T->tz, s_acc_nv, s_ra_ntri, nr);
-        rt_roam_trigger_fallback("a BLAS allocation failed (RT vertex/index pool or mesh registry full)");
+        rr_pressure("a BLAS allocation failed (RT vertex/index pool or mesh registry full)");   /* [round G GD item 2] */
     }
     rt_roam_reset_acc();
 }
@@ -1390,6 +1652,7 @@ static void rt_roam_update(int unbounded)
     if (gen != s_roam_gen) { rt_roam_destroy_all(); s_roam_gen = gen; }
     if (!td5_roam_render_began()) { if (s_roam_n) rt_roam_destroy_all(); return; }
     rt_roam_materials();
+    if (!unbounded) rr_frame();   /* [round G GD items 1 + 2] the radius follows the GPU */
     s_roam_frame++;
     td5_roam_render_rt_shift(&sdx, &sdz);
     for (j = 0; j < s_roam_n; j++) s_roam[j].seen = 0;
@@ -1466,7 +1729,7 @@ static void rt_roam_update(int unbounded)
                 char why[96];
                 snprintf(why, sizeof why, "local VRAM %llu MB passed %d%% of the %llu MB budget",
                          use >> 20, rt_roam_vram_pct(), bud >> 20);
-                rt_roam_trigger_fallback(why);
+                rr_pressure(why);   /* [round G GD item 2] shrink first, LOW only at the minimum radius */
             }
         }
     }
@@ -1501,6 +1764,7 @@ void td5_rt_roam_stats_reset(void)
 
 static void rt_roam_session_reset(void)
 {
+    rr_session_reset();   /* [round G GD] the radius starts over, a dropped tier comes back */
     if (s_roam_fallback) TD5_LOG_I("rt", "free roam RT: new race, the LOW fallback of the last session is cleared");
     s_roam_fallback = 0;
     s_roam_slow = 0;

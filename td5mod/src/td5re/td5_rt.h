@@ -32,6 +32,18 @@ int td5_rt_car_cast_shadow(void);
  * either free roam is active (TD5RE_ROAM_RT_CAR_SHADOW, default 1) or TD5RE_RT_CAR_CAST=1.
  * The TLAS car mask and the blob gate both read this, so the two never draw together. */
 int td5_rt_car_shadow_traced(void);
+
+/* [round G GD items 1 + 2] free-roam RT radius controller: stats for the gd rows (since the session start). */
+typedef struct {
+    int   radius_m, min_m, max_m, radius_lo, radius_hi;   /* now, bounds, lowest / highest this session */
+    int   windows, grows, shrinks, to_medium, to_low, tier_blocked, dropped, hz;
+    float last_gpu_p90, last_cpu_p90, gpu_p90_max, target_ms;
+} TD5_RTRoamRadiusStats;
+void td5_rt_roam_radius_stats(TD5_RTRoamRadiusStats *out);
+/* the free-roam session ended (td5_roam_end): a tier the controller dropped comes back */
+void td5_rt_roam_session_end(void);
+/* td5re.ini save: 1 = put the player's LIGHTING fields in place of a session drop (to_user=1) / back (0); 0 = none */
+int  td5_rt_roam_tier_swap(int to_user);
 /* [round G GD item 3] DEV counters since the last reset: frames whose TLAS fed the cars as casters, and
  * TLAS frames in roam (RT active). reset=1 clears first. */
 void td5_rt_car_shadow_stats(int reset, unsigned *cast_frames, unsigned *roam_frames);

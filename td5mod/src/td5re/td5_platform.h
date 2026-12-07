@@ -1057,6 +1057,9 @@ unsigned td5_plat_pso_create_count(void);
 void     td5_plat_pso_mark(void);                                   /* end of a race load */
 void     td5_plat_pso_since_mark(unsigned *creates, unsigned *midframe);
 int  td5_plat_rt_bench_stats(float *rt_p50, float *rt_p95, float *total_p95);
+/* [round G GD item 1] whole-frame GPU ms (two stamps a frame): on/off, and the spans read back since the last take */
+void td5_plat_gpu_frame_timing(int on);
+int  td5_plat_gpu_frame_ms_take(float *out, int max);
 
 /** Upload a texture page to the GPU. Returns 0 on failure. */
 int td5_plat_render_upload_texture(int page_index, const void *pixels, int width, int height, int format);
