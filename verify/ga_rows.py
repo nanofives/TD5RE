@@ -55,7 +55,8 @@ def one_run(tag, rows, envs, cli, timeout, exe, lane=None):
         # several launches can run at once; the cwd stays the worktree (assets resolve from the cwd)
         ld = os.path.join(OUT, "lanes", lane)
         os.makedirs(ld, exist_ok=True)
-        shutil.copyfile(os.path.join(WT, exe), os.path.join(ld, "td5re.exe"))
+        if os.path.abspath(os.path.join(WT, exe)) != os.path.abspath(os.path.join(ld, "td5re.exe")):
+            shutil.copyfile(os.path.join(WT, exe), os.path.join(ld, "td5re.exe"))
         for ini in ("td5re.ini", "td5re_input.ini", "td5re_progress.ini"):
             if os.path.exists(os.path.join(WT, ini)):
                 shutil.copyfile(os.path.join(WT, ini), os.path.join(ld, ini))
@@ -132,7 +133,8 @@ def main():
     a = ap.parse_args()
     for i in range(a.n):
         tag = a.tag if a.n == 1 else f"{a.tag}_{i}"
-        rd = one_run(tag, a.rows, a.env, a.arg, a.timeout, a.exe, a.lane)
+        lane = a.lane if (a.n == 1 or not a.lane) else f"{a.lane}_{i}"   # a just-closed exe can still be locked
+        rd = one_run(tag, a.rows, a.env, a.arg, a.timeout, a.exe, lane)
         report(rd)
     return 0
 
