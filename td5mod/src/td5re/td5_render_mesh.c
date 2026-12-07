@@ -4058,6 +4058,13 @@ static void render_actors_for_view_inner(int view_index)
             const char *pb_nw = td5_render_photobooth_active() ? getenv("TD5RE_PB_NO_WHEELS") : NULL;
             if (pb_nw && pb_nw[0] == '1') {
                 /* no wheels */
+            } else if (ghost_alpha >= 0) {
+                /* [round G GE item 5] the time-trial ghost: the PLAYER's wheels (slot 0: size, rims), as see-through
+                 * as its body (the borrowed traffic slot's own wheels were drawn opaque and traffic-sized) */
+                td5_render_set_actor_draw_alpha(ghost_alpha);
+                if (wheel_overhaul_enabled()) render_vehicle_wheels_unified(actor, 0);
+                else render_vehicle_wheel_billboards(actor, 0);
+                td5_render_set_actor_draw_alpha(255);
             } else if (wheel_overhaul_enabled()) {
                 if (is_racer || wheel_traffic_enabled())
                     render_vehicle_wheels_unified(actor, slot);

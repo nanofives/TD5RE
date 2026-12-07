@@ -1142,6 +1142,10 @@ void td5_replay_ghost_render_begin(void)
     memcpy(&GH.saved, a, sizeof GH.saved);
     gh_pose_of(GH.rk, &cur, &nxt, &has_nxt);
     replay_pose_actor(a, &cur, has_nxt ? &nxt : NULL, -1);
+    {   /* [round G GE item 5] it wears the player's car: the player's car definition too (wheel size), restored at _end */
+        TD5_Actor *pl = td5_game_get_actor(0);
+        if (pl) a->car_definition_ptr = pl->car_definition_ptr;
+    }
     GH.rendering = 1;
 }
 
