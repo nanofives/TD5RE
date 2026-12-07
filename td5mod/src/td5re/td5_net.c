@@ -192,6 +192,9 @@ static int          s_join_nak_reason;                  /* last JOIN_NAK reason 
 static int          s_slot_latency[TD5_NET_MAX_PLAYERS];/* per-slot RTT ms (-1 unknown)        */
 static int          s_slot_rtt_hist[TD5_NET_MAX_PLAYERS][4]; /* [round G GB] last 4 RTT samples (-1 none) */
 static unsigned     s_slot_rtt_n[TD5_NET_MAX_PLAYERS];
+static int          s_slot_start_rtt[TD5_NET_MAX_PLAYERS];   /* [round G GB] DXPSTART -> ACK round trip */
+static void         ls_set_config_delay(int d);
+static int          net_pick_input_delay(void);
 static char         s_slot_name[TD5_NET_MAX_PLAYERS][32];/* client-side roster names           */
 static uint32_t     s_ping_last_ms;                     /* host: last PING broadcast clock     */
 static uint32_t     s_roster_info_last_ms;              /* host: last ROSTER_INFO broadcast    */
@@ -607,6 +610,8 @@ static volatile LONG s_ls_rj_state[TD5_NET_MAX_PLAYERS];
 static volatile LONG s_ls_rj_ready[TD5_NET_MAX_PLAYERS];
 static volatile LONG s_ls_rj_takeover[TD5_NET_MAX_PLAYERS];
 static uint32_t      s_ls_rj_start_ms[TD5_NET_MAX_PLAYERS];   /* worker: DXPSTART re-send clock */
+static uint32_t      s_ls_rj_accept_ms[TD5_NET_MAX_PLAYERS];  /* when the rejoin was accepted (measurements) */
+static uint32_t      s_ls_rj_accept_round[TD5_NET_MAX_PLAYERS];
 static int           s_ls_rj_start_resends[TD5_NET_MAX_PLAYERS];
 static volatile LONG s_ls_race_ending;        /* host: the race-end trigger fired (game thread) */
 static volatile LONG s_ls_finished_mask;      /* host: slots whose car finished (game thread) */
@@ -619,6 +624,8 @@ static uint32_t      s_cl_rj_req_ms;          /* game thread: last DXPHISTREQ */
 static uint32_t      s_cl_rj_req_from;
 static uint32_t      s_cl_rj_contig;          /* game thread: first round not in the store */
 static uint32_t      s_cl_rj_started;         /* round count when the catch-up began (progress) */
+static uint32_t      s_cl_rj_t0;              /* game thread: first replayed round (ms) */
+static int           s_cl_rj_ready_logged;
 static uint32_t      s_ls_applied_rejoin;     /* rejoin_mask of the last completed round */
 #define LS_HIST_PER_DGRAM 20                  /* 24 + 20 * 44 = 904 bytes */
 #define LS_HIST_BURST     8                   /* datagrams per DXPHISTREQ */
@@ -731,6 +738,8 @@ static void ls_begin_lockstep(void)
     s_cl_rj_req_from = 0;
     s_cl_rj_contig = 0;
     s_cl_rj_started = 0;
+    s_cl_rj_t0 = 0;
+    s_cl_rj_ready_logged = 0;
     s_ls_applied_rejoin = 0;
     TD5_LOG_I(NET_LOG, "lockstep: begin (%s), input delay %d round(s)%s",
               s_is_host ? "host" : "client", s_ls_delay,
@@ -838,16 +847,22 @@ static void ls_host_apply_drops(void)
 #ifndef TD5RE_RELEASE
     {   /* [round G GB] DEV: TD5RE_NET_TEST_DROP="slot:round" drops that slot at that
          * round exactly (repeatable drop rows; the dropped peer is told and leaves) */
-        static int parsed = 0, ts = -1;
-        static unsigned tr = 0;
-        if (!parsed) {
+        static int parsed = 0, nd = 0, ts[4];
+        static unsigned tr[4];
+        int k;
+        if (!parsed) {   /* "slot:round[,slot:round...]" (up to 4) */
             const char *e = getenv("TD5RE_NET_TEST_DROP");
             parsed = 1;
-            if (!e || sscanf(e, "%d:%u", &ts, &tr) != 2) ts = -1;
+            while (e && *e && nd < 4 && sscanf(e, "%d:%u", &ts[nd], &tr[nd]) == 2) {
+                nd++;
+                e = strchr(e, ',');
+                if (e) e++;
+            }
         }
-        if (ts > 0 && ts < TD5_NET_MAX_PLAYERS && s_sync_sequence == tr &&
-            !(dropped & (1u << ts)))
-            req |= 1u << ts;
+        for (k = 0; k < nd; k++)
+            if (ts[k] > 0 && ts[k] < TD5_NET_MAX_PLAYERS && s_sync_sequence == tr[k] &&
+                !(dropped & (1u << ts[k])))
+                req |= 1u << ts[k];
     }
 #endif
     for (i = 0; i < TD5_NET_MAX_PLAYERS; i++) {
@@ -1227,6 +1242,12 @@ static void ls_rj_pull(uint32_t now, uint32_t cur)
     req[0] = TD5_DXPHISTREQ;
     req[1] = s_cl_rj_contig;
     req[2] = (latest && cur + 10u >= latest) ? cur : 0xFFFFFFFFu;   /* READY: within 1/3 s of live */
+    if (req[2] != 0xFFFFFFFFu && !s_cl_rj_ready_logged) {
+        uint32_t el = s_cl_rj_t0 ? ls_since(now, s_cl_rj_t0) : 0;
+        s_cl_rj_ready_logged = 1;
+        TD5_LOG_I(NET_LOG, "lockstep: rejoin: READY: replayed %u rounds in %u ms (%.0f rounds/s, %.1fx real time)",
+                  (unsigned)cur, (unsigned)el, el ? cur * 1000.0 / el : 0.0, el ? cur * 1000.0 / el / 30.0 : 0.0);
+    }
     req[3] = 0;
     s_transport_send(0, req, (int)sizeof(req));
     s_cl_rj_req_ms = now;
@@ -1518,7 +1539,10 @@ static void handle_frame(uint32_t sender, const void *data, int size)
             } else if (r >= cur) {
                 s_ls_stats.dup_in++;
             }
-            if (r < cur) {
+            /* [round G GB item 3] with input delay a client's frames run up to delay
+             * rounds ahead of the broadcasts it has, by design: re-send only when it
+             * asks again (a timed-out re-send) or is further behind than that */
+            if (r < cur && ((frame->flags & TD5_NETFRAME_F_RESEND) || r + (uint32_t)s_ls_delay + 1u < cur)) {
                 /* That client is still on round r: it missed broadcast r (and
                  * maybe the next ones). Re-send them from the round store. */
                 uint32_t q;
@@ -1693,6 +1717,17 @@ static void race_config_publish(const void *src)
  * RESTART still re-runs the same track/cars/opponents while its RNG-seeded
  * picks (cop-chase cop, wheel styles, traffic pattern) draw fresh, matching
  * local MP's existing GetTickCount()-per-restart behaviour. */
+/* [round G GB item 3] the race's input delay, from the host's decision at the
+ * last ACK (host) or the START_CONFIRM (client); same seqlock as the seed. */
+static void ls_set_config_delay(int d)
+{
+    if (d < 0) d = 0;
+    if (d > (int)TD5_NETFRAME_IN_MAX - 1) d = (int)TD5_NETFRAME_IN_MAX - 1;
+    InterlockedIncrement(&s_race_config_seq);
+    s_race_config.input_delay = d;
+    InterlockedIncrement(&s_race_config_seq);
+}
+
 void td5_net_update_race_seed(uint32_t new_seed)
 {
     InterlockedIncrement(&s_race_config_seq);            /* enter write (odd)  */
@@ -1869,7 +1904,7 @@ static void handle_ack_reply(uint32_t sender, const void *data, int size)
             return;
         bit = 1u << slot;
         if (s_active) {
-            uint32_t confirm = TD5_DXPSTART_CONFIRM;
+            uint32_t confirm[2] = { TD5_DXPSTART_CONFIRM, 0 };
             /* [round G GB item 1] a rejoiner loaded the race: it replays from here */
             if (InterlockedCompareExchange(&s_ls_rj_state[slot], RJ_SYNCING, RJ_STARTING) == RJ_STARTING) {
                 InterlockedExchange(&s_ls_heard_ms[slot], (LONG)ls_now());
@@ -1878,19 +1913,25 @@ static void handle_ack_reply(uint32_t sender, const void *data, int size)
             } else {
                 s_ls_stats.start_resends++;
             }
-            if (s_transport_send) s_transport_send(sender, &confirm, 4);
+            confirm[1] = (uint32_t)s_ls_delay;   /* [round G GB item 3] this race's input delay */
+            if (s_transport_send) s_transport_send(sender, confirm, 8);
             return;
         }
         if (!((uint32_t)s_ls_start_unacked & bit))
             return;                                   /* duplicate, or not this race */
+        /* [round G GB item 3] the START -> ACK round trip is one more measurement of
+         * this client's link, taken right before the race (the lobby pings may be few) */
+        s_slot_start_rtt[slot] = (int)ls_since(ls_now(), s_ls_start_last_ms);
         left = (uint32_t)InterlockedAnd(&s_ls_start_unacked, ~(LONG)bit) & ~bit;
         TD5_LOG_I(NET_LOG, "DXPACK_REPLY: slot %d acked (waiting on 0x%X)", slot, (unsigned)left);
         if (left == 0) {
-            uint32_t confirm[1] = { TD5_DXPSTART_CONFIRM };
+            uint32_t confirm[2] = { TD5_DXPSTART_CONFIRM, 0 };
+            confirm[1] = (uint32_t)net_pick_input_delay();   /* [round G GB item 3] decided now */
+            ls_set_config_delay((int)confirm[1]);
             ls_begin_lockstep();
             s_sync_sequence = 0;
             s_active = 1;
-            send_to_all(TD5_DXPSTART_CONFIRM, confirm, 4);
+            send_to_all(TD5_DXPSTART_CONFIRM, confirm, 8);
             SetEvent(s_evt_sync);
         }
         return;
@@ -1931,6 +1972,8 @@ static void handle_start_confirm(uint32_t sender, const void *data, int size)
             s_ls_stats.dup_in++;
             return;
         }
+        if (data && size >= 8)   /* [round G GB item 3] the race's input delay rides the CONFIRM */
+            ls_set_config_delay((int)((const uint32_t *)data)[1]);
         ls_begin_lockstep();
         InterlockedExchange(&s_ls_cl_start_acked, 0);
         s_client_last_host_ms = ls_now();
@@ -2056,8 +2099,14 @@ static void handle_hist_req(uint32_t sender, const void *data, int size)
     from = q[1];
     if (q[2] != 0xFFFFFFFFu && st == RJ_SYNCING && !s_ls_rj_ready[slot]) {
         InterlockedExchange(&s_ls_rj_ready[slot], 1);
-        TD5_LOG_I(NET_LOG, "lockstep: slot %d rejoiner READY at its round %u (host round %u)",
-                  slot, (unsigned)q[2], (unsigned)s_sync_sequence);
+        {
+            uint32_t el = ls_since(ls_now(), s_ls_rj_accept_ms[slot]);
+            uint32_t ran = s_sync_sequence - s_ls_rj_accept_round[slot];
+            TD5_LOG_I(NET_LOG, "lockstep: slot %d rejoiner READY at its round %u (host round %u): "
+                      "%u ms after the rejoin was accepted, the race went on %u rounds meanwhile (%.1f rounds/s)",
+                      slot, (unsigned)q[2], (unsigned)s_sync_sequence, (unsigned)el, (unsigned)ran,
+                      el ? ran * 1000.0 / el : 0.0);
+        }
     }
     latest = *(volatile uint32_t *)&s_sync_sequence;    /* rounds merged so far */
     t = (st == RJ_SCHEDULED) ? (uint32_t)s_ls_rj_takeover[slot] : 0xFFFFFFFFu;
@@ -3377,6 +3426,8 @@ static void ws2_accept_join(const SOCKADDR_IN *from_addr, const char *name,
                 InterlockedExchange(&s_ls_rj_state[rs], RJ_STARTING);
                 s_ls_rj_start_ms[rs] = 0;          /* the worker sends the race start now */
                 s_ls_rj_start_resends[rs] = 0;
+                s_ls_rj_accept_ms[rs] = ls_now();
+                s_ls_rj_accept_round[rs] = s_sync_sequence;
                 TD5_LOG_I(NET_LOG, "Rejoin accepted: slot %d \"%s\" at round %u (it replays the race)",
                           rs, s_roster[rs].name, (unsigned)s_sync_sequence);
             }
@@ -5217,6 +5268,7 @@ int td5_net_client_frame_nb(uint32_t *control_bits, float *frame_dt)
                     }
                     return 0;
                 }
+                if (!s_cl_rj_t0) s_cl_rj_t0 = now;
                 goto consume;
             }
         }
@@ -5543,8 +5595,8 @@ int td5_net_get_race_config(TD5_NetRaceConfig *out)
  * 23 ms round trip (LAN, unchanged), else the rounds needed to cover the worst
  * client's round trip + 10 ms of jitter, minus the one round the sim already
  * absorbs: ceil((rtt + 10) / 33.3) - 1, clamped to 0..6. The worst of each
- * client's last 4 lobby pings counts, so the pick is re-measured at every race
- * start. TD5RE_NET_INPUT_DELAY=0..6 on the host forces it (-1 = auto). */
+ * client's last 4 lobby pings and its DXPSTART -> ACK round trip counts, so the
+ * pick is re-measured at every race start. TD5RE_NET_INPUT_DELAY=0..6 on the host forces it (-1 = auto). */
 static int net_pick_input_delay(void)
 {
     int forced = td5_env_int("TD5RE_NET_INPUT_DELAY", -1, -1, 6);
@@ -5556,13 +5608,14 @@ static int net_pick_input_delay(void)
             if (v > worst) { worst = v; worst_slot = i; }
         }
         if (s_slot_latency[i] > worst) { worst = s_slot_latency[i]; worst_slot = i; }
+        if (s_slot_start_rtt[i] > worst) { worst = s_slot_start_rtt[i]; worst_slot = i; }
     }
     d = ((worst + 10) * 3 + 99) / 100;    /* ceil((rtt + 10) / 33.3) */
     d = (worst <= 23) ? 0 : d - 1;
     if (d < 0) d = 0;
     if (d > 6) d = 6;
     if (forced >= 0) d = forced;
-    TD5_LOG_I(NET_LOG, "input delay: %d round(s) (%s; worst lobby round trip %d ms, slot %d)",
+    TD5_LOG_I(NET_LOG, "input delay: %d round(s) (%s; worst round trip %d ms, slot %d; lobby pings + race start)",
               d, forced >= 0 ? "forced by TD5RE_NET_INPUT_DELAY" : "auto", worst, worst_slot);
     return d;
 }
@@ -5627,8 +5680,11 @@ int td5_net_send(TD5_NetMsgType type, const void *data, int size)
         /* S31: archive the race config we are about to broadcast so the
          * host's own launch path reads the exact bytes the clients get. */
         if (data && size >= (int)sizeof(TD5_NetRaceConfig)) {
-            int32_t d = (int32_t)net_pick_input_delay();   /* [round G GB item 3] */
+            /* [round G GB item 3] the input delay is decided when every client has
+             * ACKed (one more round-trip sample) and rides START_CONFIRM */
+            int32_t d = 0;
             memcpy(buf + 4 + offsetof(TD5_NetRaceConfig, input_delay), &d, sizeof(d));
+            memset(s_slot_start_rtt, 0, sizeof(s_slot_start_rtt));
             race_config_publish(buf + 4);
         }
         {

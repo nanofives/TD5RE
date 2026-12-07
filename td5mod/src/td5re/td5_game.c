@@ -374,6 +374,7 @@ static RaceSlotState s_slot_state[TD5_MAX_RACER_SLOTS];
 /* [round G GB item 1] net slots handed to the AI after a drop (see net_apply_slot_drivers) */
 static uint32_t s_net_ai_slots;
 static uint32_t s_net_fin_at_drop;   /* slots that had already finished when they dropped */
+static uint32_t s_net_drop_seen;     /* TD5RE_NET_DROP_AI=0: the drop mask last seen (logs only) */
 static void net_apply_slot_drivers(uint32_t dropped, const char *why);
 static int  net_slot_dnf(int slot);
 static void net_dnf_to_back(void);
@@ -5642,6 +5643,7 @@ static void init_race_viewports_and_hud(void)
      * slots already on the AI (the lockstep and its dropped mask carry over). */
     s_net_ai_slots = 0;
     s_net_fin_at_drop = 0;
+    s_net_drop_seen = 0;
     if (g_td5.network_active)
         net_apply_slot_drivers(td5_net_dropped_mask(), "race init");
 
@@ -7267,7 +7269,16 @@ static int net_drop_ai_on(void)
 static void net_apply_slot_drivers(uint32_t dropped, const char *why)
 {
     int i;
-    if (!g_td5.network_active || !net_drop_ai_on()) return;
+    if (!g_td5.network_active) return;
+    if (!net_drop_ai_on()) {   /* no AI driver: only say when a dropped player is back */
+        uint32_t back = s_net_drop_seen & ~dropped;
+        for (i = 0; i < TD5_NET_MAX_PLAYERS && back; i++)
+            if (back & (1u << i))
+                TD5_LOG_I(LOG_TAG, "NET DRIVER: slot %d -> player at sim tick %d (%s; rejoin, no AI)",
+                          i, (int)g_td5.simulation_tick_counter, why);
+        s_net_drop_seen = dropped;
+        return;
+    }
     if (s_net_ai_slots && (g_td5.simulation_tick_counter % 150u) == 0u &&
         g_td5.race_end_fade_state == 0) {   /* the race's tail rounds differ per peer */
         for (i = 0; i < TD5_NET_MAX_PLAYERS && i < TD5_MAX_RACER_SLOTS; i++) {

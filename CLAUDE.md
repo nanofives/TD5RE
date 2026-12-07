@@ -367,6 +367,7 @@ comment — regenerate after adding/splitting modules with
 | `td5_tg_road.c` | auto-track ROAD on the WORLD: terrain-steered centerline walk, structure table (bridge/tunnel by terrain, not by hash), grade-limited terrain-following elevation, road-bed conform |
 | `td5_tg_network.c` | auto-track STREET NETWORK: planar road graph (city streets, avenues, back streets, bend continuations, country loops, underpass crossings) validated on the world occupancy raster; the (span,side) street authority; NETWORK.JSON |
 | `td5_tg_branch.c` | auto-track BRANCHES: fork corridors, long diverging branch, carriageway query, branch pavement + avenue divider |
+| `td5_tg_divided.c` | auto-track DIVIDED stretches: an oncoming carriageway apart from the race road (PORT-ONLY, round F FD feature 5) |
 | `td5_tg_guard.c` | auto-track GUARD: on-road geometry backstop, MESHTAG sidecar, pavement provenance marks, over-water / coast audits |
 | `td5_tg_city.c` | auto-track CITY: bend-fold authority, facade walls, turn continuation, pavement geometry, run-end census, side-street occupancy, street furniture |
 | `td5_tg_s3d.c` | GEO: OSM Simple 3D Buildings mass + roof for FREE ROAM (PORT-ONLY, roam JC). |
@@ -408,6 +409,7 @@ comment — regenerate after adding/splitting modules with
 | `td5_assetsrc.c` | Editable-source "pack-on-load" asset layer. |
 | `td5_carbalance.c` | tracked per-car carparam corrections (PORT-ONLY). |
 | `td5_mods.c` | the MODS folder: drop-in mods with a manifest and a load order (PORT-ONLY). |
+| `td5_mods_share.c` | netplay MOD DOWNLOAD (PORT-ONLY, round G GB item 4). |
 | `td5_script.c` | MOD SCRIPTING: sandboxed Lua 5.4 per mod, run at sim ticks (PORT-ONLY). |
 | `td5_lua_vendor.c` | (vendored third-party) Lua 5.4.7 compiled as ONE translation unit |
 | `td5_customcar.c` | drop-in custom-car discovery (see td5_customcar.h). |
