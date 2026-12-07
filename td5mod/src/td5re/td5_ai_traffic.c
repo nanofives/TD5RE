@@ -2288,7 +2288,12 @@ void racer_wall_release(int slot)
     if (s_wr_rest[slot] > 0) s_wr_rest[slot]--;
 
     if (s_wr_phase[slot] == WR_IDLE) {
-        if (age >= 0 && age <= 3 && aspd < WR_SLOW_SPEED && s_racer_has_moved[slot]) {
+        /* not while this car is touching another one: the car-on-car logic (and the car ahead moving off) comes first,
+         * and a peel at full throttle would drive into it */
+        static int s_wr_car = -1;
+        if (s_wr_car < 0) s_wr_car = td5_env_int("TD5RE_AI_WALL_RELEASE_CAR", 1, 0, 1);
+        if (age >= 0 && age <= 3 && aspd < WR_SLOW_SPEED && s_racer_has_moved[slot] &&
+            (!s_wr_car || s_racer_contact_load[slot] == 0)) {
             if (s_wr_cnt[slot] < 30000) s_wr_cnt[slot]++;
         } else if (s_wr_cnt[slot] > 0) {
             s_wr_cnt[slot] = (int16_t)(s_wr_cnt[slot] > 2 ? s_wr_cnt[slot] - 2 : 0);
@@ -7643,13 +7648,14 @@ void td5_ai_progress_watch_tick(void)
                 const HaDosRec *r = &s_ha_dos[slot][(s_ha_dos_n[slot] - 1) % HA_DOS_N];
                 if (r->raw >= tr_lo && r->raw <= tr_hi)
                     TD5_LOG_I(LOG_TAG, "ha_tr: tick=%u raw=%d ty=%d sub=%d/%d dl=%d dr=%d v=%d lat=%d steer=%d thr=%d brk=%d wall=%d/%d peer=%d "
-                              "mode=%d self=%d tgt=%d cu=%d base=%d avoid=%d x=%d z=%d y=%d yaw=%d tang=%d tspan=%d wcb=%d avy=%d air=%d vm=%d gear=%d rpm=%d thrst=%d hb=%d",
+                              "mode=%d self=%d tgt=%d cu=%d base=%d avoid=%d x=%d z=%d y=%d yaw=%d tang=%d tspan=%d wcb=%d avy=%d air=%d vm=%d gear=%d rpm=%d thrst=%d hb=%d surf=%d slow=%d",
                               (unsigned)r->tick, r->raw, r->type, r->sub, r->lanes, r->dl, r->dr, r->v, r->lat, (int)r->steer, r->thr,
                               r->brake, r->wall_age, r->wall_side, r->peer, r->mode, r->self, r->tgt, r->cu, r->base, r->avoid,
                               (int)r->x, (int)r->z, (int)(ac->world_pos.y >> 8), r->yaw, r->tang, r->tspan,
                               (int)ac->wheel_contact_bitmask, (int)ac->angular_velocity_yaw, (int)ac->airborne_frame_counter,
                               (int)ac->vehicle_mode, (int)ac->current_gear, (int)ac->engine_speed_accum, (int)ac->throttle_state,
-                              (int)ac->handbrake_flag);
+                              (int)ac->handbrake_flag, td5_track_get_span_lane_surface(r->raw, r->sub),
+                              td5_track_surface_is_slow(td5_track_get_span_lane_surface(r->raw, r->sub)));
             }
         }
         acc = (int32_t)(int16_t)ACTOR_I16(a, ACTOR_SPAN_ACCUM);

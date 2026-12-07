@@ -5937,6 +5937,135 @@ int td5_track_traffic_next_span(int span_idx, int sub_lane, int forward, int *ou
     return dst;
 }
 
+/* ===== [round H HA step 2] LANE COORDINATES (PORT-ONLY helpers for the racer AI) =====
+ * A lateral position as a LANE COORDINATE: lane index + fraction inside that lane, on the span's route frame (the
+ * near row, the frame td5_track_sample_target_point and td5_track_get_span_route_frame use). Unlike a fraction of the
+ * road width it means the same lane on the next span whatever its width, and it maps through a fork, a corridor end
+ * and a lane drop exactly as the walker maps a car's sub-lane [CONFIRMED @ 0x004440F0: type 8 sub >= next lanes ->
+ * link, sub += dest lanes - cur lanes; type 10 the same; else sub += base nibble - dest base nibble]. */
+static int lane_row(int span, int *lvi)
+{
+    const TD5_StripSpan *sp;
+    int n, t;
+    if (!s_span_array || !s_vertex_table || span < 0 || span >= s_span_count) return 0;
+    sp = &s_span_array[span];
+    n = span_lane_count(sp);
+    t = sp->span_type;
+    if (t >= 0 && t < 12) n += (int)k_target_vertex_offsets[t][0];
+    if (n < 1) n = 1;
+    if (lvi) *lvi = (int)sp->left_vertex_index;
+    return n;
+}
+/* Lanes of `span`'s route frame (the near row). 0 = no geometry. */
+int td5_track_row_lanes(int span) { return lane_row(span, NULL); }
+/* position (0..1 across the frame) of row vertex i, by projection on the frame's left -> right axis */
+static double lane_vertex_u(int lvi, int n, int i)
+{
+    const TD5_StripVertex *a = vertex_at(lvi), *b = vertex_at(lvi + n), *v = vertex_at(lvi + i);
+    double ex, ez, w2;
+    if (!a || !b || !v) return (double)i / (double)n;
+    ex = (double)b->x - a->x; ez = (double)b->z - a->z;
+    w2 = ex * ex + ez * ez;
+    if (w2 < 1.0) return (double)i / (double)n;
+    return (((double)v->x - a->x) * ex + ((double)v->z - a->z) * ez) / w2;
+}
+/* Road fraction (0 = left rail) of lane coordinate `lane` on `span`. */
+double td5_track_lane_to_u(int span, double lane)
+{
+    int lvi = 0, n = lane_row(span, &lvi), i;
+    double f, u0, u1;
+    if (n <= 0) return 0.5;
+    if (lane < 0.0) lane = 0.0;
+    if (lane > (double)n) lane = (double)n;
+    i = (int)lane; if (i >= n) i = n - 1;
+    f = lane - (double)i;
+    u0 = lane_vertex_u(lvi, n, i); u1 = lane_vertex_u(lvi, n, i + 1);
+    return u0 + (u1 - u0) * f;
+}
+/* Lane coordinate of road fraction `u` on `span`. */
+double td5_track_u_to_lane(int span, double u)
+{
+    int lvi = 0, n = lane_row(span, &lvi), i;
+    if (n <= 0) return 0.5;
+    if (u <= 0.0) return 0.0;
+    if (u >= 1.0) return (double)n;
+    for (i = 0; i < n; i++) {
+        const double u0 = lane_vertex_u(lvi, n, i), u1 = lane_vertex_u(lvi, n, i + 1);
+        if (u < u1 || i == n - 1) {
+            double f = (u1 - u0 > 1e-9) ? (u - u0) / (u1 - u0) : 0.5;
+            if (f < 0.0) f = 0.0;
+            if (f > 1.0) f = 1.0;
+            return (double)i + f;
+        }
+    }
+    return (double)n * u;
+}
+/* One step FORWARD along the path of a car in lane coordinate *lane of `span`: returns the span it reaches and
+ * re-expresses *lane there (a lane that ends puts the car in the middle of the edge lane that goes on). -1 at the end
+ * of a point-to-point ring or on bad data. *changed (optional): bit 0 = the step passes a ROAD JUNCTION (a fork span,
+ * a corridor's last span, or it lands on a rejoin span), bit 1 = the lanes changed some other way (a lane that ends
+ * or begins). */
+int td5_track_lane_walk(int span, double *lane, int *changed)
+{
+    const TD5_StripSpan *sp;
+    int n, sub, nsub = 0, dst, dn, ring = g_td5.track_span_ring_length;
+    double f;
+    if (changed) *changed = 0;
+    if (!s_span_array || span < 0 || span >= s_span_count || !lane) return -1;
+    sp = &s_span_array[span];
+    n = span_lane_count(sp); if (n < 1) n = 1;
+    sub = (int)*lane; if (sub < 0) sub = 0; if (sub >= n) sub = n - 1;
+    f = *lane - (double)sub; if (f < 0.0) f = 0.0; if (f > 1.0) f = 1.0;
+    dst = td5_track_traffic_next_span(span, sub, 1, &nsub);
+    if (dst >= 0) {
+        if (changed) *changed |= 1;
+    } else {
+        dst = span + 1;
+        if (ring > 0 && ring <= s_span_count && span < ring && dst >= ring) {
+            if (g_td5.track_type != TD5_TRACK_CIRCUIT) return -1;
+            dst = 0;
+        }
+        if (dst >= s_span_count) return -1;
+        nsub = sub + span_height_offset(sp) - span_height_offset(&s_span_array[dst]);
+    }
+    dn = lane_row(dst, NULL);
+    if (dn <= 0) return -1;
+    if (nsub < 0)   { nsub = 0;      f = 0.5; }
+    if (nsub >= dn) { nsub = dn - 1; f = 0.5; }
+    if (changed) {
+        if (sp->span_type == 8 || sp->span_type == 10 || s_span_array[dst].span_type == 11) *changed |= 1;
+        else if (dn != lane_row(span, NULL) || sp->span_type >= 2) *changed |= 2;
+    }
+    *lane = (double)nsub + f;
+    return dst;
+}
+/* A type-8 fork whose span is its main road's lanes plus its corridor's lanes side by side, corridor on the high
+ * lanes (the walker's rule): *main_lanes = lanes of the road that goes on (span + 1), *branch = the corridor's first
+ * span. 0 for anything else (a left fork of a generated track, a reverse native circuit, bad links). */
+int td5_track_fork_split(int span, int *main_lanes, int *branch)
+{
+    const TD5_StripSpan *sp;
+    int lf, lm, lb, b;
+    if (!s_span_array || span < 0 || span + 1 >= s_span_count) return 0;
+    sp = &s_span_array[span];
+    if (sp->span_type != 8) return 0;
+    if (fork_is_left(span) || (g_td5.reverse_direction && g_active_td6_level == 0)) return 0;
+    b = (int)sp->link_next;
+    if (b < 0 || b >= s_span_count) return 0;
+    lf = span_lane_count(sp); lm = span_lane_count(&s_span_array[span + 1]); lb = span_lane_count(&s_span_array[b]);
+    if (lm < 1 || lb < 1 || lm + lb != lf) return 0;
+    if (main_lanes) *main_lanes = lm;
+    if (branch) *branch = b;
+    return 1;
+}
+/* Lane coordinate on `span` of the boundary between lanes k-1 and k of span `ref` (by the base-nibble lane numbering
+ * the walker keeps across plain spans). */
+double td5_track_lane_edge_on(int span, int ref, int k)
+{
+    if (!s_span_array || span < 0 || span >= s_span_count || ref < 0 || ref >= s_span_count) return (double)k;
+    return (double)(k + span_height_offset(&s_span_array[ref]) - span_height_offset(&s_span_array[span]));
+}
+
 static int resolve_neighbor(int span_idx, int *sub_lane, uint8_t crossing_bit,
                             int32_t pos_x, int32_t pos_z)
 {
