@@ -398,7 +398,10 @@ typedef struct {
      *                               weather is RAIN, the wet grip is on (td5_weather_grip_pct < 100 on a strip race),
      *                               slot 0 finished. The note has every car's finish tick, stalls and spins (the dry
      *                               race stalls too: 6 on Moscow, 3 on Keswick, so stalls are reported, not judged).
-     *                               Control: TD5RE_SELFTEST_G2_CITY_ONLY=1 (grip 100 on a strip race) must FAIL. */
+     *                               Control: TD5RE_SELFTEST_G2_CITY_ONLY=1 (grip 100 on a strip race) must FAIL.
+     *   5 g5-smart-line-honolulu   : [round G GC item 5] Honolulu forward (config 8, off the round F FF list), full
+     *                               field, natural finish, default knobs: PASS = the line is on by default and slot 0
+     *                               finished. Control: TD5RE_SELFTEST_G5_SHIPLIST=1 (the old list: line off) must FAIL. */
     int zc_check;
     /* [round F FF] MODS folder rows, 1..5 (see st_ff_arm): ff-mods-order, -override, -broken,
      * -escape, -disabled. The fixture is judged before the race; the race runs with it live. */
@@ -950,6 +953,11 @@ static const RaceScenario k_races[] = {
       .traffic=0, .opponents=5, .difficulty=1, .checkpoint_timers=0,
       .car_damage=0, .lane_assist=0, .auto_gearbox=1, .mp_mode=-1,
       .natural_finish=1, .depth=ST_DEPTH_RUN_FINISH, .zc_check=4 },
+    /* [round G GC item 5] the line on a configuration it was not on before (Honolulu: -11% with the line, sweep) */
+    { .name="g5-smart-line-honolulu",      .track=8,  .car=-1, .game_type=0, .player_is_ai=1,
+      .traffic=0, .opponents=5, .difficulty=1, .checkpoint_timers=0,
+      .car_damage=0, .lane_assist=0, .auto_gearbox=1, .mp_mode=-1,
+      .natural_finish=1, .depth=ST_DEPTH_RUN_FINISH, .zc_check=5 },
     { .name="zc-line-forced-tokyo",        .track=9,  .car=-1, .game_type=0, .player_is_ai=1,
       .traffic=0, .opponents=0, .difficulty=1, .checkpoint_timers=0,
       .car_damage=0, .lane_assist=0, .auto_gearbox=1, .mp_mode=-1,
@@ -2802,6 +2810,11 @@ static int st_zc_verdict(const RaceScenario *sc, char *out, size_t cap)
         if (s == 0) { fin0 = f; t0 = ft; }
         stalls += st; spins += sp;
     }
+    if (sc->zc_check == 5) {   /* [round G GC item 5] the line on by default on a config off the old list */
+        snprintf(out, cap, "line=%d slot0_fin=%d finish_tick=%d stalls=%d spins=%d (all cars)", line, fin0, t0, stalls, spins);
+        TD5_LOG_I(LOG_TAG, "g5 verdict %s: %s", sc->name, out);
+        return !(line && fin0);
+    }
     if (sc->zc_check == 4) {   /* [round G GC item 2] rain grip on a stock rain track */
         const int grip = td5_weather_grip_pct(), wet = (g_td5.weather == TD5_WEATHER_RAIN);
         int o;
@@ -4497,13 +4510,19 @@ static void st_apply_scenario(const RaceScenario *sc)
         /* [round F FD item 2] the zc rows time ONE car (slot 0) against a limit measured with the old fork draw; with
          * the per-car mix (TD5RE_AI_BRANCH_RNG_MIX, default 1) that car's branch picks change its route length, which
          * outweighs the line (Tokyo: line on 8480, line off 8051). Measure the line, not the fork draw: old draw here. */
-        if (sc->zc_check != 4 && !getenv("TD5RE_AI_BRANCH_RNG_MIX")) { _putenv("TD5RE_AI_BRANCH_RNG_MIX=0"); s_zc_mix_by_us = 1; }
+        if (sc->zc_check < 4 && !getenv("TD5RE_AI_BRANCH_RNG_MIX")) { _putenv("TD5RE_AI_BRANCH_RNG_MIX=0"); s_zc_mix_by_us = 1; }
         /* [integ round Z] both rows force the line: Tokyo came off the default list in the check 3
          * re-measure, and the row tests the line itself (its control is TD5RE_AI_SMART_LINE=0) */
         if (sc->zc_check == 2) _putenv("TD5RE_AI_SMART_LINE_TRACKS=all");   /* forced: Tokyo is off the list */
         /* [round G GC item 2] the g2 rain rows test the wet grip on a strip race: scope "every rain race" for the row
          * (the default is free roam only until decided); TD5RE_SELFTEST_G2_CITY_ONLY=1 is the control (it must FAIL) */
         if (sc->zc_check == 4) td5_weather_dev_force_scope(td5_env_int("TD5RE_SELFTEST_G2_CITY_ONLY", 0, 0, 1) ? 0 : 1);
+        /* [round G GC item 5] control of g5-smart-line-honolulu: the per-row reset clears TD5RE_AI_SMART_LINE_TRACKS, so
+         * the old list is asked for here (TD5RE_SELFTEST_G5_SHIPLIST=1): the line is off at Honolulu, the row must FAIL */
+        if (sc->zc_check == 5 && td5_env_int("TD5RE_SELFTEST_G5_SHIPLIST", 0, 0, 1)) {
+            _putenv("TD5RE_AI_SMART_LINE_TRACKS=shiplist");
+            TD5_LOG_I(LOG_TAG, "%s: CONTROL, the round F FF list (TD5RE_SELFTEST_G5_SHIPLIST)", sc->name);
+        }
         /* [integ round Z] control of zc-smart-newcastle-shipped: TD5RE_SELFTEST_ZC1_FORCE_LINE=1 forces the
          * line on at Newcastle (the per-row reset clears TD5RE_AI_SMART_LINE_TRACKS, so it is set here) */
         if (sc->zc_check == 1 && td5_env_flag_off("TD5RE_SELFTEST_ZC1_FORCE_LINE")) {

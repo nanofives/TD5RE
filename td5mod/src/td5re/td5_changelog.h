@@ -42,6 +42,8 @@ static const TD5_ChangelogLine k_changelog_lines[] = {
     { CL_ITEM,    "  HIGH than 60 Hz)." },
     { CL_ITEM,    "Ray tracing keeps its shapes in pooled GPU" },
     { CL_ITEM,    "  memory (on since a 4-round soak with no hang)." },
+    { CL_ITEM,    "AI: the SMART racing line runs on every track" },
+    { CL_ITEM,    "  and direction, generated tracks included." },
     { CL_BLANK,   "" },
     { CL_DATE,    "December 6 (round F)" },
     { CL_ITEM,    "AUTO TRACK: shortcuts. On some seeds the road" },
