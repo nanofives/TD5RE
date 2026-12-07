@@ -6,6 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
+#include <stdint.h>
 
 #include "td5_trackgen_internal.h"   /* TG_Buf, TD5_TG_PREFAB_N, tg_prefab_half_width / _depth, tg_prefab_name */
 #include "td5_tg_geo_bld.h"          /* tg_prefab_write_piece, tg_prefab_city_ok                               */
@@ -163,6 +164,8 @@ int td5_roam_setpiece_area(TG_TileCtx *c, double area_id, double area_m2, const 
         double amax = 0.0;
         int nc = 0, pick, chosen = -1;
         SpCand *cand = (SpCand *)malloc((size_t)(2 * SP_GRID_MAX) * sizeof(SpCand));   /* [round G GC item 4] best-first */
+        uint64_t us_score = 0, us_test = 0, tq;   /* [round G GC item 4] where the search spends its time */
+        long n_score = 0, n_test = 0;
         for (pi = 0; pi < np; pi++) {
             const int pf = pool[pi];
             const double hx = tg_prefab_half_width(pf), hz = tg_prefab_half_depth(pf);
@@ -177,6 +180,7 @@ int td5_roam_setpiece_area(TG_TileCtx *c, double area_id, double area_m2, const 
                  * the earliest in scan order among equals: so does this order (clearance down, scan index up). With
                  * every park hosting a piece the scan cost up to 1.4 s on a tile; =0 = the scan. */
                 int ncand = 0, ci;
+                tq = td5_plat_time_us();
                 for (q = 0; q < 2; q++) {
                     const double yaw = axis + (double)q * (SP_PI * 0.5) + (double)((h >> 4) & 1u) * SP_PI;
                     const double ca = cos(yaw), sa = sin(yaw);
@@ -196,9 +200,13 @@ int td5_roam_setpiece_area(TG_TileCtx *c, double area_id, double area_m2, const 
                         }
                 }
                 qsort(cand, (size_t)ncand, sizeof cand[0], sp_cand_cmp);
+                n_score += ncand;
+                us_score += td5_plat_time_us() - tq;
+                tq = td5_plat_time_us();
                 for (ci = 0; ci < ncand; ci++) {
                     double x[4], z[4];
                     const SpCand *k = &cand[ci];
+                    n_test++;
                     sp_rect(k->gx, k->gz, k->ca, k->sa, hx, hz, SP_MARGIN, x, z);
                     if (blocked && blocked(u, x, z)) continue;
                     sp_rect(k->gx, k->gz, k->ca, k->sa, hx, hz, 0.0, x, z);
@@ -206,6 +214,7 @@ int td5_roam_setpiece_area(TG_TileCtx *c, double area_id, double area_m2, const 
                     best = k->cl; bx = k->gx; bz = k->gz; bca = k->ca; bsa = k->sa;
                     break;
                 }
+                us_test += td5_plat_time_us() - tq;
             } else
             for (q = 0; q < 2; q++) {           /* a rectangle fits the same turned 180 deg: two yaws, the flip by the hash */
                 const double yaw = axis + (double)q * (SP_PI * 0.5) + (double)((h >> 4) & 1u) * SP_PI;
@@ -280,12 +289,21 @@ int td5_roam_setpiece_area(TG_TileCtx *c, double area_id, double area_m2, const 
                 int tx, tz; int32_t ox, oz;
                 roam_ctx_origin(c, &tx, &tz, &ox, &oz);
                 TD5_LOG_I(LOG_TAG, "[ROAM SETPIECE] tile %d,%d park %.0f (%.0f m2) -> %s at place (%.0f,%.0f) yaw %.0f deg, "
-                          "clearance %.1f m, %d candidate(s)", tx, tz, area_id, area_m2, tg_prefab_name(pf), bx + (double)ox,
-                          bz + (double)oz, atan2(bsa, bca) * 180.0 / SP_PI, (best + SP_MARGIN) / SP_UPM, nc);
+                          "clearance %.1f m, %d candidate(s); search %d piece(s) score %ld spots %.1f ms, tested %ld %.1f ms",
+                          tx, tz, area_id, area_m2, tg_prefab_name(pf), bx + (double)ox,
+                          bz + (double)oz, atan2(bsa, bca) * 180.0 / SP_PI, (best + SP_MARGIN) / SP_UPM, nc, np, n_score,
+                          (double)us_score / 1000.0, n_test, (double)us_test / 1000.0);
             }
             return 1;
         }
         free(cand);
+        {
+            int tx, tz; int32_t ox, oz;
+            roam_ctx_origin(c, &tx, &tz, &ox, &oz);
+            TD5_LOG_I(LOG_TAG, "[ROAM SETPIECE] tile %d,%d park %.0f (%.0f m2): no spot; search %d piece(s) score %ld spots %.1f ms, "
+                      "tested %ld %.1f ms", tx, tz, area_id, area_m2, np, n_score, (double)us_score / 1000.0, n_test,
+                      (double)us_test / 1000.0);
+        }
     }
     st->no_fit++;
     return 0;

@@ -55,7 +55,7 @@ def main():
         env = {k: v for k, v in os.environ.items() if not k.startswith("TD5RE_")}
         env.update({"TD5RE_WINDOW_TITLE": title, "TD5RE_SELFTEST_ROWS": a.rows, "TD5RE_TICK_HASH": "1",
                     "TD5RE_TICK_HASH_FILE": os.path.join(lane, "log", "tickhash.csv")})
-        for kv in a.env.split(","):
+        for kv in a.env.split(";" if ";" in a.env else ","):   # ";" when a value holds a comma (lat,lon)
             if "=" in kv:
                 k, v = kv.split("=", 1)
                 env[k if k.startswith("TD5RE_") else "TD5RE_" + k] = v
@@ -74,7 +74,7 @@ def main():
                 break
         rd = os.path.join(out_dir, f"rep{rep}")
         os.makedirs(rd, exist_ok=True)
-        for f in ("selftest_report.md", "selftest_report.csv", "race.log", "tickhash.csv", "frontend.log", "engine.log"):
+        for f in ("selftest_report.md", "selftest_report.csv", "race.log", "tickhash.csv", "frontend.log", "engine.log", "hitch.txt"):
             # the report is written relative to the CWD (worktree log/), the logs next to the exe
             src = os.path.join(WT if f.startswith("selftest_report") else lane, "log", f)
             if os.path.exists(src):

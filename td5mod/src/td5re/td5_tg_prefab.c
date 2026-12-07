@@ -92,8 +92,24 @@ static int tg_prefab_fills_on(void) { return td5_env_flag_on("TD5RE_TG_PREFAB_FI
  * face by face, every command keeping its tris-before-quads order. */
 #define TG_PF_GROUND_EPS 172.0f     /* 0.4 m at 430 units/m */
 #define TG_PF_TERRAIN_H  645.0f     /* 1.5 m: a sloped face of a plate page this low is plate */
-static int tg_prefab_drop_ground(float *v, unsigned int *lgt, unsigned short *cmd, int *nv_io, int *ncmd_io, float level)
+/* [round G GC item 4] with a set piece in EVERY park the leftovers of the L23 ground showed: every L23 grass page is
+ * Moscow's dark grass (pages 14-17, 36/37 the tree-shadow grass, 48/49), and the faces the plate rule keeps (a page it
+ * did not see in the plate, a bank higher than TG_PF_TERRAIN_H) drew as dark sheared patches on the roam lawn (lm02,
+ * lm03). In a park the lawn is the ground, so every near-horizontal face (|normal y| > 0.7) whose top is within
+ * TG_PF_FLAT_H of the ground level goes too (TD5RE_ROAM_SETPIECE_FLAT_DROP=0: not). Of the roam pool only lm02 and lm03
+ * have such faces (scratchpad pf_faces.py over lm00/01/02/03/11/17/20). */
+#define TG_PF_FLAT_H 1075.0f        /* 2.5 m */
+/* [round G GC item 4] commands a park drops by hand: lm03's boundary wall (page 45, cmds 7 + 14: two long thin quads
+ * standing 1.3 m up on the L23 terrain, west of the church, detached once the plate is gone) */
+static int tg_prefab_park_drop_cmd(const char *name, int c)
 {
+    if (!td5_env_flag_on("TD5RE_ROAM_SETPIECE_HAND_DROP")) return 0;
+    return strcmp(name, "L23.lm03") == 0 && (c == 7 || c == 14);
+}
+static int tg_prefab_drop_ground(float *v, unsigned int *lgt, unsigned short *cmd, int *nv_io, int *ncmd_io, float level,
+                                 const char *name, int ncmd_orig)
+{
+    const int flat = td5_env_flag_on("TD5RE_ROAM_SETPIECE_FLAT_DROP");
     const float vmin = level - TG_PF_GROUND_EPS;
     int c, ncmd = *ncmd_io, rd = 0, wr = 0, nc = 0, dropped = 0;
     unsigned char terrain[256];
@@ -121,6 +137,17 @@ static int tg_prefab_drop_ground(float *v, unsigned int *lgt, unsigned short *cm
             for (k = 0; k < n && ground; k++) {
                 const float y = v[(rd + k) * 5 + 1];
                 if (y > level + TG_PF_GROUND_EPS) ground = 0;
+            }
+            if (!ground && c < ncmd_orig && tg_prefab_park_drop_cmd(name, c)) ground = 1;   /* [round G GC item 4] */
+            if (!ground && flat) {   /* [round G GC item 4] a flat face near the ground: the lawn replaces it */
+                const float *a = &v[rd * 5], *b = &v[(rd + 1) * 5], *q = &v[(rd + 2) * 5];
+                const float ux = b[0] - a[0], uy = b[1] - a[1], uz = b[2] - a[2];
+                const float wx = q[0] - a[0], wy = q[1] - a[1], wz = q[2] - a[2];
+                const float nx = uy * wz - uz * wy, ny = uz * wx - ux * wz, nz = ux * wy - uy * wx;
+                const float L = sqrtf(nx * nx + ny * ny + nz * nz);
+                int low = 1;
+                for (k = 0; k < n && low; k++) if (v[(rd + k) * 5 + 1] > level + TG_PF_FLAT_H) low = 0;
+                if (low && L > 1e-6f && fabsf(ny) > 0.7f * L) ground = 1;
             }
             if (!ground && terrain[cmd[c * 3 + 0] & 0xFF]) {
                 const float *a = &v[rd * 5], *b = &v[(rd + 1) * 5], *q = &v[(rd + 2) * 5];
@@ -314,7 +341,7 @@ static int tg_prefab_write_ex(TG_Buf *blk, const TG_PrefabDef *d, int pf,
         nv += n;
         ncmd++;
     }
-    if (drop_ground) tg_prefab_drop_ground(v, lgt, cmd, &nv, &ncmd, k_pfcity_ground[pf]);
+    if (drop_ground) tg_prefab_drop_ground(v, lgt, cmd, &nv, &ncmd, k_pfcity_ground[pf], d->name, d->ncmd);
     if (nv <= 0 || ncmd <= 0) return 1;
     return tg_prefab_mesh_slotted(blk, v, lgt, nv, cmd, ncmd, ox, oy, oz, ca, sa);
 }
@@ -537,6 +564,10 @@ int tg_prefab_city_ok(int pf)
      * building reads as broken in the open (round F FE frames: lm10, lm04, lm15); TD5RE_ROAM_SETPIECE_STANDALONE=0
      * drops this test */
     if (td5_env_flag_on("TD5RE_ROAM_SETPIECE_STANDALONE") && !k_pfcity_ok[pf]) return 0;
+    /* [round G GC item 4] L23.lm02 is a fragment on its own: 140 m2 of plain grey gradient wall (its page 32 is that, not a
+     * missing texture), dark glass panels up top, a fence and dark grass. Out of the park pool
+     * (TD5RE_ROAM_SETPIECE_KEEP_LM02=1 keeps it) */
+    if (strcmp(k_tg_prefabs[pf].name, "L23.lm02") == 0 && !td5_env_int("TD5RE_ROAM_SETPIECE_KEEP_LM02", 0, 0, 1)) return 0;
     if (tg_prefab_usable(pf)) return 1;
     return k_pffill[pf][1] > 0 && tg_prefab_fills_on() && !k_pfclose_exclude[pf];
 }
