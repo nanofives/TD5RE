@@ -22,7 +22,8 @@ Base master 6c959aac, branch round-HA. Follows docs/plans/ROUND_G_GA_td6_branch_
 |---|---|---|---|---|
 | master 6c959aac | 33 | 50 | 10 of 21 | 16,700 |
 | + step 1 (wall release, crawl throttle) | 18 | 52 | 10 | 11,015 |
-| + step 2 (lane aim) = branch head | 12 | 32 | 8 | 8,555 |
+| + step 2 (lane aim) | 12 | 32 | 8 | 8,555 |
+| + round-HB merged (racing line on Pelton) = branch head | 12 | 32 | 7 | 8,069 |
 
 Step 1 alone before the "not while touching a car" rule measured 17 / 49 / 9 / 10,665. Each arm with its
 knobs off reproduces the previous state's tick hashes.
@@ -118,7 +119,12 @@ next attempt; its parts have their own knobs (`_D0`, `_TAKE_ANCHOR`, `_FLIP`, `_
 - Swiss forward 365-375, 545: airborne 12..21 ticks before each (same family as Cape).
 - The original's recovery script after a spin (script = 1 in the dossier): about one stall in eight.
 
-## The 8 row-runs that still fail (branch head, 21 row-runs)
+## The row-runs that still fail (before the round-HB merge: 8 of 21)
+
+After the merge 7 fail: the same list without Pelton seed 22. With HB's racing line on Pelton the pit-lane
+entries are 4 / 5 / 2 per seed again, so the side effect of step 2 described above does not show on Pelton in
+the merged build (it was measured with the line off there). London forward 1 / 2 / 4 branch stalls, Cape reverse seed 0
+2, Switzerland forward seed 11 1, Switzerland reverse seeds 11 and 22 1 each.
 
 | Row | Seed | Branch stalls | Corridor entries | Where, cause |
 |---|---|---|---|---|
