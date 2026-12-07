@@ -3440,7 +3440,7 @@ static void ws2_accept_join(const SOCKADDR_IN *from_addr, const char *name,
             ack.session_token = s_session_token;
             ack.proto_version = (uint32_t)TD5_NET_PROTO_VERSION;
             ack.game_type     = WS2_ACK_REJOIN;
-            strncpy(ack.session_name, s_session.name, sizeof(ack.session_name) - 1);
+            memcpy(ack.session_name, s_session.name, sizeof(ack.session_name) - 1);   /* ack is zeroed */
             if (reply_socket != INVALID_SOCKET)
                 sendto(reply_socket, (const char *)&ack, sizeof(ack), 0,
                        (const struct sockaddr *)from_addr, (int)sizeof(*from_addr));
