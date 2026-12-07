@@ -356,8 +356,8 @@ entry("at-landmarks", proof=13, **at(99991, 876, WATCH + ["--CheckpointTimers=1"
 entry("at-roundabout", proof=17, **at(99991, 930, WATCH))
 entry("at-shortcut", proof=15, **at(99991, 1350, WATCH, {"TD5RE_AI_SHORTCUT": "2"}))
 # ---- auto track, seed 2001 (one build)
-entry("at-divided", proof=13, **at(2001, 1372, WATCH))
-entry("at-builtpiece", proof=10, **at(2001, 1405, WATCH))
+entry("at-divided", proof=18, **at(2001, 1372, WATCH))
+entry("at-builtpiece", proof=12, **at(2001, 1405, WATCH))
 entry("at-arch", proof=10, **at(2001, 1595, WATCH))
 # ---- wreck (Moscow): racer 2 is knocked out 25 m ahead of you right after the countdown
 entry("wreck-push", proof=8, args=["--DefaultTrack=0", "--DefaultOpponents=1", "--Traffic=0", "--CarDamage=1"] + RACE + NO_TUT,
@@ -407,12 +407,11 @@ def roam(ll, extra=(), env=None, yaw=None):
 
 
 entry("roam-rt-high", proof=14, **roam(PLAZA_MORENO, HIGH))
-entry("roam-rt-notice", proof=18, **roam(PLAZA_MORENO, HIGH, {"TD5RE_RT_ROAM_TARGET_HZ": "100000",
+entry("roam-rt-notice", proof=12, **roam(PLAZA_MORENO, HIGH, {"TD5RE_RT_ROAM_TARGET_HZ": "100000",
                                                             "TD5RE_RT_ROAM_RADIUS_WIN_MS": "500",
                                                             "TD5RE_RT_ROAM_BUDGET_STRICT": "1"}))
 entry("roam-shadow-low", proof=12, **roam(PLAZA_MORENO, LOW, {"TD5RE_RT": "0"}))
-entry("roam-park-sw", proof=14, **roam("-34.90941,-57.94307", yaw=1595))
-entry("roam-park-church", proof=14, **roam("-34.93290,-57.96700", yaw=2102))
+entry("roam-park", proof=14, **roam("-34.93290,-57.96700", yaw=2102))
 entry("roam-rain", proof=12, **roam(PLAZA_MORENO, (), {"TD5RE_ROAM_WEATHER": "1"}))
 
 

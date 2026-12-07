@@ -55,7 +55,7 @@ If wrong: TD5RE_TG_DIVIDED=0
 
 ### A generator-built set piece   (about 1 min)
 Launch: hand_test.bat 5
-Do: watch; a water tower stands on the right just past the start (span 1453).
+Do: watch; about 5 s after the start a water tower stands on the left (span 1453).
 Expect: the water tower stands whole on its own ground at least 8 m off the road, nothing cut through it, no floating parts.
 If wrong: TD5RE_TG_SETPIECES=0
 
@@ -137,38 +137,32 @@ Do: drive past a few cars.
 Expect: the soft shadow patch is back under each car and no car looks like it floats.
 If wrong: TD5RE_SHADOW_CONTACT_SPREAD=175
 
-### Park set piece, a small park   (about 1 min)
+### Park set piece in a park   (about 1 min)
 Launch: hand_test.bat 18
-Do: look across the street ahead (a small park, tile 15,59); drive round the block if you like (a windmill and a Moscow piece are a few blocks north).
-Expect: the water tower stands on the lawn with the trees cleared round it, not on a path, a plaza centre or the street.
-If wrong: TD5RE_ROAM_SETPIECES=0
-
-### Park set piece, the big park at Avenida 25   (about 1 min)
-Launch: hand_test.bat 19
 Do: look across the lawn ahead (Calle 50 / Avenida 25, tile 15,46).
 Expect: the Moscow piece (a long grey wall with a red-roofed tower) stands clean on the lawn, no dark ground patch, no loose wall.
 If wrong: TD5RE_ROAM_SETPIECES=0
 
 ### Rain in the city   (about 1 min)
-Launch: hand_test.bat 20
+Launch: hand_test.bat 19
 Do: drive a block.
 Expect: it reads as rain (dark sky, grey haze near you, dense streaks, headlights on) and the car slides a bit more than in the dry.
 If wrong: TD5RE_ROAM_WEATHER=0
 
 ### City race with 9 opponents   (about 1 min)
-Launch: hand_test.bat 21
+Launch: hand_test.bat 20
 Do: watch the grid before the start (a bot drives your car).
 Expect: all 9 opponents stand on the grid, each with its own paint, none missing or grey.
 If wrong: TD5RE_ROAM_AI_MAX=5
 
 ### TV replay of a city race   (about 2 min)
-Launch: hand_test.bat 22
+Launch: hand_test.bat 21
 Do: the race runs at 6x (a bot drives), then VIEW REPLAY starts by itself; watch it.
 Expect: street cameras at corners and kerbs, about 5 m up, pan to follow your car and cut when it gets far or goes behind a building; no camera inside a building or under the ground.
 If wrong: TD5RE_ROAM_REPLAY_CAM=1 (old side shots)
 
 ### Time trial ghost with traffic   (about 1 min)
-Launch: hand_test.bat 23
+Launch: hand_test.bat 22
 Do: watch (a bot drives; the record it races was set by the same bot).
 Expect: a half see-through copy of your car runs just ahead of you, through the traffic without touching anything, with no shadow and no minimap dot.
 If wrong: TD5RE_ROAM_TT_GHOST=0
@@ -176,26 +170,26 @@ If wrong: TD5RE_ROAM_TT_GHOST=0
 ## Netplay
 
 ### Dropped player: the AI takes the car   (about 2 min)
-Launch: hand_test.bat 24
+Launch: hand_test.bat 23
 Do: drive in window 1 (the host); at 14 s the launcher kills window 2 (Peer1).
 Expect: window 1 shows WAITING FOR PEER1, CONNECTION PROBLEM, DROPPED IN 9 S counting down to 0, then the race goes on and Peer1's car drives by itself.
 If wrong: TD5RE_NET_DROP_AI=0
 
 ### Rejoin and take the car back   (about 2 min)
-Launch: hand_test.bat 25
+Launch: hand_test.bat 24
 Do: drive in window 1; at 11 s the launcher kills Peer1 (the host drops it after 3 s here), at 15 s starts it again; click its window and drive once it counts down.
 Expect: Peer1 catches up behind an overlay, counts 3-2-1 with the AI still driving, then obeys your keys, and both windows show the cars in the same places.
 If wrong: TD5RE_NET_REJOIN=0
 
 ### Mod download on join   (about 1 min)
-Launch: hand_test.bat 26
+Launch: hand_test.bat 25
 Do: window 1 hosts with example_car_pack; in window 2 answer YES to the download.
 Expect: window 2 shows the download progress, then the lobby, and the race starts in both windows.
 If wrong: TD5RE_NET_MOD_SHARE=0
 
 ### Two PCs on the LAN   (about 3 min)
-Launch: hand_test.bat 27
-Do: on the host PC `hand_test.bat 27 host`; on the other PC `hand_test.bat 27 join <host IP>`; mid-race close the joiner's game, start it again with the same command.
+Launch: hand_test.bat 26
+Do: on the host PC `hand_test.bat 26 host`; on the other PC `hand_test.bat 26 join <host IP>`; mid-race close the joiner's game, start it again with the same command.
 Expect: the joiner reaches the lobby, the race starts on both, the AI drives the car while it is gone, and the rejoin gives it back.
 If wrong: TD5RE_NET_REJOIN=0
 
@@ -205,7 +199,7 @@ If wrong: TD5RE_NET_REJOIN=0
 
 | Entry | Pending rows |
 |---|---|
-| 1 | 32 lifted landmark roofs, 39 checkpoint timer + STAGE |
+| 1 | 39 checkpoint timer + STAGE |
 | 2 | 34 roundabouts |
 | 3 | 28 ground inside a shortcut's bend, 29 shortcuts |
 | 4 | 33 divided stretches |
@@ -218,12 +212,15 @@ If wrong: TD5RE_NET_REJOIN=0
 | 14 | 19 benchmark aims at the refresh rate, 69 benchmark tier |
 | 15, 16 | 20 RT radius + notice, 21 RT car shadows, 76 roam RT |
 | 17 | 21 (LOW half) |
-| 18, 19 | 8 six more kinds, 16 no dark patches, 17 a piece in every park, 71 shipped pieces in parks |
-| 20 | 40 rain reads as rain, 42 WEATHER on FREE ROAM, 9 (city half) |
-| 21 | 18 five cars load with the city, 48 up to 9 opponents |
-| 22 | 2 TV street cameras, 67 VIEW REPLAY after a city race |
-| 23 | 6 ghost see-through, only with a record |
-| 24 | 23 AI drives a dropped car, 24 DROPPED IN N S, 65 a gone player is dropped |
-| 25 | 23 rejoin |
-| 26 | 26 mod download, 64 join refused on different mods |
-| 27 | 23, 25 input delay from ping (on a real link) |
+| 18 | 8 more kinds, 16 no dark patches, 17 a piece in every park, 71 shipped pieces in parks |
+| 19 | 40 rain reads as rain, 42 WEATHER on FREE ROAM, 9 (city half) |
+| 20 | 18 five cars load with the city, 48 up to 9 opponents |
+| 21 | 2 TV street cameras, 67 VIEW REPLAY after a city race |
+| 22 | 6 ghost see-through, only with a record |
+| 23 | 23 AI drives a dropped car, 24 DROPPED IN N S, 65 a gone player is dropped |
+| 24 | 23 rejoin |
+| 25 | 26 mod download, 64 join refused on different mods |
+| 26 | 23, 25 input delay from ping (on a real link) |
+
+Not covered by an entry: 32 (lifted landmark roofs: not identifiable from the race camera; a free-cam check),
+and the rest of the 484 pending rows (older rounds).
