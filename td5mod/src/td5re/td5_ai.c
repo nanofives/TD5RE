@@ -5659,7 +5659,7 @@ static void ai_smart_line_race_init(void)
 {
     int ring = td5_track_get_ring_length();
     int n, s;
-    float *lo = NULL, *hi = NULL, *ref = NULL;
+    float *lo = NULL, *hi = NULL, *ref = NULL, *auth = NULL;
     if (!td5_ai_smart_active() ||
         !td5_ai_line_wanted(g_td5.track_index, g_td5.reverse_direction, g_active_td6_level)) {
         td5_ai_line_clear();
@@ -5670,6 +5670,7 @@ static void ai_smart_line_race_init(void)
     n = ring;
     if (n < 8) { td5_ai_line_clear(); return; }
     ref = (float *)malloc((size_t)n * sizeof(float));
+    auth = (float *)malloc((size_t)n * sizeof(float));   /* [round H HB] the authored coast gate of the reference line */
     if (g_active_td6_level > 0 && td6_ai_band_enabled()) {
         lo = (float *)malloc((size_t)n * sizeof(float));
         hi = (float *)malloc((size_t)n * sizeof(float));
@@ -5677,6 +5678,13 @@ static void ai_smart_line_race_init(void)
     for (s = 0; s < n; s++) {
         int rb = g_route_tables[0] ? ai_route_byte(g_route_tables[0], s, 0) : 128;
         if (ref) ref[s] = (rb >= 0) ? (float)rb / 256.0f : 0.5f;
+        if (auth) {   /* [round H HB] route byte 2, scaled like td5_ai_update_route_threshold ((thr * 0x400) / 0xFF);
+                       * a span past the table reads as no limit (0xFF), as there */
+            int thr = 0xFF;
+            if (g_route_tables[0] && (size_t)(unsigned)s * 3u + 2u < g_route_table_sizes[0])
+                thr = g_route_tables[0][(size_t)(unsigned)s * 3u + 2u];
+            auth[s] = (float)((thr * 0x400) / 0xFF);
+        }
         if (lo && hi) {
             /* the TD6 drivable band between the LEFT and RIGHT route lines,
              * shrunk 10% per side (same band as the lane brain's TD6 clamp) */
@@ -5691,8 +5699,8 @@ static void ai_smart_line_race_init(void)
             lo[s] = ul; hi[s] = ur;
         }
     }
-    td5_ai_line_build(n, g_td5.track_type == TD5_TRACK_CIRCUIT, lo, hi, ref);
-    free(lo); free(hi); free(ref);
+    td5_ai_line_build(n, g_td5.track_type == TD5_TRACK_CIRCUIT, lo, hi, ref, auth);
+    free(lo); free(hi); free(ref); free(auth);
 }
 
 /* Left-rail origin + unit edge vector + road width (all in track units) for a
@@ -7780,6 +7788,17 @@ static int s_fd_min = 400;       /* TD5RE_AI_FOLLOW_MIN       standing gap, unit
 static int s_fd_lat_pct = 115;   /* TD5RE_AI_FOLLOW_LAT_PCT   % of (hwA+hwB)   */
 static int s_fd_brake_ttc = 26;  /* TD5RE_AI_FOLLOW_BRAKE_TTC ticks to contact */
 static int s_fd_floor = 45;      /* TD5RE_AI_FOLLOW_FLOOR     % throttle floor */
+/* [round H HB] YIELD TO A STOPPED CAR. The time-to-contact brake above is a FOLLOWING rule: at 26 ticks it starts
+ * braking 9600 units short of a car standing still in front of a car at 370 u/t, which needs ~17000 to stop at the
+ * 4 u/t^2 the line plans its own braking with, and the scan reaches only lookahead spans (3..8) ahead. On Moscow's
+ * branch (police row, line on, GC2's pre-rain values) an AI racer saw the stopped, busted player at 3428 units
+ * clear closing at 370 u/t (follow_brake ttc=9.2) and hit it at 59 km/h in the BUSTED hold. A car in my lane slower
+ * than TD5RE_AI_YIELD_VSTOP u/t is braked for by STOPPING distance, (v^2 - vp^2) / (2 a) + the standing gap, and is
+ * looked for as far ahead as that distance reaches. TD5RE_AI_YIELD_STOPPED=0 = off (the TTC rule only). */
+static int s_fd_yield = 1;       /* TD5RE_AI_YIELD_STOPPED   1 = on                 */
+static int s_fd_yield_vstop = 30;/* TD5RE_AI_YIELD_VSTOP     u/t: "stopped" below   */
+static int s_fd_yield_decel = 400;/* TD5RE_AI_YIELD_DECEL    1/100 u/t^2 assumed    */
+static int s_fd_yield_racers = 1;/* TD5RE_AI_YIELD_RACERS   1 = only a stopped RACER (traffic: the avoidance) */
 
 static void ai_follow_read_knobs(void)
 {
@@ -7791,6 +7810,12 @@ static void ai_follow_read_knobs(void)
     s_fd_lat_pct  = td5_env_int("TD5RE_AI_FOLLOW_LAT_PCT",  115, 10, 1000);
     s_fd_brake_ttc= td5_env_int("TD5RE_AI_FOLLOW_BRAKE_TTC", 26,  0, 400);
     s_fd_floor    = td5_env_int("TD5RE_AI_FOLLOW_FLOOR",     45,  0, 100);
+    s_fd_yield       = td5_env_int("TD5RE_AI_YIELD_STOPPED", 1, 0, 1);      /* [round H HB] */
+    s_fd_yield_vstop = td5_env_int("TD5RE_AI_YIELD_VSTOP",  30, 1, 1024);
+    s_fd_yield_decel = td5_env_int("TD5RE_AI_YIELD_DECEL", 400, 50, 4000);
+    s_fd_yield_racers = td5_env_int("TD5RE_AI_YIELD_RACERS", 1, 0, 1);
+    TD5_LOG_I(LOG_TAG, "ai_follow: TD5RE_AI_YIELD_STOPPED=%d (brake by stopping distance for a car under %d u/t, "
+              "decel %.2f u/t^2)", s_fd_yield, s_fd_yield_vstop, s_fd_yield_decel / 100.0);
     TD5_LOG_I(LOG_TAG, "ai_follow_dist: %s (TD5RE_AI_FOLLOW_DIST) headway=%d ticks min=%d "
               "lat=%d%% brake_ttc=%d floor=%d%%",
               s_fd_on ? "ON (bumper gap in world units)" : "OFF (master span-gap rule)",
@@ -7816,7 +7841,7 @@ static void ai_follow_extent(char *actor, double *half_w, double *half_len)
  * Candidates are the same peer set the span-gap rule scans (present, same
  * traffic partition, within [-1 .. lookahead] spans), so this cannot react to a
  * car on an unrelated part of the track. */
-static int ai_follow_nearest(int slot, int span_raw, int span_count, int lookahead,
+static int ai_follow_nearest(int slot, int span_raw, int span_count, int lookahead, int far_la,
                              double *out_clear, int32_t *out_peer_v)
 {
     char *self = actor_ptr(slot);
@@ -7850,7 +7875,13 @@ static int ai_follow_nearest(int slot, int span_raw, int span_count, int lookahe
         a = actor_ptr(i);
         if (!a) continue;
         gap = smart_span_gap(span_raw, (int)ACTOR_I16(a, ACTOR_SPAN_RAW), span_count);
-        if (gap < -1 || gap > lookahead) continue;
+        if (gap < -1 || gap > (far_la > lookahead ? far_la : lookahead)) continue;
+        if (gap > lookahead) {   /* [round H HB] past the follow scan: only a stopped car (yield) */
+            int32_t pv = ACTOR_I32(a, ACTOR_LONGITUDINAL_SPEED);
+            if (s_fd_yield_racers && i >= g_traffic_slot_base) continue;
+            if (pv < 0) pv = -pv;
+            if ((double)pv / 256.0 >= (double)s_fd_yield_vstop) continue;
+        }
         px = (double)(ACTOR_I32(a, ACTOR_WORLD_POS_X) >> 8);
         pz = (double)(ACTOR_I32(a, ACTOR_WORLD_POS_Z) >> 8);
         dx = px - ox; dz = pz - oz;
@@ -7877,14 +7908,37 @@ static int ai_follow_apply(int slot, char *actor, int span_raw, int span_count,
     double clear = 0.0, v, vp, dv, want, hf, r, f;
     int32_t peer_v = 0, self_speed;
     int16_t thr;
-    int peer = ai_follow_nearest(slot, span_raw, span_count, lookahead, &clear, &peer_v);
-    if (peer < 0) return 0;
-
+    int far_la = 0, peer;
     self_speed = ACTOR_I32(actor, ACTOR_LONGITUDINAL_SPEED);
     v  = (double)self_speed / 256.0;
+    const int yield = s_fd_yield && slot >= 0 && slot < g_traffic_slot_base;   /* [round H HB] racers only */
+    if (yield && v > 0.0) {   /* [round H HB] scan as far as my stopping distance reaches (1500-unit spans) */
+        const double a = (double)s_fd_yield_decel / 100.0;
+        far_la = (int)((v * v / (2.0 * a) + (double)s_fd_min) / 1500.0) + 1;
+        if (far_la > 24) far_la = 24;
+    }
+    peer = ai_follow_nearest(slot, span_raw, span_count, lookahead, far_la, &clear, &peer_v);
+    if (peer < 0) return 0;
+
     vp = (double)peer_v / 256.0;
     dv = v - vp;                                   /* >0 = closing */
     if (v <= 0.0) return 1;                        /* stopped / reversing: nothing to ease */
+
+    /* [round H HB] a stopped car in my lane: brake by stopping distance (see TD5RE_AI_YIELD_STOPPED) */
+    if (yield && dv > 0.0 && fabs(vp) < (double)s_fd_yield_vstop &&
+        !(s_fd_yield_racers && peer >= g_traffic_slot_base)) {
+        const double a = (double)s_fd_yield_decel / 100.0;
+        const double stop = (v * v - vp * vp) / (2.0 * a) + (double)s_fd_min;
+        if (clear < stop) {
+            ACTOR_U8(actor, ACTOR_BRAKE_FLAG)       = 1;
+            ACTOR_I16(actor, ACTOR_ENCOUNTER_STEER) = 0;
+            ACTOR_U8(actor, ACTOR_THROTTLE_STATE)   = 1;
+            if ((g_ai_frame_counter % 60u) == 0u)
+                TD5_LOG_I(LOG_TAG, "follow_yield: slot=%d span=%d peer=%d clear=%.0f stop=%.0f v=%.0f peer_v=%.0f",
+                          slot, span_raw, peer, clear, stop, v, vp);
+            return 1;
+        }
+    }
 
     /* Aggression shortens the headway the same way the span rule shortened
      * `desired`: clean keeps a bigger cushion, aggressive tucks in. */
