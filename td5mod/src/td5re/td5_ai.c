@@ -21,6 +21,7 @@
 
 #include "td5_ai.h"
 #include "td5_police.h"   /* [round H HH] the pursuit layer of the normal races */
+#include "td5_vfx.h"        /* [round G GC item 2] td5_weather_grip_pct */
 #include "td5_ai_line.h"    /* [round Z ZC] SMART racing line + line-radius corner speed */
 #include "td5_bytes.h"
 #include "td5_math_util.h"
@@ -7716,12 +7717,32 @@ static int ai_line_owns_speed(int slot, int span_raw)
     return 1;
 }
 
+/* [round G GC item 2] RAIN for the AI. The AI never drives at its grip limit (UpdateAIVehicleDynamics' clamp is
+ * never reached on a road), so a wet factor in the physics changes no AI lap: all-AI races gave the same tick hash at
+ * 85% and 100%. Like the city's AI (td5_roam_ai.c scales its lateral accel by the grip), the line's corner speeds go
+ * down by sqrt(grip) in the rain (v = sqrt(a R)); a span the line lets run at full speed stays at full speed.
+ * TD5RE_RAIN_AI_CORNER (0 until decided; 1 = on). */
+static double ai_rain_corner_scale(double v)
+{
+    static int s_on = -1;
+    int pct;
+    if (s_on < 0) {
+        s_on = td5_env_int("TD5RE_RAIN_AI_CORNER", 0, 0, 1);
+        TD5_LOG_I(LOG_TAG, "rain_ai_corner: TD5RE_RAIN_AI_CORNER=%d (1 = the racing line's corner speeds x sqrt(wet grip))", s_on);
+    }
+    if (!s_on || v >= 1024.0 * 0.99) return v;
+    pct = td5_weather_grip_pct();
+    if (pct >= 100) return v;
+    return v * sqrt((double)pct / 100.0);
+}
+
 static double ai_line_allow(int slot)
 {
     char *actor = actor_ptr(slot);
     int span = (int)ACTOR_I16(actor, ACTOR_SPAN_NORMALIZED);
     double v = td5_ai_line_speed(span);
     if (v <= 0.0) return -1.0;
+    v = ai_rain_corner_scale(v);   /* [round G GC item 2] */
     return v * td5_ai_line_skill_scale(td5_ai_smart_skill(slot));
 }
 
@@ -7942,6 +7963,24 @@ static void td5_ai_smart_speed_core(int slot) {
 /* [R1016 K] The corridor speed governor runs LAST: the branch-road ADAPT block above
  * forces a coasting car on any corridor back to throttle 0xA0 with the brake off, which
  * would silently undo a governor that ran before it. */
+/* [round G GC item 2] RAIN AI PACE: when the wet grip applies (td5_weather_grip_pct < 100), the SMART AI's throttle
+ * after every other speed rule is scaled by TD5RE_RAIN_AI_PACE percent (100 = off, the default until decided): a
+ * deliberate pace factor, since the AI is never at its grip limit and physics rain does not slow it. Integer: tick-exact. */
+static void ai_rain_pace(int slot)
+{
+    static int s_pace = -1;
+    char *actor;
+    int16_t thr;
+    if (s_pace < 0) {
+        s_pace = td5_env_int("TD5RE_RAIN_AI_PACE", 100, 50, 100);
+        TD5_LOG_I(LOG_TAG, "rain_ai_pace: TD5RE_RAIN_AI_PACE=%d%% (the SMART AI's throttle in the rain)", s_pace);
+    }
+    if (s_pace >= 100 || td5_weather_grip_pct() >= 100) return;
+    actor = actor_ptr(slot);
+    thr = ACTOR_I16(actor, ACTOR_ENCOUNTER_STEER);
+    if (thr > 0) ACTOR_I16(actor, ACTOR_ENCOUNTER_STEER) = (int16_t)(((int32_t)thr * s_pace) / 100);
+}
+
 static void td5_ai_smart_speed(int slot) {
     ai_line_speed_pre(slot);
     td5_ai_smart_speed_core(slot);
@@ -7952,6 +7991,7 @@ static void td5_ai_smart_speed(int slot) {
             ai_gov_apply(slot, (int)ACTOR_I16(actor, ACTOR_SPAN_RAW), span_count);
     }
     ai_line_speed_cap(slot);
+    ai_rain_pace(slot);   /* [round G GC item 2] */
 }
 
 /* Gentle symmetric catch-up leash. Returns 1 and writes *out_modifier to be
