@@ -25,12 +25,15 @@ def main():
     ap.add_argument("--names", required=True)
     ap.add_argument("--pick", default="median")
     ap.add_argument("--tagp", default="gc8")
+    ap.add_argument("--default-knobs", action="store_true",
+                    help="shoot with the game's default picker (no EXTRA / ONLY knobs): the piece where it really stands")
+    ap.add_argument("--log", default="", help="with --default-knobs: one census engine.log for every name")
     a = ap.parse_args()
     P = json.load(open(os.path.join(WT, "re", "assets", "geo", "la_plata_partido", "PLACE.JSON"), encoding="utf-8"))
     proj = LocalProjection(P["centre"]["lat"], P["centre"]["lon"])
     names = a.names.split(",")
     for n, name in enumerate(names, 1):
-        log = os.path.join(a.census_dir, "cand_" + name, "log", "engine.log")
+        log = a.log if a.log else os.path.join(a.census_dir, "cand_" + name, "log", "engine.log")
         hits = []
         for line in open(log, encoding="utf-8", errors="replace"):
             m = RX.search(line)
@@ -52,7 +55,9 @@ def main():
         tag = "%s_%s" % (a.tagp, name.replace(".", "_"))
         extra = "TD5RE_ROAM_SETPIECE_EXTRA=%s|TD5RE_ROAM_SETPIECE_ONLY=%s" % (name, name)
         cmd = [sys.executable, os.path.join(WT, "verify", "roam", "fe_lmlib_tour.py"), "--tag", tag, "--lat", "%.6f" % lat,
-               "--lon", "%.6f" % lon, "--poses", ";".join(poses), "--extra", extra]
+               "--lon", "%.6f" % lon, "--poses", ";".join(poses)]
+        if not a.default_knobs:
+            cmd += ["--extra", extra]
         r = subprocess.run(cmd, capture_output=True, text=True, cwd=WT)
         ok = all(os.path.exists(os.path.join(WT, "log", "f4a_%s_%s.png" % (tag, p.split(":")[0]))) for p in poses)
         print("[%d/%d] %s park %s (%d m2) at %.6f,%.6f %s" % (n, len(names), name, park, m2, lat, lon,

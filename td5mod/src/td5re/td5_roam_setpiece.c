@@ -255,7 +255,7 @@ int td5_roam_setpiece_area(TG_TileCtx *c, double area_id, double area_m2, const 
             chosen = hash_pick;
             if (td5_env_int("TD5RE_ROAM_SETPIECE_SPREAD", 1, 0, 1)) {
                 /* [round G GC2 item 8] SPREAD: with 12 kinds, neighbouring parks should not repeat one when another fits.
-                 * The pool order is rotated by the park's 400 m world cell ((3 cx + 7 cz) mod n: two cells that touch
+                 * The pool order is rotated by the park's world cell (200 m) ((3 cx + 7 cz) mod n: two cells that touch
                  * start from different kinds), and a kind this tile already stamped is passed over while another
                  * fits. Every input is the park's own (centroid, area id) and this tile's earlier parks, so a tile
                  * builds the same on any thread, in any order. TD5RE_ROAM_SETPIECE_SPREAD=0: the hash pick. */
@@ -264,13 +264,19 @@ int td5_roam_setpiece_area(TG_TileCtx *c, double area_id, double area_m2, const 
                 double mx = 0.0, mz = 0.0;
                 long long cx, cz;
                 int rot;
-                /* the size class the spread may choose from: pieces whose footprint is at least this share of the biggest
-                 * that fits (FE's hash pick: 75%; 50 measured best: same-kind neighbours within 500 m 9 -> 5 of 30) */
-                const double cls = td5_env_int("TD5RE_ROAM_SETPIECE_SPREAD_CLASS", 50, 25, 100) / 100.0;
+                /* [round G GC2 item 8] any kind that fits and passes the audit (orchestrator 2026-12-07: a small piece reads
+                 * fine on a big lawn; variety, not grandeur, is the goal). TD5RE_ROAM_SETPIECE_SPREAD_CLASS = the smallest
+                 * share of the biggest fitting footprint a kind may have: 0 (default) = every kind that fits; 75 = FE's
+                 * size class. With 13 kinds (prime) the cell rotation 3 cx + 7 cz gives touching cells, diagonals
+                 * included, different first choices. */
+                const double cls = td5_env_int("TD5RE_ROAM_SETPIECE_SPREAD_CLASS", 0, 0, 100) / 100.0;
                 roam_ctx_origin(c, &tx, &tz, &ox, &oz);
                 for (k = 0; k < n; k++) { mx += rx[k]; mz += rz[k]; }
                 mx = mx / n + (double)ox; mz = mz / n + (double)oz;
-                cx = (long long)floor(mx / (400.0 * SP_UPM)); cz = (long long)floor(mz / (400.0 * SP_UPM));
+                {   /* the spread's world cell, m (TD5RE_ROAM_SETPIECE_SPREAD_CELL_M; 200 measured: all 13 kinds, none over 7 of 40 parks) */
+                    const double cell = (double)td5_env_int("TD5RE_ROAM_SETPIECE_SPREAD_CELL_M", 200, 100, 2000) * SP_UPM;
+                    cx = (long long)floor(mx / cell); cz = (long long)floor(mz / cell);
+                }
                 rot = (int)((((3 * cx + 7 * cz) % np) + np) % np);
                 for (pi = 0; pi < np; pi++) {
                     const int pf2 = pool[pi];
