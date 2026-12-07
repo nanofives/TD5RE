@@ -114,7 +114,6 @@ typedef struct {
     double   dead_s;                             /* [YJ 3b] dead end: travel s where the surface ends on the lane (0 = not found yet) */
     int      bar_k, bar_side;                    /* the barrier the car is beside, and its side */
     int      fstep, defer_t;                     /* [HG] alpha step of the fade-out, ticks a visible despawn was held */
-    int      knocked;                            /* [round H HC] pushed > 1 m off its line during a racer contact, not back yet */
 } RtCar;
 
 static struct {
@@ -147,9 +146,8 @@ static struct {
     long    standoff_ticks;                      /* [round H HC] a nose-to-nose standoff with a still actor: removed after */
     int     bend_speed;                          /* [round H HC] slow for a bend inside an edge, not only at a junction */
     double  onc_w;                               /* [round H HC] |lateral| (m) under which a crossing / oncoming car is in my way */
-    int     off_streak;                          /* [round H HC] a streak begun within 2 s of a racer contact is the contact's */
     int     lane_smooth;                         /* [round H HC] the pursuit target's lane normal from a chord, not a segment */
-    long    lane_end_skips, gap_refused, gap_dead, standoffs, bend_ticks, dir_skip_knock, off_free_2s;   /* [round H HC] census */
+    long    lane_end_skips, gap_refused, gap_dead, standoffs, bend_ticks;   /* [round H HC] census */
     double  lead_pct, lead_deg;                  /* [roam QD] share of spawn tries aimed ahead of the player, half angle */
     int     log_every;
     TD5_RoamTrafficStats st;
@@ -258,20 +256,14 @@ static void rt_read_knobs(void)
      *   touching) was tried against the self-test drive's rams on edge 4733 and measured WORSE (old 2 s scoring, Museo seeds
      *   1..6: 0 of 6 PASS vs 3 of 6 at 160): a car stopped in the path of the drive's wedge loop is hit instead. A/B only. */
     T.onc_w       = td5_env_int("TD5RE_ROAM_TRAFFIC_ONCOMING_CM", 160, 100, 300) / 100.0;
-    /* OFF_STREAK (the self-test's attribution, no play change): a car a racer knocked off the road was excused only for
-     *   2 s after the contact, but it is removed only after RT_OFF_TICKS (1 s) off the surface plus its fade (up to 1.5 s in
-     *   view), so its tail always counted as "off without contact" (seed 3 at edge 4733: OFF 65 ticks after the hit, at
-     *   0.9 km/h). Now a lost / off streak that BEGAN within 2 s of a contact is the contact's until the car is back on its
-     *   lane and on the surface, or removed. 0 = the old 2 s window. */
-    T.off_streak  = td5_env_int("TD5RE_ROAM_TRAFFIC_OFF_STREAK", 1, 0, 1);
     /* LANE_SMOOTH: the pursuit target is offset by the lane along the normal of ONE polyline segment, so on the inside of a
      *   sharp vertex the lane line folds back (edge 970, d=1: 88 deg, lane 3.48 m inside): the target jumped behind the car
      *   (heading error -126 deg), the car circled at full lock and was removed as LOST even at 11 km/h. */
     T.lane_smooth = td5_env_int("TD5RE_ROAM_TRAFFIC_LANE_SMOOTH", 1, 0, 1);
     TD5_LOG_I(LOG_TAG, "ROAM_TRAFFIC: round H HC: TD5RE_ROAM_TRAFFIC_LANE_END=%d (1=no lane probe past the edge end) EDGE_GAP=%d "
               "(1=an edge whose surface stops partway is not taken) STANDOFF_S=%ld (0=the hold limit) BEND_SPEED=%d (1=slow for a bend "
-              "inside an edge) ONCOMING_CM=%.0f OFF_STREAK=%d LANE_SMOOTH=%d", T.lane_end, T.edge_gap, T.standoff_ticks / 30L,
-              T.bend_speed, T.onc_w * 100.0, T.off_streak, T.lane_smooth);
+              "inside an edge) ONCOMING_CM=%.0f LANE_SMOOTH=%d", T.lane_end, T.edge_gap, T.standoff_ticks / 30L,
+              T.bend_speed, T.onc_w * 100.0, T.lane_smooth);
     TD5_LOG_I(LOG_TAG, "ROAM_TRAFFIC: dead_surface: TD5RE_ROAM_TRAFFIC_DEAD_SURFACE=%d (1=a car stops and is removed where the surface ends on its lane before a dead end, 0=at the end node)", T.dead_surface);
     TD5_LOG_I(LOG_TAG, "ROAM_TRAFFIC: lane_ahead: TD5RE_ROAM_TRAFFIC_LANE_AHEAD=%d (1=a lane that leaves the road 8 m or 2 s ahead is fitted in one step and followed at 40 units/tick, 0=x 0.6 per check at 8 m)", T.lane_ahead);
     /* [roam QD] A car still for 40 s with a reason was taken away (RT_HOLD_TICKS), and 7 of 8 cars that vanished in
@@ -2005,13 +1997,9 @@ static void rt_drive(RtCar *c, TD5_Actor *a)
     a->handbrake_flag = 0;
     a->throttle_state = (uint8_t)(brake ? 1 : 0);
 
-    /* [round H HC] a racer contact that pushed the car more than 1 m off its line: its off-road / direction ticks are the
-     * contact's until it is back within 0.5 m of its line on the surface (OFF_STREAK) */
-    if (tick - c->last_contact < 60 && fabs(c->lat_m) > 1.0) c->knocked = 1;
     /* ---- lost: far off the lane line it follows (a shove, a missed connector) ---- */
     if (fabs(c->lat_m) > 3.5) {
         if (c->lost_t == 0) rt_diag_probe(c, a, "LOST");
-        if (c->lost_t == 0 && tick - c->last_contact < 60) c->knocked = 1;   /* [round H HC] */
         if (++c->lost_t == 1 && T.st.despawn_lost < 20)
             TD5_LOG_W(LOG_TAG, "ROAM_TRAFFIC_LOST slot %d lat %.1f m seg=%s edge=%d d=%d s=%.1f m (conn %.1f m) turn=%d v=%.1f km/h contact %ld "
                       "ticks ago", c->slot, c->lat_m, c->seg == RT_SEG_EDGE ? "edge" : "conn", c->e, c->d, c->s / RT_M, c->clen / RT_M,
@@ -2043,18 +2031,15 @@ static void rt_drive(RtCar *c, TD5_Actor *a)
         if (!rt_locate(x, z, a->world_pos.y, 1, &inside, &gy)) { rt_despawn(c, RT_WHY_UNRES); c->fade = -1; c->alpha = 0; return; }
         if (!inside) {
             if (c->off_t_ticks == 0) rt_diag_probe(c, a, "OFF");
-            if (c->off_t_ticks == 0 && tick - c->last_contact < 60) c->knocked = 1;   /* [round H HC] */
             if (c->off_t_ticks == 0 && T.st.off_ticks < 400)
                 TD5_LOG_W(LOG_TAG, "ROAM_TRAFFIC_OFF slot %d at place (%.0f,%.0f) seg=%s edge=%d d=%d k=%d s=%.1f/%.1f m lat=%.2f m off=%.2f m "
                           "turn=%d v=%.1f km/h contact=%ld ticks ago", c->slot, x, z, c->seg == RT_SEG_EDGE ? "edge" : "conn", c->e, c->d,
                           c->k, c->s / RT_M, c->seg == RT_SEG_EDGE ? 0.0 : c->clen / RT_M, c->lat_m, c->off / RT_M, c->turn, v * 3.6,
                           tick - c->last_contact);
             T.st.off_ticks++;
-            if (tick - c->last_contact < 60 || (T.off_streak && c->knocked)) T.st.off_ticks_contact++;
-            if (tick - c->last_contact >= 60) T.off_free_2s++;   /* [round H HC] the same tick under the old 2 s rule */
+            if (tick - c->last_contact < 60) T.st.off_ticks_contact++;
             if (++c->off_t_ticks > RT_OFF_TICKS && c->fade >= 0) { T.st.off_events++; rt_despawn(c, RT_WHY_OFF); }
         } else c->off_t_ticks = 0;
-        if (inside && fabs(c->lat_m) < 0.5) c->knocked = 0;   /* [round H HC] back on its line and on the surface */
         if (inside) {
             /* how far the traffic pose (XZ ground: the highest deck) is from the ground under the car */
             const double dy = fabs((double)(a->world_pos.y - gy)) / 256.0 / RT_M;
@@ -2228,7 +2213,6 @@ static void rt_census(void)
         if (d < 150.0 && rt_in_view(x, z, 150.0) && d > 20.0) T.ahead_sum += 1.0;
         /* direction */
         if (c->alpha < 255 || td5_ai_actor_is_broken_down(c->slot)) continue;
-        if (T.off_streak && c->knocked) { T.dir_skip_knock++; continue; }   /* [round H HC] a racer is pushing it about */
         v = rt_speed_ms(a);
         if (v < 1.5) continue;
         vx = (double)a->linear_velocity_x / (v * 256.0 / RT_HZ * RT_M);
@@ -2671,11 +2655,11 @@ int td5_roam_traffic_verdict(char *note, size_t n, int race_row)
         TD5_LOG_I(LOG_TAG, "[ROAMTRAFFIC] QD DIRECTION judged %.1f car-s: against a one-way %.1f car-s, wrong side of a two-way %.1f car-s, "
                   "untagged roundabout pieces %.1f car-s of which against %.1f car-s | not judged: turning %.1f car-s, within 12 m of a node "
                   "%.1f car-s, nearest street not the car's own (parallel carriageways, connectors) %.1f car-s | hold despawns: red %ld "
-                  "give-way %ld queue %ld standoff %ld | lane offsets fitted to a narrower carriageway %ld (nothing fit %ld), lanes cut ahead %ld, dead ends short of the node %ld | roundabout one-way %d | lane-end probes skipped %ld, ways refused for a surface gap %ld, gap dead ends %ld, standoff removals %ld, bend-limited car-s %.1f, knocked car-ticks not judged for direction %ld, off ticks free under the old 2 s rule %ld",
+                  "give-way %ld queue %ld standoff %ld | lane offsets fitted to a narrower carriageway %ld (nothing fit %ld), lanes cut ahead %ld, dead ends short of the node %ld | roundabout one-way %d | lane-end probes skipped %ld, ways refused for a surface gap %ld, gap dead ends %ld, standoff removals %ld, bend-limited car-s %.1f",
                   T.dir_n / RT_HZ, T.dir_against / RT_HZ, T.dir_wrong / RT_HZ, T.dir_rb_n / RT_HZ, T.dir_rb_against / RT_HZ,
                   T.dir_skip_turn / RT_HZ, T.dir_skip_end / RT_HZ, T.dir_skip_par / RT_HZ, T.hold_by[1], T.hold_by[2], T.hold_by[3], T.hold_by[4],
                   T.lane_fits, T.lane_fit_none, T.lane_ahead_cuts, T.dead_short, T.rb_oneway, T.lane_end_skips, T.gap_refused, T.gap_dead,
-                  T.standoffs, T.bend_ticks / RT_HZ, T.dir_skip_knock, T.off_free_2s);
+                  T.standoffs, T.bend_ticks / RT_HZ);
     }
     {   /* [roam LG] road rules seen by the traffic */
         TD5_RouteRestrCensus rc;
@@ -2733,7 +2717,7 @@ void td5_roam_traffic_stats_reset(void)
     T.vis_sum = T.near_sum = T.ahead_sum = 0.0;
     T.dir_n = T.dir_against = T.dir_wrong = T.dir_rb_n = T.dir_rb_against = T.dir_skip_turn = T.dir_skip_end = T.dir_skip_par = 0;
     memset(T.hold_by, 0, sizeof T.hold_by);
-    T.lane_end_skips = T.gap_refused = T.gap_dead = T.standoffs = T.bend_ticks = T.dir_skip_knock = T.off_free_2s = 0;   /* [round H HC] */
+    T.lane_end_skips = T.gap_refused = T.gap_dead = T.standoffs = T.bend_ticks = 0;   /* [round H HC] */
     T.st_t0 = (long)g_td5.simulation_tick_counter;
 }
 
