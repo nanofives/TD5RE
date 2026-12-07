@@ -144,6 +144,9 @@ static struct {
     /* [round F FB item 2] TIME TRIAL */
     int      tt;
     uint32_t tt_id;
+    int      tt_points;             /* [round G GE item 4] the id is START + FINISH (routes/tt2), 0 = the driven streets (routes/tt) */
+    int64_t  tt_node[2];            /* [round G GE item 4] START / FINISH junction node keys */
+    double   tt_snap_m[2];          /* ... metres from the pin's road point to that node */
     uint32_t tt_verdict_ms;
 } R;
 
@@ -212,7 +215,7 @@ static int rr_best_path(char *out, size_t cap, const char *name)
 {
     char rel[96];
     if (R.tt) {   /* [round F FB] a time trial keeps its best by the streets driven, not by the route's name */
-        snprintf(rel, sizeof rel, "routes/tt/%08X.best", (unsigned)R.tt_id);
+        snprintf(rel, sizeof rel, "%s/%08X.best", R.tt_points ? "routes/tt2" : "routes/tt", (unsigned)R.tt_id);
         return td5_geo_source_path(out, cap, td5_roam_route_place(), rel) != NULL;
     }
     if (!name || !name[0]) return 0;
@@ -225,7 +228,7 @@ static int rr_best_path(char *out, size_t cap, const char *name)
 static int rr_tt_path(char *out, size_t cap, const char *ext, int mk)
 {
     char rel[96];
-    snprintf(rel, sizeof rel, "routes/tt/%08X.%s", (unsigned)R.tt_id, ext);
+    snprintf(rel, sizeof rel, "%s/%08X.%s", R.tt_points ? "routes/tt2" : "routes/tt", (unsigned)R.tt_id, ext);
     if (!td5_geo_source_path(out, cap, td5_roam_route_place(), rel)) return 0;
     if (mk) {
         char dir[512], *sl;
@@ -237,10 +240,77 @@ static int rr_tt_path(char *out, size_t cap, const char *ext, int mk)
     return 1;
 }
 
+/* [round G GE item 4] Mariano 2026-12-06: a time trial's best is keyed by its START and FINISH points, so any route between
+ * the same two points counts for the same record. "Same point" = the same street-graph JUNCTION node (3+ arms) nearest
+ * the pin's road point (any node when no junction lies within 150 m): a record is shared within about half a block.
+ * Direction is kept (A to B is not B to A). A circuit starts and finishes at one point, so its key also takes the driven
+ * streets (the loop is the track; TD5RE_ROAM_TT_CIRCUIT_STREETS=0 drops them). Traffic on / off and wet roads each keep
+ * their own record. TD5RE_ROAM_TT_KEY=0 = round F FB's key (the driven streets, routes/tt). Old routes/tt records cannot
+ * be moved (they hold no start or finish) and are left on disk unread. */
+static int64_t rr_tt_node_key(const TD5_RouteWp *w, double *dist_m)
+{
+    const int n = td5_roam_route_graph_nnode();
+    const double px = w->snapped ? w->sx : (double)w->px, pz = w->snapped ? w->sz : (double)w->pz;
+    double bj = 1e300, ba = 1e300;
+    int64_t kj = 0, ka = 0;
+    int i;
+    for (i = 0; i < n; i++) {
+        TD5_RouteGNode nd;
+        double d2;
+        if (!td5_roam_route_graph_node_view(i, &nd)) continue;
+        d2 = (nd.x - px) * (nd.x - px) + (nd.z - pz) * (nd.z - pz);
+        if (nd.ninc >= 3 && d2 < bj) { bj = d2; kj = nd.key; }
+        if (d2 < ba) { ba = d2; ka = nd.key; }
+    }
+    if (kj && bj <= (150.0 * 430.0) * (150.0 * 430.0)) { *dist_m = sqrt(bj) / 430.0; return kj; }
+    *dist_m = ba < 1e299 ? sqrt(ba) / 430.0 : -1.0;
+    return ka;
+}
+
+static uint32_t rr_fnv64(uint32_t h, uint64_t v)
+{
+    int i;
+    for (i = 0; i < 8; i++) { h ^= (uint32_t)(v & 0xFF); h *= 16777619u; v >>= 8; }
+    return h;
+}
+
 static uint32_t rr_tt_make_id(uint32_t edge_hash, int circuit, int laps)
 {
     uint32_t h = 2166136261u;
     int i;
+    R.tt_points = td5_env_int("TD5RE_ROAM_TT_KEY", 1, 0, 1);
+    if (R.tt_points) {
+        const int nwp = td5_roam_route_wp_count();
+        const TD5_RouteWp *w0 = td5_roam_route_wp(0), *wl = td5_roam_route_wp(nwp - 1);
+        const int streets = circuit && td5_env_int("TD5RE_ROAM_TT_CIRCUIT_STREETS", 1, 0, 1);
+        R.tt_node[0] = w0 ? rr_tt_node_key(w0, &R.tt_snap_m[0]) : 0;
+        R.tt_node[1] = wl ? rr_tt_node_key(wl, &R.tt_snap_m[1]) : 0;
+        h = rr_fnv64(h, 0x3254u);                 /* key version 2 */
+        h = rr_fnv64(h, (uint64_t)R.tt_node[0]);
+        h = rr_fnv64(h, (uint64_t)R.tt_node[1]);
+        h = rr_fnv64(h, (uint64_t)(circuit ? 2 : 1));
+        h = rr_fnv64(h, (uint64_t)(circuit ? laps : 1));
+        if (streets) h = rr_fnv64(h, (uint64_t)edge_hash);
+        h = rr_fnv64(h, (uint64_t)(R.setup.traffic > 0 ? 1 : 0));
+        if (td5_weather_roads_wet()) h = rr_fnv64(h, 0x52u);
+        TD5_LOG_I(LOG_TAG, "ROAM_RACE: TIME TRIAL key: START node %lld (%.1f m from the pin), FINISH node %lld (%.1f m), %s%s, "
+                  "traffic %s, %s -> %08X (TD5RE_ROAM_TT_KEY / TD5RE_ROAM_TT_CIRCUIT_STREETS)",
+                  (long long)R.tt_node[0], R.tt_snap_m[0], (long long)R.tt_node[1], R.tt_snap_m[1],
+                  circuit ? "circuit" : "sprint", streets ? " + its streets" : "", R.setup.traffic > 0 ? "ON" : "OFF",
+                  td5_weather_roads_wet() ? "wet" : "dry", (unsigned)h);
+        {   /* once a session: the round F FB records this key no longer reads */
+            static char s_told[96];
+            const char *pl = td5_roam_route_place();
+            if (pl && strcmp(s_told, pl) != 0) {
+                const int old = td5_roam_route_count_files("routes/tt", "*.best");
+                snprintf(s_told, sizeof s_told, "%s", pl);
+                if (old > 0)
+                    TD5_LOG_I(LOG_TAG, "ROAM_RACE: %d old time trial record(s) in %s/routes/tt are keyed by the streets driven "
+                              "and are no longer read (left on disk)", old, pl);
+            }
+        }
+        return h;
+    }
     for (i = 0; i < 4; i++) { h ^= (edge_hash >> (8 * i)) & 0xFF; h *= 16777619u; }
     h ^= (uint32_t)(circuit ? 2 : 1); h *= 16777619u;
     h ^= (uint32_t)(circuit ? laps : 1); h *= 16777619u;
@@ -252,11 +322,13 @@ static void rr_best_load(void)
 {
     char path[512], line[512];
     FILE *f;
-    int file_circuit = 0;
+    int file_circuit = 0, have_hash = 0;
+    uint32_t file_hash = 0;
     R.best_ticks = 0; R.best_ncp = 0; R.best_lap = 0; R.best_file_laps = 0;
     if (!rr_best_path(path, sizeof path, R.name) || !(f = fopen(path, "r"))) return;
     while (fgets(line, sizeof line, f)) {
         if (!strncmp(line, "best_ticks=", 11)) R.best_ticks = atol(line + 11);
+        else if (!strncmp(line, "hash=", 5)) { file_hash = (uint32_t)strtoul(line + 5, NULL, 16); have_hash = 1; }
         else if (!strncmp(line, "circuit=", 8)) file_circuit = atoi(line + 8) != 0;
         else if (!strncmp(line, "laps=", 5)) R.best_file_laps = atol(line + 5);
         else if (!strncmp(line, "best_lap=", 9)) R.best_lap = atol(line + 9);
@@ -273,6 +345,9 @@ static void rr_best_load(void)
         }
     }
     fclose(f);
+    /* [round G GE item 4] a time-trial record set over other streets between the same two points: the total compares,
+     * the checkpoint splits do not (other checkpoints) */
+    if (R.tt && have_hash && file_hash != R.hash) R.best_ncp = 0;
     /* [F9a] a circuit's total only compares with a total over the same laps, a sprint ignores circuit files */
     if (td5_roam_route_type() == TD5_ROUTE_CIRCUIT) {
         if (!file_circuit) { R.best_lap = 0; R.best_ticks = 0; }
@@ -295,6 +370,9 @@ static void rr_best_save(const TD5_RoamRaceResult *res, int total_best)
         TD5_LOG_W(LOG_TAG, "ROAM_RACE: cannot write the best time of '%s'", R.name);
         return;
     }
+    if (R.tt && R.tt_points)   /* [round G GE item 4] what the record is keyed by (read by people, not by the game) */
+        fprintf(f, "key=start_finish\nstart_node=%lld\nfinish_node=%lld\ntraffic=%d\n", (long long)R.tt_node[0],
+                (long long)R.tt_node[1], R.setup.traffic > 0 ? 1 : 0);
     if (R.circuit) {
         const long keep = total_best ? res->ticks : R.best_ticks;
         const long bl = (R.best_lap > 0 && (res->best_lap_ticks <= 0 || R.best_lap < res->best_lap_ticks)) ? R.best_lap : res->best_lap_ticks;
@@ -533,6 +611,36 @@ static int rr_route_ready(void)
            (td5_roam_route_type() == TD5_ROUTE_SPRINT || r->closed);   /* [F9a] a circuit needs its closing leg */
 }
 
+/* [round G GE item 3] 1 = a time trial's TRAFFIC is the player's choice (TD5RE_ROAM_TT_TRAFFIC, default 1) */
+int td5_roam_race_tt_traffic_choice(void)
+{
+    static int s_v = -1;
+    if (s_v < 0) {
+        s_v = td5_env_int("TD5RE_ROAM_TT_TRAFFIC", 1, 0, 1);
+        TD5_LOG_I(LOG_TAG, "time trial traffic: %s (TD5RE_ROAM_TT_TRAFFIC)", s_v ? "PLAYER'S CHOICE" : "always OFF");
+    }
+    return s_v;
+}
+
+/* [round G GE item 2] 1 = a time trial starts from the menu only (TD5RE_ROAM_TT_MENU_ONLY, default 1) */
+int td5_roam_race_tt_menu_only(void)
+{
+    static int s_v = -1;
+    if (s_v < 0) {
+        s_v = td5_env_int("TD5RE_ROAM_TT_MENU_ONLY", 1, 0, 1);
+        TD5_LOG_I(LOG_TAG, "time trial start: %s (TD5RE_ROAM_TT_MENU_ONLY)", s_v ? "MENU ONLY" : "menu + R while roaming");
+    }
+    return s_v;
+}
+
+/* [round G GE item 2] the start R would make now is a time trial that only the menu may start */
+int td5_roam_race_prefs_tt_refused(void)
+{
+    TD5_RoamRacePrefs p;
+    td5_roam_prefs_get(&p);
+    return p.time_trial && td5_roam_race_tt_menu_only();
+}
+
 /* [roam HA] R in the route map / pause menu: race the planned route NOW. There is no in-race setup
  * panel any more: opponents / traffic / cops are the frontend's race settings (td5_roam_prefs_get, the
  * geo generator's RACE IN THE CITY panel), type and laps are the planner's route (T on the map). */
@@ -546,6 +654,12 @@ int td5_roam_race_start_prefs(void)
     }
     if (R.state != TD5_RRACE_OFF) return 0;
     td5_roam_prefs_get(&p);
+    if (p.time_trial && td5_roam_race_tt_menu_only()) {
+        /* [round G GE item 2] Mariano 2026-12-06: a TIME TRIAL starts from the menu only (RACE TYPE on the SPRINT /
+         * CIRCUIT screen); a sprint, circuit or cop chase still starts from here */
+        TD5_LOG_I(LOG_TAG, "ROAM_RACE: start refused: a TIME TRIAL starts from the menu only (TD5RE_ROAM_TT_MENU_ONLY)");
+        return -1;
+    }
     memset(&s, 0, sizeof s);
     s.laps = td5_roam_route_type() == TD5_ROUTE_CIRCUIT ? td5_roam_route_laps() : 1;
     s.opponents = p.opponents > td5_roam_ai_available() ? td5_roam_ai_available() : p.opponents;
@@ -796,8 +910,10 @@ int td5_roam_race_start(const TD5_RoamRaceSetup *s)
         if (td5_roam_humans() > 1) {
             TD5_LOG_W(LOG_TAG, "ROAM_RACE: a time trial is one player: %d humans race it as a sprint/circuit", td5_roam_humans());
             R.setup.time_trial = 0;
-        } else if (!td5_env_int("TD5RE_ROAM_TT_TRAFFIC", 0, 0, 1)) {
-            R.setup.traffic = 0;
+        } else {
+            /* [round G GE item 3] Mariano 2026-12-06: TRAFFIC is the player's choice (the setup row), records kept
+             * apart for traffic on and off; cops stay off. TD5RE_ROAM_TT_TRAFFIC=0 = round F FB (traffic forced off). */
+            if (!td5_roam_race_tt_traffic_choice()) R.setup.traffic = 0;
             R.setup.cops = 0;
         }
     }
@@ -821,7 +937,9 @@ int td5_roam_race_start(const TD5_RoamRaceSetup *s)
 #endif
         rr_best_load();
         s_tt.prev_best = R.best_ticks;
-        s_tt.ghost_frames = rr_tt_path(gp, sizeof gp, "ghost", 0) ? td5_replay_ghost_load(gp) : 0;
+        /* [round G GE item 5] the ghost only with a record for this start, finish and traffic setting */
+        s_tt.ghost_frames = (R.best_ticks > 0 && rr_tt_path(gp, sizeof gp, "ghost", 0)) ? td5_replay_ghost_load(gp) : 0;
+        if (!s_tt.ghost_frames) td5_replay_ghost_clear();
         TD5_LOG_I(LOG_TAG, "ROAM_RACE: TIME TRIAL id %08X (edges %08X, %s, %d lap(s)): best %ld ticks, ghost %d frame(s)",
                   (unsigned)R.tt_id, (unsigned)R.hash, R.circuit ? "circuit" : "sprint", R.laps, R.best_ticks, s_tt.ghost_frames);
     } else {
@@ -1512,7 +1630,8 @@ void td5_roam_race_draw_hud(void)
     if (td5_game_is_pause_menu_active()) {
         /* the pause menu's hint line for the race (the route planner draws its own above it) */
         const char *h = NULL;
-        if (R.state == TD5_RRACE_OFF && rr_route_ready()) h = "R  RACE THIS ROUTE";
+        if (R.state == TD5_RRACE_OFF && rr_route_ready())   /* [round G GE item 2] */
+            h = td5_roam_race_prefs_tt_refused() ? "TIME TRIALS START FROM THE MENU" : "R  RACE THIS ROUTE";
         else if (td5_roam_race_running()) h = "A  ABANDON THE SPRINT";
         if (h) {
             const float w = tx_w(h, 16.0f * S);

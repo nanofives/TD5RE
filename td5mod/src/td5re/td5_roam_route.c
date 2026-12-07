@@ -2878,6 +2878,26 @@ int td5_roam_route_list(char names[][TD5_ROUTE_NAME_MAX], int max)
     return n;
 }
 
+/* [round G GE item 4] how many files of the place's `rel_dir` match `pattern` (e.g. "routes/tt", "*.best") */
+int td5_roam_route_count_files(const char *rel_dir, const char *pattern)
+{
+    int n = 0;
+#ifdef _WIN32
+    char rel[256], path[512];
+    WIN32_FIND_DATAA fd;
+    HANDLE h;
+    snprintf(rel, sizeof rel, "%s/%s", rel_dir, pattern);
+    if (!td5_geo_source_path(path, sizeof path, td5_roam_route_place(), rel)) return 0;
+    h = FindFirstFileA(path, &fd);
+    if (h == INVALID_HANDLE_VALUE) return 0;
+    do { if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) n++; } while (FindNextFileA(h, &fd));
+    FindClose(h);
+#else
+    (void)rel_dir; (void)pattern;
+#endif
+    return n;
+}
+
 /* ============================================================ dev test ======== */
 
 #ifndef TD5RE_RELEASE

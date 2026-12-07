@@ -123,9 +123,11 @@ int  td5_replay_roam_alpha(int slot);        /* 0 = not on the road this frame *
 int  td5_replay_roam_glow(int slot);         /* the cop light bar intensity, 0 = off */
 int  td5_replay_roam_siren(int slot);        /* 1 = pursuing (siren) */
 /* Street replay camera for view `view` following `slot`: 1 = a trackside shot (eye world-fixed, look-at
- * the car), eye / target 24.8 WORLD; 0 = use the chase camera. Knob TD5RE_ROAM_REPLAY_CAM (default 1). */
+ * the car), eye / target 24.8 WORLD; 0 = use the chase camera. Knob TD5RE_ROAM_REPLAY_CAM: 0 chase only, 1 side shot (round F FB), 2 TV corners + kerbs (round G GE, default). */
 int  td5_replay_roam_camera(int view, int slot, int eye[3], int target[3]);
 int  td5_replay_roam_camera_take_cut(int view);   /* 1 once when the shot changed: no glide from the last pose */
+/* [round G GE] PLACE-frame 24.8 position of `slot` in recorded frame k (the TV camera reads the path ahead); 0 = absent */
+int  td5_replay_roam_place_pos(int k, int slot, int64_t p[3]);
 
 typedef struct {
     int    frames;              /* frames recorded (ticks since GO)                         */
@@ -183,7 +185,8 @@ typedef struct {
     int    slot;              /* the borrowed slot, -1 none */
     long   same;              /* posed frames whose place position = the player's this run */
     double max_gap_m;         /* largest ghost-player distance this run (metres) */
-    long   skipped;           /* ticks the slot was not parked (no pose) */
+    long   skipped;           /* ticks with no parked slot to draw it in (no pose) */
+    long   reborrows;         /* [round G GE] times traffic took the borrowed slot and another parked one was borrowed */
 } TD5_ReplayGhostStats;
 void td5_replay_ghost_stats(TD5_ReplayGhostStats *out);
 

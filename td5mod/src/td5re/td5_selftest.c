@@ -69,6 +69,7 @@
 #include "td5_roam_mode.h"   /* [roam F2-D] `roam` rows: arm a free-roam session */
 #include "td5_roam_drive.h"  /* [roam F2-D] scripted drive + verdict */
 #include "td5_replay.h"     /* [round F FB] the roam replay rows */
+#include "td5_roam_tvcam.h" /* [round G GE] the TV camera row */
 #include "td5_roam_ai.h"    /* [round F FB] the cc rows: COP MODE */
 #include "td5_roam_race.h"   /* [roam F6-B] `roam-sprint` rows: scripted sprint + verdict */
 #include "td5_roam_barrier.h"   /* [round VD] v9-barrier-no-shortcut: the barrier shortcut census */
@@ -397,6 +398,20 @@ typedef struct {
     /* [round F FF] MODS folder rows, 1..5 (see st_ff_arm): ff-mods-order, -override, -broken,
      * -escape, -disabled. The fixture is judged before the race; the race runs with it live. */
     int mods_check;
+    /* [round G GE] free-roam replay camera + time trial rows (docs/plans/ROUND_G_GE_roam_tt_replay.md):
+     *   1 g-ge-roam-tvcam      : the replay field row (ve_check 15) judged on the TV camera too: 3+ street shots, both
+     *                            corners and kerbs allowed, 0 ticks with the eye off the streets / under a deck, the car in
+     *                            sight 90%+ of the street-shot ticks, the chase camera between; frames of 5 shots;
+     *   2 g-ge-tt-menu-only    : the smoke sprint started through R (td5_roam_race_start_prefs): TIME TRIAL refused (-1),
+     *                            SPRINT started (1), then driven to the finish;
+     *   3 g-ge-tt-traffic      : TIME TRIAL with TRAFFIC LOW from no best (after f-fb-tt-first): FIRST, its id is not the
+     *                            traffic-off id (records apart), traffic was on the road;
+     *   4 g-ge-tt-traffic-again: the same again: NOT BEATEN +0.00, the ghost posed every tick on the player with traffic;
+     *   5 g-ge-tt-via          : the same START and FINISH through a detour: the traffic-off record (same id) is the
+     *                            best shown, other streets, the ghost drawn (frames);
+     *   6 g-ge-tt-reverse      : FINISH to START: another record (another id), FIRST.
+     * Run 2..6 after f-fb-tt-first and f-fb-tt-again (they read its record). */
+    int ge_check;
 } RaceScenario;
 
 /* Plaza Moreno, La Plata (the lawn between the cathedral and the town hall) */
@@ -1103,6 +1118,26 @@ static const RaceScenario k_races[] = {
     { .name="f-fb-tt-circuit",             .track=0,  .car=-1, .game_type=0, .player_is_ai=0,
       .traffic=0, .opponents=0, .difficulty=0, .checkpoint_timers=0, .mp_mode=-1,
       .car_damage=0, .lane_assist=0, .auto_gearbox=1, .ff=1, .roam=8, .depth=ST_DEPTH_ROAM_SPRINT, .ve_check=16 },
+    /* [round G GE] the time trial rules (ge_check above); run after f-fb-tt-first + f-fb-tt-again, in this order */
+    { .name="g-ge-tt-menu-only",           .track=0,  .car=-1, .game_type=0, .player_is_ai=0,
+      .traffic=0, .opponents=0, .difficulty=0, .checkpoint_timers=0, .mp_mode=-1,
+      .car_damage=0, .lane_assist=0, .auto_gearbox=1, .ff=1, .roam=4, .depth=ST_DEPTH_ROAM_SPRINT, .ge_check=2 },
+    { .name="g-ge-tt-traffic",             .track=0,  .car=-1, .game_type=0, .player_is_ai=0,
+      .traffic=0, .opponents=0, .difficulty=0, .checkpoint_timers=0, .mp_mode=-1,
+      .car_damage=0, .lane_assist=0, .auto_gearbox=1, .ff=1, .roam=4, .depth=ST_DEPTH_ROAM_SPRINT, .ve_check=16, .ge_check=3 },
+    { .name="g-ge-tt-traffic-again",       .track=0,  .car=-1, .game_type=0, .player_is_ai=0,
+      .traffic=0, .opponents=0, .difficulty=0, .checkpoint_timers=0, .mp_mode=-1,
+      .car_damage=0, .lane_assist=0, .auto_gearbox=1, .ff=1, .roam=4, .depth=ST_DEPTH_ROAM_SPRINT, .ve_check=17, .ge_check=4 },
+    { .name="g-ge-tt-via",                 .track=0,  .car=-1, .game_type=0, .player_is_ai=0,
+      .traffic=0, .opponents=0, .difficulty=0, .checkpoint_timers=0, .mp_mode=-1,
+      .car_damage=0, .lane_assist=0, .auto_gearbox=1, .ff=1, .roam=4, .depth=ST_DEPTH_ROAM_SPRINT, .ve_check=17, .ge_check=5 },
+    { .name="g-ge-tt-reverse",             .track=0,  .car=-1, .game_type=0, .player_is_ai=0,
+      .traffic=0, .opponents=0, .difficulty=0, .checkpoint_timers=0, .mp_mode=-1,
+      .car_damage=0, .lane_assist=0, .auto_gearbox=1, .ff=1, .roam=4, .depth=ST_DEPTH_ROAM_SPRINT, .ve_check=16, .ge_check=6 },
+    /* [round G GE item 1] the replay field row judged on the TV-style street cameras too */
+    { .name="g-ge-roam-tvcam",             .track=0,  .car=-1, .game_type=0, .player_is_ai=0,
+      .traffic=0, .opponents=0, .difficulty=0, .checkpoint_timers=0, .mp_mode=-1,
+      .car_damage=0, .lane_assist=0, .auto_gearbox=1, .ff=1, .roam=12, .depth=ST_DEPTH_ROAM_SPRINT, .ve_check=15, .ge_check=1 },
     /* [round F FB item 3] COP CHASE in the city (cc_check above); full suite only */
     { .name="f-fb-cc-solo",                .track=0,  .car=-1, .game_type=0, .player_is_ai=0,
       .traffic=0, .opponents=0, .difficulty=0, .checkpoint_timers=0, .mp_mode=-1,
@@ -3723,8 +3758,10 @@ static void st_roam_arm(const RaceScenario *sc)
                        : (sc->roam == 6 || sc->roam == 12 || sc->roam == 18 || sc->roam == 20 || sc->roam == 31) ? TD5_RSPRINT_SMOKE_AI : sc->roam == 7 ? TD5_RCIRCUIT_FULL
                        : (sc->roam == 8 || sc->roam == 19 || sc->roam == 21) ? TD5_RCIRCUIT_SMOKE : sc->roam == 15 ? TD5_RSPRINT_PARTIDO_SHORT
                        : sc->roam == 22 ? TD5_RSPRINT_BERISSO : sc->roam == 23 ? TD5_RSPRINT_ENSENADA : TD5_RSPRINT_FULL;
+        td5_roam_sprint_test_set_route_variant(sc->ge_check == 5 ? 1 : sc->ge_check == 6 ? 2 : 0);   /* [round G GE] */
         td5_roam_sprint_route_waypoints(mode, ll, 8);
         td5_roam_sprint_test_arm(mode);
+        if (sc->ge_check == 2) td5_roam_sprint_test_set_menu_only_check(1);   /* [round G GE item 2] */
         if ((sc->roam >= 18 && sc->roam <= 21) || sc->roam == 27) td5_roam_sprint_test_set_humans(1 + sc->mp_ai_players);   /* [roam RA] [round F FB] 27 */
         if (sc->ve_check) td5_roam_sprint_test_set_natural_end(1);   /* [round VE] the normal race end at once */
         if (sc->ve_check == 15 && sc->roam == 12) td5_roam_sprint_test_set_cops(1);   /* [round F FB] the replay field row */
@@ -3742,6 +3779,7 @@ static void st_roam_arm(const RaceScenario *sc)
         if (sc->ve_check == 16 || sc->ve_check == 17) {   /* [round F FB item 2] time trial rows */
             td5_roam_sprint_test_set_time_trial(1);
             if (sc->ve_check == 16) td5_roam_race_dev_tt_reset(1);
+            td5_roam_sprint_test_set_tt_traffic(sc->ge_check == 3 || sc->ge_check == 4 ? 1 : 0);   /* [round G GE item 3] */
         }
         if (!td5_roam_selftest_arm(ll[0][0], ll[0][1])) {
             s_roam_captured = 1;
@@ -5653,6 +5691,13 @@ static struct {
     int      cc_infect_cop;    /* slot 2 became a cop AND drove in COP MODE */
     int      cc_rams;          /* rams by cops (any suspect), last seen */
     TD5_ReplayRoamStats rs;
+    /* [round G GE] */
+    int      ge;               /* RaceScenario.ge_check */
+    int      traf_max;         /* most traffic + cops on the road during the race (the recorder's count) */
+    int      ge_shots, ge_shot_at, ge_seen_shots;   /* tv camera frames taken, the play index of the next, shots seen */
+    int      ge_chase_at;      /* the play index of the chase-camera frame */
+    int      ge_street;        /* street-shot frames taken (4 at most) */
+    TD5_RoamTvcamStats tv;
 } s_ve;
 
 static void st_ve_shot(const char *what)
@@ -5670,12 +5715,17 @@ static void st_ve_reset(const RaceScenario *sc)
     s_ve.check = sc ? sc->ve_check : 12;
     s_ve.need_rebase = sc && sc->ve_check == 15 && sc->roam == 8;
     s_ve.cc_chk = sc ? sc->cc_check : 0;
+    s_ve.ge = sc ? sc->ge_check : 0;   /* [round G GE] */
     snprintf(s_ve.tag, sizeof s_ve.tag, "%s", s_ve.check == 18 ? (s_ve.cc_chk == 1 ? (sc && sc->roam == 8 ? "cc_circ" : "cc_solo") : s_ve.cc_chk == 2 ? "cc_escape"
              : s_ve.cc_chk == 3 ? "cc_ai" : "cc_infect") : s_ve.check == 16 ? (sc && sc->roam == 8 ? "tt_circ" : "tt_first")
              : s_ve.check == 17 ? "tt_again" : s_ve.check == 15 ? (sc && sc->roam == 12 ? "rep_field" : sc && sc->roam == 18 ? "rep_mp2" : sc && sc->roam == 8 ? "rep_circ"
              : sc && sc->roam == 31 ? "rep_9ai" : "rep_solo")
              : sc && sc->roam == 18 ? "mp2" : sc && sc->roam == 6 ? "field"
              : sc && sc->roam == 8 ? "circuit" : s_ve.check == 13 ? "newcar" : s_ve.check == 14 ? "quit" : "solo");
+    if (s_ve.ge >= 1 && s_ve.ge <= 6) {   /* [round G GE] */
+        static const char *const k_ge[7] = { "", "ge_tvcam", "ge_menu", "ge_traf1", "ge_traf2", "ge_via", "ge_rev" };
+        snprintf(s_ve.tag, sizeof s_ve.tag, "%s", k_ge[s_ve.ge]);
+    }
 }
 
 /* in race: the finish data, then frames of the place / star / fade */
@@ -5709,6 +5759,10 @@ static void st_ve_race_frame(const RaceScenario *sc, uint32_t now)
         td5_replay_ghost_stats(&s_ve.gst);
         td5_replay_roam_stats(&rs);
         s_ve.rec_hash = rs.rec_hash;
+        if (rs.traffic_max > s_ve.traf_max) s_ve.traf_max = rs.traffic_max;   /* [round G GE item 3] */
+        /* [round G GE item 5] frames of the ghost while it is drawn (the via row: it races other streets) */
+        if (s_ve.ge >= 4 && !(s_ve.ge_shots & 1) && s_ve.gst.posed >= 120) { s_ve.ge_shots |= 1; st_ve_shot("ge_ghost_4s"); }
+        if (s_ve.ge >= 4 && !(s_ve.ge_shots & 2) && s_ve.gst.posed >= 300) { s_ve.ge_shots |= 2; st_ve_shot("ge_ghost_10s"); }
     }
     if (!s_ve.fin_ms) return;
     for (i = 0; i < 5; i++)
@@ -5847,8 +5901,14 @@ static int st_ve_tick(uint32_t now)
                              rs->audited >= rs->frames - 1 && rs->play_hash == rs->audit_rec_hash &&
                              rs->tile_missing == 0 && s_ve.prim2 == s_ve.prim &&
                              (!s_ve.need_rebase || (rs->rec_rebases > 0 && rs->play_rebases > 0)));
+            /* [round G GE item 1] the TV camera: street shots cut to, eye never off the streets / under a deck, the car in
+             * sight on 90% of the street-shot ticks, the chase camera between, frames of 5 shots */
+            const TD5_RoamTvcamStats *tv = &s_ve.tv;
+            const int okg = s_ve.ge != 1 ||
+                            (tv->shots_corner + tv->shots_kerb >= 3 && tv->eye_bad_ticks == 0 && tv->chase_spans >= 2 &&
+                             tv->shot_ticks > 0 && tv->shot_seen * 10 >= tv->shot_ticks * 9 && s_ve.ge_shots >= 5);
             st_ve_shot("8_again_go");
-            s_ve.status = (okt && okp && okm && okc && okr) ? ST_PASS : ST_FAIL;
+            s_ve.status = (okt && okp && okm && okc && okr && okg) ? ST_PASS : ST_FAIL;
             if (s_ve.check == 18) {   /* [round F FB item 3] */
                 char nb[400];
                 int k, busted = 0, escaped = 0, lost = 0, cops = 0, okv = s_ve.cc_wanted;
@@ -5870,6 +5930,7 @@ static int st_ve_tick(uint32_t now)
                 snprintf(s_ve.note, sizeof s_ve.note, "%.119s", nb);
             } else if (s_ve.check == 16 || s_ve.check == 17) {   /* [round F FB item 2] */
                 static long s_first_ticks; static uint32_t s_first_id, s_first_hash;
+                static long s_ge_traf_ticks; static uint32_t s_ge_traf_id, s_ge_traf_hash, s_first_route;   /* [round G GE] */
                 const TD5_RoamTTInfo *ti = &s_ve.tti;
                 const TD5_ReplayGhostStats *gs = &s_ve.gst;
                 char nb[400];
@@ -5877,12 +5938,28 @@ static int st_ve_tick(uint32_t now)
                 if (s_ve.check == 16) {
                     okv = ti->active && ti->verdict == TD5_TT_FIRST && ti->prev_best == 0 && ti->ghost_saved > 0 &&
                           ti->ticks == s_ve.ticks && s_ve.tt_line;
-                    if (s_ve.tag[3] == 'f') { s_first_ticks = ti->ticks; s_first_id = ti->id; s_first_hash = s_ve.rec_hash; }
+                    if (s_ve.tag[3] == 'f') { s_first_ticks = ti->ticks; s_first_id = ti->id; s_first_hash = s_ve.rec_hash;
+                                              s_first_route = s_ve.hash; }
                 } else {
                     okv = ti->active && ti->id == s_first_id && ti->prev_best == s_first_ticks && ti->ghost_frames > 0 &&
                           ti->verdict == TD5_TT_SLOWER && ti->delta == 0 && s_ve.tt_line &&
                           gs->posed > 0 && gs->same == gs->posed && gs->max_gap_m == 0.0 && gs->skipped == 0 &&
                           s_ve.rec_hash == s_first_hash;
+                }
+                /* [round G GE] items 3 + 4 (traffic, records apart; start + finish key; direction kept) */
+                if (s_ve.ge == 3) {
+                    okv = okv && ti->id != s_first_id && s_ve.traf_max > 0;
+                    s_ge_traf_ticks = ti->ticks; s_ge_traf_id = ti->id; s_ge_traf_hash = s_ve.rec_hash;
+                } else if (s_ve.ge == 4) {
+                    okv = ti->active && ti->id == s_ge_traf_id && ti->prev_best == s_ge_traf_ticks && ti->ghost_frames > 0 &&
+                          ti->verdict == TD5_TT_SLOWER && ti->delta == 0 && s_ve.tt_line && gs->posed > 0 && gs->same == gs->posed &&
+                          gs->skipped == 0 && s_ve.rec_hash == s_ge_traf_hash && s_ve.traf_max > 0;
+                } else if (s_ve.ge == 5) {
+                    okv = ti->active && ti->id == s_first_id && ti->prev_best > 0 && ti->ghost_frames > 0 && gs->posed > 0 &&
+                          (ti->verdict == TD5_TT_SLOWER || ti->verdict == TD5_TT_NEW_BEST) && s_ve.tt_line &&
+                          s_ve.hash != s_first_route;
+                } else if (s_ve.ge == 6) {
+                    okv = okv && ti->id != s_first_id;
                 }
                 s_ve.status = (okt && okm && okv) ? ST_PASS : ST_FAIL;
                 snprintf(nb, sizeof nb, "%s: t %d/%ld%s %08X v%d best %ld d%+ld gh %d/%d same %ld gap %.2f skip %ld, %s%s, hash %08X",
@@ -5902,6 +5979,18 @@ static int st_ve_tick(uint32_t now)
                          rs->frames > 0 ? rs->bytes / 1048576.0 * 1800.0 / rs->frames : 0.0, rs->cam_shots,
                          rs->rec_rebases, rs->play_rebases);
                 snprintf(s_ve.note, sizeof s_ve.note, "%.119s", nb);
+                if (s_ve.ge == 1) {   /* [round G GE item 1] */
+                    snprintf(nb, sizeof nb, "%s: replay %d/%d %s, tv corner %ld kerb %ld chase %ld, seen %ld/%ld, eye bad %ld, "
+                             "plan %.1f ms, d %.0f..%.0f m, %d fr",
+                             s_ve.tag, rs->played, rs->frames, okr ? "ok" : "BAD", tv->shots_corner, tv->shots_kerb, tv->chase_spans,
+                             tv->shot_seen, tv->shot_ticks, tv->eye_bad_ticks, tv->plan_ms_max, tv->dmin_m, tv->dmax_m, s_ve.ge_shots);
+                    snprintf(s_ve.note, sizeof s_ve.note, "%.119s", nb);
+                    TD5_LOG_I(LOG_TAG, "v12: tv camera: corner %ld kerb %ld chase %ld plans %ld (empty %ld) cands %ld (bad eyes %ld) "
+                              "ticks %ld seen %ld eye bad %ld ends far %ld past %ld lost %ld long %ld plan max %.2f ms d %.1f..%.1f m",
+                              tv->shots_corner, tv->shots_kerb, tv->chase_spans, tv->plans, tv->plans_empty, tv->cand_tested,
+                              tv->cand_bad_eye, tv->shot_ticks, tv->shot_seen, tv->eye_bad_ticks, tv->end_far, tv->end_past,
+                              tv->end_lost, tv->end_long, tv->plan_ms_max, tv->dmin_m, tv->dmax_m);
+                }
             } else
             snprintf(s_ve.note, sizeof s_ve.note, "%s: t %d/%ld%s p%d/%d%s, %s%d btn%s, %s same route GO",
                      s_ve.tag, (int)s_ve.prim, s_ve.ticks, okt ? "" : " BAD", s_ve.fpos + 1, s_ve.rank > 0 ? s_ve.rank : 1,
@@ -5976,6 +6065,31 @@ static int st_ve_tick(uint32_t now)
                 s_ve.rep_shots |= 4; st_ve_shot("9_replay_street_cam");
             }
             if (st.played > 0) s_ve.rs = st;
+            if (s_ve.ge == 1 && st.played > 0) {   /* [round G GE item 1] frames at 5 moments: the closest approach of the
+                                                     * first 4 street shots + the first chase spell after a street shot */
+                TD5_RoamTvcamStats tv;
+                const int cur = td5_roam_tvcam_current(0);
+                td5_roam_tvcam_stats(&tv);
+                s_ve.tv = tv;
+                if (tv.shots_corner + tv.shots_kerb > s_ve.ge_seen_shots) {
+                    const int kc = td5_roam_tvcam_close_frame(0);
+                    s_ve.ge_seen_shots = (int)(tv.shots_corner + tv.shots_kerb);
+                    s_ve.ge_shot_at = kc > st.played ? (kc < st.played + 45 ? kc : st.played + 45) : st.played + 20;   /* the closest point, at most 1.5 s in */
+                }
+                if (s_ve.ge_shot_at && st.played >= s_ve.ge_shot_at && s_ve.ge_street < 4 && cur) {
+                    char nm[32];
+                    snprintf(nm, sizeof nm, "ge_tv_%d_%s", ++s_ve.ge_street, cur == 1 ? "corner" : "kerb");
+                    st_ve_shot(nm);
+                    s_ve.ge_shots++;
+                    s_ve.ge_shot_at = 0;
+                }
+                if (!cur && s_ve.ge_seen_shots > 0 && !(s_ve.rep_shots & 8)) { s_ve.rep_shots |= 8; s_ve.ge_chase_at = st.played + 45; }
+                if (s_ve.ge_chase_at && st.played >= s_ve.ge_chase_at) {
+                    if (!cur) { st_ve_shot("ge_tv_chase"); s_ve.ge_shots++; }
+                    s_ve.ge_chase_at = 0;
+                    if (cur) s_ve.rep_shots &= ~8;   /* the spell was short: the next one */
+                }
+            }
         }
         if (td5_frontend_get_screen() == TD5_SCREEN_RACE_RESULTS && g_td5.game_state == TD5_GAMESTATE_MENU) {
             td5_replay_roam_stats(&s_ve.rs);

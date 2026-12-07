@@ -351,6 +351,7 @@ comment — regenerate after adding/splitting modules with
 | `td5_roam_race_drive.c` | GEO FREE ROAM: the `roam-sprint` self-test (PORT-ONLY, DEV-ONLY, F6-B). |
 | `td5_roam_wall_test.c` | GEO FREE ROAM: the `roam-walls` test (PORT-ONLY, DEV-ONLY, round H task HE). |
 | `td5_roam_handoff.c` | GEO FREE ROAM: a route handed from the frontend to the next roam session |
+| `td5_roam_tvcam.c` | GEO FREE ROAM: the TV-style replay camera of a city race (PORT-ONLY, round G GE item 1). |
 | `td5_roam_ai.c` | GEO FREE ROAM: AI racers on the planned route (PORT-ONLY, F7). |
 | `td5_roam_traffic.c` | GEO FREE ROAM: ambient traffic on the street graph (PORT-ONLY, F8). |
 | `td5_roam_cops.c` | GEO FREE ROAM: police on the street graph (PORT-ONLY, F10). |
@@ -367,6 +368,7 @@ comment — regenerate after adding/splitting modules with
 | `td5_tg_road.c` | auto-track ROAD on the WORLD: terrain-steered centerline walk, structure table (bridge/tunnel by terrain, not by hash), grade-limited terrain-following elevation, road-bed conform |
 | `td5_tg_network.c` | auto-track STREET NETWORK: planar road graph (city streets, avenues, back streets, bend continuations, country loops, underpass crossings) validated on the world occupancy raster; the (span,side) street authority; NETWORK.JSON |
 | `td5_tg_branch.c` | auto-track BRANCHES: fork corridors, long diverging branch, carriageway query, branch pavement + avenue divider |
+| `td5_tg_divided.c` | auto-track DIVIDED stretches: an oncoming carriageway apart from the race road (PORT-ONLY, round F FD feature 5) |
 | `td5_tg_guard.c` | auto-track GUARD: on-road geometry backstop, MESHTAG sidecar, pavement provenance marks, over-water / coast audits |
 | `td5_tg_city.c` | auto-track CITY: bend-fold authority, facade walls, turn continuation, pavement geometry, run-end census, side-street occupancy, street furniture |
 | `td5_tg_s3d.c` | GEO: OSM Simple 3D Buildings mass + roof for FREE ROAM (PORT-ONLY, roam JC). |

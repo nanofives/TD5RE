@@ -1074,6 +1074,32 @@ int32_t td5_roam_ground(int32_t x, int32_t z, int32_t y, int has_y, int16_t *nor
     return h.ground_y;
 }
 
+/* [round G GE] the drivable surfaces at (x, z): the replay camera's "is this over a street" (td5_roam_physics.h) */
+int td5_roam_drivable_at(int32_t x, int32_t z, int32_t y_ref, int32_t *h_near, int32_t *h_above)
+{
+    const TD5_RoamResident *rs = rp_rs();
+    TD5_RoamCand c[ROAM_LOC_CAND];
+    int n, i, best = -1;
+    int64_t bd = 0;
+    if (h_near) *h_near = 0;
+    if (h_above) *h_above = INT32_MIN;
+    if (!rs) return 0;
+    n = td5_roam_collect(rs, x, z, c, ROAM_LOC_CAND);
+    for (i = 0; i < n; i++) {
+        const int64_t d = (int64_t)c[i].h - y_ref;
+        const int64_t ad = d < 0 ? -d : d;
+        if (best < 0 || ad < bd) { best = i; bd = ad; }
+    }
+    if (best < 0) return 0;
+    if (h_near) *h_near = c[best].h;
+    if (h_above) {
+        const int32_t lim = c[best].h + 430 * 256;   /* more than 1 m above the chosen surface */
+        for (i = 0; i < n; i++)
+            if (c[i].h > lim && (*h_above == INT32_MIN || c[i].h < *h_above)) *h_above = c[i].h;
+    }
+    return n;
+}
+
 /* Spawn (A's td5_roam_session_spawn, after td5_physics_reset_actor_state). The reset
  * integrates the pose from the 0xC0000000 ground-snap sentinel, and with the provider live
  * that already lands the car on the road (the locator's "lowest surface above the probe"

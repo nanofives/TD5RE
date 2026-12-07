@@ -49,6 +49,7 @@
 #include "td5_roam_rebase.h"      /* [F9b] world-frame memories follow a rebase; the partido rows judge them */
 #include "td5_roam_stream.h"      /* [F9b] the partido rows judge stream misses / holds */
 #include "td5_roam_render.h"      /* [roam RA] the MP rows' per-pane draws */
+#include "td5_roam_handoff.h"     /* [round G GE item 2] td5_roam_prefs_get / _set (the menu-only row) */
 #include "../../../re/include/td5_actor_struct.h"
 
 #define LOG_TAG "roam"
@@ -194,6 +195,9 @@ static struct {
     int      natural_end;         /* [round VE] 1 = no end hold: the finished race ends the normal way at once */
     int      cops;                /* [round F FB] 1 + the COPS row the race starts with (0 = TD5RE_ROAM_SPRINT_COPS) */
     int      tt;                  /* [round F FB item 2] the race is a TIME TRIAL */
+    int      tt_traffic;          /* [round G GE item 3] the time trial's TRAFFIC row (0 off, 1 low, 2 high) */
+    int      menu_only;           /* [round G GE item 2] start through td5_roam_race_start_prefs: TT refused, sprint started */
+    int      menu_only_tt, menu_only_sprint;   /* ... what the two calls returned */
     int      cc;                  /* [round F FB item 3] the race is a single-player COP CHASE */
     int      opp;                 /* [round F FB item 4] 1 + the opponents of an AI sprint row (0 = SD_AI_N)      */
     int      pins;                /* [round F FB item 4] > 0: the route is re-planned through this many pins      */
@@ -279,6 +283,7 @@ static int sd_env_wp(double (*ll)[2], int max)
     return n;
 }
 
+static int s_variant;   /* [round G GE item 4] the smoke route variant (td5_roam_sprint_test_set_route_variant) */
 int td5_roam_sprint_route_waypoints(int mode, double (*ll)[2], int max)
 {
     if (SD_IS_CIRC(mode)) {
@@ -308,6 +313,17 @@ int td5_roam_sprint_route_waypoints(int mode, double (*ll)[2], int max)
                 : mode == TD5_RSPRINT_FULL_AI ? (int)(sizeof k_full_ai_wp / sizeof k_full_ai_wp[0])
                                               : (int)(sizeof k_full_wp / sizeof k_full_wp[0]);
     int i;
+    if (SD_IS_SMOKE(mode) && s_variant == 1 && max >= 3) {
+        /* [round G GE item 4] the same two points round a block to the east: Calle 56 out, Calle 55 back */
+        ll[0][0] = src[0][0]; ll[0][1] = src[0][1];
+        ll[1][0] = -34.92385; ll[1][1] = -57.95362;   /* Calle 55, between Calle 14 and Avenida 13 */
+        ll[2][0] = src[1][0]; ll[2][1] = src[1][1];
+        return 3;
+    }
+    if (SD_IS_SMOKE(mode) && s_variant == 2) {   /* [round G GE item 4] B to A */
+        for (i = 0; i < n && i < max; i++) { ll[i][0] = src[n - 1 - i][0]; ll[i][1] = src[n - 1 - i][1]; }
+        return n;
+    }
     for (i = 0; i < n && i < max; i++) { ll[i][0] = src[i][0]; ll[i][1] = src[i][1]; }
     return n;
     }
@@ -329,6 +345,7 @@ void td5_roam_sprint_test_arm(int mode)
     D.hint = -1;
     D.ch_hint = ROAM_PRIM_NONE;
     D.want_wt = (SD_IS_AI(mode) || SD_IS_PARTIDO(mode)) ? 0 : (mode == TD5_RSPRINT_SMOKE ? 1 : 2);   /* [F7] AI rows: no wrong turns */
+    if (s_variant) D.want_wt = 0;   /* [round G GE item 4] the detour / reversed time trial rows judge the record, not barriers */
     td5_roam_rebase_listen(sd_world_shift);
     D.shots = td5_env_int("TD5RE_ROAM_SPRINT_SHOTS", 0, 0, 1);
     D.laps = SD_IS_CIRC(mode) ? td5_env_int("TD5RE_ROAM_CIRCUIT_LAPS", mode == TD5_RCIRCUIT_SMOKE ? 2 : 3, 1, TD5_RRACE_MAX_LAPS) : 1;
@@ -372,6 +389,12 @@ void td5_roam_sprint_test_disarm(void)
  * wait); the self-test then follows it through the fade into the results screen and its menu */
 void td5_roam_sprint_test_set_cops(int on) { D.cops = on ? 2 : 1; }
 void td5_roam_sprint_test_set_time_trial(int on) { D.tt = on ? 1 : 0; }
+void td5_roam_sprint_test_set_tt_traffic(int lvl) { D.tt_traffic = lvl < 0 ? 0 : (lvl > 2 ? 2 : lvl); }   /* [round G GE] */
+void td5_roam_sprint_test_set_menu_only_check(int on) { D.menu_only = on ? 1 : 0; }                    /* [round G GE] */
+void td5_roam_sprint_test_menu_only_result(int *tt, int *sprint) { *tt = D.menu_only_tt; *sprint = D.menu_only_sprint; }
+/* [round G GE item 4] the smoke sprint's route variant: 0 = as is, 1 = the same START and FINISH through a detour,
+ * 2 = reversed (FINISH -> START). Set before td5_roam_sprint_route_waypoints. */
+void td5_roam_sprint_test_set_route_variant(int v) { s_variant = v; }
 void td5_roam_sprint_test_set_cop_chase(int on) { D.cc = on ? 1 : 0; }
 void td5_roam_sprint_test_set_opponents(int n) { D.opp = n < 0 ? 0 : 1 + (n > TD5_ROAM_AI_MAX ? TD5_ROAM_AI_MAX : n); }
 void td5_roam_sprint_test_set_pins(int n) { D.pins = n < 2 ? 0 : (n > TD5_ROUTE_MAX_WP ? TD5_ROUTE_MAX_WP : n); }
@@ -998,7 +1021,24 @@ void td5_roam_sprint_test_frame(void)
                 s.opponents = TD5_ROAM_FIELD_MAX - td5_roam_humans();
             s.time_trial = D.tt;   /* [round F FB item 2] */
             s.cop_chase = D.cc;    /* [round F FB item 3] */
-            if (!td5_roam_race_start(&s)) { sd_finish("race start refused", 1); return; }
+            if (D.tt) s.traffic = D.tt_traffic;   /* [round G GE item 3] the time trial rows pick their TRAFFIC */
+            if (D.menu_only) {
+                /* [round G GE item 2] R while roaming: with RACE TYPE = TIME TRIAL it must refuse (-1, no race), with
+                 * SPRINT it must start; the frontend settings are put back right after */
+                TD5_RoamRacePrefs keep, p;
+                td5_roam_prefs_get(&keep);
+                p = keep; p.time_trial = 1; p.cop_chase = 0; p.circuit = 0; p.opponents = 0; p.traffic = 0; p.cops = 0;
+                td5_roam_prefs_set(&p);
+                D.menu_only_tt = td5_roam_race_start_prefs();
+                if (td5_roam_race_state() != TD5_RRACE_OFF) D.menu_only_tt = 99;   /* a race started: wrong */
+                p.time_trial = 0;
+                td5_roam_prefs_set(&p);
+                D.menu_only_sprint = td5_roam_race_start_prefs();
+                td5_roam_prefs_set(&keep);
+                TD5_LOG_I(LOG_TAG, "[ROAMSPRINT] menu-only check: R with TIME TRIAL -> %d (want -1), R with SPRINT -> %d (want 1)",
+                          D.menu_only_tt, D.menu_only_sprint);
+                if (D.menu_only_tt != -1 || D.menu_only_sprint != 1) { sd_finish("menu-only check failed", 1); return; }
+            } else if (!td5_roam_race_start(&s)) { sd_finish("race start refused", 1); return; }
             td5_roam_barriers_stats(&D.bst);
             td5_roam_physics_stats(&st);
             D.pinch0 = st.pinches; D.resc0 = st.rescues + st.rescues_y; D.tele0 = st.teleports;

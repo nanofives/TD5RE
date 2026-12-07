@@ -17,6 +17,7 @@
 #include "td5_roam_traffic.h"  /* [round F FB] roam replay: traffic alpha / parked */
 #include "td5_roam_cops.h"     /* [round F FB] roam replay: light bar + siren */
 #include "td5_roam_stream.h"   /* [round F FB] roam replay: the tiles under the posed car */
+#include "td5_roam_tvcam.h"    /* [round G GE] the TV-style street cameras */
 #include "../../../re/include/td5_actor_struct.h"  /* TD5_Actor field layout */
 
 #include <stdlib.h>
@@ -447,9 +448,10 @@ int td5_replay_roam_enabled(void)
     if (!RR.init) {
         RR.init = 1;
         RR.enabled = td5_env_int("TD5RE_ROAM_REPLAY", 1, 0, 1);
-        RR.cam_enabled = td5_env_int("TD5RE_ROAM_REPLAY_CAM", 1, 0, 1);
+        RR.cam_enabled = td5_env_int("TD5RE_ROAM_REPLAY_CAM", 2, 0, 2);   /* [round G GE] 2 = TV-style (td5_roam_tvcam.h) */
         TD5_LOG_I(LOG_TAG, "roam replay %s, street cameras %s (TD5RE_ROAM_REPLAY / TD5RE_ROAM_REPLAY_CAM)",
-                  RR.enabled ? "ON" : "OFF (no View Replay after a city race)", RR.cam_enabled ? "ON" : "OFF");
+                  RR.enabled ? "ON" : "OFF (no View Replay after a city race)",
+                  RR.cam_enabled == 2 ? "TV (corners + kerbs)" : RR.cam_enabled ? "SIDE (round F FB)" : "OFF");
     }
     return RR.enabled;
 }
@@ -555,6 +557,7 @@ void td5_replay_roam_begin_playback(void)
     RR.st.tile_missing = 0;
     RR.st.glow_answers = RR.st.siren_answers = 0;
     memset(RR.cam, 0, sizeof RR.cam);
+    td5_roam_tvcam_reset();   /* [round G GE] */
     td5_roam_world_origin(&RR.last_play_ox, &RR.last_play_oz);
     TD5_LOG_I(LOG_TAG, "roam replay: playback begin, %d frame(s) of race GO #%d (%s)", RR.nfr, RR.go_serial,
               RR.finished ? "finished race" : "UNFINISHED recording");
@@ -854,6 +857,12 @@ static int rr_place_pos(int k, int slot, int64_t p[3])
     return 1;
 }
 
+int td5_replay_roam_place_pos(int k, int slot, int64_t p[3])
+{
+    if (k < 0 || k >= RR.nfr || slot < 0 || slot >= RR_MAX_SLOTS) return 0;
+    return rr_place_pos(k, slot, p);
+}
+
 int td5_replay_roam_camera(int view, int slot, int eye[3], int target[3])
 {
     int k;
@@ -864,6 +873,22 @@ int td5_replay_roam_camera(int view, int slot, int eye[3], int target[3])
     k = RR.pose_idx >= 0 ? RR.pose_idx : RR.play_idx - 1;
     if (k < 0 || !rr_place_pos(k, slot, c)) return 0;
     C = &RR.cam[view];
+    if (RR.cam_enabled == 2) {   /* [round G GE item 1] TV-style: corners and kerbs from the street graph */
+        int64_t e[3];
+        int cut = 0;
+        const int on = td5_roam_tvcam_solve(view, slot, k, RR.nfr, e, &cut);
+        if (cut) C->cut = 1;
+        if (!on) return 0;
+        if (cut) RR.st.cam_shots++;
+        td5_roam_world_origin(&ox, &oz);
+        eye[0] = (int)(e[0] - (int64_t)ox * 256);
+        eye[1] = (int)e[1];
+        eye[2] = (int)(e[2] - (int64_t)oz * 256);
+        target[0] = (int)(c[0] - (int64_t)ox * 256);
+        target[1] = (int)(c[1] + (int64_t)(0.6 * RR_M * 256.0));
+        target[2] = (int)(c[2] - (int64_t)oz * 256);
+        return 1;
+    }
     if (C->k_last != k + 1) {   /* the shot plan advances once per posed frame */
         C->k_last = k + 1;
         if (C->kind == 0 && C->k_end == 0) C->k_end = k + RRC_CHASE_TICKS;
@@ -1073,7 +1098,16 @@ void td5_replay_ghost_pose_tick(void)
         }
     }
     if (GH.k >= GH.n) return;   /* the best run is over: the ghost is gone */
-    if (GH.fixed < 0 || td5_roam_traffic_parked(GH.fixed) != 1) { GH.st.skipped++; GH.k++; return; }
+    if (GH.fixed < 0 || td5_roam_traffic_parked(GH.fixed) != 1) {
+        /* [round G GE item 5] a time trial may have traffic now: the borrowed car left the park, so borrow another parked
+         * one for drawing (render-only: the choice reads the pool, nothing in the sim reads the choice) */
+        const int pool = td5_roam_traffic_pool();
+        int s;
+        GH.fixed = -1;
+        for (s = g_traffic_slot_base; s < g_traffic_slot_base + pool; s++)
+            if (td5_roam_traffic_parked(s) == 1 && td5_game_get_actor(s)) { GH.fixed = s; GH.st.reborrows++; break; }
+        if (GH.fixed < 0) { GH.st.skipped++; GH.k++; return; }
+    }
     k = GH.k;
 #ifndef TD5RE_RELEASE
     {   /* DEV: TD5RE_ROAM_TT_GHOST_LEAD=<ticks> shows the ghost that far ahead in its run (a frame check of its look) */
