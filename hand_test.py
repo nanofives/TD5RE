@@ -487,5 +487,40 @@ entry("net-lan", proof=14, lan=True, args=NET_COMMON,
       multi=[("host", NET_COMMON, NET_HOST_ENV),
              ("client", NET_COMMON, dict(NET_JOIN_ENV, TD5RE_NET_LOBBY_IP="127.0.0.1"))])
 
+# ---- round H siblings (HA, HB, HC, HE): their own Launch lines, unchanged, run through the same launcher
+def raw(line, proof):
+    env, args = parse_raw_launch(line)
+    if not any(x.startswith("--TutorialOverlay") for x in args):
+        args = args + NO_TUT        # the first-race controls card would cover the situation
+    return dict(args=args, env=env, proof=proof, raw=line)
+
+
+entry("he-pavement", **raw("set TD5RE_AUTOTRACK_SEED=99991 && td5re.exe --DefaultTrack=60 --StartSpanOffset=868 "
+                           "--PlayerIsAI=1 --DefaultOpponents=0 --AutoRace=1 --SkipIntro=1 --TutorialOverlay=0", 14))
+entry("he-ra-gap", **raw("set TD5RE_AUTOTRACK_SEED=99991 && td5re.exe --DefaultTrack=60 --StartSpanOffset=955 "
+                         "--PlayerIsAI=1 --DefaultOpponents=0 --AutoRace=1 --SkipIntro=1 --TutorialOverlay=0", 13))
+entry("hb-ai-brakes", **raw("td5re.exe --AutoRace=1 --SkipIntro=1 --DefaultTrack=0 --DefaultOpponents=5 --Difficulty=0 "
+                            "--Traffic=0 --Cops=0 --Windowed=1", 12))
+entry("hb-pelton", **raw("td5re.exe --AutoRace=1 --SkipIntro=1 --DefaultTrack=26 --PlayerIsAI=1 --DefaultOpponents=5 "
+                         "--Traffic=0 --Cops=0 --Windowed=1", 16))
+entry("ha-london-walls", **raw("td5re.exe --AutoRace=1 --SkipIntro=1 --DefaultTrack=36 --DefaultOpponents=5 --Traffic=0 "
+                               "--Cops=0 --PlayerIsAI=1 --Windowed=1 --SFXVolume=0 --MusicVolume=0 --RadioVolume=0", 18))
+entry("hc-rt-colour", **raw("td5re.exe --Roam=1 --RoamSpawn=-34.922429,-57.953541 --RoamYaw=2523 --Lighting=1 "
+                            "--Quality=1 --SkipIntro=1 --Windowed=1 --SFXVolume=0 --MusicVolume=0 --RadioVolume=0", 12))
+entry("hc-stuck-traffic", **raw("td5re.exe --Roam=1 --RoamSpawn=-34.9086,-57.9263 --SkipIntro=1 --Windowed=1 "
+                                "--SFXVolume=0 --MusicVolume=0 --RadioVolume=0", 12))
+
+# DOC ORDER (round H integration): entry k of docs/HAND_TESTS.md is ORDER[k-1]
+ORDER = ["at-landmarks", "he-pavement", "at-roundabout", "he-ra-gap", "at-shortcut",
+         "at-divided", "at-arch", "at-builtpiece",
+         "wreck-push", "rain-moscow", "hb-ai-brakes",
+         "smart-blueridge", "smart-honolulu", "hb-pelton", "ha-london-walls",
+         "carbody-high", "carbody-medium", "shadow-size", "bench-target",
+         "roam-rt-high", "roam-rt-notice", "roam-shadow-low", "hc-rt-colour",
+         "roam-park", "roam-rain", "hc-stuck-traffic", "roam-opp9", "roam-replay", "roam-tt-ghost",
+         "net-drop", "net-rejoin", "net-mods", "net-lan"]
+assert sorted(ORDER) == sorted(ENTRIES), sorted(set(ENTRIES) ^ set(ORDER))
+ENTRIES = {k: ENTRIES[k] for k in ORDER}
+
 if __name__ == "__main__":
     sys.exit(main(sys.argv[1:]))
