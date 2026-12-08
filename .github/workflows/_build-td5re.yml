@@ -45,7 +45,7 @@ jobs:
             mingw-w64-x86_64-gcc
 
       # -----------------------------------------------------------------------
-      # ddraw_wrapper — D3D11 translation layer, built as a static archive
+      # ddraw_wrapper — D3D12 translation layer, built as a static archive
       # that gets linked into td5re.exe. Shaders are pre-compiled to _bytes.h
       # so no HLSL toolchain is needed. Module list + flags: single source of
       # truth wrapper_srcs.txt/wrapper_cflags.txt (shared with build.bat +
@@ -139,8 +139,42 @@ jobs:
       # build on any regression; baseline: scripts/lint_structure_baseline.json.
       # NOTE: a full in-game selftest cannot run here — re/assets/ (game data)
       # is not in the repo, so the exe has nothing to boot. The behavioral gate
-      # (selftest + golden-trace) runs locally via scripts/selftest.ps1.
+      # (the selftest's invariant checker on every race row) runs locally via
+      # scripts/selftest.ps1.
       # -----------------------------------------------------------------------
+      # -----------------------------------------------------------------------
+      # Offline checks that need no game assets (run with the lint ratchets):
+      #   - every module in srcs.txt / wrapper_srcs.txt exists;
+      #   - CLAUDE.md's generated module table matches srcs.txt + the module
+      #     headers (scripts/gen_module_table.ps1 prints it; -Write splices it);
+      #   - the code map generator runs clean over the tree.
+      # -----------------------------------------------------------------------
+      - name: Offline checks (module list, module table, code map)
+        if: ${{ inputs.run-lint }}
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $bad = 0
+          foreach ($pair in @(@('td5mod/src/td5re/srcs.txt', 'td5mod/src/td5re'),
+                              @('td5mod/ddraw_wrapper/wrapper_srcs.txt', 'td5mod/ddraw_wrapper/src'))) {
+            Get-Content $pair[0] | Where-Object { $_ -notmatch '^\s*(#|$)' } | ForEach-Object {
+              $f = Join-Path $pair[1] $_.Trim()
+              if (-not (Test-Path $f)) { Write-Host "MISSING module: $f"; $bad++ }
+            }
+          }
+          $gen = ((pwsh -NoProfile -File scripts/gen_module_table.ps1) -join "`n").Trim()
+          $md  = Get-Content CLAUDE.md -Raw
+          $m   = [regex]::Match($md, '<!-- BEGIN MODULE TABLE[^\n]*-->\r?\n(.*?)\r?\n<!-- END MODULE TABLE -->', 'Singleline')
+          if (-not $m.Success) { Write-Host 'CLAUDE.md has no module table markers'; $bad++ }
+          elseif (($m.Groups[1].Value -replace "`r", '').Trim() -ne $gen) {
+            Write-Host 'CLAUDE.md module table is stale: run pwsh scripts/gen_module_table.ps1 -Write'
+            $bad++
+          }
+          python scripts/gen_codemap.py
+          if ($LASTEXITCODE -ne 0) { Write-Host "gen_codemap.py exit $LASTEXITCODE"; $bad++ }
+          if ($bad) { exit 1 }
+          Write-Host 'offline checks OK'
+
       - name: Structure lint (ratchets)
         if: ${{ inputs.run-lint }}
         shell: pwsh
