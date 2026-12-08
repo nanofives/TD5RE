@@ -2908,7 +2908,7 @@ static void st_mode_capture(void)
     s_mode.net    = g_td5.network_active;
     s_mode.drag   = g_td5.drag_race_enabled;
     s_mode.tt     = g_td5.solo_mode_synth;
-    s_mode.roam_cc = td5_roam_active() && td5_roam_race_cop_chase();
+
 }
 /* 0 = the race is the row's, 1 = not (note says what differs) */
 static int st_roam_is_census(int row);   /* defined with the roam helpers */
@@ -5652,7 +5652,7 @@ static void st_apply_scenario(const RaceScenario *sc)
                                        * (td5_asset.c): without it race-r3 raced the factory skin (read back 0xFFFFFF) */
                                       g_td5.ini.paint_active = 1; }
     if (st_row_mp(sc)         >= 0 && !st_skip_apply("mp")) g_td5.ini.mp_mode            = st_row_mp(sc);   /* [round I IA item 2] */
-    s_mode.cap = 0;
+    s_mode.cap = 0; s_mode.roam_cc = 0;
     /* [round F FB item 3] the split-screen cc rows: slot 1 (the test player) is the cop; INFECT for row 4 (the AutoRace
      * DEV overrides in td5_frontend.c read these at launch; cleared for every other row) */
     _putenv(sc->cc_check >= 3 ? "TD5RE_AUTORACE_COP_MASK=2" : "TD5RE_AUTORACE_COP_MASK=");
@@ -7621,6 +7621,8 @@ static void st_stall_log_tick(int tick)
 static void st_sim_sample(const RaceScenario *sc, int tick)
 {
     st_mode_capture();                  /* [round I IA item 2] once per race */
+    /* [round I IA2] a roam cop chase is armed after the session's first ticks (the setup panel): any tick counts */
+    if (td5_roam_active() && td5_roam_race_cop_chase()) s_mode.roam_cc = 1;
     if (sc->rt) { s_rt_row_ticks++; s_rt_row_active += td5_rt_active() ? 1 : 0; }   /* [round I IA item 7] */
     if (!s_rb.cap) {                    /* [round I IA item 5] read-back, at the race's first tick */
         s_rb.cap = 1;

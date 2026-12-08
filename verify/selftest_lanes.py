@@ -45,7 +45,13 @@ GROUPS = [
     r"^g2-(dry|rain)-moscow$", r"^g2-(dry|rain)-keswick$",
     r"^(f-fb-tt-|g-ge-tt-)",
     r"^pad-throttle-chain-\d+$",
+    # order-dependent on the serial neighbour (round I IA2): after a roam race with AI opponents f-fb-32pins reads the
+    # last session's opponent count (td5_roam_ai_stats: "opponents finished 0/3"); keep the serial order
+    r"^f-fb-(9ai|9ai-load|32pins)$",
 ]
+# rows that only hold under the full GPU: ray-traced / real-time rows run in one lane AFTER the parallel lanes
+SOLO = set()
+SOLO_RX = r"\.rt\s*=\s*1(?!\d)"
 NOT_LINKED_TOP = {".git", "log", "re", "verify", ".claude", "_archive", "ghidra", "td5mod", "build", "build_release",
                   "codemap", "_before", "_red", "_vb"}
 ENGINE_STEP = re.compile(r"\[selftest\] step (\S+)\s+(PASS|WARN|FAIL|SKIP)\s+\((\d+)ms")
@@ -58,11 +64,15 @@ def table_rows():
     j = s.index("\n};", i)
     body = re.sub(r"/\*.*?\*/", "", s[i:j], flags=re.S)
     rows, named = [], set()
+    global SOLO
+    SOLO = set()
     for m in re.finditer(r'\{\s*\.name="([^"]+)"(.*?)\}\s*,', body, flags=re.S):
         rows.append(m.group(1))
         # named_only rows, and the two census rows the suite skips unless named (u_check 402 / 404)
         if re.search(r"\.named_only\s*=\s*1", m.group(2)) or re.search(r"\.u_check\s*=\s*40[24]\D", m.group(2)):
             named.add(m.group(1))
+        if re.search(SOLO_RX, m.group(2)):
+            SOLO.add(m.group(1))
     k = s.index("static const ScreenStep k_screens_full[] = {")
     screens = re.findall(r'\{\s*"(scr-[^"]+)"', s[k:s.index("\n};", k)])
     return rows, named, screens
@@ -227,11 +237,14 @@ def main():
             return 2
         suite, run_screens = [r for r in rows if r in want], False
     ms = load_ms(a.report)
-    lanes = plan(suite, screens if run_screens else [], max(1, a.lanes), ms)
+    solo = [r for r in suite if r in SOLO]
+    lanes = plan([r for r in suite if r not in SOLO], screens if run_screens else [], max(1, a.lanes), ms)
+    if solo:   # ray-traced / real-time rows: their own lane, started when every parallel lane has finished
+        lanes.append({"rows": solo, "screens": False, "ms": sum(ms.get(r, 60000) for r in solo), "solo": True})
     total = len(suite) + (len(screens) if run_screens else 0)
     for k, L in enumerate(lanes):
-        print(f"[plan] lane {k}: {len(L['rows'])} rows{' + screens' if L['screens'] else ''}, ~{L['ms'] // 1000} s",
-              flush=True)
+        print(f"[plan] lane {k}: {len(L['rows'])} rows{' + screens' if L['screens'] else ''}"
+              f"{' (SOLO, after the others)' if L.get('solo') else ''}, ~{L['ms'] // 1000} s", flush=True)
     if a.plan:
         for k, L in enumerate(lanes):
             print(f"  L{k}: {','.join(L['rows'])}", flush=True)
@@ -268,14 +281,20 @@ def main():
         threads.append(th)
     t0 = time.time()
     for th in threads:
-        th.start()
-        time.sleep(2)
+        if not th.spec.get("solo"):
+            th.start()
+            time.sleep(2)
+    solo_th = next((th for th in threads if th.spec.get("solo")), None)
     # progress: tail each lane's engine.log
     pos = [0] * len(threads)
     seen, n = set(), 0
     last_hb = time.time()
-    while any(th.is_alive() for th in threads):
+    while any(th.is_alive() for th in threads) or (solo_th and not solo_th.is_alive() and solo_th.rc is None):
         time.sleep(2)
+        if solo_th and solo_th.rc is None and not solo_th.is_alive() and                 not any(th.is_alive() for th in threads if th is not solo_th):
+            print(f"[lanes] parallel lanes done after {int(time.time() - t0)} s: the solo lane starts ({len(solo_th.spec['rows'])} rows)",
+                  flush=True)
+            solo_th.start()
         for k, th in enumerate(threads):
             lp = os.path.join(th.root, "log", "engine.log")
             try:
