@@ -4105,7 +4105,7 @@ void td5_plat_render_set_preset(TD5_RenderPreset preset)
         /* Same blend/filter as TD5_PRESET_ADDITIVE (orig 0x0040B660 case 3:
          * ONE/ONE additive), but with z_test OFF — a 2D screen-space additive
          * glow that draws on top of everything. Used by the victory-star pulse
-         * HUD (td5_render_submit_additive_hud). World-space smoke used to share
+         * HUD. World-space smoke used to share
          * this preset; it now uses TD5_PRESET_ADDITIVE_WORLD (z-tested) below,
          * because the original draws smoke depth-tested (see that case). The
          * additive blend is the critical part for color parity — the glow is

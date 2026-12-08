@@ -3407,30 +3407,6 @@ void render_vehicle_reflection_overlay(TD5_MeshHeader *mesh, int slot)
     td5_plat_render_set_preset(TD5_PRESET_OPAQUE_LINEAR);
 }
 
-/* --- Cross-Fade Blending --- */
-
-void td5_render_crossfade_surfaces(uint32_t *dst, const uint32_t *src_a,
-                                    const uint32_t *src_b,
-                                    int pixel_count, int alpha)
-{
-    int i;
-    int inv_alpha;
-    if (!dst || !src_a || !src_b || pixel_count <= 0) return;
-
-    if (alpha < 0) alpha = 0;
-    if (alpha > 255) alpha = 255;
-    inv_alpha = 255 - alpha;
-
-    for (i = 0; i < pixel_count; i++) {
-        uint32_t a = src_a[i];
-        uint32_t b = src_b[i];
-        uint32_t r = ((((a >> 16) & 0xFF) * inv_alpha + ((b >> 16) & 0xFF) * alpha) >> 8) & 0xFF;
-        uint32_t g = ((((a >> 8) & 0xFF) * inv_alpha + ((b >> 8) & 0xFF) * alpha) >> 8) & 0xFF;
-        uint32_t bl = (((a & 0xFF) * inv_alpha + (b & 0xFF) * alpha) >> 8) & 0xFF;
-        dst[i] = td5_argb8(0xFFu, r, g, bl);
-    }
-}
-
 /* [P1-C SPLIT step 1, 2026-07-02] The per-actor effects region (vehicle shadow
  * projection + raycast overhaul, TD6 props, brake lights, headlights, tracked
  * marker, ARCADE pads/billboards, sky, unified procedural wheels) moved to
@@ -4480,8 +4456,8 @@ void td5_render_fallback_strip_ribbon(int center_span, int window,
  * 0x0040D190) iterates 16-bit DDraw surfaces scanline-by-scanline,
  * blending pixel-pairs across a transition. AdvanceCrossFadeTransition
  * (0x0040D120) advances the per-pixel mix factor. The port replaces all
- * three with a single full-screen quad pass under D3D11 backbuffer at
- * td5_render_crossfade_surfaces (td5_render.c:~3666). Same conceptual
+ * three with a single full-screen quad pass on the GPU (a CPU helper,
+ * td5_render_crossfade_surfaces, had no caller and went in round I IB). Same conceptual
  * blend curve; the pixel-walk is gone because D3D11 doesn't expose
  * lockable surfaces.
  *
@@ -4609,8 +4585,8 @@ void td5_render_fallback_strip_ribbon(int center_span, int window,
  *   0x004011C0  RenderVehicleTaillightQuads           [ARCH-DIVERGENCE: D3D3 Templates]
  *
  * Note: 0x004011C0 has a call-site dispatch in render.c (`render_vehicle_brake
- * _lights` is the render-side port; the higher-level orchestration lives in
- * td5_vfx.c as `td5_vfx_render_taillights`). The D3D3->D3D11 boundary is the
+ * _lights` is the render-side port, brightness ramp included; an unused copy of
+ * the ramp in td5_vfx.c went in round I IB). The D3D3->D3D11 boundary is the
  * common factor that ARCH-DIVERGENCE-promotes both halves.
  */
 

@@ -3732,40 +3732,8 @@ void td5_input_ff_update_player(int player)
     }
 }
 
-/* ========================================================================
- * PlayAssignedControllerEffect  (0x428A10)
- *
- * A thin helper to fire arbitrary effects on a player's assigned
- * controller.  Validates slot and FF capability before dispatching.
- *
- * [ARCH-DIVERGENCE: DXInput::PlayEffect -> td5_plat_ff_constant; L5 sweep 2026-05-21]
- *   Ghidra-verified 0x00428A10: orig validates slot < 6 and
- *   g_ffControllerAssignment[slot] != 0, then calls
- *   DXInput::PlayEffect(jsidx, effect_slot, magnitude, repeat_count) if
- *   the per-joystick FF-capable flag at js_exref[jsidx*0x70+0x44] is set.
- *   Port replaces DXInput with td5_plat_ff_constant (a 2-param API:
- *   effect_slot, magnitude), so repeat_count is discarded (already a noop
- *   for the port's effect cache) and the FF-capable flag check is folded
- *   into the platform layer's no-op behaviour on unsupported joysticks.
- *   Port adds an upper-bound `js_idx > 1` clamp the orig lacks, but
- *   port targets at most 2 force-feedback wheels so the clamp is a noop
- *   in practice. */
-
-void td5_input_ff_play_effect(int slot, int effect_slot, int magnitude,
-                              int repeat_count)
-{
-    (void)repeat_count;
-
-    if (slot < 0 || slot >= TD5_MAX_RACER_SLOTS) return;
-    if (s_ff.controller_assignment[slot] == 0) return;
-    if (slot >= TD5_MAX_HUMAN_PLAYERS) return;   /* device slots are per human player */
-
-    if (effect_slot < 0) effect_slot = 0;
-    if (effect_slot > 3) effect_slot = 3;
-    TD5_LOG_I(LOG_TAG, "FF start: player=%d slot=%d magnitude=%d repeat=%d",
-              slot, effect_slot, magnitude, repeat_count);
-    td5_plat_ff_constant(slot, effect_slot, magnitude);
-}
+/* (PlayAssignedControllerEffect 0x428A10 had a port wrapper, td5_input_ff_play_effect, unused since the
+ * 2026-06-15 stuck-motor fix arms collisions as decaying pulses instead; removed in round I IB item 10.) */
 
 /* ========================================================================
  * PlayVehicleCollisionForceFeedback  (0x428A60)
@@ -3787,8 +3755,8 @@ void td5_input_ff_play_effect(int slot, int effect_slot, int magnitude,
  *   reading the actor's per-actor controller-assignment byte at +0x375.
  *   Port takes (actor_a_slot, actor_b_slot) as explicit int parameters
  *   rather than reading actor+0x375 directly, and replaces DXInput::
- *   PlayEffect with td5_input_ff_play_effect (port wrapper, see
- *   ARCH-DIVERGENCE block on PlayAssignedControllerEffect above). Port
+ *   PlayEffect with the port's FF layer (ff_arm_collision_pulse below; the old
+ *   td5_input_ff_play_effect wrapper went in round I IB). Port
  *   also sets s_ff.collision_active[slot] = 1 per-actor (port-only state
  *   used to dampen terrain vibration during collision recovery; the
  *   orig has no equivalent damping). Switch logic, clamps, and slot

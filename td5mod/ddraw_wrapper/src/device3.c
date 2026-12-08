@@ -790,10 +790,6 @@ static HRESULT __stdcall Dev3_ValidateDevice(WrapperDevice *self, DWORD *passes)
     return DD_OK;
 }
 
-/* 42: Initialize (IDirect3DDevice3 has this at a different vtable slot than Device1) */
-static HRESULT __stdcall Dev3_Initialize(WrapperDevice *self, void *d3d, GUID *guid, void *desc)
-{ (void)self;(void)d3d;(void)guid;(void)desc; WRAPPER_STUB("Dev3::Initialize"); }
-
 /* ========================================================================
  * Vtable -- matches the COM binary layout M2DX.dll expects
  *
