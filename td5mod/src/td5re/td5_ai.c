@@ -6735,12 +6735,15 @@ static void td5_ai_smart_branch(int slot) {
                  * The same test is one part of round H's fork gate (TD5RE_AI_FORK_GATE_FLIP), which was only measured
                  * together with the gate's hold on the target; here it stands alone, with no hold and no room rule.
                  * TD5RE_AI_FORK_REACH: 0 off, 1 TD6 tracks (default), 2 every shipped track;
-                 * TD5RE_AI_FORK_REACH_SLOPE: sideways % per unit of road left that a car can still cross (25). */
+                 * TD5RE_AI_FORK_REACH_SLOPE: sideways % per unit of road left that a car can still cross (60).
+                 * The slope is measured: the crashed cars needed 64..87%, London reverse 727 (the round H pile-up in
+                 * the mouth of 2409) 109..135%; at London reverse 785 cars cross at 50..59% and all get in. At 25 and
+                 * 45% the rule also turned those away: za-td6-branch-london-rev entries 17 -> 5 over 3 seeds. */
                 {
-                    static int s_reach = -1, s_reach_slope = 25;
+                    static int s_reach = -1, s_reach_slope = 60;
                     if (s_reach < 0) {
                         s_reach = td5_env_int("TD5RE_AI_FORK_REACH", 1, 0, 2);
-                        s_reach_slope = td5_env_int("TD5RE_AI_FORK_REACH_SLOPE", 25, 1, 200);
+                        s_reach_slope = td5_env_int("TD5RE_AI_FORK_REACH_SLOPE", 60, 1, 400);
                         TD5_LOG_I(LOG_TAG, "fork reach: TD5RE_AI_FORK_REACH=%d slope %d%%", s_reach, s_reach_slope);
                     }
                     if (stype == 8 && !s_corr_on && (s_reach >= 2 || (s_reach == 1 && g_active_td6_level > 0))) {
