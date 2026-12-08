@@ -4953,6 +4953,11 @@ int td5_track_load_strip(const void *data, size_t size)
         free(s_strip_blob);
         s_strip_blob = NULL;
     }
+    /* [round I IB3 item 4] the TD6 surface grid POINTS INTO the strip blob; it was only re-set further down, past the
+     * no-strip early return a free-roam host load takes, so a roam session after a TD6 race read grip / drag
+     * (td5_physics.c surface tables) through a dangling pointer: roam-traffic-smoke after race-r3 / race-r4 /
+     * fc3-pool-5 diverged at tick 868 on slot 0's velocity. TD5RE_RACE_STATE_RESET=0 = the old stale pointer. */
+    if (td5_env_int("TD5RE_RACE_STATE_RESET", 1, 0, 1)) { s_td6_surface_grid = NULL; s_td6_surface_grid_rows = 0; }
     /* [DRAG DYNAMIC WIDEN] drop any synthesised wide-lane table from the
      * previous track so the next load starts from the real blob vertices. */
     if (s_drag_synth_vertices) {
