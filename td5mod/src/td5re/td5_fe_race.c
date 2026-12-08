@@ -10862,6 +10862,11 @@ void  frontend_format_score_time(char *buf, size_t cap, int raw_ticks, int type)
  * (td5_game_get_finish_time_1000), shown the way the drag results panel shows it
  * [DrawRaceDataSummaryPanel 0x00422248, unsigned]: min = v/1800000, sec = (v%1800000)/30000,
  * ms = (v%1800000%30000)/30, "%2.2d:%2.2d.%3.3d". Anything else: ticks, mm:ss.cc as before. */
+/* [round I IA] the results' drag time is logged once per slot and value (results_time_1000:); the ze2-drag-finish
+ * selftest row reads that line, so a row after another drag race with the same result saw none. DEV reset. */
+static uint32_t s_results_time_logged[TD5_MAX_RACER_SLOTS];
+void frontend_dev_results_time_log_reset(void) { memset(s_results_time_logged, 0, sizeof s_results_time_logged); }
+
 static void results_finish_time_text(char *buf, size_t cap, int slot, int32_t ticks)
 {
     uint32_t v = (uint32_t)td5_game_get_finish_time_1000(slot);
@@ -10872,9 +10877,8 @@ static void results_finish_time_text(char *buf, size_t cap, int slot, int32_t ti
     uint32_t mn = v / 1800000u, r = v - mn * 1800000u;
     uint32_t sc = r / 30000u,   ms = (r - sc * 30000u) / 30u;
     snprintf(buf, cap, "%2.2u:%2.2u.%3.3u", (unsigned)mn, (unsigned)sc, (unsigned)ms);
-    static uint32_t s_logged[TD5_MAX_RACER_SLOTS];
-    if (slot >= 0 && slot < TD5_MAX_RACER_SLOTS && s_logged[slot] != v) {
-        s_logged[slot] = v;
+    if (slot >= 0 && slot < TD5_MAX_RACER_SLOTS && s_results_time_logged[slot] != v) {
+        s_results_time_logged[slot] = v;
         TD5_LOG_I(LOG_TAG, "results_time_1000: slot=%d value=%u text=%s ticks=%d", slot, (unsigned)v, buf, (int)ticks);
     }
 }

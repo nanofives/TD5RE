@@ -2890,7 +2890,7 @@ static void st_note_join(char *dst, size_t dn, const char *a, const char *b)
  * 68 single-player rows ran the AutoRace MP override. Every row now states .mp_mode (-1 = single player); a 0 with no
  * MP panes is a table error at boot, and this check fails a row whose race type / MP mode / human count is not the
  * row's. */
-static struct { int cap, gt, mp, humans, spect, net, drag, tt; } s_mode;
+static struct { int cap, gt, mp, humans, spect, net, drag, tt, roam_cc; } s_mode;
 static int st_row_mp(const RaceScenario *sc)
 {
     /* the safety net behind the boot table check: 0 with no MP panes = not set */
@@ -2908,8 +2908,10 @@ static void st_mode_capture(void)
     s_mode.net    = g_td5.network_active;
     s_mode.drag   = g_td5.drag_race_enabled;
     s_mode.tt     = g_td5.solo_mode_synth;
+    s_mode.roam_cc = td5_roam_active() && td5_roam_race_cop_chase();
 }
 /* 0 = the race is the row's, 1 = not (note says what differs) */
+static int st_roam_is_census(int row);   /* defined with the roam helpers */
 static int st_mode_verdict(const RaceScenario *sc, char *out, size_t osz)
 {
     const int mp = st_row_mp(sc);
@@ -2927,7 +2929,13 @@ static int st_mode_verdict(const RaceScenario *sc, char *out, size_t osz)
     } else if (sc->players >= 2) {
         want_h = sc->players;
     }
+    if (!s_mode.cap && sc->roam > 0 && st_roam_is_census(sc->roam)) {   /* a census row runs no race tick */
+        snprintf(out, osz, "mode: census row, no race");
+        return 0;
+    }
     if (!s_mode.cap) { snprintf(out, osz, "mode: never sampled"); return 1; }
+    /* a free-roam race runs its own modes: a roam cop chase is td5_roam_race_cop_chase(), mp_mode_config stays RACE */
+    if (sc->roam > 0 && mp >= 0) want_mp = (mp == TD5_MP_MODE_COP_CHASE && s_mode.roam_cc) ? s_mode.mp : want_mp;
     /* a time trial (7) races as a single race with the solo mode synthesized (RACE OPTIONS USED gt=0 tt_synth=1) */
     if (want_gt == TD5_GAMETYPE_TIME_TRIAL ? !(s_mode.gt == want_gt || (s_mode.gt == 0 && s_mode.tt))
                                            : (s_mode.gt != want_gt || s_mode.tt)) bad |= 1;
@@ -3086,7 +3094,7 @@ static void st_hand_arm(const RaceScenario *sc)
     case 2: st_probe_arm(p2, 1); break;
     case 3: st_probe_arm(p3, 1); break;
     case 4: td5_ai_line_stats_force(1); break;   /* per-slot stall counts (the progress watch's rule) */
-    case 5: st_probe_arm(p5, 2); break;
+    case 5: st_probe_arm(p5, 2); frontend_dev_results_time_log_reset(); break;   /* the draw log dedupes per value */
     default: break;
     }
 }
@@ -3152,16 +3160,23 @@ static int st_hand_verdict(const RaceScenario *sc, char *o, size_t n)
             v = (unsigned)exp;
             mn = v / 1800000u; r = v % 1800000u; sc2 = r / 30000u; r2 = r % 30000u;
             snprintf(want, sizeof want, "%02u:%02u.%03u", mn, sc2, r2 / 30u);
-            if ((long long)val != exp || td5_game_get_finish_time_1000(sl) != val) bad = 1;
+            if ((long long)val != exp) { bad = 1; TD5_LOG_W(LOG_TAG, "ze2: slot %d value %d, recomputed %lld", sl, val, exp); }
+            if (td5_game_get_finish_time_1000(sl) != val) {
+                bad = 1;
+                TD5_LOG_W(LOG_TAG, "ze2: slot %d value %d, getter %d", sl, val, (int)td5_game_get_finish_time_1000(sl));
+            }
             for (j = 0; j < s_probe[1].hits && j < ST_PROBE_LINES; j++) {
                 int s2; unsigned v2; char txt[32];
                 const char *q2 = strstr(s_probe[1].line[j], "results_time_1000: slot=");
                 if (q2 && sscanf(q2, "results_time_1000: slot=%d value=%u text=%31s", &s2, &v2, txt) == 3 && s2 == sl) {
                     shown = 1;
-                    if (v2 != v || strcmp(txt, want) != 0) bad = 1;
+                    if (v2 != v || strcmp(txt, want) != 0) {
+                        bad = 1;
+                        TD5_LOG_W(LOG_TAG, "ze2: slot %d results %u '%s', want %u '%s'", sl, v2, txt, v, want);
+                    }
                 }
             }
-            if (!shown) bad = 1;
+            if (!shown) { bad = 1; TD5_LOG_W(LOG_TAG, "ze2: slot %d never drawn on the results", sl); }
             checked++;
         }
         if (checked < 2) bad = 1;   /* both cars of the 2-car drag */
@@ -4615,8 +4630,70 @@ static void st_ff_disarm(void)
     td5_i18n_set_language(td5_i18n_language());       /* drop a fixture's en.txt / catalog lines */
 }
 
+/* [round I IA2] The process environment's TD5RE_* set, as it was when the suite armed (the launch knobs + the suite's
+ * own boot settings). Restored at every row and screen step: a game-side _putenv (the AUTO TRACK options screen's
+ * preview pins TD5RE_AUTOTRACK_SEED for the next race, by design) leaked into every later row before round I
+ * (integ I: 12 auto-track rows raced seed 1523230718). */
+static unsigned s_tg_want_seed;   /* [round I IA2] 0 = not an auto-track row with a pinned seed */
+#define ST_ENV_MAX 128
+static char *s_env_snap[ST_ENV_MAX];
+static int   s_env_n = -1;
+static void st_env_snapshot(void)
+{
+    int i;
+    s_env_n = 0;
+    for (i = 0; _environ && _environ[i] && s_env_n < ST_ENV_MAX; i++)
+        if (!strncmp(_environ[i], "TD5RE_", 6)) s_env_snap[s_env_n++] = _strdup(_environ[i]);
+    TD5_LOG_I(LOG_TAG, "env: %d TD5RE_* variable(s) kept as the suite's environment", s_env_n);
+}
+static const char *st_env_launch(const char *name)   /* the suite-start value of a TD5RE_* variable, NULL = unset */
+{
+    const size_t n = strlen(name);
+    int i;
+    for (i = 0; i < s_env_n; i++)
+        if (!strncmp(s_env_snap[i], name, n) && s_env_snap[i][n] == '=') return s_env_snap[i] + n + 1;
+    return NULL;
+}
+static void st_env_restore(void)
+{
+    char *cur[512];
+    int i, j, nc = 0, dropped = 0;
+    if (s_env_n < 0) return;
+    if (!td5_env_int("TD5RE_SELFTEST_ENV_RESTORE", 1, 0, 1)) return;   /* DEV control: 0 = the old leak */
+    for (i = 0; _environ && _environ[i] && nc < 512; i++)
+        if (!strncmp(_environ[i], "TD5RE_", 6)) cur[nc++] = _strdup(_environ[i]);
+    for (i = 0; i < nc; i++) {   /* set now but not at the start, or set to another value: back to the start state */
+        const char *eq = strchr(cur[i], '=');
+        char name[128];
+        const char *want;
+        size_t ln = eq ? (size_t)(eq - cur[i]) : strlen(cur[i]);
+        if (ln >= sizeof name) ln = sizeof name - 1;
+        memcpy(name, cur[i], ln); name[ln] = 0;
+        want = st_env_launch(name);
+        if (!want) {
+            char kv[140];
+            snprintf(kv, sizeof kv, "%s=", name);
+            _putenv(kv);
+            if (dropped++ < 4) TD5_LOG_I(LOG_TAG, "env: dropped %s (set during the suite)", cur[i]);
+        } else if (!eq || strcmp(eq + 1, want) != 0) {
+            for (j = 0; j < s_env_n; j++)
+                if (!strncmp(s_env_snap[j], name, ln) && s_env_snap[j][ln] == '=') { _putenv(s_env_snap[j]); break; }
+        }
+        free(cur[i]);
+    }
+    for (j = 0; j < s_env_n; j++) {   /* unset since the start: put back */
+        const char *eq = strchr(s_env_snap[j], '=');
+        char name[128];
+        size_t ln = eq ? (size_t)(eq - s_env_snap[j]) : 0;
+        if (!ln || ln >= sizeof name) continue;
+        memcpy(name, s_env_snap[j], ln); name[ln] = 0;
+        if (!getenv(name)) _putenv(s_env_snap[j]);
+    }
+}
+
 static void st_reset_scenario_fields(void)
 {
+    st_env_restore();                                   /* [round I IA2] no game-side putenv survives a row */
     st_probe_disarm();                                  /* [round I IA item 8] */
     st_ia_disarm();                                     /* [round I IA item 9] */
     st_ff_disarm();                                     /* [round F FF] mods fixture -> real mods/ */
@@ -5565,7 +5642,10 @@ static void st_apply_scenario(const RaceScenario *sc)
     if (sc->span_offset       >= 0 && !st_skip_apply("span")) g_td5.ini.start_span_offset = sc->span_offset;
     if (sc->end_checkpoint    >  0) g_td5.ini.dbg_end_checkpoint = sc->end_checkpoint;
     if (sc->paint             >= 0 && !st_skip_apply("paint")) g_td5.ini.default_paint      = sc->paint;
-    if (sc->td6_color         >= 0 && !st_skip_apply("td6")) { g_td5.ini.td6_paint_color   = sc->td6_color;
+    /* [round I IA2] > 0, not >= 0: a row that omits .td6_color has 0 there, so every row wrote colour 0x000000 and,
+     * with PaintActive pinned for the colour rows (item 5), every TD5 car was baked BLACK (v4-tunnel-no-shadow counted
+     * the black car as 8.4% shadow). A colour row names its colour; black is not one any row uses. */
+    if (sc->td6_color         >  0 && !st_skip_apply("td6")) { g_td5.ini.td6_paint_color   = sc->td6_color;
                                       g_td5.ini.td6_paint_color2  = sc->td6_color;
                                       g_td5.ini.td6_paint_pattern = 0;
                                       /* [round I IA item 5] a TD5 car with a bake repaints only once PaintActive is set
@@ -5633,7 +5713,7 @@ static void st_apply_scenario(const RaceScenario *sc)
     if ((sc->u_check == 501 || sc->u_check == 502) && !getenv("TD5RE_TG_NET_LEFT")) { _putenv("TD5RE_TG_NET_LEFT=1"); s_fd1_left_by_us = 1; }
     if (sc->u_check == 506) {   /* [round F FD feature 6] */
         s_fd6_under = 0;
-        if (!getenv("TD5RE_AUTOTRACK_SEED")) { _putenv("TD5RE_AUTOTRACK_SEED=2004"); s_fd6_by_us |= 1u; }
+        if (!st_env_launch("TD5RE_AUTOTRACK_SEED")) { _putenv("TD5RE_AUTOTRACK_SEED=2004"); s_fd6_by_us |= 1u; }   /* [round I IA2] */
         if (!getenv("TD5RE_TG_SETPIECES")) { _putenv("TD5RE_TG_SETPIECES=-1"); s_fd6_by_us |= 2u; }
         if (!getenv("TD5RE_TG_ARCH")) { _putenv("TD5RE_TG_ARCH=1"); s_fd6_by_us |= 4u; }
         if (!getenv("TD5RE_AUTOTRACK_REUSE")) { _putenv("TD5RE_AUTOTRACK_REUSE=0"); s_fd6_by_us |= 8u; }   /* the arch span is the build's */
@@ -5641,7 +5721,7 @@ static void st_apply_scenario(const RaceScenario *sc)
     }
     if (sc->u_check == 507) {   /* [round F FD feature 3] */
         st_fd3_reset();
-        if (!getenv("TD5RE_AUTOTRACK_SEED")) { _putenv("TD5RE_AUTOTRACK_SEED=99991"); s_fd3_by_us |= 1u; }
+        if (!st_env_launch("TD5RE_AUTOTRACK_SEED")) { _putenv("TD5RE_AUTOTRACK_SEED=99991"); s_fd3_by_us |= 1u; }   /* [round I IA2] */
         if (!getenv("TD5RE_AUTOTRACK_REUSE")) { _putenv("TD5RE_AUTOTRACK_REUSE=0"); s_fd3_by_us |= 2u; }
         _putenv("TD5RE_RACE_WAIT_ALL_AI=1");
     }
@@ -5733,6 +5813,8 @@ static void st_apply_scenario(const RaceScenario *sc)
         static int s_tg_pinned_by_us;
         if (s_tg_pinned_by_us) { _putenv("TD5RE_AUTOTRACK_SEED="); s_tg_pinned_by_us = 0; }
         if (sc->track == 60 && g_td5.ini.selftest_deterministic) {
+            /* [round I IA2] st_reset_scenario_fields restored the suite's environment first, so a seed set here is a
+             * LAUNCH value or the fd3 / fd6 row's own pin (just above), never one a screen or an earlier row left */
             const char *e = getenv("TD5RE_AUTOTRACK_SEED");
             /* [round F FD stall list] the LEFT-corridor rows need a seed with a left bypass: since the ACUTE radius
              * floor and the water deck rules, 99991's left fork at 779 has a stream deck inside it and is skipped;
@@ -5757,6 +5839,9 @@ static void st_apply_scenario(const RaceScenario *sc)
      * (ug / vb / ve captures) would see them. Force it off before every race
      * scenario. (The render goldens this was first added for are gone.) */
     td5_pending_set_overlay(0);
+    /* [round I IA2] the auto-track seed this row must race (asserted against GENSTAMP.TXT after the race) */
+    s_tg_want_seed = 0;
+    if (g_td5.ini.default_track == 60 && getenv("TD5RE_AUTOTRACK_SEED")) s_tg_want_seed = (unsigned)strtoul(getenv("TD5RE_AUTOTRACK_SEED"), NULL, 10);
 }
 
 /* ------------------------------------------------------------------------
@@ -6765,7 +6850,9 @@ void td5_selftest_boot(void)
             }
             s_row_map_on = 1;
             s_n_races = n;
-            s_n_screens = 0;
+            /* [round I IA2] DEV TD5RE_SELFTEST_ROWS_SCREENS=1: the full screen walk runs first, as in the full suite
+             * (the screen steps' side effects reach the named rows) */
+            s_n_screens = td5_env_int("TD5RE_SELFTEST_ROWS_SCREENS", 0, 0, 1) ? ST_SCREEN_COUNT_FULL : 0;
             TD5_LOG_W(LOG_TAG, "TD5RE_SELFTEST_ROWS=%s: %d race row(s), no screens", only, n);
             {   /* [round X item 3] name every filter token that matches no row */
                 const char *t = only;
@@ -6822,6 +6909,7 @@ void td5_selftest_boot(void)
         }
     }
 
+    st_env_snapshot();                                  /* [round I IA2] */
     s_active = 1;
     s_phase  = PH_WAIT_FIRST_MENU;
     s_sub    = SS_ENTER;
@@ -6895,6 +6983,7 @@ static void st_tick_screens(uint32_t now)
 
     switch (s_sub) {
     case SS_ENTER:
+        st_env_restore();                            /* [round I IA2] a screen's putenv must not reach the next step */
         st_begin_step(sc->name, 8000);
         row = st_new_row(sc->name, 'S');
         if (row) row->repeat_group = 0;
@@ -8495,6 +8584,20 @@ static void st_tick_races(uint32_t now)
                 if (sc->rt && st_rt_avail() && s_rt_row_active == 0 && status < ST_FAIL) {
                     status = ST_FAIL;
                     snprintf(note, sizeof(note), "RT row: ray tracing never active (%d ticks)", s_rt_row_ticks);
+                }
+                if (s_tg_want_seed) {   /* [round I IA2] the auto track this row raced is the seed it pinned */
+                    FILE *gf = fopen("re/assets/levels/level090/GENSTAMP.TXT", "rb");
+                    char gl[256] = "";
+                    unsigned got = 0;
+                    const char *sp;
+                    if (gf) { if (!fgets(gl, sizeof gl, gf)) gl[0] = 0; fclose(gf); }
+                    sp = strstr(gl, "seed=");
+                    if (sp) got = (unsigned)strtoul(sp + 5, NULL, 10);
+                    TD5_LOG_I(LOG_TAG, "%s: auto track seed built %u, row seed %u", sc->name, got, s_tg_want_seed);
+                    if (got != s_tg_want_seed) {
+                        status = ST_FAIL;
+                        snprintf(note, sizeof(note), "raced auto-track seed %u, the row pins %u (GENSTAMP.TXT)", got, s_tg_want_seed);
+                    }
                 }
                 if (s_ia.kind != IA_NONE) {   /* [round I IA item 9] coverage flows */
                     char fn[120];
