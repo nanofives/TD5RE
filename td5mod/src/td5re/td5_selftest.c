@@ -2807,9 +2807,9 @@ static struct {
 } s_base;
 
 /* env-tunable knobs (read once at boot) */
-#define ST_INV_JUMP_FAIL  2500   /* [round I IA item 6] display units per sim tick (max seen 1225, g2-edinburgh-finish-rev) */
-#define ST_INV_SPEED_FAIL 1750   /* display units, longitudinal_speed >> 8 (max seen 871) */
-#define ST_INV_AIR_FAIL   150    /* frames of one launch (max seen 74) */
+#define ST_INV_JUMP_FAIL  1750   /* [round I IA item 6] display units per sim tick: 2x p99 861 (max 1225, g2-edinburgh-finish-rev) */
+#define ST_INV_SPEED_FAIL 1750   /* display units, longitudinal_speed >> 8: 2x p99 826 (max 865) */
+#define ST_INV_AIR_FAIL   90     /* frames of one launch: 2x p99 44 (max 74) */
 static int   s_base_paint_active;   /* [round I IA item 5] the boot PaintActive, put back after every row */
 static float s_ff;                 /* race fast-forward multiplier */
 static int   s_ws_mb_per_rep;      /* allowed WS growth per repeat, MB */
@@ -6656,8 +6656,8 @@ void td5_selftest_boot(void)
     /* [NEW SUITE] invariant damage thresholds (raw fixed-point units; generous
      * so only catastrophic states trip them). world/vel are 24.8, speed 8.8. */
     s_inv_max_world = td5_env_int("TD5RE_SELFTEST_INV_WORLD", 0x40000000, 0x100000, 2000000000);
-    /* [round I IA item 6] FAIL limits at about 2x the measured peak (165 strip, roam and natural-finish rows, round I:
-     * speed max 871, jump max 1225 display units per tick, airborne max 74 frames). Were 65536 / 16384 / 450: nothing short of
+    /* [round I IA item 6] FAIL limits at about 2x the p99 of the master full suite (2026-12-08, 247 rows, 103 with the
+     * invariant note: speed p99 826 / max 865, jump p99 861 / max 1225 display units per tick, airborne p99 44 / max 74). Were 65536 / 16384 / 450: nothing short of
      * an overflow could trip them. The env knobs still set the old values for an A/B. */
     s_inv_max_jump  = td5_env_int("TD5RE_SELFTEST_INV_JUMP",  ST_INV_JUMP_FAIL << 8, 0x10000 >> 4, 2000000000);
     s_inv_max_vel   = td5_env_int("TD5RE_SELFTEST_INV_VEL",   0x00800000, 0x1000,  2000000000);
