@@ -1643,7 +1643,6 @@ static void geob_add_ring_areas(void)
 
 void td5_geob_unload(void)
 {
-    td5_geolm_reset();             /* [1014 D20] the grouping describes this set */
     free(s_gb.b);
     free(s_gb.a);
     free(s_gb.px);
