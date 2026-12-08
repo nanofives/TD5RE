@@ -2360,6 +2360,15 @@ void tg_install_sky(const char *dir, unsigned int seed)
             int lvl = pool[(seed / 7u + (unsigned)i) % (unsigned)n];
             if (pass == 0 && !TG_SKY_IS_CITY(lvl))  continue;
             if (pass == 1 && TG_SKY_IS_WATER(lvl))  continue;
+            /* [round I IC item 7] level010's panorama is a cloud bank over a FLAT dark haze that fills its lower
+             * 38..42% (row std 2.8 of 255; no shore, no land: a backdrop its own track hides behind terrain).
+             * On a generated track that band stands above the hills as a dark wall and, looking up, reads as
+             * rippled water overhead (seed 2039, seed 36). The pick moves to the next panorama of the same pool, so only the 1 seed in 26 that drew
+             * 010 changes; the sky is a file copy, MODELS.DAT never moves. TD5RE_TG_SKY_SKIP_010=0 = the old pick. */
+            if (lvl == 10 && td5_env_flag_on("TD5RE_TG_SKY_SKIP_010")) {
+                TD5_LOG_I(LOG_TAG, "trackgen: sky: level010 skipped (flat haze band, TD5RE_TG_SKY_SKIP_010)");
+                continue;
+            }
             snprintf(src, sizeof(src),
                      "re/assets/levels/level%03d/FORWSKY.png", lvl);
             snprintf(dst, sizeof(dst), "%s/FORWSKY.png", dir);
