@@ -8,7 +8,7 @@ boots entry n straight into its situation (windowed, intro skipped, no menu walk
 prints the plain `td5re.exe` command it runs. Close the window when done (the logs flush on a clean exit). Audio and
 your graphics settings stay as in your td5re.ini unless the entry is about graphics.
 
-**CORE: 24 entries, about 30 minutes (one sitting). OPTIONAL: 13 entries, about 21 minutes.** The entries are grouped so each group reuses what is already built:
+**CORE: 24 entries, about 30 minutes (one sitting). OPTIONAL: 15 entries, about 24 minutes.** The entries are grouped so each group reuses what is already built:
 the auto-track seeds build once each (the first launch of a seed takes a few seconds more), then Moscow, the other
 shipped tracks, the city, netplay. Round F / G pending rows each entry covers are listed at the end (they are marked
 `covered` in the pending list).
@@ -183,7 +183,7 @@ Do: window 1 hosts with example_car_pack; in window 2 answer YES to the download
 Expect: window 2 shows the download progress, then the lobby, and the race starts in both windows.
 If wrong: TD5RE_NET_MOD_SHARE=0
 
-# OPTIONAL (when you have time: about 21 min, entries 25-37)
+# OPTIONAL (when you have time: about 24 min, entries 25-39)
 
 No sure moment from the launch, longer than 2 minutes, a second PC, or a second look at something the core already shows.
 
@@ -272,6 +272,19 @@ Launch: hand_test.bat 37
 Do: wait for the menu; press Alt+Tab away and back; close it from the menu (EXIT).
 Expect: the menu covers the whole monitor with no border at the chosen 1280x720, scaled up (before: a borderless window that stayed where the old window was).
 If wrong: TD5RE_FULLSCREEN_COVER=0 (the old in-place popup); WindowMode=2 in td5re.ini is BORDERLESS at the desktop resolution
+## Round I: AI at forks, merges and crests
+
+### London: splits and merges   (about 2 min)
+Launch: hand_test.bat 38
+Do: watch the first 90 seconds (your car drives itself; the grid is at span 440, before two road splits and two merges).
+Expect: no car cuts across into the divider where the road splits, and none stops and reverses into the right wall just after a merge.
+If wrong: TD5RE_AI_FORK_REACH=0 (the cut into the divider), TD5RE_AI_RECOVERY_SIDEWAYS=0 (the stop after a merge), TD5RE_AI_CREST=0 (speed over crests).
+
+### Newcastle reverse: the fork   (about 1 min)
+Launch: hand_test.bat 39
+Do: watch the first lap (your car drives itself; the first fork is about 25 spans after the grid).
+Expect: the six cars go through the fork, some on each road, without one stopping at the split.
+If wrong: TD5RE_TRACK_FORK_SIDE_DATA=0
 
 ## Round F / G pending rows covered by these entries
 

@@ -160,6 +160,11 @@ double           td5_track_u_to_lane(int span, double u);
 int              td5_track_lane_walk(int span, double *lane, int *changed);
 int              td5_track_fork_split(int span, int *main_lanes, int *branch);
 double           td5_track_lane_edge_on(int span, int ref, int k);
+/* [round I ID item 1] the road's own vertical profile, for the AI crest speed limit (PORT-ONLY, td5_ai_line.c) */
+int              td5_track_span_row_centres(int span, double nearc[3], double farc[3]);
+int              td5_track_span_succ(int span);
+int              td5_track_span_pred(int span);
+int              td5_track_span_type(int span);
 /* Next walker-decided fork within maxscan spans + main/branch absolute lane bands. */
 int              td5_track_traffic_fork_ahead(int span_idx, int forward, int maxscan,
                                               int *main_lo, int *main_hi, int *br_lo, int *br_hi);

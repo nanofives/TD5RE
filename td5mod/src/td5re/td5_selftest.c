@@ -1491,8 +1491,9 @@ static const RaceScenario k_races[] = {
       .car_damage=0, .lane_assist=0, .auto_gearbox=1, .natural_finish=1, .depth=ST_DEPTH_RUN_FINISH, .z_check=602 },
     /* [round Z ZA] AI racers on TD6 branches. Slot 0 AI-driven + 5 AI, no traffic, run to the natural finish.
      * Per racer slot a STALL is 90+ sim ticks with no new track_span_accumulated while track_span_raw is past the
-     * ring (on a branch). PASS = 0 branch stalls and at least one car entered a branch and came back to the main
-     * road. Main-road stalls are counted in the note only. Control (all three at 0 = master): TD5RE_AI_BRANCH_FRAME
+     * ring (on a branch). PASS = branch stalls within 3% of the corridor entries (round I ID: under 34 entries one
+     * stall still fails; st_za_verdict) and at least one car entered a branch and came back to the main
+     * road. Counting stops when the race is over (the end latch). Main-road stalls are counted in the note only. Control (all three at 0 = master): TD5RE_AI_BRANCH_FRAME
      * (SMART bias in the main span's width), TD5RE_TD6_BRANCH_ROUTE (the main road's route bytes and heading on the
      * branch), TD5RE_TD6_BRANCH_SIGHT (+4 aim through the inside of a bend, SMART fork pull with no aim). */
     /* London reverse: the grid 700 spans on (~65 before fork 785 -> branch 2442-2454), 600 ticks: a full London
@@ -1553,19 +1554,21 @@ static const RaceScenario k_races[] = {
       .traffic=0, .opponents=5, .difficulty=0, .checkpoint_timers=0, .mp_mode=-1,
       .car_damage=0, .lane_assist=0, .auto_gearbox=1, .natural_finish=1, .depth=ST_DEPTH_RUN_FINISH, .u_check=412 },
     /* [round G GA item 1] full AI field to the natural finish on the TD6 tracks with branch stalls: London forward,
-     * Switzerland and Cape Hatteras both ways. Same branch-stall checker as the za rows (u_check 412). */
+     * Switzerland and Cape Hatteras both ways. Same branch-stall checker as the za rows (u_check 412).
+     * [round I ID] In the suites since 2026-12-08 (they were named-only): with the crest speed limit, the fork reach rule
+     * and the sideways recovery guard all five pass the 3% rate on race seeds 0 / 11 / 22 (verify/ha_ab.py). */
     { .name="g1-branch-london-fwd",        .track=36, .car=-1, .reverse=0, .game_type=0, .player_is_ai=1,
       .traffic=0, .opponents=5, .difficulty=0, .checkpoint_timers=0, .mp_mode=-1,
-      .car_damage=0, .lane_assist=0, .auto_gearbox=1, .natural_finish=1, .depth=ST_DEPTH_RUN_FINISH, .u_check=412, .named_only=1 },
+      .car_damage=0, .lane_assist=0, .auto_gearbox=1, .natural_finish=1, .depth=ST_DEPTH_RUN_FINISH, .u_check=412 },
     { .name="g1-branch-swiss-fwd",         .track=30, .car=-1, .reverse=0, .game_type=0, .player_is_ai=1,
       .traffic=0, .opponents=5, .difficulty=0, .checkpoint_timers=0, .mp_mode=-1,
-      .car_damage=0, .lane_assist=0, .auto_gearbox=1, .natural_finish=1, .depth=ST_DEPTH_RUN_FINISH, .u_check=412, .named_only=1 },
+      .car_damage=0, .lane_assist=0, .auto_gearbox=1, .natural_finish=1, .depth=ST_DEPTH_RUN_FINISH, .u_check=412 },
     { .name="g1-branch-swiss-rev",         .track=30, .car=-1, .reverse=1, .game_type=0, .player_is_ai=1,
       .traffic=0, .opponents=5, .difficulty=0, .checkpoint_timers=0, .mp_mode=-1,
-      .car_damage=0, .lane_assist=0, .auto_gearbox=1, .natural_finish=1, .depth=ST_DEPTH_RUN_FINISH, .u_check=412, .named_only=1 },
+      .car_damage=0, .lane_assist=0, .auto_gearbox=1, .natural_finish=1, .depth=ST_DEPTH_RUN_FINISH, .u_check=412 },
     { .name="g1-branch-cape-fwd",          .track=29, .car=-1, .reverse=0, .game_type=0, .player_is_ai=1,
       .traffic=0, .opponents=5, .difficulty=0, .checkpoint_timers=0, .mp_mode=-1,
-      .car_damage=0, .lane_assist=0, .auto_gearbox=1, .natural_finish=1, .depth=ST_DEPTH_RUN_FINISH, .u_check=412, .named_only=1 },
+      .car_damage=0, .lane_assist=0, .auto_gearbox=1, .natural_finish=1, .depth=ST_DEPTH_RUN_FINISH, .u_check=412 },
     /* [round G GA item 2] Edinburgh, full AI field run to the natural finish (forward and reverse), judged by the
      * invariant checker's one-launch airborne rule. */
     { .name="g2-edinburgh-finish",         .track=1,  .car=-1, .reverse=0, .game_type=0, .player_is_ai=1,
@@ -1576,7 +1579,7 @@ static const RaceScenario k_races[] = {
       .car_damage=0, .lane_assist=0, .auto_gearbox=1, .natural_finish=1, .depth=ST_DEPTH_RUN_FINISH },
     { .name="g1-branch-cape-rev",         .track=29, .car=-1, .reverse=1, .game_type=0, .player_is_ai=1,
       .traffic=0, .opponents=5, .difficulty=0, .checkpoint_timers=0, .mp_mode=-1,
-      .car_damage=0, .lane_assist=0, .auto_gearbox=1, .natural_finish=1, .depth=ST_DEPTH_RUN_FINISH, .u_check=412, .named_only=1 },
+      .car_damage=0, .lane_assist=0, .auto_gearbox=1, .natural_finish=1, .depth=ST_DEPTH_RUN_FINISH, .u_check=412 },
     /* [round Z ZE item 1] per-car update order (TD5RE_ACTOR_ORDER_FAITHFUL): a full AI field WITH traffic run
      * to the natural finish, so every AI reads peers and traffic that already moved this tick. Judged by the
      * invariant checker; the A/B (knob 0 vs 1, --SmartAI=0 vs 1, 3 seeds) reads tick hashes, finish order
@@ -2220,7 +2223,7 @@ static int s_fd1_grid_by_us;   /* [round F FD] fd1-left-assist set TD5RE_GRID_MA
 #define ZA_STALL_TICKS 90
 static int s_za_best[TD5_MAX_RACER_SLOTS], s_za_best_rel[TD5_MAX_RACER_SLOTS], s_za_in_stall[TD5_MAX_RACER_SLOTS];
 static int s_za_was_branch[TD5_MAX_RACER_SLOTS], s_za_done[TD5_MAX_RACER_SLOTS];
-static int s_za_branch_stalls, s_za_main_stalls, s_za_traversals, s_za_entries, s_za_first_raw, s_za_first_slot;
+static int s_za_branch_stalls, s_za_main_stalls, s_za_traversals, s_za_entries, s_za_first_raw, s_za_first_slot, s_za_over;
 static void st_za_reset(void)
 {
     int i;
@@ -2229,7 +2232,7 @@ static void st_za_reset(void)
         s_za_was_branch[i] = 0; s_za_done[i] = 0;
     }
     s_za_branch_stalls = 0; s_za_main_stalls = 0; s_za_traversals = 0; s_za_entries = 0;
-    s_za_first_raw = -1; s_za_first_slot = -1;
+    s_za_first_raw = -1; s_za_first_slot = -1; s_za_over = 0;
 }
 static void st_za_tick(int rel)
 {
@@ -2237,6 +2240,15 @@ static void st_za_tick(int rel)
     int s, n = td5_game_get_racer_count();
     if (n > TD5_MAX_RACER_SLOTS) n = TD5_MAX_RACER_SLOTS;
     if (rel < 60 || ring <= 0) return;   /* the start: cars leave the grid */
+    /* [round I ID item 3] The race is over (the end latch is set: slot 0 finished): stop counting. On the TD6 tracks
+     * the game runs as one-lap circuits (Switzerland, Cape Hatteras) ai_finish_stop then brakes every AI car that
+     * is still driving to a halt, and a car standing on a corridor was counted as a branch stall 90 ticks later:
+     * Switzerland reverse 509 (seed 11: slot 0 finished at tick 1737, "stall" at 1841) and 516 (seed 22: 1882,
+     * 1987), the two stalls round H listed as "not analysed", and Cape Hatteras forward 674. */
+    if (g_td5.race_end_fade_state > 0) {
+        if (!s_za_over) { s_za_over = 1; TD5_LOG_I(LOG_TAG, "za: race over at rel=%d, stall counting stops", rel); }
+        return;
+    }
     for (s = 0; s < n; s++) {
         TD5_Actor *a = td5_game_get_actor(s);
         int raw, acc, onb;
@@ -2498,11 +2510,18 @@ static int st_fd1_assist_verdict(char *un, size_t cap)
            s_fd1_stall_left > 0 || gained < 60;
 }
 
+/* [round I ID] The verdict is a RATE (Mariano 2026-12-08): branch stalls over ZA_STALL_PCT % of the corridor entries
+ * fail the row. London forward has about 100 entries a race, so the old "one stall fails" was a 1% rule there and a
+ * 14% rule on Cape Hatteras (7 entries); with the rate a row of fewer than 34 entries still fails on one stall, and
+ * London may have 3 in 100..133 entries. "No car entered a corridor and came back" stays a FAIL. Every row that uses
+ * the check takes the rule (za-td6-branch-*, g1-branch-*). */
+#define ZA_STALL_PCT 3
 static int st_za_verdict(char *un, size_t cap)
 {
-    snprintf(un, cap, "branch stalls %d (first slot %d raw %d), branch entries %d, exits %d, main-road stalls %d",
-             s_za_branch_stalls, s_za_first_slot, s_za_first_raw, s_za_entries, s_za_traversals, s_za_main_stalls);
-    return s_za_branch_stalls > 0 || s_za_traversals < 1;
+    const int limit = (s_za_entries * ZA_STALL_PCT) / 100;
+    snprintf(un, cap, "branch stalls %d (limit %d = %d%% of entries; first slot %d raw %d), branch entries %d, exits %d, main-road stalls %d",
+             s_za_branch_stalls, limit, ZA_STALL_PCT, s_za_first_slot, s_za_first_raw, s_za_entries, s_za_traversals, s_za_main_stalls);
+    return s_za_branch_stalls > limit || s_za_traversals < 1;
 }
 
 static int st_yh_angle12(int v)   /* 12-bit angle -> signed [-2048, 2047] */

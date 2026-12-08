@@ -52,7 +52,7 @@ def main():
         if sd != "0": cmd += ["--env", f"TD5RE_RACE_SEED={sd}"]
         procs.append((sd, tag, subprocess.Popen(cmd, cwd=WT, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)))
     t0 = time.time(); left = {sd for sd, _, _ in procs}; done = 0
-    tot_b = tot_m = fails = tot_t = 0
+    tot_b = tot_m = fails = tot_t = tot_e = 0
     nrows = len(a.rows.split(","))
     hashes = []
     while left:
@@ -66,11 +66,12 @@ def main():
                 tot_t += ga_ab.stall_ticks(rd)
                 for row in a.rows.split(","):
                     st_, b, m, h = res.get(row, ("MISSING", -1, -1, "-"))
+                    ent = -1
                     if row in lc and st_ != "MISSING":
-                        b, m = lc[row][1], lc[row][2]      # the full counts; the verdict stays the report's
+                        b, m, ent = lc[row][1], lc[row][2], lc[row][3]      # the full counts; the verdict stays the report's
                     done += 1
-                    print(f"[{done}/{nrows * len(procs)}] {tag} {row:26s} {st_:7s} branch {b:3d} main {m:3d} final {h}", flush=True)
-                    tot_b += max(b, 0); tot_m += max(m, 0); fails += st_ != "PASS"
+                    print(f"[{done}/{nrows * len(procs)}] {tag} {row:26s} {st_:7s} branch {b:3d} main {m:3d} entries {ent:3d} final {h}", flush=True)
+                    tot_b += max(b, 0); tot_m += max(m, 0); fails += st_ != "PASS"; tot_e += max(ent, 0)
                     hashes.append(f"{sd}:{row}:{h}")
                 if a.sites:
                     for (row, sl, raw, where, rel) in stall_sites(rd):
@@ -78,7 +79,7 @@ def main():
         if left and int(time.time() - t0) % 30 < 5:
             print(f"[wait] {int(time.time() - t0)} s, seeds still going: {sorted(left)}", flush=True)
     print(f"[{a.tag}] TOTAL branch stalls {tot_b} main-road stalls {tot_m} failing rows {fails} of {nrows * len(procs)} "
-          f"racer stall ticks {tot_t}  ({int(time.time() - t0)} s)", flush=True)
+          f"racer stall ticks {tot_t} corridor entries {tot_e}  ({int(time.time() - t0)} s)", flush=True)
     with open(os.path.join(OUT, f"{a.tag}_hashes.txt"), "w") as f:
         f.write("\n".join(sorted(hashes)) + "\n")
 
