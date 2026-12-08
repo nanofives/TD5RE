@@ -110,8 +110,15 @@ void     tg_world_occ_set(double x, double z, unsigned bits);
 void     tg_world_occ_disc(double x, double z, double radius, unsigned bits);
 void     tg_world_occ_seg(double x0, double z0, double x1, double z1,
                           double half_w, unsigned bits);
-/* Does any cell within `radius` of (x,z) carry any of `bits`? */
-int      tg_world_occ_near(double x, double z, double radius, unsigned bits);
+/* Does any cell within `radius` of (x,z) carry any of `bits`?
+ * [round I IC item 9] "within" was "the cell's CENTRE within radius": a radius under ~1061 (half a 1500-unit cell's
+ * diagonal) can read no cell at all, the point's own cell included (r=150 reads its own cell for 3% of points).
+ * TD5RE_TG_OCC_NEAR_CELLS=1 also reads the point's own cell (only radii under ~1061 change), 2 reads every cell the
+ * disc TOUCHES (large radii widen too). Default 0 = the old read, byte-identical. The call site is passed for the DEV census TD5RE_TG_OCC_NEAR_STATS=1. */
+int      tg_world_occ_near_site(double x, double z, double radius, unsigned bits, const char *file, int line);
+#define  tg_world_occ_near(x, z, radius, bits) tg_world_occ_near_site((x), (z), (radius), (bits), __FILE__, __LINE__)
+/* [round I IC item 9] DEV: log the per-call-site census (calls, old hits, new hits) and reset it. */
+void     tg_world_occ_near_stats_log(void);
 
 /* Painted biome (hard cell index) per cell; -1 where nothing painted. */
 int  tg_world_biome(double x, double z);

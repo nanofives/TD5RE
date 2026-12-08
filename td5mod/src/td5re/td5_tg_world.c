@@ -497,20 +497,111 @@ void tg_world_occ_seg(double x0, double z0, double x1, double z1,
     }
 }
 
-int tg_world_occ_near(double x, double z, double radius, unsigned bits)
+/* [round I IC item 9] TD5RE_TG_OCC_NEAR_CELLS: 0 = a cell is read when its CENTRE lies within the radius (the old
+ * read: blind under ~1061 units; r=150 reads the point's own cell for 3% of points, r=500 for 35%, r=800 for 86%),
+ * 1 = that read plus the cell the point itself lies in (changes only radii under ~1061: the blind spot, nothing
+ * else), 2 = every cell any part of which lies within the radius (also widens large radii by up to half a cell's
+ * diagonal). The knob is read once per process. */
+static int tg_occ_near_cells(void)
+{
+    static int s = -1;
+    if (s < 0) {
+        const int v = td5_env_int("TD5RE_TG_OCC_NEAR_CELLS", 0, 0, 2);
+        TD5_LOG_I(LOG_TAG, "trackgen: [OCC NEAR] TD5RE_TG_OCC_NEAR_CELLS=%d (%s)", v,
+                  v == 2 ? "every cell the disc touches" : v == 1 ? "cells whose centre is inside the disc + the "
+                  "point's own cell" : "cells whose centre is inside the disc, the old read");
+        s = v;
+    }
+    return s;
+}
+
+static int tg_occ_near_scan(double x, double z, double radius, unsigned bits, int cells)
 {
     int gx0, gx1, gz0, gz1, gx, gz;
-    if (!s_w.built || s_w_nchunks == 0) return 0;
+    if (cells == 1 && (tg_world_occ(x, z) & bits)) return 1;   /* the point's own cell */
     gx0 = (int)floor((x - radius) / TG_WORLD_CELL); gx1 = (int)floor((x + radius) / TG_WORLD_CELL);
     gz0 = (int)floor((z - radius) / TG_WORLD_CELL); gz1 = (int)floor((z + radius) / TG_WORLD_CELL);
     for (gz = gz0; gz <= gz1; gz++)
         for (gx = gx0; gx <= gx1; gx++) {
             const double cx = (gx + 0.5) * TG_WORLD_CELL, cz = (gz + 0.5) * TG_WORLD_CELL;
-            if ((cx - x) * (cx - x) + (cz - z) * (cz - z) <= radius * radius &&
+            double qx = cx, qz = cz;
+            if (cells == 2) {   /* the cell's nearest point to (x,z) */
+                const double x0 = gx * TG_WORLD_CELL, z0 = gz * TG_WORLD_CELL;
+                qx = x < x0 ? x0 : (x > x0 + TG_WORLD_CELL ? x0 + TG_WORLD_CELL : x);
+                qz = z < z0 ? z0 : (z > z0 + TG_WORLD_CELL ? z0 + TG_WORLD_CELL : z);
+            }
+            if ((qx - x) * (qx - x) + (qz - z) * (qz - z) <= radius * radius &&
                 (tg_world_occ(cx, cz) & bits))
                 return 1;
         }
     return 0;
+}
+
+#ifndef TD5RE_RELEASE
+/* DEV census per call site (TD5RE_TG_OCC_NEAR_STATS=1): calls, old-read hits, touch-read hits, smallest and largest
+ * radius. A spin lock guards the table: the side-terrain workers call this too. */
+typedef struct { const char *file; int line; long calls, hit_old, hit_own, hit_new; double rmin, rmax; } TG_OccSite;
+static TG_OccSite s_occ_sites[48];
+static int        s_occ_nsites;
+static volatile long s_occ_lock;
+static int tg_occ_stats_on(void)
+{
+    static int s = -1;
+    if (s < 0) s = td5_env_int("TD5RE_TG_OCC_NEAR_STATS", 0, 0, 1);
+    return s;
+}
+static void tg_occ_site_add(const char *file, int line, double r, int ho, int hw, int hn)
+{
+    int i;
+    while (__atomic_test_and_set((void *)&s_occ_lock, __ATOMIC_ACQUIRE)) { }
+    for (i = 0; i < s_occ_nsites; i++)
+        if (s_occ_sites[i].line == line && strcmp(s_occ_sites[i].file, file) == 0) break;
+    if (i == s_occ_nsites && s_occ_nsites < (int)(sizeof s_occ_sites / sizeof s_occ_sites[0])) {
+        memset(&s_occ_sites[i], 0, sizeof s_occ_sites[i]);
+        s_occ_sites[i].file = file; s_occ_sites[i].line = line; s_occ_sites[i].rmin = r; s_occ_sites[i].rmax = r;
+        s_occ_nsites++;
+    }
+    if (i < s_occ_nsites) {
+        TG_OccSite *t = &s_occ_sites[i];
+        t->calls++; t->hit_old += ho; t->hit_own += hw; t->hit_new += hn;
+        if (r < t->rmin) t->rmin = r;
+        if (r > t->rmax) t->rmax = r;
+    }
+    __atomic_clear((void *)&s_occ_lock, __ATOMIC_RELEASE);
+}
+#endif
+
+void tg_world_occ_near_stats_log(void)
+{
+#ifndef TD5RE_RELEASE
+    int i;
+    if (!tg_occ_stats_on()) return;
+    for (i = 0; i < s_occ_nsites; i++) {
+        const TG_OccSite *t = &s_occ_sites[i];
+        const char *b = strrchr(t->file, '/'), *b2 = strrchr(t->file, 0x5C);   /* backslash */
+        if (b2 > b) b = b2;
+        TD5_LOG_I(LOG_TAG, "trackgen: [OCC NEAR STATS] %s:%d radius %.0f..%.0f calls %ld hits old %ld own %ld (+%ld) "
+                  "touch %ld (+%ld)", b ? b + 1 : t->file, t->line, t->rmin, t->rmax, t->calls, t->hit_old,
+                  t->hit_own, t->hit_own - t->hit_old, t->hit_new, t->hit_new - t->hit_old);
+    }
+    s_occ_nsites = 0;
+#endif
+}
+
+int tg_world_occ_near_site(double x, double z, double radius, unsigned bits, const char *file, int line)
+{
+    const int cells = tg_occ_near_cells();
+    if (!s_w.built || s_w_nchunks == 0) return 0;
+#ifndef TD5RE_RELEASE
+    if (tg_occ_stats_on()) {
+        const int ho = tg_occ_near_scan(x, z, radius, bits, 0), hw = tg_occ_near_scan(x, z, radius, bits, 1);
+        const int hn = tg_occ_near_scan(x, z, radius, bits, 2);
+        tg_occ_site_add(file, line, radius, ho, hw, hn);
+        return cells == 2 ? hn : cells == 1 ? hw : ho;
+    }
+#endif
+    (void)file; (void)line;
+    return tg_occ_near_scan(x, z, radius, bits, cells);
 }
 
 int tg_world_biome(double x, double z)
