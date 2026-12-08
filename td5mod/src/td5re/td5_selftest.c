@@ -5810,8 +5810,10 @@ static void st_apply_scenario(const RaceScenario *sc)
      * row raced two different tracks (x12-overrides-auto split at its first countdown tick). Under the pinned race seed
      * the auto track is pinned too: seed 99991 (the synthetic reference) unless TD5RE_AUTOTRACK_SEED is set. */
     {
-        static int s_tg_pinned_by_us;
-        if (s_tg_pinned_by_us) { _putenv("TD5RE_AUTOTRACK_SEED="); s_tg_pinned_by_us = 0; }
+        /* [round I IA2] no clearing here any more: st_reset_scenario_fields restores the suite's environment at the start
+         * of every row, and this clear ran AFTER the fd3 / fd6 rows set their own seed, so fd6-arch-race raced 99991
+         * instead of 2004 whenever an auto-track row ran before it (seen by the GENSTAMP seed check) */
+
         if (sc->track == 60 && g_td5.ini.selftest_deterministic) {
             /* [round I IA2] st_reset_scenario_fields restored the suite's environment first, so a seed set here is a
              * LAUNCH value or the fd3 / fd6 row's own pin (just above), never one a screen or an earlier row left */
@@ -5827,7 +5829,6 @@ static void st_apply_scenario(const RaceScenario *sc)
                 char kv[48];
                 snprintf(kv, sizeof kv, "TD5RE_AUTOTRACK_SEED=%s", pin);
                 _putenv(kv);
-                s_tg_pinned_by_us = 1;
                 TD5_LOG_I(LOG_TAG, "%s: auto track seed pinned to %s (TD5RE_SELFTEST_DETERMINISTIC)", sc->name, pin);
             }
         }
@@ -5840,8 +5841,15 @@ static void st_apply_scenario(const RaceScenario *sc)
      * scenario. (The render goldens this was first added for are gone.) */
     td5_pending_set_overlay(0);
     /* [round I IA2] the auto-track seed this row must race (asserted against GENSTAMP.TXT after the race) */
+    /* the row's OWN seed: a launch value, else the row's pin (never whatever the environment holds now: a value a
+     * screen or an earlier row left there is exactly what this must catch) */
     s_tg_want_seed = 0;
-    if (g_td5.ini.default_track == 60 && getenv("TD5RE_AUTOTRACK_SEED")) s_tg_want_seed = (unsigned)strtoul(getenv("TD5RE_AUTOTRACK_SEED"), NULL, 10);
+    if (g_td5.ini.default_track == 60 && g_td5.ini.selftest_deterministic) {
+        const char *lv = st_env_launch("TD5RE_AUTOTRACK_SEED");
+        s_tg_want_seed = (lv && lv[0]) ? (unsigned)strtoul(lv, NULL, 10)
+                       : sc->u_check == 506 ? 2004u : (sc->u_check == 501 || sc->u_check == 502) ? 1036u
+                       : sc->u_check == 504 ? 12u : 99991u;
+    }
 }
 
 /* ------------------------------------------------------------------------
