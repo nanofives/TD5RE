@@ -808,6 +808,13 @@ static DWORD td5_audio_translate_frequency(int buffer_index, int frequency)
     return (DWORD)(scaled + 0.5);
 }
 
+static long s_audio_loop_restarts, s_audio_loop_starts;   /* [round I IB item 3] process totals */
+void td5_plat_audio_loop_stats(long *starts, long *restarts)
+{
+    if (starts) *starts = s_audio_loop_starts;
+    if (restarts) *restarts = s_audio_loop_restarts;
+}
+
 TD5_AudioChannel td5_plat_audio_play(int buffer_index, int loop,
                                       int volume, int pan, int frequency)
 {
@@ -854,8 +861,10 @@ TD5_AudioChannel td5_plat_audio_play(int buffer_index, int loop,
             IDirectSoundBuffer_SetPan(ex, pan_to_ds(pan));
             if (frequency > 0)
                 IDirectSoundBuffer_SetFrequency(ex, td5_audio_translate_frequency(buffer_index, frequency));
-            if (!(status & DSBSTATUS_PLAYING))
+            if (!(status & DSBSTATUS_PLAYING)) {
                 IDirectSoundBuffer_Play(ex, 0, 0, DSBPLAY_LOOPING);
+                s_audio_loop_restarts++;   /* [round I IB item 3] a loop voice re-started */
+            }
             s_ds_channel_serial[ch] = ++s_audio_alloc_serial; /* refresh recency vs steal */
             return (TD5_AudioChannel)(((int)s_ds_channel_gen[ch] << AUDIO_CHANNEL_INDEX_BITS) | ch);
         }
@@ -877,6 +886,7 @@ TD5_AudioChannel td5_plat_audio_play(int buffer_index, int loop,
     s_ds_channel_buf[ch] = buffer_index;
     s_ds_channel_serial[ch] = ++s_audio_alloc_serial;
     s_ds_channel_loop[ch] = loop ? 1 : 0;
+    if (loop) s_audio_loop_starts++;   /* [round I IB item 3] a new loop voice */
     s_audio_alloc_count++;
     s_audio_active_count++;
     if (s_audio_active_count > s_audio_peak_active) s_audio_peak_active = s_audio_active_count;

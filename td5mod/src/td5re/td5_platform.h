@@ -125,6 +125,7 @@ void td5_plat_scene_snapshot_invalidate(void);
 
 /** Get current window dimensions. */
 void td5_plat_get_window_size(int *width, int *height);
+void td5_plat_get_render_size(int *width, int *height);   /* [round I IB item 4] the back buffer the game draws into (window x RENDER SCALE); lay out screen-pixel UI with this */
 
 /** True when the game window holds OS foreground (keyboard) focus. Used to gate
  *  the cinematic-race (attract demo / view replay) ESC-to-abort so a background
@@ -705,6 +706,7 @@ int td5_plat_audio_active_channels(void);
 /** Log the voice allocation/release/steal/fail counters under `tag`. */
 void td5_plat_audio_log_stats(const char *tag);
 int  td5_plat_audio_live_buffers(void);   /* [round F FB] sample buffers loaded now (the pool holds 256) */
+void td5_plat_audio_loop_stats(long *starts, long *restarts);   /* [round I IB item 3] new loop voices / loop re-starts, process totals */
 
 /** Start streaming a WAV file through a double-buffered DirectSound buffer. */
 int td5_plat_audio_stream_play(const char *wav_path, int loop);
