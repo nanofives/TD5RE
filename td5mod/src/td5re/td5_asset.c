@@ -4210,6 +4210,19 @@ int td5_asset_car_paint_bake(int car_index)
     #undef TD5_PAINT_BAKE_CACHE
 }
 
+/* [round I IA item 5] DEV read-back for the selftest: the TD6 body colour the last load of each slot baked (0xRRGGBB;
+ * 0xFFFFFF = factory skin), -1 = no paint decision since the reset. Written only, never read by the game. */
+static int s_dev_slot_paint_rgb[TD5_MAX_RACER_SLOTS];
+void td5_asset_dev_slot_paint_reset(void)
+{
+    int i;
+    for (i = 0; i < TD5_MAX_RACER_SLOTS; i++) s_dev_slot_paint_rgb[i] = -1;
+}
+int td5_asset_dev_slot_paint_rgb(int slot)
+{
+    return (slot >= 0 && slot < TD5_MAX_RACER_SLOTS) ? s_dev_slot_paint_rgb[slot] : -1;
+}
+
 int td5_asset_load_vehicle_ex(int car_index, int slot, int paint, int parts)
 {
     char zip_path[256];
@@ -4399,6 +4412,8 @@ int td5_asset_load_vehicle_ex(int car_index, int slot, int paint, int parts)
                         } else {
                             paint_rgb = td5_asset_pick_ai_td6_color(car_index, slot, paint);
                         }
+                        if (slot >= 0 && slot < TD5_MAX_RACER_SLOTS)   /* [round I IA item 5] DEV read-back */
+                            s_dev_slot_paint_rgb[slot] = (int)(paint_rgb & 0x00FFFFFFu);
                         /* Bake when the body actually changes: a non-white primary,
                          * OR a non-SOLID pattern with a distinct secondary. */
                         if (paint_rgb != 0x00FFFFFFu ||

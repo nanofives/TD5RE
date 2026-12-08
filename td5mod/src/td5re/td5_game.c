@@ -12516,6 +12516,9 @@ static int actor_order_faithful(void)
     return s;
 }
 
+/* [round I IA item 8] read-only: the per-car update order the races run (the ze1-order selftest rows judge it) */
+int td5_game_actor_order_faithful(void) { return actor_order_faithful(); }
+
 /* [S26 2026-06-05 / MP per-viewport finish 2026-06-13] Race-end auto-brake for one HUMAN
  * slot: once the finish line triggers the end transition, or that player finishes, the
  * car brakes itself to a stop. Runs after that slot's AI (a finished slot that gets

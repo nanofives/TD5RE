@@ -591,9 +591,11 @@ static int ct_verdict(char *note, size_t n)
     if (s.busts < 1) CT_BAD("no bust; ");
     if (s.busts >= 1 && (!T.respawned || !T.respawn_on_road)) CT_BAD("respawn %s; ", T.respawned ? "off the road" : "missing");
     if (off_free > 0) CT_BAD("cop off surface %ld ticks; ", off_free);
+    /* [round I IA item 6] a stuck cop or a cop off the road is what these rows exist to catch: FAIL, not WARN */
+    if (s.stuck_episodes > 0) CT_BAD("cop stuck x%ld; ", s.stuck_episodes);
+    if (s.off_events > 0) CT_BAD("cop off road x%ld; ", s.off_events);
 #undef CT_BAD
     if (bad[0]) status = 2;
-    else if (s.stuck_episodes > 0 || s.off_events > 0) status = 1;
     snprintf(note, n, "%spursuit %ld esc %ld (dist %ld) bust %ld heat %d cops %d stuck %ld off %ld+%ldhit %s%.48s",
              status == 2 ? "FAIL " : "", s.pursuits, s.escapes, s.escapes_dist, s.busts, s.max_heat, s.max_pursuers,
              s.stuck_episodes, off_free, s.off_ticks_contact, bad[0] ? ": " : "", bad);

@@ -1174,6 +1174,12 @@ void td5_plat_log_set_filters(int enabled, int min_level, unsigned int cat_mask)
  *  step to assert "no new errors during scenario X". Either out-param may be
  *  NULL. */
 void td5_plat_log_counts(unsigned *warns, unsigned *errors);
+/* [round I IA item 8] DEV: a tap that sees every log line that passes the filters (formatted, "[LVL][module] text
+").
+ * Called on the logging thread, so the tap must be thread-safe and quick. NULL removes it. The selftest uses it to
+ * judge rows that used to say "check race.log". */
+typedef void (*td5_plat_log_tap_fn)(const char *line);
+void td5_plat_log_set_tap(td5_plat_log_tap_fn fn);
 
 /** Game-heap traffic counters (td5_plat_heap_alloc / td5_plat_heap_free call
  *  totals) — an alloc/free imbalance across identical repeated races is a

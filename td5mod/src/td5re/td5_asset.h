@@ -286,6 +286,9 @@ int td5_asset_load_vehicle(int car_index, int slot, int paint);
 #define TD5_VEH_LOAD_VISUALS  1
 #define TD5_VEH_LOAD_CARPARAM 2
 int td5_asset_load_vehicle_ex(int car_index, int slot, int paint, int parts);
+/* [round I IA item 5] DEV read-back for the selftest (see td5_asset.c) */
+void td5_asset_dev_slot_paint_reset(void);
+int  td5_asset_dev_slot_paint_rgb(int slot);
 
 /** Get the ZIP archive path for a car by index (0-36). Returns NULL if out of range. */
 const char *td5_asset_get_car_zip_path(int car_index);

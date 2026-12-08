@@ -88,6 +88,8 @@
 #include "td5_race_state.h"                       /* read-only actor roster + progress queries */
 #include "td5_ai_line.h"  /* [round Z ZC] zc-smart-line-*: the racing line + its read-only race stats */
 #include "td5_mods.h"     /* [round F FF] ff-mods-* rows */
+#include "td5_laneassist.h" /* [round I IA item 5] read-back: lane assist on + steering */
+#include "td5_inputscript.h" /* [round I IA item 9] the pause rows press ESC and the menu keys */
 #include "td5_script.h"   /* [round F FF item 2] ff-script-* rows */
 #include "td5_carparam.h" /* [round F FF] TD5CP_OFF_TOP_SPEED */
 #include "td5_trackgen.h" /* [round F FD feature 6] td5_trackgen_arch_span (fd6-arch-race) */
@@ -119,15 +121,14 @@ typedef struct {
     unsigned gdi, user_obj, handles, heap_allocs, heap_frees;
     unsigned d_warns, d_errs;
     int      repeat_group;    /* >0: member of a degradation series */
+    int      skipped;         /* [round I IA item 7] SKIP: the row's subject cannot run here (status stays PASS for the
+                               * exit code, the report says SKIP, never PASS) */
     int      finished;        /* row closed — a later recovery path must not
                                * overwrite a FAIL verdict (exit code already
                                * latched; a PASS rewrite would contradict it) */
 } StepRow;
 
-#define ST_MAX_ROWS 256   /* [round Y YK] was 96: the full suite has 28 screen + 118 race steps, every row past the 96th ran
-                            * unreported (t3-laps-shipped .. yh7-ai-finish-brake, 50 rows) */
-static StepRow  s_rows[ST_MAX_ROWS];
-static int      s_row_count;
+/* [round I IA item 1] the report array (s_rows) is sized from the row tables below, see ST_MAX_ROWS */
 
 /* ------------------------------------------------------------------------
  * Scenario tables
@@ -493,43 +494,43 @@ typedef struct {
  * colour, and the frontend enter-via-button + MP-lobby-workflow scenarios. */
 static const RaceScenario k_races[] = {
     /* ---- Block 1: SP race-option covering array (game_type single race) ---- */
-    { .name="race-r1-baseline-min",  .track=0,  .car=-1, .game_type=0, .player_is_ai=1,
+    { .name="race-r1-baseline-min", .mp_mode=-1,  .track=0,  .car=-1, .game_type=0, .player_is_ai=1,
       .traffic=0, .opponents=1, .difficulty=0, .checkpoint_timers=0,
       .car_damage=0, .lane_assist=0, .auto_gearbox=1,
       .depth=ST_DEPTH_RUN_5S },
-    { .name="race-r2-stress-max",    .track=5,  .car=-1, .game_type=0, .player_is_ai=1,
+    { .name="race-r2-stress-max", .mp_mode=-1,    .track=5,  .car=-1, .game_type=0, .player_is_ai=1,
       .reverse=1, .traffic=4, .opponents=9, .difficulty=1,
       .checkpoint_timers=1, .car_damage=1, .lane_assist=0,
       .auto_gearbox=0, .depth=ST_DEPTH_RUN_5S },
-    { .name="race-r3-td6-recolour",  .track=32, .car=-1, .game_type=0, .player_is_ai=1,
+    { .name="race-r3-td6-recolour", .mp_mode=-1,  .track=32, .car=-1, .game_type=0, .player_is_ai=1,
       .reverse=1, .traffic=0, .opponents=5, .difficulty=1,
       .checkpoint_timers=1, .car_damage=1, .lane_assist=0,
       .auto_gearbox=1, .td6_color=0xE01010, .depth=ST_DEPTH_COUNTDOWN },
-    { .name="race-r4-td6-circuit",   .track=26, .car=-1, .game_type=0, .player_is_ai=1,
+    { .name="race-r4-td6-circuit", .mp_mode=-1,   .track=26, .car=-1, .game_type=0, .player_is_ai=1,
       .traffic=4, .opponents=5, .difficulty=0, .checkpoint_timers=0,
       .car_damage=0, .lane_assist=0, .auto_gearbox=1,
       .depth=ST_DEPTH_RUN_5S },
-    { .name="race-r5-paint-variant", .track=0,  .car=-1, .game_type=0, .player_is_ai=1,
+    { .name="race-r5-paint-variant", .mp_mode=-1, .track=0,  .car=-1, .game_type=0, .player_is_ai=1,
       .traffic=0, .opponents=9, .difficulty=1, .checkpoint_timers=1,
       .car_damage=0, .lane_assist=0, .auto_gearbox=1,
       .paint=1, .depth=ST_DEPTH_COUNTDOWN },
     /* [roam F2-D] in the smoke tier (ST_SMOKE_RACES = 7 with roam-sprint-smoke): free roam in the casco, scripted junction tour */
-    { .name="roam",                  .track=0,  .car=-1, .game_type=0, .player_is_ai=0,
+    { .name="roam", .mp_mode=-1,                  .track=0,  .car=-1, .game_type=0, .player_is_ai=0,
       .traffic=0, .opponents=0, .difficulty=0, .checkpoint_timers=0,
       .car_damage=0, .lane_assist=0, .auto_gearbox=1,
       .roam=1, .depth=ST_DEPTH_ROAM },
     /* [roam F6-B] in the smoke tier too: a short sprint with one blocked wrong turn */
-    { .name="roam-sprint-smoke",     .track=0,  .car=-1, .game_type=0, .player_is_ai=0,
+    { .name="roam-sprint-smoke", .mp_mode=-1,     .track=0,  .car=-1, .game_type=0, .player_is_ai=0,
       .traffic=0, .opponents=0, .difficulty=0, .checkpoint_timers=0,
       .car_damage=0, .lane_assist=0, .auto_gearbox=1,
       .roam=4, .depth=ST_DEPTH_ROAM_SPRINT },
     /* [roam F7] smoke tier: the short sprint with 5 AI opponents (grid behind START, all must finish) */
-    { .name="roam-sprint-ai-smoke",  .track=0,  .car=-1, .game_type=0, .player_is_ai=0,
+    { .name="roam-sprint-ai-smoke", .mp_mode=-1,  .track=0,  .car=-1, .game_type=0, .player_is_ai=0,
       .traffic=0, .opponents=0, .difficulty=0, .checkpoint_timers=0,
       .car_damage=0, .lane_assist=0, .auto_gearbox=1,
       .roam=6, .depth=ST_DEPTH_ROAM_SPRINT },
     /* [roam F9a] smoke tier: a 2-lap 0.6 km block loop with 3 AI (the lap counter, the closing leg, save/load of type + laps) */
-    { .name="roam-circuit-smoke",    .track=0,  .car=-1, .game_type=0, .player_is_ai=0,
+    { .name="roam-circuit-smoke", .mp_mode=-1,    .track=0,  .car=-1, .game_type=0, .player_is_ai=0,
       .traffic=0, .opponents=0, .difficulty=0, .checkpoint_timers=0,
       .car_damage=0, .lane_assist=0, .auto_gearbox=1,
       .roam=8, .depth=ST_DEPTH_ROAM_SPRINT },
@@ -545,13 +546,13 @@ static const RaceScenario k_races[] = {
       .car_damage=0, .lane_assist=0, .auto_gearbox=1,
       .mp_mode=0, .mp_ai_players=1, .roam=19, .depth=ST_DEPTH_ROAM_SPRINT },
     /* [roam F8] smoke tier: 90 s of free roam with ambient traffic (the tour as a square round the spawn) */
-    { .name="roam-traffic-smoke",    .track=0,  .car=-1, .game_type=0, .player_is_ai=0,
+    { .name="roam-traffic-smoke", .mp_mode=-1,    .track=0,  .car=-1, .game_type=0, .player_is_ai=0,
       .traffic=0, .opponents=0, .difficulty=0, .checkpoint_timers=0,
       .car_damage=0, .lane_assist=0, .auto_gearbox=1,
       .roam=11, .depth=ST_DEPTH_ROAM_SOAK },
     /* [roam F10] smoke tier: speed past a parked patrol -> pursuit -> escape by distance; pass a second one, stop ->
      * bust, fine, back on the street (no ambient traffic) */
-    { .name="roam-cops-smoke",       .track=0,  .car=-1, .game_type=0, .player_is_ai=0,
+    { .name="roam-cops-smoke", .mp_mode=-1,       .track=0,  .car=-1, .game_type=0, .player_is_ai=0,
       .traffic=0, .opponents=0, .difficulty=0, .checkpoint_timers=0,
       .car_damage=0, .lane_assist=0, .auto_gearbox=1,
       .roam=14, .depth=ST_DEPTH_ROAM_SPRINT },
@@ -559,11 +560,18 @@ static const RaceScenario k_races[] = {
      * pursuit, heat 3 + roadblock, escape, bust + release. FF 4: a human car at 265 km/h moves ~20 m per frame at
      * the suite's 8x, so one 12-tick frame trips the invariant's 8000-unit jump WARN with no teleport at all
      * (td5_police_test.c logs any single-tick move over 6 m: none) */
-    { .name="police-smoke",          .track=0,  .car=-1, .game_type=0, .player_is_ai=0,
+    { .name="police-smoke", .mp_mode=-1,          .track=0,  .car=-1, .game_type=0, .player_is_ai=0,
       .traffic=1, .opponents=0, .difficulty=0, .checkpoint_timers=0,
       .car_damage=0, .lane_assist=1, .auto_gearbox=1,
       .police=1, .ff=4, .depth=ST_DEPTH_ROAM_SPRINT },
-    { .name="race-r6-circuit-mix",   .track=5,  .car=-1, .game_type=0, .player_is_ai=1,
+    /* [round I IA item 9] smoke had neither a split-screen race nor the auto track: one countdown row each */
+    { .name="ia9-smoke-split", .mp_mode=0, .mp_ai_players=1, .track=0, .car=-1, .game_type=0, .player_is_ai=1,
+      .traffic=0, .opponents=1, .difficulty=0, .checkpoint_timers=0, .car_damage=0, .lane_assist=0, .auto_gearbox=1,
+      .depth=ST_DEPTH_COUNTDOWN },
+    { .name="ia9-smoke-autotrack", .mp_mode=-1, .track=60, .car=-1, .game_type=0, .player_is_ai=1, .traffic=0,
+      .opponents=1, .difficulty=0, .checkpoint_timers=0, .car_damage=0, .lane_assist=0, .auto_gearbox=1,
+      .depth=ST_DEPTH_COUNTDOWN },
+    { .name="race-r6-circuit-mix", .mp_mode=-1,   .track=5,  .car=-1, .game_type=0, .player_is_ai=1,
       .reverse=1, .traffic=4, .opponents=1, .difficulty=0,
       .checkpoint_timers=0, .car_damage=1, .lane_assist=0,
       .auto_gearbox=1, .depth=ST_DEPTH_COUNTDOWN },
@@ -572,7 +580,7 @@ static const RaceScenario k_races[] = {
      * (player_is_ai=0): AutoThrottle drives the gas, lane assist does the
      * steering, forwards, long enough to actually steer (RUN_5S). Still fully
      * deterministic under the pinned seed. */
-    { .name="race-r7-lane-assist",   .track=1,  .car=-1, .game_type=0, .player_is_ai=0,
+    { .name="race-r7-lane-assist", .mp_mode=-1,   .track=1,  .car=-1, .game_type=0, .player_is_ai=0,
       .traffic=0, .opponents=5, .difficulty=1, .checkpoint_timers=1,
       .car_damage=0, .lane_assist=1, .auto_gearbox=0,
       .depth=ST_DEPTH_RUN_5S },
@@ -635,79 +643,118 @@ static const RaceScenario k_races[] = {
      * Per-seat input is a MANUAL check with real pads (pending_to_test.csv).
      * Judged by the shared invariant checker plus the chaos rotation assertion
      * in SS_RACE_POST_MENU. */
-    { .name="chaos-coop-4seat", .track=0, .car=-1, .game_type=0, .player_is_ai=1,
+    { .name="chaos-coop-4seat", .mp_mode=-1, .track=0, .car=-1, .game_type=0, .player_is_ai=1,
       .traffic=0, .opponents=0, .difficulty=0, .checkpoint_timers=0,
       .car_damage=0, .lane_assist=0, .auto_gearbox=1,
       .chaos_seats=4, .depth=ST_DEPTH_RUN_20S },
-    { .name="chaos-coop-8seat", .track=0, .car=-1, .game_type=0, .player_is_ai=1,
+    { .name="chaos-coop-8seat", .mp_mode=-1, .track=0, .car=-1, .game_type=0, .player_is_ai=1,
       .traffic=0, .opponents=0, .difficulty=0, .checkpoint_timers=0,
       .car_damage=0, .lane_assist=0, .auto_gearbox=1,
       .chaos_seats=8, .depth=ST_DEPTH_RUN_20S },
 
     /* ---- Block 3: game overrides ---- */
-    { .name="ovr-span-offset-500",   .track=0,  .car=-1, .game_type=0, .player_is_ai=1,
+    { .name="ovr-span-offset-500", .mp_mode=-1,   .track=0,  .car=-1, .game_type=0, .player_is_ai=1,
       .traffic=0, .opponents=1, .difficulty=0, .checkpoint_timers=0,
       .car_damage=0, .lane_assist=0, .auto_gearbox=1,
       .span_offset=500, .depth=ST_DEPTH_COUNTDOWN },
-    { .name="ovr-span-offset-1000",  .track=32, .car=-1, .game_type=0, .player_is_ai=1,
+    { .name="ovr-span-offset-1000", .mp_mode=-1,  .track=32, .car=-1, .game_type=0, .player_is_ai=1,
       .traffic=0, .opponents=1, .difficulty=0, .checkpoint_timers=0,
       .car_damage=0, .lane_assist=0, .auto_gearbox=1,
       .span_offset=1000, .depth=ST_DEPTH_COUNTDOWN },
     /* Speed sweep — physics is fixed-timestep, so 1x/2x/4x must all pass the
      * same invariants; a difference means fast-forward perturbs the sim. */
-    { .name="ovr-speed-1x",          .track=0,  .car=-1, .game_type=0, .player_is_ai=1,
+    { .name="ovr-speed-1x", .mp_mode=-1,          .track=0,  .car=-1, .game_type=0, .player_is_ai=1,
       .traffic=0, .opponents=1, .difficulty=0, .checkpoint_timers=0,
       .car_damage=0, .lane_assist=0, .auto_gearbox=1,
       .ff=1, .depth=ST_DEPTH_RUN_5S },
-    { .name="ovr-speed-2x",          .track=0,  .car=-1, .game_type=0, .player_is_ai=1,
+    { .name="ovr-speed-2x", .mp_mode=-1,          .track=0,  .car=-1, .game_type=0, .player_is_ai=1,
       .traffic=0, .opponents=1, .difficulty=0, .checkpoint_timers=0,
       .car_damage=0, .lane_assist=0, .auto_gearbox=1,
       .ff=2, .depth=ST_DEPTH_RUN_5S },
-    { .name="ovr-speed-4x",          .track=0,  .car=-1, .game_type=0, .player_is_ai=1,
+    { .name="ovr-speed-4x", .mp_mode=-1,          .track=0,  .car=-1, .game_type=0, .player_is_ai=1,
       .traffic=0, .opponents=1, .difficulty=0, .checkpoint_timers=0,
       .car_damage=0, .lane_assist=0, .auto_gearbox=1,
       .ff=4, .depth=ST_DEPTH_RUN_5S },
+    /* [round I IA item 4] DEGRADATION SERIES (st_degradation_verdicts): the same race repeated in one process; the
+     * private-bytes, frame-time, GDI / handle and game-heap checks only exist for a series (no row set .repeat_group
+     * before round I, so none of them ran). Group 1: one strip race x4 (Moscow, 5 s). Group 2: the smoke roam sprint
+     * x3. Prove the checks fire: TD5RE_SELFTEST_INJECT_LEAK_MB / _HANDLES / _HEAP / _FRAME_MS (DEV, st_deg_inject). */
+    { .name="ia4-deg-strip-1", .mp_mode=-1, .track=0, .car=-1, .game_type=0, .player_is_ai=1, .traffic=0, .opponents=1,
+      .difficulty=0, .checkpoint_timers=0, .car_damage=0, .lane_assist=0, .auto_gearbox=1, .repeat_group=1,
+      .depth=ST_DEPTH_RUN_5S },
+    { .name="ia4-deg-strip-2", .mp_mode=-1, .track=0, .car=-1, .game_type=0, .player_is_ai=1, .traffic=0, .opponents=1,
+      .difficulty=0, .checkpoint_timers=0, .car_damage=0, .lane_assist=0, .auto_gearbox=1, .repeat_group=1,
+      .depth=ST_DEPTH_RUN_5S },
+    { .name="ia4-deg-strip-3", .mp_mode=-1, .track=0, .car=-1, .game_type=0, .player_is_ai=1, .traffic=0, .opponents=1,
+      .difficulty=0, .checkpoint_timers=0, .car_damage=0, .lane_assist=0, .auto_gearbox=1, .repeat_group=1,
+      .depth=ST_DEPTH_RUN_5S },
+    { .name="ia4-deg-strip-4", .mp_mode=-1, .track=0, .car=-1, .game_type=0, .player_is_ai=1, .traffic=0, .opponents=1,
+      .difficulty=0, .checkpoint_timers=0, .car_damage=0, .lane_assist=0, .auto_gearbox=1, .repeat_group=1,
+      .depth=ST_DEPTH_RUN_5S },
+    { .name="ia4-deg-roam-sprint-1", .mp_mode=-1, .track=0, .car=-1, .game_type=0, .player_is_ai=0, .traffic=0,
+      .opponents=0, .difficulty=0, .checkpoint_timers=0, .car_damage=0, .lane_assist=0, .auto_gearbox=1,
+      .roam=4, .repeat_group=2, .depth=ST_DEPTH_ROAM_SPRINT },
+    { .name="ia4-deg-roam-sprint-2", .mp_mode=-1, .track=0, .car=-1, .game_type=0, .player_is_ai=0, .traffic=0,
+      .opponents=0, .difficulty=0, .checkpoint_timers=0, .car_damage=0, .lane_assist=0, .auto_gearbox=1,
+      .roam=4, .repeat_group=2, .depth=ST_DEPTH_ROAM_SPRINT },
+    { .name="ia4-deg-roam-sprint-3", .mp_mode=-1, .track=0, .car=-1, .game_type=0, .player_is_ai=0, .traffic=0,
+      .opponents=0, .difficulty=0, .checkpoint_timers=0, .car_damage=0, .lane_assist=0, .auto_gearbox=1,
+      .roam=4, .repeat_group=2, .depth=ST_DEPTH_ROAM_SPRINT },
+    /* [round I IA item 9] coverage rows (st_ia_*): VIEW REPLAY after a stock race, the ERA cup to its end with the
+     * cup save read back, the pause menu's CONTINUE / RESTART RACE / QUIT TO MENU */
+    { .name="ia9-replay-stock", .mp_mode=-1, .track=0, .car=-1, .game_type=0, .player_is_ai=1, .traffic=0, .opponents=1,
+      .difficulty=0, .checkpoint_timers=0, .car_damage=0, .lane_assist=0, .auto_gearbox=1, .end_checkpoint=1,
+      .natural_finish=1, .depth=ST_DEPTH_RUN_FINISH },
+    { .name="ia9-cup-era", .mp_mode=-1, .track=1, .car=-1, .game_type=2, .player_is_ai=1, .traffic=0, .opponents=-2,
+      .difficulty=0, .checkpoint_timers=0, .car_damage=0, .lane_assist=0, .auto_gearbox=1, .end_checkpoint=1,
+      .natural_finish=1, .depth=ST_DEPTH_RUN_FINISH },
+    { .name="ia9-pause-resume", .mp_mode=-1, .track=0, .car=-1, .game_type=0, .player_is_ai=1, .traffic=0, .opponents=1,
+      .difficulty=0, .checkpoint_timers=0, .car_damage=0, .lane_assist=0, .auto_gearbox=1, .ff=1, .depth=ST_DEPTH_RUN_5S },
+    { .name="ia9-pause-restart", .mp_mode=-1, .track=0, .car=-1, .game_type=0, .player_is_ai=1, .traffic=0, .opponents=1,
+      .difficulty=0, .checkpoint_timers=0, .car_damage=0, .lane_assist=0, .auto_gearbox=1, .ff=1, .depth=ST_DEPTH_RUN_5S },
+    { .name="ia9-pause-quit", .mp_mode=-1, .track=0, .car=-1, .game_type=0, .player_is_ai=1, .traffic=0, .opponents=1,
+      .difficulty=0, .checkpoint_timers=0, .car_damage=0, .lane_assist=0, .auto_gearbox=1, .ff=1, .depth=ST_DEPTH_RUN_5S },
     /* [R1026 K] Four CONSECUTIVE human-driven races, throttle held through the real
      * input decode as a pad-shaped word. Row 2 starts with a stale pull-over latch
      * (carried from a race that ended mid pull-over); row 3 gets an orphan latch
      * mid-race; row 4 proves the session is still healthy afterwards. */
-    { .name="pad-throttle-chain-1",  .track=0,  .car=-1, .game_type=0, .player_is_ai=0,
+    { .name="pad-throttle-chain-1", .mp_mode=-1,  .track=0,  .car=-1, .game_type=0, .player_is_ai=0,
       .traffic=0, .opponents=1, .difficulty=0, .checkpoint_timers=0,
       .car_damage=0, .lane_assist=1, .auto_gearbox=1,
       .human_drive=1, .depth=ST_DEPTH_RUN_5S },
-    { .name="pad-throttle-chain-2",  .track=0,  .car=-1, .game_type=0, .player_is_ai=0,
+    { .name="pad-throttle-chain-2", .mp_mode=-1,  .track=0,  .car=-1, .game_type=0, .player_is_ai=0,
       .traffic=0, .opponents=1, .difficulty=0, .checkpoint_timers=0,
       .car_damage=0, .lane_assist=1, .auto_gearbox=1,
       .human_drive=2, .depth=ST_DEPTH_RUN_5S },
-    { .name="pad-throttle-chain-3",  .track=0,  .car=-1, .game_type=0, .player_is_ai=0,
+    { .name="pad-throttle-chain-3", .mp_mode=-1,  .track=0,  .car=-1, .game_type=0, .player_is_ai=0,
       .traffic=0, .opponents=1, .difficulty=0, .checkpoint_timers=0,
       .car_damage=0, .lane_assist=1, .auto_gearbox=1,
       .human_drive=3, .depth=ST_DEPTH_RUN_5S },
-    { .name="pad-throttle-chain-4",  .track=0,  .car=-1, .game_type=0, .player_is_ai=0,
+    { .name="pad-throttle-chain-4", .mp_mode=-1,  .track=0,  .car=-1, .game_type=0, .player_is_ai=0,
       .traffic=0, .opponents=1, .difficulty=0, .checkpoint_timers=0,
       .car_damage=0, .lane_assist=1, .auto_gearbox=1,
       .human_drive=1, .depth=ST_DEPTH_RUN_5S },
     /* [roam F2-D] the corner matrix in the free-roam casco (full suite only): up to 20 junctions per
      * kind at 40 and 80 km/h. Own session, so a wedge cannot bleed into the junction tour. */
-    { .name="roam-corners",          .track=0,  .car=-1, .game_type=0, .player_is_ai=0,
+    { .name="roam-corners", .mp_mode=-1,          .track=0,  .car=-1, .game_type=0, .player_is_ai=0,
       .traffic=0, .opponents=0, .difficulty=0, .checkpoint_timers=0,
       .car_damage=0, .lane_assist=0, .auto_gearbox=1,
       .roam=2, .depth=ST_DEPTH_ROAM_CORNERS },
     /* [roam F6-B] the full sprint (full suite only): >= 8 junctions incl. a diagonal and two plazas,
      * 2 wrong turns blocked by barriers, 0 pinches / stuck */
-    { .name="roam-sprint",           .track=0,  .car=-1, .game_type=0, .player_is_ai=0,
+    { .name="roam-sprint", .mp_mode=-1,           .track=0,  .car=-1, .game_type=0, .player_is_ai=0,
       .traffic=0, .opponents=0, .difficulty=0, .checkpoint_timers=0,
       .car_damage=0, .lane_assist=0, .auto_gearbox=1,
       .roam=3, .depth=ST_DEPTH_ROAM_SPRINT },
     /* [roam F7] 5 AI opponents on a 3.1 km casco sprint (>= 10 junctions, Diagonal 74, the Plaza Moreno and
      * Plaza Italia rings): every opponent finishes, none stuck > 5 s, no chassis past a barrier */
-    { .name="roam-sprint-ai",        .track=0,  .car=-1, .game_type=0, .player_is_ai=0,
+    { .name="roam-sprint-ai", .mp_mode=-1,        .track=0,  .car=-1, .game_type=0, .player_is_ai=0,
       .traffic=0, .opponents=0, .difficulty=0, .checkpoint_timers=0,
       .car_damage=0, .lane_assist=0, .auto_gearbox=1,
       .roam=5, .depth=ST_DEPTH_ROAM_SPRINT },
     /* [roam F9a] 3 laps of a ~1.5 km loop round Plaza Italia with 3 AI: every racer finishes 3 laps, lap counts never
      * jump, none stuck; also the figure-8 census (both crossing directions open) and the lap tracker simulation */
-    { .name="roam-circuit",          .track=0,  .car=-1, .game_type=0, .player_is_ai=0,
+    { .name="roam-circuit", .mp_mode=-1,          .track=0,  .car=-1, .game_type=0, .player_is_ai=0,
       .traffic=0, .opponents=0, .difficulty=0, .checkpoint_timers=0,
       .car_damage=0, .lane_assist=0, .auto_gearbox=1,
       .roam=7, .depth=ST_DEPTH_ROAM_SPRINT },
@@ -723,35 +770,35 @@ static const RaceScenario k_races[] = {
       .car_damage=0, .lane_assist=0, .auto_gearbox=1,
       .mp_mode=0, .mp_ai_players=3, .roam=21, .depth=ST_DEPTH_ROAM_SPRINT },
     /* [roam F8] the 10-minute free-roam traffic soak (full suite only) */
-    { .name="roam-traffic",          .track=0,  .car=-1, .game_type=0, .player_is_ai=0,
+    { .name="roam-traffic", .mp_mode=-1,          .track=0,  .car=-1, .game_type=0, .player_is_ai=0,
       .traffic=0, .opponents=0, .difficulty=0, .checkpoint_timers=0,
       .car_damage=0, .lane_assist=0, .auto_gearbox=1,
       .roam=10, .depth=ST_DEPTH_ROAM_SOAK },
     /* [round H HC item 1] the same 10-minute soak pinned at the Museo spawn with traffic seed 5 (full suite only): before
      * round H HC the drive stood nose to nose with traffic cars on a one-way and in a junction for 120 s at a time (the
      * hold limit) and FAILed "timeout before the junction count", and cars were lost in edge 970's 88 deg bend */
-    { .name="hc1-museo-traffic",     .track=0,  .car=-1, .game_type=0, .player_is_ai=0,
+    { .name="hc1-museo-traffic", .mp_mode=-1,     .track=0,  .car=-1, .game_type=0, .player_is_ai=0,
       .traffic=0, .opponents=0, .difficulty=0, .checkpoint_timers=0,
       .car_damage=0, .lane_assist=0, .auto_gearbox=1,
       .roam=10, .depth=ST_DEPTH_ROAM_SOAK, .hc_seed=6 },
     /* [roam F8] the smoke sprint with 5 AI and traffic HIGH (full suite only): it still finishes */
-    { .name="roam-sprint-traffic",   .track=0,  .car=-1, .game_type=0, .player_is_ai=0,
+    { .name="roam-sprint-traffic", .mp_mode=-1,   .track=0,  .car=-1, .game_type=0, .player_is_ai=0,
       .traffic=0, .opponents=0, .difficulty=0, .checkpoint_timers=0,
       .car_damage=0, .lane_assist=0, .auto_gearbox=1,
       .roam=12, .depth=ST_DEPTH_ROAM_SPRINT },
     /* [roam F10] the cops pursuit / escape / bust drive with ambient traffic on (full suite only) */
-    { .name="roam-cops",             .track=0,  .car=-1, .game_type=0, .player_is_ai=0,
+    { .name="roam-cops", .mp_mode=-1,             .track=0,  .car=-1, .game_type=0, .player_is_ai=0,
       .traffic=0, .opponents=0, .difficulty=0, .checkpoint_timers=0,
       .car_damage=0, .lane_assist=0, .auto_gearbox=1,
       .roam=13, .depth=ST_DEPTH_ROAM_SPRINT },
     /* [roam G1b] police roadblocks (full suite only): heat 3 puts a block across the street ahead; through its gap,
      * stop 7 m short of it -> bust at the block, turn away from one -> detour; each block is removed afterwards */
-    { .name="roam-cops-roadblock",   .track=0,  .car=-1, .game_type=0, .player_is_ai=0,
+    { .name="roam-cops-roadblock", .mp_mode=-1,   .track=0,  .car=-1, .game_type=0, .player_is_ai=0,
       .traffic=0, .opponents=0, .difficulty=0, .checkpoint_timers=0,
       .car_damage=0, .lane_assist=0, .auto_gearbox=1,
       .roam=17, .depth=ST_DEPTH_ROAM_SPRINT },
     /* [round H HH] full suite: the police drive with more traffic and 2 AI racers on Moscow */
-    { .name="police",                .track=0,  .car=-1, .game_type=0, .player_is_ai=0,
+    { .name="police", .mp_mode=-1,                .track=0,  .car=-1, .game_type=0, .player_is_ai=0,
       .traffic=3, .opponents=2, .difficulty=0, .checkpoint_timers=0,
       .car_damage=0, .lane_assist=1, .auto_gearbox=1,
       .police=2, .ff=4, .depth=ST_DEPTH_ROAM_SPRINT },
@@ -761,19 +808,19 @@ static const RaceScenario k_races[] = {
      * jump WARN, see police-smoke). No rebase check for t6-cops-join-roam (a 3 s window). t4: the race minimap drew chasing cops in both blink colours.
      * t5: the race pursuit panel drawn, its HEAT / COPS line never. t6: 3 pursuers within 4 s at heat 1, the 2 behind
      * by the behind-join rule. t6-cops-join-roam: free roam, 3 pursuers within 3 s of the pursuit start. */
-    { .name="t4-minimap-cops",       .track=0,  .car=-1, .game_type=0, .player_is_ai=0,
+    { .name="t4-minimap-cops", .mp_mode=-1,       .track=0,  .car=-1, .game_type=0, .player_is_ai=0,
       .traffic=1, .opponents=0, .difficulty=0, .checkpoint_timers=0,
       .car_damage=0, .lane_assist=1, .auto_gearbox=1,
       .police=3, .ff=2, .depth=ST_DEPTH_ROAM_SPRINT },
-    { .name="t5-race-panel",         .track=0,  .car=-1, .game_type=0, .player_is_ai=0,
+    { .name="t5-race-panel", .mp_mode=-1,         .track=0,  .car=-1, .game_type=0, .player_is_ai=0,
       .traffic=1, .opponents=0, .difficulty=0, .checkpoint_timers=0,
       .car_damage=0, .lane_assist=1, .auto_gearbox=1,
       .police=4, .ff=2, .depth=ST_DEPTH_ROAM_SPRINT },
-    { .name="t6-cops-join",          .track=0,  .car=-1, .game_type=0, .player_is_ai=0,
+    { .name="t6-cops-join", .mp_mode=-1,          .track=0,  .car=-1, .game_type=0, .player_is_ai=0,
       .traffic=1, .opponents=0, .difficulty=0, .checkpoint_timers=0,
       .car_damage=0, .lane_assist=1, .auto_gearbox=1,
       .police=5, .ff=2, .depth=ST_DEPTH_ROAM_SPRINT },
-    { .name="t6-cops-join-roam",     .track=0,  .car=-1, .game_type=0, .player_is_ai=0,
+    { .name="t6-cops-join-roam", .mp_mode=-1,     .track=0,  .car=-1, .game_type=0, .player_is_ai=0,
       .traffic=0, .opponents=0, .difficulty=0, .checkpoint_timers=0,
       .car_damage=0, .lane_assist=0, .auto_gearbox=1,
       .roam=24, .depth=ST_DEPTH_ROAM_SPRINT },
@@ -789,21 +836,21 @@ static const RaceScenario k_races[] = {
      * world-origin rebases; 0 stream misses / holds, >= 1 rebase, no actor past 4.19 M units, 0 pinches / rescues /
      * teleports / stuck */
     /* [roam F8e] ram a stand-still traffic car at 20/35/50/70/90 km/h, rear + side: response kind / lift / spin / speed loss */
-    { .name="roam-ram",              .track=0,  .car=-1, .game_type=0, .player_is_ai=0,
+    { .name="roam-ram", .mp_mode=-1,              .track=0,  .car=-1, .game_type=0, .player_is_ai=0,
       .traffic=0, .opponents=0, .difficulty=0, .checkpoint_timers=0,
       .car_damage=0, .lane_assist=0, .auto_gearbox=1,
       .roam=16, .depth=ST_DEPTH_ROAM_SPRINT },
-    { .name="roam-partido",          .track=0,  .car=-1, .game_type=0, .player_is_ai=0,
+    { .name="roam-partido", .mp_mode=-1,          .track=0,  .car=-1, .game_type=0, .player_is_ai=0,
       .traffic=0, .opponents=0, .difficulty=0, .checkpoint_timers=0,
       .car_damage=0, .lane_assist=0, .auto_gearbox=1,
       .roam=15, .depth=ST_DEPTH_ROAM_PARTIDO },
     /* [roam SB] full suite: Plaza Moreno into the partidos joined in round S, the planner's route, solo: the same
      * checks as roam-partido (0 stream misses / holds, >= 1 rebase, no actor past 4.19 M units, 0 pinches / stuck) */
-    { .name="roam-berisso",          .track=0,  .car=-1, .game_type=0, .player_is_ai=0,
+    { .name="roam-berisso", .mp_mode=-1,          .track=0,  .car=-1, .game_type=0, .player_is_ai=0,
       .traffic=0, .opponents=0, .difficulty=0, .checkpoint_timers=0,
       .car_damage=0, .lane_assist=0, .auto_gearbox=1,
       .roam=22, .depth=ST_DEPTH_ROAM_PARTIDO },
-    { .name="roam-ensenada",         .track=0,  .car=-1, .game_type=0, .player_is_ai=0,
+    { .name="roam-ensenada", .mp_mode=-1,         .track=0,  .car=-1, .game_type=0, .player_is_ai=0,
       .traffic=0, .opponents=0, .difficulty=0, .checkpoint_timers=0,
       .car_damage=0, .lane_assist=0, .auto_gearbox=1,
       .roam=23, .depth=ST_DEPTH_ROAM_PARTIDO },
@@ -811,7 +858,7 @@ static const RaceScenario k_races[] = {
      * and confirm the race actually ENDS + the results screen renders. Forced
      * finish at checkpoint 1 (end_checkpoint) so we don't depend on a full-lap
      * natural finish firing under AutoRace. Runs LAST. */
-    { .name="ovr-edinburgh-finish",  .track=1,  .car=-1, .game_type=0, .player_is_ai=1,
+    { .name="ovr-edinburgh-finish", .mp_mode=-1,  .track=1,  .car=-1, .game_type=0, .player_is_ai=1,
       .traffic=0, .opponents=0, .difficulty=0, .checkpoint_timers=1,
       .car_damage=0, .lane_assist=0, .auto_gearbox=1,
       .natural_finish=1, .end_checkpoint=1, .depth=ST_DEPTH_RUN_FINISH },
@@ -821,7 +868,7 @@ static const RaceScenario k_races[] = {
      * dispatches don't slam the TDR watchdog like 8x cold frames would -- the
      * exact reason the rest of the suite is pinned LOW. Runs LAST so any RT
      * device instability can't bleed into the other rows. */
-    { .name="rt-sydney",             .track=2,  .car=-1, .game_type=0, .player_is_ai=1,
+    { .name="rt-sydney", .mp_mode=-1,             .track=2,  .car=-1, .game_type=0, .player_is_ai=1,
       .traffic=0, .opponents=1, .difficulty=0, .checkpoint_timers=0,
       .car_damage=0, .lane_assist=0, .auto_gearbox=1,
       .rt=1, .ff=1, .depth=ST_DEPTH_RUN_5S },
@@ -891,35 +938,35 @@ static const RaceScenario k_races[] = {
     /* [round TA 2026-11-08] item 3: LAPS edited after the race type was picked (the menus' order) is the lap
      * count the race runs. Maui (circuit), previous pick 1 lap, LAPS -> 3, natural finish. Not Newcastle: there the
      * AI car's airborne counter passes the 450-frame invariant on lap 2 near span 465 while it keeps lapping. */
-    { .name="t3-laps-shipped",       .track=6,  .car=-1, .game_type=0, .player_is_ai=1,
+    { .name="t3-laps-shipped", .mp_mode=-1,       .track=6,  .car=-1, .game_type=0, .player_is_ai=1,
       .traffic=0, .opponents=0, .difficulty=0, .checkpoint_timers=0,
       .car_damage=0, .lane_assist=0, .auto_gearbox=1,
       .natural_finish=1, .depth=ST_DEPTH_RUN_FINISH, .laps_menu=3 },
     /* [round TA 2026-11-08] item 3, roam: the city CIRCUIT ends after the laps asked for (1 lap of the block loop). */
-    { .name="t3-laps-roam",          .track=0,  .car=-1, .game_type=0, .player_is_ai=0,
+    { .name="t3-laps-roam", .mp_mode=-1,          .track=0,  .car=-1, .game_type=0, .player_is_ai=0,
       .traffic=0, .opponents=0, .difficulty=0, .checkpoint_timers=0,
       .car_damage=0, .lane_assist=0, .auto_gearbox=1,
       .roam=8, .depth=ST_DEPTH_ROAM_SPRINT, .laps_menu=1 },
 
     /* [round UB 2026-11-08] one targeted row per item (full suite only; run alone with TD5RE_SELFTEST_ROWS). */
-    { .name="u3-kph-default",        .track=0,  .car=-1, .game_type=0, .player_is_ai=1,
+    { .name="u3-kph-default", .mp_mode=-1,        .track=0,  .car=-1, .game_type=0, .player_is_ai=1,
       .traffic=0, .opponents=0, .difficulty=0, .checkpoint_timers=0,
       .car_damage=0, .lane_assist=0, .auto_gearbox=1,
       .depth=ST_DEPTH_COUNTDOWN, .u_check=3 },
-    { .name="u4-random-pick",        .track=0,  .car=-1, .game_type=0, .player_is_ai=1,
+    { .name="u4-random-pick", .mp_mode=-1,        .track=0,  .car=-1, .game_type=0, .player_is_ai=1,
       .traffic=0, .opponents=1, .difficulty=0, .checkpoint_timers=0,
       .car_damage=0, .lane_assist=0, .auto_gearbox=1,
       .depth=ST_DEPTH_COUNTDOWN, .u_check=4 },
     /* Mariano's report: time trial, TRAFFIC VERY HIGH, no traffic. Moscow (point to point, LEVELINF traffic on). */
-    { .name="u5-traffic-timetrial",  .track=0,  .car=-1, .game_type=7, .player_is_ai=1,
+    { .name="u5-traffic-timetrial", .mp_mode=-1,  .track=0,  .car=-1, .game_type=7, .player_is_ai=1,
       .traffic=4, .opponents=-2, .difficulty=-1, .checkpoint_timers=-1,
       .car_damage=0, .lane_assist=0, .auto_gearbox=1,
       .depth=ST_DEPTH_RUN_20S, .u_check=51 },
-    { .name="u5-options-after-config", .track=0, .car=-1, .game_type=0, .player_is_ai=1,
+    { .name="u5-options-after-config", .mp_mode=-1, .track=0, .car=-1, .game_type=0, .player_is_ai=1,
       .traffic=0, .opponents=1, .difficulty=0, .checkpoint_timers=1,
       .car_damage=0, .lane_assist=0, .auto_gearbox=1,
       .depth=ST_DEPTH_COUNTDOWN, .u_check=52 },
-    { .name="u5-copchase-traffic",   .track=0,  .car=-1, .game_type=8, .player_is_ai=1,
+    { .name="u5-copchase-traffic", .mp_mode=-1,   .track=0,  .car=-1, .game_type=8, .player_is_ai=1,
       .traffic=4, .opponents=1, .difficulty=0, .checkpoint_timers=0,
       .car_damage=0, .lane_assist=0, .auto_gearbox=1,
       .depth=ST_DEPTH_COUNTDOWN, .u_check=53 },
@@ -929,13 +976,13 @@ static const RaceScenario k_races[] = {
       .mp_mode=-1, .depth=ST_DEPTH_COUNTDOWN, .u_check=54 },
     /* [round UE 2026-11-08] Q1: cop chase, TRAFFIC VERY HIGH at the race-type pick then OFF on RACE OPTIONS:
      * no traffic car on the road for 20 s, the chase (wanted mode) still armed. Moscow. */
-    { .name="ue-q1-copchase-notraffic", .track=0, .car=-1, .game_type=8, .player_is_ai=1,
+    { .name="ue-q1-copchase-notraffic", .mp_mode=-1, .track=0, .car=-1, .game_type=8, .player_is_ai=1,
       .traffic=4, .opponents=1, .difficulty=0, .checkpoint_timers=0,
       .car_damage=0, .lane_assist=0, .auto_gearbox=1,
       .depth=ST_DEPTH_RUN_20S, .u_check=61 },
     /* Q2..Q6 + the QUICK RACE gap: a menu-model check (td5_fe_race.c frontend_ue_rows_selftest) run after a
      * countdown so it sits in the race-row machinery like the other u rows. */
-    { .name="ue-hidden-rows",        .track=0,  .car=-1, .game_type=0, .player_is_ai=1,
+    { .name="ue-hidden-rows", .mp_mode=-1,        .track=0,  .car=-1, .game_type=0, .player_is_ai=1,
       .traffic=0, .opponents=0, .difficulty=0, .checkpoint_timers=0,
       .car_damage=0, .lane_assist=0, .auto_gearbox=1,
       .depth=ST_DEPTH_COUNTDOWN, .u_check=62 },
@@ -947,34 +994,34 @@ static const RaceScenario k_races[] = {
       .mp_mode=-1, .depth=ST_DEPTH_COUNTDOWN, .u_check=71 },
     /* UC decision b: with RT off the sun shadows cast from the sun the sky draws. Blue Ridge and Switzerland had
      * the disc moved by td5_sky_sunpos.h; Maui is the control (disc not moved). */
-    { .name="ue-shadow-sun",         .track=3,  .car=-1, .game_type=0, .player_is_ai=1,
+    { .name="ue-shadow-sun", .mp_mode=-1,         .track=3,  .car=-1, .game_type=0, .player_is_ai=1,
       .traffic=0, .opponents=0, .difficulty=0, .checkpoint_timers=0,
       .car_damage=0, .lane_assist=0, .auto_gearbox=1, .depth=ST_DEPTH_COUNTDOWN, .u_check=63 },
-    { .name="ue-shadow-sun-switzerland", .track=30, .car=-1, .game_type=0, .player_is_ai=1,
+    { .name="ue-shadow-sun-switzerland", .mp_mode=-1, .track=30, .car=-1, .game_type=0, .player_is_ai=1,
       .traffic=0, .opponents=0, .difficulty=0, .checkpoint_timers=0,
       .car_damage=0, .lane_assist=0, .auto_gearbox=1, .depth=ST_DEPTH_COUNTDOWN, .u_check=63 },
-    { .name="ue-shadow-sun-maui",    .track=6,  .car=-1, .game_type=0, .player_is_ai=1,
+    { .name="ue-shadow-sun-maui", .mp_mode=-1,    .track=6,  .car=-1, .game_type=0, .player_is_ai=1,
       .traffic=0, .opponents=0, .difficulty=0, .checkpoint_timers=0,
       .car_damage=0, .lane_assist=0, .auto_gearbox=1, .depth=ST_DEPTH_COUNTDOWN, .u_check=63 },
     /* [round UC 2026-11-08] item 7: the sun sits in the sky, never over the mountains / skyline / lake painted into
      * the panorama. Blue Ridge, Courmayeur, San Francisco, Lake Tahoe and Switzerland had it over backdrop (moved by
      * td5_sky_sunpos.h); Maui is the control (probed sun already in the sky, not moved). Countdown only. */
-    { .name="u7-sun-in-sky",               .track=3,  .car=-1, .game_type=0, .player_is_ai=1,
+    { .name="u7-sun-in-sky", .mp_mode=-1,               .track=3,  .car=-1, .game_type=0, .player_is_ai=1,
       .traffic=0, .opponents=0, .difficulty=0, .checkpoint_timers=0,
       .car_damage=0, .lane_assist=0, .auto_gearbox=1, .depth=ST_DEPTH_COUNTDOWN, .sun_check=1 },
-    { .name="u7-sun-in-sky-courmayeur",    .track=7,  .car=-1, .game_type=0, .player_is_ai=1,
+    { .name="u7-sun-in-sky-courmayeur", .mp_mode=-1,    .track=7,  .car=-1, .game_type=0, .player_is_ai=1,
       .traffic=0, .opponents=0, .difficulty=0, .checkpoint_timers=0,
       .car_damage=0, .lane_assist=0, .auto_gearbox=1, .depth=ST_DEPTH_COUNTDOWN, .sun_check=1 },
-    { .name="u7-sun-in-sky-sanfrancisco", .track=11, .car=-1, .game_type=0, .player_is_ai=1,
+    { .name="u7-sun-in-sky-sanfrancisco", .mp_mode=-1, .track=11, .car=-1, .game_type=0, .player_is_ai=1,
       .traffic=0, .opponents=0, .difficulty=0, .checkpoint_timers=0,
       .car_damage=0, .lane_assist=0, .auto_gearbox=1, .depth=ST_DEPTH_COUNTDOWN, .sun_check=1 },
-    { .name="u7-sun-in-sky-tahoe",         .track=28, .car=-1, .game_type=0, .player_is_ai=1,
+    { .name="u7-sun-in-sky-tahoe", .mp_mode=-1,         .track=28, .car=-1, .game_type=0, .player_is_ai=1,
       .traffic=0, .opponents=0, .difficulty=0, .checkpoint_timers=0,
       .car_damage=0, .lane_assist=0, .auto_gearbox=1, .depth=ST_DEPTH_COUNTDOWN, .sun_check=1 },
-    { .name="u7-sun-in-sky-switzerland",   .track=30, .car=-1, .game_type=0, .player_is_ai=1,
+    { .name="u7-sun-in-sky-switzerland", .mp_mode=-1,   .track=30, .car=-1, .game_type=0, .player_is_ai=1,
       .traffic=0, .opponents=0, .difficulty=0, .checkpoint_timers=0,
       .car_damage=0, .lane_assist=0, .auto_gearbox=1, .depth=ST_DEPTH_COUNTDOWN, .sun_check=1 },
-    { .name="u7-sun-in-sky-maui",          .track=6,  .car=-1, .game_type=0, .player_is_ai=1,
+    { .name="u7-sun-in-sky-maui", .mp_mode=-1,          .track=6,  .car=-1, .game_type=0, .player_is_ai=1,
       .traffic=0, .opponents=0, .difficulty=0, .checkpoint_timers=0,
       .car_damage=0, .lane_assist=0, .auto_gearbox=1, .depth=ST_DEPTH_COUNTDOWN, .sun_check=1 },
     /* [round UG 2026-11-08] RT-off sun shadows draw (Blue Ridge start: the car and the houses cast). FF 1 so the
@@ -1032,7 +1079,17 @@ static const RaceScenario k_races[] = {
       .car_damage=0, .lane_assist=0, .auto_gearbox=1, .mp_mode=-1,
       .natural_finish=1, .depth=ST_DEPTH_RUN_FINISH, .zc_check=3 },
     /* [round G GC item 2] the wet grip on the stock rain tracks (Moscow level023, Keswick level001: LEVELINF weather 0) */
+    /* [round I IA item 8] each rain row's DRY TWIN (grip 100, same race) runs first: the rain row's stalls are judged
+     * against it */
+    { .name="g2-dry-moscow",               .track=0,  .car=-1, .game_type=0, .player_is_ai=1,
+      .traffic=0, .opponents=5, .difficulty=1, .checkpoint_timers=0,
+      .car_damage=0, .lane_assist=0, .auto_gearbox=1, .mp_mode=-1,
+      .natural_finish=1, .depth=ST_DEPTH_RUN_FINISH, .zc_check=4 },
     { .name="g2-rain-moscow",              .track=0,  .car=-1, .game_type=0, .player_is_ai=1,
+      .traffic=0, .opponents=5, .difficulty=1, .checkpoint_timers=0,
+      .car_damage=0, .lane_assist=0, .auto_gearbox=1, .mp_mode=-1,
+      .natural_finish=1, .depth=ST_DEPTH_RUN_FINISH, .zc_check=4 },
+    { .name="g2-dry-keswick",              .track=10, .car=-1, .game_type=0, .player_is_ai=1,
       .traffic=0, .opponents=5, .difficulty=1, .checkpoint_timers=0,
       .car_damage=0, .lane_assist=0, .auto_gearbox=1, .mp_mode=-1,
       .natural_finish=1, .depth=ST_DEPTH_RUN_FINISH, .zc_check=4 },
@@ -1081,7 +1138,7 @@ static const RaceScenario k_races[] = {
     { .name="ff-script-error",   .track=0, .car=0, .game_type=0, .player_is_ai=1, .traffic=0, .opponents=1,
       .difficulty=0, .checkpoint_timers=0, .car_damage=0, .lane_assist=0, .auto_gearbox=1, .mp_mode=-1,
       .depth=ST_DEPTH_RUN_5S, .mods_check=9 },
-    { .name="ff-script-determinism", .track=0, .car=-1, .game_type=0, .player_is_ai=1,
+    { .name="ff-script-determinism", .mp_mode=-1, .track=0, .car=-1, .game_type=0, .player_is_ai=1,
       .traffic=0, .opponents=1, .difficulty=0, .checkpoint_timers=0,
       .car_damage=0, .lane_assist=0, .auto_gearbox=1,
       .depth=ST_DEPTH_RUN_5S, .mods_check=10 },
@@ -1294,20 +1351,20 @@ static const RaceScenario k_races[] = {
     { .name="f-fb-wet-moscow",             .track=0,  .car=-1, .game_type=0, .player_is_ai=1,
       .traffic=0, .opponents=0, .difficulty=0, .checkpoint_timers=0, .mp_mode=-1,
       .car_damage=0, .lane_assist=0, .auto_gearbox=1, .depth=ST_DEPTH_RUN_5S, .fb_check=3 },
-    { .name="f-fb-wet-city",               .track=0,  .car=-1, .game_type=0, .player_is_ai=0,
+    { .name="f-fb-wet-city", .mp_mode=-1,               .track=0,  .car=-1, .game_type=0, .player_is_ai=0,
       .traffic=0, .opponents=0, .difficulty=0, .checkpoint_timers=0,
       .car_damage=0, .lane_assist=0, .auto_gearbox=1, .roam=6, .depth=ST_DEPTH_ROAM_SPRINT, .wx_check=1, .fb_check=3 },
     /* [round F FB item 5] WEATHER in the city (plan docs/plans/ROUND_F_FB_weather.md). Full suite only.
      * -free: the free-roam drive in RAIN. -race: the smoke AI sprint in RAIN (the AI drive for 85% grip).
      * -off: the same sprint in RAIN with the grip forced to 100: its tick hash must equal roam-sprint-ai-smoke's
      *  (rain is looks only there; the race result's best file is the rain one). -split: 2 panes in RAIN. */
-    { .name="f-fb-rain-free",              .track=0,  .car=-1, .game_type=0, .player_is_ai=0,
+    { .name="f-fb-rain-free", .mp_mode=-1,              .track=0,  .car=-1, .game_type=0, .player_is_ai=0,
       .traffic=0, .opponents=0, .difficulty=0, .checkpoint_timers=0,
       .car_damage=0, .lane_assist=0, .auto_gearbox=1, .roam=1, .depth=ST_DEPTH_ROAM, .wx_check=1 },
-    { .name="f-fb-rain-race",              .track=0,  .car=-1, .game_type=0, .player_is_ai=0,
+    { .name="f-fb-rain-race", .mp_mode=-1,              .track=0,  .car=-1, .game_type=0, .player_is_ai=0,
       .traffic=0, .opponents=0, .difficulty=0, .checkpoint_timers=0,
       .car_damage=0, .lane_assist=0, .auto_gearbox=1, .roam=6, .depth=ST_DEPTH_ROAM_SPRINT, .wx_check=1 },
-    { .name="f-fb-rain-off",               .track=0,  .car=-1, .game_type=0, .player_is_ai=0,
+    { .name="f-fb-rain-off", .mp_mode=-1,               .track=0,  .car=-1, .game_type=0, .player_is_ai=0,
       .traffic=0, .opponents=0, .difficulty=0, .checkpoint_timers=0,
       .car_damage=0, .lane_assist=0, .auto_gearbox=1, .roam=6, .depth=ST_DEPTH_ROAM_SPRINT, .wx_check=2 },
     { .name="f-fb-rain-split",             .track=0,  .car=-1, .game_type=0, .player_is_ai=0,
@@ -2610,7 +2667,7 @@ static void  st_vb_frame(void);
 
 static int  s_u7_res = -99;      /* [round UC] u7-sun-in-sky: td5_render_sky_sun_check result, -99 = not sampled */
 static char s_u7_note[96];
-#define ST_SMOKE_RACES 14  /* r1..r5 + roam + roam-sprint-smoke + roam-sprint-ai-smoke + roam-circuit-smoke + roam-sprint-mp2 + roam-circuit-mp2 + roam-traffic-smoke + roam-cops-smoke + police-smoke */
+#define ST_SMOKE_RACES 16  /* [round I IA item 9] + ia9-smoke-split + ia9-smoke-autotrack. Was 14: r1..r5 + roam + roam-sprint-smoke + roam-sprint-ai-smoke + roam-circuit-smoke + roam-sprint-mp2 + roam-circuit-mp2 + roam-traffic-smoke + roam-cops-smoke + police-smoke */
 
 typedef struct {
     const char *name;
@@ -2665,9 +2722,34 @@ static const ScreenStep k_screens_full[] = {
     { "scr-pending-test",    TD5_SCREEN_PENDING_TEST,       0, 0 },
     { "scr-ui-guide",        TD5_SCREEN_UI_GUIDE,           0, 0 },
     { "scr-mp-guide",        TD5_SCREEN_MP_GUIDE,           0, 0 },
+    /* [round I IA item 9] screens the walk never visited */
+    { "scr-mods",            TD5_SCREEN_MODS,               0, 0 },
+    { "scr-roam-setup",      TD5_SCREEN_ROAM_SETUP,         0, 0 },
+    { "scr-geo-generator",   TD5_SCREEN_GEO_GENERATOR,      0, 0 },
+    { "scr-autotrack-opts",  TD5_SCREEN_AUTOTRACK_OPTIONS,  0, 0 },
+    { "scr-language-opts",   TD5_SCREEN_LANGUAGE_OPTIONS,   0, 0 },
+    { "scr-cup-track-select", TD5_SCREEN_CUP_TRACK_SELECT,  0, 0 },
 };
 #define ST_SCREEN_COUNT_FULL ((int)(sizeof(k_screens_full) / sizeof(k_screens_full[0])))
 #define ST_SMOKE_SCREENS 3   /* main menu, language, legal — plus races cover results */
+
+/* [round I IA item 1] The report holds every row a run can make, sized from the tables at compile time. It was a fixed
+ * 256 (96 before round Y YK) with ~254 used by the full suite: st_new_row returned NULL past it and st_finish_row(NULL)
+ * returned without latching the exit code, so a FAILING row past the cap passed the suite in silence.
+ *   ST_REPORT_ROWS: the report-phase rows ('D', st_write_report's verdicts + the degradation series rows + the
+ *   suite-no-rows / suite-global-timeout rows). ST_ISO_ROWS: the auto-isolation queue (ST_MAX_ISO, defined later).
+ *   +1: the overflow row itself (the last slot is kept for it). Headroom 16.
+ * A row past the cap still makes the suite FAIL: the overflow row says how many rows went unreported. */
+#define ST_REPORT_ROWS  48
+#define ST_ISO_ROWS     32
+#define ST_MAX_ROWS     (ST_SCREEN_COUNT_FULL + ST_RACE_COUNT + ST_ISO_ROWS + ST_REPORT_ROWS + 16 + 1)
+_Static_assert(ST_MAX_ROWS >= ST_SCREEN_COUNT_FULL + ST_RACE_COUNT + ST_ISO_ROWS + ST_REPORT_ROWS + 1,
+               "selftest report too small for the row tables");
+static StepRow  s_rows[ST_MAX_ROWS];
+static int      s_row_count;
+static int      s_row_cap = ST_MAX_ROWS - 1;   /* usable rows; the last slot is the overflow row's */
+static int      s_row_overflow;                /* rows that did not fit (each one FAILS the suite) */
+static StepRow  s_row_sink;                    /* what st_new_row hands out past the cap */
 
 /* ------------------------------------------------------------------------
  * Director state
@@ -2690,7 +2772,8 @@ typedef enum {              /* sub-state within one step */
     SS_RACE_RUNNING,        /* sample frames until the tick budget is spent */
     SS_RACE_WAIT_MENU,      /* fade-out in flight; wait for GAMESTATE_MENU */
     SS_RACE_POST_MENU,      /* teardown settle frames, then record the row */
-    SS_VE_FLOW              /* [round VE] v12 rows: results screen -> menu -> RACE AGAIN -> GO -> exit */
+    SS_VE_FLOW,             /* [round VE] v12 rows: results screen -> menu -> RACE AGAIN -> GO -> exit */
+    SS_IA_FLOW              /* [round I IA item 9] ia9-replay-stock / ia9-cup-era: results -> menu -> replay / next race */
 } SubState;
 
 static int       s_active;
@@ -2721,6 +2804,7 @@ static struct {
 } s_base;
 
 /* env-tunable knobs (read once at boot) */
+static int   s_base_paint_active;   /* [round I IA item 5] the boot PaintActive, put back after every row */
 static float s_ff;                 /* race fast-forward multiplier */
 static int   s_ws_mb_per_rep;      /* allowed WS growth per repeat, MB */
 static int   s_frame_drift_pct;    /* allowed avg-frame-ms drift, % */
@@ -2739,6 +2823,599 @@ static float s_scenario_ff;        /* [NEW SUITE] fast-forward for the CURRENT s
 /* ------------------------------------------------------------------------
  * Helpers
  * ---------------------------------------------------------------------- */
+
+/* [round I IA] "a ; b" into dst, cut to fit (no snprintf truncation warnings: the lint counts them) */
+static void st_note_join(char *dst, size_t dn, const char *a, const char *b)
+{
+    char tmp[256];
+    size_t i = 0;
+    const char *sep = " ; ";
+    if (dn == 0) return;
+    while (a && *a && i + 1 < sizeof tmp) tmp[i++] = *a++;
+    if (b && b[0]) {
+        while (*sep && i + 1 < sizeof tmp) tmp[i++] = *sep++;
+        while (*b && i + 1 < sizeof tmp) tmp[i++] = *b++;
+    }
+    tmp[i] = 0;
+    if (i >= dn) i = dn - 1;
+    memcpy(dst, tmp, i);
+    dst[i] = 0;
+}
+
+/* [round I IA item 2] what the race RUNS, read at its first sim tick (the values the RACE OPTIONS USED line prints,
+ * td5_game.c), against what the row asks for. A row that omitted .mp_mode used to be an MP RACE launch (0 is a mode):
+ * 68 single-player rows ran the AutoRace MP override. Every row now states .mp_mode (-1 = single player); a 0 with no
+ * MP panes is a table error at boot, and this check fails a row whose race type / MP mode / human count is not the
+ * row's. */
+static struct { int cap, gt, mp, humans, spect, net, drag, tt; } s_mode;
+static int st_row_mp(const RaceScenario *sc)
+{
+    /* the safety net behind the boot table check: 0 with no MP panes = not set */
+    if (sc->mp_mode == 0 && sc->mp_ai_players <= 0 && sc->players < 2) return -1;
+    return sc->mp_mode;
+}
+static void st_mode_capture(void)
+{
+    if (s_mode.cap) return;
+    s_mode.cap    = 1;
+    s_mode.gt     = (int)g_td5.game_type;
+    s_mode.mp     = (int)g_td5.mp_mode_config.mode;
+    s_mode.humans = g_td5.num_human_players;
+    s_mode.spect  = g_td5.num_spectate_screens;
+    s_mode.net    = g_td5.network_active;
+    s_mode.drag   = g_td5.drag_race_enabled;
+    s_mode.tt     = g_td5.solo_mode_synth;
+}
+/* 0 = the race is the row's, 1 = not (note says what differs) */
+static int st_mode_verdict(const RaceScenario *sc, char *out, size_t osz)
+{
+    const int mp = st_row_mp(sc);
+    int want_gt = sc->game_type >= 0 ? sc->game_type : s_base.game_type;
+    int want_mp = mp < 0 ? TD5_MP_MODE_RACE : mp;
+    int want_h  = 1, bad = 0;
+    if (sc->chaos_seats > 0) {   /* CHAOS CO-OP: N seats fold onto 2 cars, the race runs as its own MP mode */
+        want_mp = TD5_MP_MODE_CHAOS_COOP;
+        want_h = 2;
+    } else if (mp >= 0 && sc->mp_ai_players > 0) {
+        want_h = 1 + sc->mp_ai_players;
+        if (want_h > TD5_MAX_HUMAN_PLAYERS) want_h = TD5_MAX_HUMAN_PLAYERS;
+        if (want_h > TD5_MAX_VIEWPORTS) want_h = TD5_MAX_VIEWPORTS;
+        if (mp == TD5_MP_MODE_DRAG_RACE && want_h > 8) want_h = 8;
+    } else if (sc->players >= 2) {
+        want_h = sc->players;
+    }
+    if (!s_mode.cap) { snprintf(out, osz, "mode: never sampled"); return 1; }
+    /* a time trial (7) races as a single race with the solo mode synthesized (RACE OPTIONS USED gt=0 tt_synth=1) */
+    if (want_gt == TD5_GAMETYPE_TIME_TRIAL ? !(s_mode.gt == want_gt || (s_mode.gt == 0 && s_mode.tt))
+                                           : (s_mode.gt != want_gt || s_mode.tt)) bad |= 1;
+    if (s_mode.mp != want_mp) bad |= 2;
+    if (s_mode.humans != want_h) bad |= 4;
+    if (s_mode.net) bad |= 8;
+    snprintf(out, osz, "mode%s: gt %d%s/%d mp %d/%d humans %d/%d", bad ? " WRONG" : "", s_mode.gt, s_mode.tt ? "tt" : "",
+             want_gt, s_mode.mp, want_mp, s_mode.humans, want_h);
+    TD5_LOG_I(LOG_TAG, "mode-check %s: %s (got/want; spect %d net %d drag %d bad 0x%x)", sc->name, out, s_mode.spect,
+              s_mode.net, s_mode.drag, bad);
+    return bad != 0;
+}
+
+/* [round I IA item 5] READ-BACK: the rows below applied an option and only proved "no crash". Each one now reads the
+ * option back from the race's own state. One table: a row-name prefix, what is read, the check. DEV control
+ * TD5RE_SELFTEST_SKIP_APPLY=<what> (span, paint, td6, lane, mp, ff, gt) leaves that option unapplied: the row must FAIL. */
+static struct {
+    int cap, span0, variant0, lane_en, lane_active, vp, split;
+    int tick0; uint32_t ms0; int tick1; uint32_t ms1;   /* the race past its FF=1 warmup: ticks / wall ms */
+} s_rb;
+/* [round I IA item 7] ray tracing as the selftest sees it. DEV TD5RE_SELFTEST_FAKE_NO_RT=1: as on a GPU without it */
+static int st_rt_avail(void)
+{
+    return td5_rt_available() && !td5_env_int("TD5RE_SELFTEST_FAKE_NO_RT", 0, 0, 1);
+}
+static int s_rt_row_ticks, s_rt_row_active;   /* an .rt row: race ticks, ticks with RT active */
+static int st_skip_apply(const char *what)
+{
+    const char *e = getenv("TD5RE_SELFTEST_SKIP_APPLY");
+    return e && e[0] && strstr(e, what) != NULL;
+}
+static int st_rb_span(const RaceScenario *sc, char *o, size_t n)
+{
+    /* the offset moves the whole grid down the track: slot 0 starts at (its no-offset grid span) + offset. The grid
+     * span without an offset is 111 on Moscow and 67 on Rome (measured, round I): under 200 on every track */
+    const int d = s_rb.span0 - sc->span_offset;
+    snprintf(o, n, "start span %d for offset %d (grid +%d)", s_rb.span0, sc->span_offset, d);
+    return !(d >= 0 && d <= 200);
+}
+static int st_rb_speed(const RaceScenario *sc, char *o, size_t n)
+{
+    const double secs = (double)(s_rb.ms1 - s_rb.ms0) / 1000.0;
+    const double rate = secs > 0.5 ? (double)(s_rb.tick1 - s_rb.tick0) / secs / 30.0 : 0.0;
+    snprintf(o, n, "sim ran %.2fx real time for FF %d (%d ticks in %.1f s)", rate, sc->ff, s_rb.tick1 - s_rb.tick0, secs);
+    return !(rate >= 0.7 * sc->ff && rate <= 1.3 * sc->ff);
+}
+static int st_rb_paint(const RaceScenario *sc, char *o, size_t n)
+{
+    snprintf(o, n, "slot 0 paint scheme %d, want %d", s_rb.variant0, sc->paint);
+    return s_rb.variant0 != sc->paint;
+}
+static int st_rb_td6(const RaceScenario *sc, char *o, size_t n)
+{
+    const int got = td5_asset_dev_slot_paint_rgb(0);
+    snprintf(o, n, "slot 0 body 0x%06X, want 0x%06X", got < 0 ? 0 : got, sc->td6_color);
+    return got != sc->td6_color;
+}
+static int st_rb_lane(const RaceScenario *sc, char *o, size_t n)
+{
+    (void)sc;
+    snprintf(o, n, "lane assist on %d, steered %d ticks", s_rb.lane_en, s_rb.lane_active);
+    return !(s_rb.lane_en && s_rb.lane_active > 0);
+}
+static int st_rb_panes(const RaceScenario *sc, char *o, size_t n)
+{
+    /* mode + human count: st_mode_verdict; here the panes those humans got */
+    const int want = s_mode.humans + s_mode.spect;
+    (void)sc;
+    snprintf(o, n, "%d viewports split %d for %d humans + %d spectators", s_rb.vp, s_rb.split, s_mode.humans, s_mode.spect);
+    return s_rb.vp != want || (want >= 2 && s_rb.split == 0);
+}
+static const struct { const char *prefix; int (*check)(const RaceScenario *, char *, size_t); } k_readback[] = {
+    { "ovr-span-offset-", st_rb_span  },
+    { "ovr-speed-",       st_rb_speed },
+    { "race-r5-paint",    st_rb_paint },
+    { "race-r3-td6",      st_rb_td6   },
+    { "race-r7-lane",     st_rb_lane  },
+    { "mp-",              st_rb_panes },
+};
+/* 0 = every read-back of the row holds (or none applies), 1 = one failed; out = the last read-back's note */
+static int st_readback_verdict(const RaceScenario *sc, char *out, size_t osz)
+{
+    size_t i;
+    int bad = 0;
+    out[0] = 0;
+    for (i = 0; i < sizeof k_readback / sizeof k_readback[0]; i++) {
+        char nb[96];
+        if (strncmp(sc->name, k_readback[i].prefix, strlen(k_readback[i].prefix)) != 0) continue;
+        if (!s_rb.cap) { snprintf(out, osz, "read-back: never sampled"); return 1; }
+        if (k_readback[i].check(sc, nb, sizeof nb)) bad = 1;
+        snprintf(out, osz, "read-back%s: %s", bad ? " WRONG" : "", nb);
+        TD5_LOG_I(LOG_TAG, "read-back %s: %s", sc->name, out);
+    }
+    return bad;
+}
+
+/* ------------------------------------------------------------------------
+ * [round I IA item 8] LOG PROBES: rows that said "check race.log" (yd-rev-*, ya2-finish-*, ze2-drag-finish) judge
+ * the lines themselves. The platform logger hands every line to st_probe_tap (td5_plat_log_set_tap) while a row
+ * with probes runs; each probe keeps up to ST_PROBE_LINES matching lines.
+ * ---------------------------------------------------------------------- */
+#define ST_PROBE_MAX   4
+#define ST_PROBE_LINES 24
+static CRITICAL_SECTION s_probe_cs;
+static int  s_probe_cs_init;
+static int  s_probe_n;
+static struct { char pat[96]; int hits; char line[ST_PROBE_LINES][200]; } s_probe[ST_PROBE_MAX];
+static void st_probe_tap(const char *line)
+{
+    int i;
+    EnterCriticalSection(&s_probe_cs);
+    for (i = 0; i < s_probe_n; i++) {
+        if (!strstr(line, s_probe[i].pat)) continue;
+        if (s_probe[i].hits < ST_PROBE_LINES) snprintf(s_probe[i].line[s_probe[i].hits], sizeof s_probe[i].line[0], "%s", line);
+        s_probe[i].hits++;
+    }
+    LeaveCriticalSection(&s_probe_cs);
+}
+static void st_probe_arm(const char *const *pats, int n)
+{
+    int i;
+    if (!s_probe_cs_init) { InitializeCriticalSection(&s_probe_cs); s_probe_cs_init = 1; }
+    EnterCriticalSection(&s_probe_cs);
+    memset(s_probe, 0, sizeof s_probe);
+    for (i = 0; i < n && i < ST_PROBE_MAX; i++) snprintf(s_probe[i].pat, sizeof s_probe[i].pat, "%s", pats[i]);
+    s_probe_n = n < ST_PROBE_MAX ? n : ST_PROBE_MAX;
+    LeaveCriticalSection(&s_probe_cs);
+    td5_plat_log_set_tap(st_probe_tap);
+}
+static void st_probe_disarm(void)
+{
+    td5_plat_log_set_tap(NULL);
+    if (s_probe_cs_init) { EnterCriticalSection(&s_probe_cs); s_probe_n = 0; LeaveCriticalSection(&s_probe_cs); }
+}
+
+/* The hand rows, by name. Each arms its probes before the race and judges after it (0 = PASS, 1 = FAIL). */
+#define ST_HR_YD_P2P_LINE  "Reverse checkpoint record: track=2 fwd_record=13 -> rev_record=18"
+#define ST_HR_YD_CIRC_LINE "Reverse circuit checkpoints: track=16 fwd_record=24 mirrored 1 of 5"
+#define ST_ZE1_MAX_STALLS  4    /* [round I IA item 8] measured with the faithful order (see the report) */
+static int st_hand_row(const RaceScenario *sc)
+{
+    if (!strncmp(sc->name, "yd-rev-p2p", 10)) return 1;
+    if (!strncmp(sc->name, "yd-rev-circuit", 14)) return 2;
+    if (!strncmp(sc->name, "ya2-finish-", 11)) return 3;
+    if (!strncmp(sc->name, "ze1-order-", 10)) return 4;
+    if (!strcmp(sc->name, "ze2-drag-finish")) return 5;
+    return 0;
+}
+static void st_hand_arm(const RaceScenario *sc)
+{
+    static const char *const p1[] = { ST_HR_YD_P2P_LINE }, *const p2[] = { ST_HR_YD_CIRC_LINE },
+                             *const p3[] = { "finish_subtick: slot=" },
+                             *const p5[] = { "finish_time_1000: slot=", "results_time_1000: slot=" };
+    switch (st_hand_row(sc)) {
+    case 1: st_probe_arm(p1, 1); break;
+    case 2: st_probe_arm(p2, 1); break;
+    case 3: st_probe_arm(p3, 1); break;
+    case 4: td5_ai_line_stats_force(1); break;   /* per-slot stall counts (the progress watch's rule) */
+    case 5: st_probe_arm(p5, 2); break;
+    default: break;
+    }
+}
+static int st_hand_verdict(const RaceScenario *sc, char *o, size_t n)
+{
+    const int k = st_hand_row(sc);
+    int i, bad = 0;
+    if (k == 1 || k == 2) {
+        snprintf(o, n, "%s line %s (%d)", k == 1 ? "reverse record" : "reverse mirror", s_probe[0].hits ? "seen" : "MISSING",
+                 s_probe[0].hits);
+        return s_probe[0].hits < 1;
+    }
+    if (k == 3) {   /* every finished racer has one finish_subtick line, its sub-tick = sub*1500/denom (int16) */
+        int fin = 0, lines = 0, nonzero = 0, wrong = 0, proj = 0, seen[TD5_MAX_RACER_SLOTS] = {0};
+        for (i = 0; i < s_probe[0].hits && i < ST_PROBE_LINES; i++) {
+            int sl, sub, den, st;
+            const char *q = strstr(s_probe[0].line[i], "finish_subtick: slot=");
+            if (!q || sscanf(q, "finish_subtick: slot=%d sub_progress=%d denom=%d subtick=%d", &sl, &sub, &den, &st) != 4) { wrong++; continue; }
+            lines++;
+            if (strstr(s_probe[0].line[i], "projection")) proj++;
+            if (sl >= 0 && sl < TD5_MAX_RACER_SLOTS) seen[sl]++;
+            if (sub > 0) nonzero++;
+            if (den < 1 || sub < 0 || sub > 255 || st != (int)(int16_t)((int32_t)((uint32_t)sub * 0x5DCu) / den)) wrong++;
+        }
+        /* a car that crossed the line logs one line; the race ends when slot 0 crosses, the rest are placed by the
+         * race end without one (measured: circuit 1 line for 6 finished). So: slot 0 exactly one, nobody two */
+        for (i = 0; i < TD5_MAX_RACER_SLOTS; i++) {
+            if (td5_game_get_slot_state(i) == 3) continue;
+            if (td5_game_slot_is_finished(i)) fin++;
+            if (seen[i] > 1) wrong++;
+        }
+        if (seen[0] != 1) wrong++;
+        bad = (fin == 0 || lines == 0 || wrong > 0 || proj > 0 || nonzero == 0);
+        snprintf(o, n, "finish sub-ticks: %d finished, %d lines, %d wrong, %d projected, %d with sub>0", fin, lines, wrong, proj,
+                 nonzero);
+        return bad;
+    }
+    if (k == 4) {   /* the faithful per-car order ran, slot 0 finished, the field did not stall past the measured count */
+        int stalls = 0, fin0 = 0, ft = 0, st, sp;
+        for (i = 0; i < TD5_MAX_RACER_SLOTS; i++) {
+            int f;
+            st = sp = 0;
+            if (td5_game_get_slot_state(i) == 3) continue;
+            f = td5_ai_line_stats_get(i, &ft, &st, &sp);
+            if (i == 0) fin0 = f;
+            stalls += st;
+        }
+        snprintf(o, n, "order faithful %d, slot0 finished %d, stalls %d (max %d)", td5_game_actor_order_faithful(), fin0, stalls,
+                 ST_ZE1_MAX_STALLS);
+        return !(td5_game_actor_order_faithful() && fin0 && stalls <= ST_ZE1_MAX_STALLS);
+    }
+    if (k == 5) {   /* the drag value = ticks*1000 - trunc(sub*1000/256) and the results draw it as mm:ss.mmm */
+        int checked = 0;
+        for (i = 0; i < s_probe[0].hits && i < ST_PROBE_LINES; i++) {
+            int sl, tk, sb, val, j, shown = 0;
+            long long x, exp;
+            unsigned v, mn, r, sc2, r2;
+            char want[24];
+            const char *q = strstr(s_probe[0].line[i], "finish_time_1000: slot=");
+            if (!q || sscanf(q, "finish_time_1000: slot=%d ticks=%d subtick=%d value=%d", &sl, &tk, &sb, &val) != 4) { bad = 1; continue; }
+            x = (long long)sb * 1000;
+            exp = (long long)tk * 1000 - (x / 256);          /* C truncation toward zero */
+            v = (unsigned)exp;
+            mn = v / 1800000u; r = v % 1800000u; sc2 = r / 30000u; r2 = r % 30000u;
+            snprintf(want, sizeof want, "%02u:%02u.%03u", mn, sc2, r2 / 30u);
+            if ((long long)val != exp || td5_game_get_finish_time_1000(sl) != val) bad = 1;
+            for (j = 0; j < s_probe[1].hits && j < ST_PROBE_LINES; j++) {
+                int s2; unsigned v2; char txt[32];
+                const char *q2 = strstr(s_probe[1].line[j], "results_time_1000: slot=");
+                if (q2 && sscanf(q2, "results_time_1000: slot=%d value=%u text=%31s", &s2, &v2, txt) == 3 && s2 == sl) {
+                    shown = 1;
+                    if (v2 != v || strcmp(txt, want) != 0) bad = 1;
+                }
+            }
+            if (!shown) bad = 1;
+            checked++;
+        }
+        if (checked < 2) bad = 1;   /* both cars of the 2-car drag */
+        snprintf(o, n, "drag finish times: %d cars checked against ticks/sub-tick + the results text (%s)", checked,
+                 bad ? "MISMATCH" : "match");
+        return bad;
+    }
+    o[0] = 0;
+    return 0;
+}
+
+/* ------------------------------------------------------------------------
+ * [round I IA item 9] COVERAGE FLOWS, by row name:
+ *   ia9-replay-stock   a stock-track race to its finish, then VIEW REPLAY from the results menu: the replay must start,
+ *                      run as many sim ticks as the race (90%+) and land back on the results
+ *   ia9-cup-era        the ERA cup (game type 2, 5 races) driven to the end, every race force-finished at checkpoint 1:
+ *                      after race 1 SAVE RACE STATUS writes td5re_cup.ini, which is read back (GameType 2, RaceIndex 0 =
+ *                      the race just run, NEXT CUP RACE advances it) and
+ *                      reloaded + rewritten to the same bytes; then NEXT CUP RACE until OK leads to CUP WON / CUP FAILED.
+ *                      The player's own td5re_cup.ini is kept aside and put back.
+ *   ia9-pause-resume / -restart / -quit   ESC opens the pause menu mid-race (scripted keys, td5_inputscript), then
+ *                      CONTINUE / RESTART RACE / QUIT TO MENU. DEV control TD5RE_SELFTEST_PAUSE_NOKEYS=1: no keys.
+ * ---------------------------------------------------------------------- */
+static void st_inv_reset(void);   /* the invariant checker, defined below */
+enum { IA_NONE = 0, IA_REPLAY, IA_CUP, IA_P_RESUME, IA_P_RESTART, IA_P_QUIT };
+#define IA_CUP_RACES 5
+static int st_ia_kind(const RaceScenario *sc)
+{
+    if (!strcmp(sc->name, "ia9-replay-stock")) return IA_REPLAY;
+    if (!strcmp(sc->name, "ia9-cup-era")) return IA_CUP;
+    if (!strcmp(sc->name, "ia9-pause-resume")) return IA_P_RESUME;
+    if (!strcmp(sc->name, "ia9-pause-restart")) return IA_P_RESTART;
+    if (!strcmp(sc->name, "ia9-pause-quit")) return IA_P_QUIT;
+    return IA_NONE;
+}
+static struct {
+    int kind, phase, settle, key_rel, done, fail;
+    uint32_t phase_ms;
+    int race_ticks, rep_seen, rep_t0, rep_ticks, rep_back;
+    int races, saved, save_gt, save_ri, save_round, cup_end;
+    int pz_open, pz_closed, pz_close_tick, pz_restart, pz_quit_tick, pz_last_tick;
+    char why[120];
+    char cup_path[600], cup_bak[620];
+    int cup_had;
+} s_ia;
+static void st_ia_press(int btn)
+{
+    td5_frontend_harness_select(btn);
+    td5_plat_input_inject_key(0x1C, 1);
+    s_ia.key_rel = 3;
+}
+static void st_ia_fail(const char *why)
+{
+    if (!s_ia.fail) st_note_join(s_ia.why, sizeof s_ia.why, why, NULL);
+    s_ia.fail = 1;
+    s_ia.done = 1;
+}
+static int st_ia_file_same(const char *a, const char *b)
+{
+    FILE *fa = fopen(a, "rb"), *fb = fopen(b, "rb");
+    int same = 0, ca, cb;
+    if (fa && fb) {
+        same = 1;
+        do { ca = fgetc(fa); cb = fgetc(fb); if (ca != cb) { same = 0; break; } } while (ca != EOF);
+    }
+    if (fa) fclose(fa);
+    if (fb) fclose(fb);
+    return same;
+}
+static int st_ia_ini_uint(const char *path, const char *key)
+{
+    FILE *f = fopen(path, "rb");
+    char ln[256];
+    int v = -1;
+    const size_t kl = strlen(key);
+    if (!f) return -1;
+    while (fgets(ln, sizeof ln, f))
+        if (!strncmp(ln, key, kl) && (ln[kl] == ' ' || ln[kl] == '=')) { const char *e = strchr(ln, '='); if (e) v = atoi(e + 1); break; }
+    fclose(f);
+    return v;
+}
+static void st_ia_arm(const RaceScenario *sc)
+{
+    memset(&s_ia, 0, sizeof s_ia);
+    s_ia.kind = st_ia_kind(sc);
+    if (s_ia.kind == IA_CUP) {   /* the player's cup save is put aside for the row */
+        char exe[600], *sl;
+        GetModuleFileNameA(NULL, exe, sizeof exe);
+        sl = strrchr(exe, '\\');
+        if (sl) sl[1] = 0; else exe[0] = 0;
+        snprintf(s_ia.cup_path, sizeof s_ia.cup_path, "%std5re_cup.ini", exe);
+        snprintf(s_ia.cup_bak, sizeof s_ia.cup_bak, "%s.selftest_bak", s_ia.cup_path);
+        DeleteFileA(s_ia.cup_bak);
+        s_ia.cup_had = MoveFileA(s_ia.cup_path, s_ia.cup_bak) ? 1 : 0;
+    }
+    if (s_ia.kind >= IA_P_RESUME && !td5_env_int("TD5RE_SELFTEST_PAUSE_NOKEYS", 0, 0, 1)) {
+        /* wall-clock script (1 tick = 1/60 s): ESC 2 s into the race, then the pause menu's row (cursor starts on
+         * CONTINUE, row 3; dev build: FREE CAMERA 4, RESTART RACE 5, END RACE NOW 6, QUIT TO MENU 7) */
+        const char *path = "log/ia9_pause_script.txt";
+        FILE *f = fopen(path, "w");
+        if (f) {
+            fprintf(f, "sync race\n120 key esc press\n");
+            if (s_ia.kind == IA_P_RESTART) fprintf(f, "+40 key down press\n+20 key down press\n");
+            if (s_ia.kind == IA_P_QUIT) fprintf(f, "+40 key down press\n+20 key down press\n+20 key down press\n+20 key down press\n");
+            fprintf(f, "+40 key enter press\n");
+            fclose(f);
+            snprintf(g_td5.ini.input_script, sizeof g_td5.ini.input_script, "%s", path);
+            td5_inputscript_init();
+        }
+    }
+}
+static void st_ia_disarm(void)
+{
+    if (s_ia.kind >= IA_P_RESUME) {
+        td5_inputscript_shutdown();
+        g_td5.ini.input_script[0] = 0;
+    }
+    if (s_ia.kind == IA_CUP && s_ia.cup_path[0]) {   /* the player's cup save back (or none, as before) */
+        DeleteFileA(s_ia.cup_path);
+        if (s_ia.cup_had) MoveFileA(s_ia.cup_bak, s_ia.cup_path);
+        s_ia.cup_path[0] = 0;
+    }
+    if (s_ia.key_rel > 0) { td5_plat_input_inject_key(0x1C, 0); s_ia.key_rel = 0; }
+    if (s_ia.kind == IA_REPLAY || s_ia.kind == IA_CUP) td5_frontend_harness_force_input(0);
+    s_ia.kind = IA_NONE;
+}
+/* per rendered frame while a pause row's race runs */
+static void st_ia_pause_frame(int tick)
+{
+    const int open = td5_game_is_pause_menu_active();
+    if (open && !s_ia.pz_open) { s_ia.pz_open = 1; TD5_LOG_I(LOG_TAG, "ia9: pause menu OPEN at tick %d", tick - s_race_start_tick); }
+    if (!open && s_ia.pz_open && !s_ia.pz_closed) { s_ia.pz_closed = 1; s_ia.pz_close_tick = tick; TD5_LOG_I(LOG_TAG, "ia9: pause menu closed"); }
+    if (s_ia.kind == IA_P_RESTART && s_ia.pz_open && !s_ia.pz_restart && tick < s_ia.pz_last_tick) {
+        /* the race was re-initialised: the tick counter starts again. The row's budget, invariants and samples run
+         * from the new start */
+        s_ia.pz_restart = 1;
+        TD5_LOG_I(LOG_TAG, "ia9: RESTART seen (tick %d -> %d)", s_ia.pz_last_tick, tick);
+        s_race_start_tick = tick;
+        s_last_sim_tick = tick;
+        st_inv_reset();
+    }
+    s_ia.pz_last_tick = tick;
+}
+/* 1 when button `idx` of a results-probe label list ("A / B* / C(grey)") is `want` (the save dialog's stale OK at
+ * index 6 must not count) */
+static int st_ia_label_at(const char *labels, int idx, const char *want)
+{
+    const char *p = labels;
+    int i;
+    for (i = 0; i < idx && p; i++) { p = strstr(p, " / "); if (p) p += 3; }
+    return p && !strncmp(p, want, strlen(want)) && (p[strlen(want)] == 0 || p[strlen(want)] == ' ' || p[strlen(want)] == '*');
+}
+
+/* 1 when the post-race flow is over */
+static int st_ia_flow_tick(uint32_t now)
+{
+    int inner = -1;
+    char lb[200];
+    if (s_ia.key_rel > 0 && --s_ia.key_rel == 0) td5_plat_input_inject_key(0x1C, 0);
+    if (s_ia.done) return 1;
+    frontend_ve_results_probe(&inner, NULL, NULL, 0);
+    if (s_ia.phase_ms == 0) s_ia.phase_ms = now;
+    switch (s_ia.phase) {
+    case 0:   /* results */
+        if (g_td5.game_state == TD5_GAMESTATE_MENU && td5_frontend_get_screen() == TD5_SCREEN_RACE_RESULTS) {
+            s_ia.phase = 1; s_ia.phase_ms = now; s_ia.settle = 0;
+        } else if (s_ia.kind == IA_CUP && g_td5.game_state == TD5_GAMESTATE_MENU &&
+                   (td5_frontend_get_screen() == TD5_SCREEN_CUP_WON || td5_frontend_get_screen() == TD5_SCREEN_CUP_FAILED)) {
+            s_ia.cup_end = (int)td5_frontend_get_screen();
+            s_ia.done = 1;
+        } else if (now - s_ia.phase_ms > 30000u) {
+            snprintf(lb, sizeof lb, "no RESULTS after race %d (screen %d state %d)", s_ia.races + 1, (int)td5_frontend_get_screen(),
+                     (int)g_td5.game_state);
+            st_ia_fail(lb);
+        }
+        break;
+    case 1:   /* the results table: OK */
+        if (inner == 6 && td5_frontend_harness_ready()) {
+            if (++s_ia.settle == 20) { st_ia_press(1); s_ia.phase = 2; s_ia.phase_ms = now; s_ia.settle = 0; }
+        } else if (now - s_ia.phase_ms > 20000u) {
+            snprintf(lb, sizeof lb, "results table never interactive (inner %d)", inner);
+            st_ia_fail(lb);
+        }
+        break;
+    case 2:   /* the post-results menu */
+        if (td5_frontend_get_screen() == TD5_SCREEN_RACE_RESULTS && inner == 0x0F && td5_frontend_harness_ready()) {
+            if (++s_ia.settle < 20) break;
+            s_ia.settle = 0; s_ia.phase_ms = now;
+            frontend_ve_results_probe(NULL, NULL, lb, sizeof lb);
+            TD5_LOG_I(LOG_TAG, "ia9: post-race menu: %s", lb);
+            if (s_ia.kind == IA_REPLAY) {
+                if (td5_frontend_harness_select_label("VIEW REPLAY") < 0) { st_ia_fail("no live VIEW REPLAY button"); break; }
+                td5_plat_input_inject_key(0x1C, 1); s_ia.key_rel = 3;
+                s_ia.phase = 3;
+            } else if (!s_ia.saved) {   /* cup, after race 1: SAVE RACE STATUS */
+                s_ia.saved = 1;
+                st_ia_press(3);
+                s_ia.phase = 5;
+            } else if (st_ia_label_at(lb, 4, "OK")) {   /* cup complete: button 4 QUIT became OK -> CUP WON / FAILED */
+                st_ia_press(4);
+                s_ia.phase = 0;
+            } else {                    /* NEXT CUP RACE */
+                st_ia_press(0);
+                s_ia.phase = 4;
+            }
+        } else if (now - s_ia.phase_ms > 20000u) {
+            snprintf(lb, sizeof lb, "post-race menu never up (inner %d)", inner);
+            st_ia_fail(lb);
+        }
+        break;
+    case 3:   /* VIEW REPLAY: the replay race, then back to the results */
+        if (g_td5.game_state == TD5_GAMESTATE_RACE) {
+            if (!s_ia.rep_seen && td5_game_is_replay_active()) {
+                s_ia.rep_seen = 1; s_ia.rep_t0 = g_td5.simulation_tick_counter;
+                TD5_LOG_I(LOG_TAG, "ia9: replay started");
+            }
+            if (s_ia.rep_seen) s_ia.rep_ticks = g_td5.simulation_tick_counter - s_ia.rep_t0;
+            g_td5.ini.trace_fast_forward = s_scenario_ff;
+        } else if (s_ia.rep_seen && g_td5.game_state == TD5_GAMESTATE_MENU) {
+            s_ia.rep_back = (td5_frontend_get_screen() == TD5_SCREEN_RACE_RESULTS);
+            s_ia.done = 1;
+        }
+        if (!s_ia.done && now - s_ia.phase_ms > 240000u) st_ia_fail(s_ia.rep_seen ? "replay never ended" : "VIEW REPLAY started no replay");
+        break;
+    case 4:   /* NEXT CUP RACE: the next race runs to its forced finish */
+        if (g_td5.game_state == TD5_GAMESTATE_RACE && !s_ia.settle) {
+            s_ia.settle = 1; s_ia.races++;
+            TD5_LOG_I(LOG_TAG, "ia9: cup race %d started (game type %d)", s_ia.races + 1, (int)g_td5.game_type);
+        }
+        if (g_td5.game_state == TD5_GAMESTATE_RACE) g_td5.ini.trace_fast_forward = s_scenario_ff;
+        if (s_ia.settle && g_td5.game_state == TD5_GAMESTATE_MENU) { s_ia.phase = 0; s_ia.phase_ms = now; s_ia.settle = 0; }
+        else if (now - s_ia.phase_ms > 240000u) st_ia_fail("cup race never finished");
+        break;
+    case 5:   /* SAVE RACE STATUS: the save message + OK; read the file back */
+        if (inner != 0x0F && td5_frontend_harness_ready() && td5_frontend_harness_select_label("OK") >= 0) {
+            if (++s_ia.settle == 20) {
+                const char *b = "log/ia9_cup_reload.ini";
+                s_ia.save_gt = st_ia_ini_uint(s_ia.cup_path, "GameType");
+                s_ia.save_ri = st_ia_ini_uint(s_ia.cup_path, "RaceIndex");
+                s_ia.save_round = td5_save_is_cup_valid(s_ia.cup_path) && td5_save_load_cup_data(s_ia.cup_path) &&
+                                  td5_save_write_cup_data(b) && st_ia_file_same(s_ia.cup_path, b);
+                TD5_LOG_I(LOG_TAG, "ia9: cup save read back: GameType %d RaceIndex %d, reload + rewrite %s", s_ia.save_gt,
+                          s_ia.save_ri, s_ia.save_round ? "identical" : "DIFFERS");
+                td5_frontend_harness_select_label("OK");
+                td5_plat_input_inject_key(0x1C, 1); s_ia.key_rel = 3;
+                s_ia.phase = 2; s_ia.phase_ms = now; s_ia.settle = 0;
+            }
+        } else if (now - s_ia.phase_ms > 20000u) {
+            snprintf(lb, sizeof lb, "SAVE RACE STATUS showed no OK (inner %d)", inner);
+            st_ia_fail(lb);
+        }
+        break;
+    default:
+        break;
+    }
+    return s_ia.done;
+}
+/* 0 = PASS; the note says what was seen */
+static int st_ia_verdict(const RaceScenario *sc, char *o, size_t n)
+{
+    int bad = s_ia.fail;
+    switch (s_ia.kind) {
+    case IA_REPLAY:
+        if (!bad) bad = !(s_ia.rep_seen && s_ia.rep_back && s_ia.race_ticks > 0 && s_ia.rep_ticks * 10 >= s_ia.race_ticks * 9);
+        snprintf(o, n, "replay %s: %d of the race's %d ticks, back on results %d%s%.40s", s_ia.rep_seen ? "ran" : "NOT run",
+                 s_ia.rep_ticks, s_ia.race_ticks, s_ia.rep_back, s_ia.fail ? ": " : "", s_ia.fail ? s_ia.why : "");
+        break;
+    case IA_CUP:
+        if (!bad) bad = !(s_ia.cup_end && s_ia.races + 1 == IA_CUP_RACES && s_ia.save_gt == sc->game_type && s_ia.save_ri == 0 &&
+                          s_ia.save_round);
+        snprintf(o, n, "cup %d races of %d, end screen %d, save GameType %d RaceIndex %d reload %s%s%.40s", s_ia.races + 1,
+                 IA_CUP_RACES, s_ia.cup_end, s_ia.save_gt, s_ia.save_ri, s_ia.save_round ? "same" : "DIFF",
+                 s_ia.fail ? ": " : "", s_ia.fail ? s_ia.why : "");
+        break;
+    case IA_P_RESUME:
+        bad = !(s_ia.pz_open && s_ia.pz_closed && s_last_sim_tick - s_ia.pz_close_tick >= 30 &&
+                s_last_sim_tick - s_race_start_tick >= s_race_budget);
+        snprintf(o, n, "pause open %d, closed %d, %d ticks raced after CONTINUE", s_ia.pz_open, s_ia.pz_closed,
+                 s_ia.pz_closed ? s_last_sim_tick - s_ia.pz_close_tick : 0);
+        break;
+    case IA_P_RESTART:
+        bad = !(s_ia.pz_open && s_ia.pz_restart && s_last_sim_tick - s_race_start_tick >= s_race_budget);
+        snprintf(o, n, "pause open %d, restart %d, %d ticks raced after it", s_ia.pz_open, s_ia.pz_restart,
+                 s_last_sim_tick - s_race_start_tick);
+        break;
+    case IA_P_QUIT:
+        bad = !(s_ia.pz_open && s_last_sim_tick - s_race_start_tick < s_race_budget &&
+                td5_frontend_get_screen() != TD5_SCREEN_RACE_RESULTS);
+        snprintf(o, n, "pause open %d, left the race after %d of %d ticks (screen %d)", s_ia.pz_open,
+                 s_last_sim_tick - s_race_start_tick, s_race_budget, (int)td5_frontend_get_screen());
+        break;
+    default:
+        o[0] = 0;
+        return 0;
+    }
+    return bad;
+}
 
 static void st_sample_resources(StepRow *r)
 {
@@ -2802,10 +3479,17 @@ static void st_histo_stats(float *avg, float *p95, unsigned *mx)
 static StepRow *st_new_row(const char *name, char kind)
 {
     StepRow *r;
-    if (s_row_count >= ST_MAX_ROWS) {
-        static int s_cap_warned;
-        if (!s_cap_warned++) TD5_LOG_W(LOG_TAG, "report full (%d rows): '%s' and every later row run UNREPORTED", ST_MAX_ROWS, name);
-        return NULL;
+    if (s_row_count >= s_row_cap) {
+        /* [round I IA item 1] never silent: the row runs into a sink, the suite FAILS and the report's last row names
+         * how many rows did not fit (st_write_report) */
+        if (!s_row_overflow++)
+            TD5_LOG_E(LOG_TAG, "report full (%d rows): '%s' and every later row are UNREPORTED -> suite FAIL", s_row_cap, name);
+        s_exit_code = 1;
+        memset(&s_row_sink, 0, sizeof s_row_sink);
+        snprintf(s_row_sink.name, sizeof(s_row_sink.name), "%s", name);
+        s_row_sink.kind = kind;
+        s_row_sink.nav_reached = s_row_sink.nav_navigable = -1;
+        return &s_row_sink;
     }
     r = &s_rows[s_row_count++];
     memset(r, 0, sizeof(*r));
@@ -2826,7 +3510,8 @@ static void st_finish_row(StepRow *r, int status, const char *note)
 {
     unsigned w = 0, e = 0;
     uint32_t now = td5_plat_time_ms();
-    if (!r || r->finished) return;
+    if (!r) { if (status == ST_FAIL) s_exit_code = 1; return; }   /* [round I IA item 1] a lost row still fails */
+    if (r->finished) return;
     r->finished = 1;
     td5_plat_log_counts(&w, &e);
     r->d_warns = w - s_base_warns;
@@ -2854,7 +3539,7 @@ static void st_finish_row(StepRow *r, int status, const char *note)
     st_sample_resources(r);
     if (status == ST_FAIL) s_exit_code = 1;
     TD5_LOG_I(LOG_TAG, "step %-24s %s  (%ums, dWARN=%u dERR=%u)",
-              r->name, status == ST_PASS ? "PASS" : status == ST_WARN ? "WARN" : "FAIL",
+              r->name, status == ST_PASS ? (r->skipped ? "SKIP" : "PASS") : status == ST_WARN ? "WARN" : "FAIL",
               r->run_ms, r->d_warns, r->d_errs);
 }
 
@@ -2932,6 +3617,9 @@ static void st_yi_frame(const RaceScenario *sc)
  * (TD5RE_AI_SMART_LINE=0) 9015, 2 stalls 2 spins. */
 #define ZC_WASH_MAX_TICKS 8600
 #define ZC_TOKYO_MAX_TICKS 8200   /* measured 2026-12-02: line on 8019, line off (TD5RE_AI_SMART_LINE=0) 8423 */
+/* [round I IA item 8] the g2 dry twins' stall counts, by track (-1 = the twin did not run in this process) */
+#define ST_G2_STALL_EXTRA 3
+static int s_g2_dry_stalls[64] = { [0 ... 63] = -1 };
 static int st_zc_verdict(const RaceScenario *sc, char *out, size_t cap)
 {
     int s, fin0 = 0, t0 = 0, stalls = 0, spins = 0, line = td5_ai_line_active();
@@ -2949,6 +3637,8 @@ static int st_zc_verdict(const RaceScenario *sc, char *out, size_t cap)
     }
     if (sc->zc_check == 4) {   /* [round G GC item 2] rain grip on a stock rain track */
         const int grip = td5_weather_grip_pct(), wet = (g_td5.weather == TD5_WEATHER_RAIN);
+        const int dry_twin = !strncmp(sc->name, "g2-dry-", 7);   /* [round I IA item 8] */
+        const int tk = g_td5.ini.default_track & 63;
         int o;
         o = snprintf(out, cap, "rain=%d grip=%d%% line=%d slot0_fin=%d tick=%d stalls=%d spins=%d |", wet, grip, line, fin0, t0,
                      stalls, spins);
@@ -2959,7 +3649,19 @@ static int st_zc_verdict(const RaceScenario *sc, char *out, size_t cap)
             o += snprintf(out + o, cap - (size_t)o, " %d:%d/%d/%d", s, f ? ft : -1, st, sp);
         }
         TD5_LOG_I(LOG_TAG, "g2-rain verdict %s: %s", sc->name, out);
-        return !(wet && grip < 100 && fin0);
+        /* [round I IA item 8] the stalls are judged against the DRY TWIN (the same race at grip 100, run just before):
+         * the rain may add at most ST_G2_STALL_EXTRA stalls. The twin's own verdict: grip 100, slot 0 finished. */
+        if (dry_twin) {
+            s_g2_dry_stalls[tk] = stalls;
+            return !(grip == 100 && fin0);
+        }
+        {
+            const int dry = s_g2_dry_stalls[tk];
+            char add[64];
+            snprintf(add, sizeof add, " dry twin %d stalls (rain +%d max)", dry, ST_G2_STALL_EXTRA);
+            if (strlen(out) + strlen(add) < cap) strcat(out, add);
+            return !(wet && grip < 100 && fin0 && dry >= 0 && stalls <= dry + ST_G2_STALL_EXTRA);
+        }
     }
     if (sc->zc_check == 1) {   /* shipped config: no line requirement (off by the list), no stall, no spin */
         snprintf(out, cap, "line=%d laps=%d slot0_fin=%d tick=%d stalls=%d spins=%d (all cars)",
@@ -3848,6 +4550,8 @@ static void st_ff_disarm(void)
 
 static void st_reset_scenario_fields(void)
 {
+    st_probe_disarm();                                  /* [round I IA item 8] */
+    st_ia_disarm();                                     /* [round I IA item 9] */
     st_ff_disarm();                                     /* [round F FF] mods fixture -> real mods/ */
     st_yi_disarm();                                     /* [round Y YI] */
     st_fc5_restore();                                   /* [round F FC item 5] */
@@ -3878,6 +4582,7 @@ static void st_reset_scenario_fields(void)
     g_td5.ini.td6_paint_color    = -1;
     g_td5.ini.td6_paint_color2   = -1;
     g_td5.ini.td6_paint_pattern  = 0;
+    g_td5.ini.paint_active       = s_base_paint_active;   /* [round I IA item 5] */
     g_td5.ini.mp_mode            = -1;
     g_td5.ini.mp_ai_players      = 0;
     g_td5.ini.lighting_quality   = 0;   /* [CHUNK 8] back to the suite's LOW default */
@@ -4160,6 +4865,10 @@ static void st_roam_capture(void)
             s_roam_status = ST_FAIL;
             snprintf(s_roam_note, sizeof s_roam_note, "%.100s NO REBASE", base);
         }
+    }
+    if (td5_env_int("TD5RE_SELFTEST_PLANT_ROAM_FAIL", 0, 0, 1)) {   /* [round I IA item 3] DEV control */
+        s_roam_status = ST_FAIL;
+        snprintf(s_roam_note, sizeof s_roam_note, "PLANTED roam FAIL (TD5RE_SELFTEST_PLANT_ROAM_FAIL)");
     }
 }
 
@@ -4667,7 +5376,7 @@ static uint32_t st_row_max_ms(const RaceScenario *sc)
  * (baseline options on the failed track/car). These run AFTER the main pass; the
  * one(s) that also FAIL name the culprit. Isolation rows never spawn more
  * isolation (no recursion). Bounded by ST_MAX_ISO. */
-#define ST_MAX_ISO 32
+#define ST_MAX_ISO ST_ISO_ROWS   /* [round I IA item 1] the report counts this queue */
 static RaceScenario s_iso[ST_MAX_ISO];
 static char         s_iso_name[ST_MAX_ISO][48];
 static int          s_iso_count;
@@ -4679,6 +5388,7 @@ static int s_row_map_on;
  * then writes a single FAIL row and exits 1 instead of indexing an empty
  * row list (st_race_at(0) fell through to an unset s_iso[0], name NULL). */
 static char s_no_rows_why[160];
+static char s_table_err[400];   /* [round I IA item 2] boot row-table errors */
 
 static const RaceScenario *st_race_at(int step)
 {
@@ -4728,7 +5438,7 @@ static void st_apply_scenario(const RaceScenario *sc)
 {
     st_reset_scenario_fields();
     g_td5.ini.default_track   = sc->track;
-    g_td5.ini.default_reverse = (sc->reverse > 0) ? 1 : 0;
+    g_td5.ini.default_reverse = (sc->reverse > 0 && !st_skip_apply("rev")) ? 1 : 0;
     if (sc->car        >= 0) g_td5.ini.default_car       = sc->car;
     if (sc->traffic    >= 0) g_td5.ini.traffic           = sc->traffic;
     /* [round F FD] DEV: the fd1 rows' traffic level for an A/B (TD5RE_SELFTEST_FD1_TRAFFIC=0..4) */
@@ -4761,22 +5471,29 @@ static void st_apply_scenario(const RaceScenario *sc)
         s_inv_parked_slot = 0;
     }
     /* [NEW SUITE] per-scenario option overrides (>=0 = apply, else keep base). */
-    if (sc->game_type         >= 0) g_td5.ini.default_game_type = sc->game_type;
+    if (sc->game_type         >= 0 && !st_skip_apply("gt")) g_td5.ini.default_game_type = sc->game_type;
     if (sc->difficulty        >= 0) g_td5.ini.difficulty        = sc->difficulty;
     /* [round F FD] DEV: the fd1 rows' difficulty for an A/B (TD5RE_SELFTEST_FD1_DIFF=0..2) */
     if ((sc->u_check == 501 || sc->u_check == 502) && getenv("TD5RE_SELFTEST_FD1_DIFF"))
         g_td5.ini.difficulty = td5_env_int("TD5RE_SELFTEST_FD1_DIFF", sc->difficulty, 0, 2);
     if (sc->checkpoint_timers >= 0) g_td5.ini.checkpoint_timers = sc->checkpoint_timers;
     if (sc->car_damage        >= 0) g_td5.ini.car_damage        = sc->car_damage;
-    if (sc->lane_assist       >= 0) g_td5.ini.lane_assist       = sc->lane_assist;
+    if (sc->lane_assist       >= 0 && !st_skip_apply("lane")) g_td5.ini.lane_assist       = sc->lane_assist;
     if (sc->auto_gearbox      >= 0) td5_frontend_set_default_manual(sc->auto_gearbox ? 0 : 1);
-    if (sc->span_offset       >= 0) g_td5.ini.start_span_offset = sc->span_offset;
+    memset(&s_rb, 0, sizeof s_rb);                     /* [round I IA item 5] */
+    s_rt_row_ticks = s_rt_row_active = 0;               /* [round I IA item 7] */
+    td5_asset_dev_slot_paint_reset();
+    if (sc->span_offset       >= 0 && !st_skip_apply("span")) g_td5.ini.start_span_offset = sc->span_offset;
     if (sc->end_checkpoint    >  0) g_td5.ini.dbg_end_checkpoint = sc->end_checkpoint;
-    if (sc->paint             >= 0) g_td5.ini.default_paint      = sc->paint;
-    if (sc->td6_color         >= 0) { g_td5.ini.td6_paint_color   = sc->td6_color;
+    if (sc->paint             >= 0 && !st_skip_apply("paint")) g_td5.ini.default_paint      = sc->paint;
+    if (sc->td6_color         >= 0 && !st_skip_apply("td6")) { g_td5.ini.td6_paint_color   = sc->td6_color;
                                       g_td5.ini.td6_paint_color2  = sc->td6_color;
-                                      g_td5.ini.td6_paint_pattern = 0; }
-    if (sc->mp_mode           >= 0) g_td5.ini.mp_mode            = sc->mp_mode;
+                                      g_td5.ini.td6_paint_pattern = 0;
+                                      /* [round I IA item 5] a TD5 car with a bake repaints only once PaintActive is set
+                                       * (td5_asset.c): without it race-r3 raced the factory skin (read back 0xFFFFFF) */
+                                      g_td5.ini.paint_active = 1; }
+    if (st_row_mp(sc)         >= 0 && !st_skip_apply("mp")) g_td5.ini.mp_mode            = st_row_mp(sc);   /* [round I IA item 2] */
+    s_mode.cap = 0;
     /* [round F FB item 3] the split-screen cc rows: slot 1 (the test player) is the cop; INFECT for row 4 (the AutoRace
      * DEV overrides in td5_frontend.c read these at launch; cleared for every other row) */
     _putenv(sc->cc_check >= 3 ? "TD5RE_AUTORACE_COP_MASK=2" : "TD5RE_AUTORACE_COP_MASK=");
@@ -4807,7 +5524,8 @@ static void st_apply_scenario(const RaceScenario *sc)
         if (sc->zc_check == 2) _putenv("TD5RE_AI_SMART_LINE_TRACKS=all");   /* forced: Tokyo is off the list */
         /* [round G GC item 2] the g2 rain rows test the wet grip on a strip race: scope "every rain race" for the row
          * (the default is free roam only until decided); TD5RE_SELFTEST_G2_CITY_ONLY=1 is the control (it must FAIL) */
-        if (sc->zc_check == 4) td5_weather_dev_force_scope(td5_env_int("TD5RE_SELFTEST_G2_CITY_ONLY", 0, 0, 1) ? 0 : 1);
+        if (sc->zc_check == 4) td5_weather_dev_force_scope((td5_env_int("TD5RE_SELFTEST_G2_CITY_ONLY", 0, 0, 1) ||
+                                                            !strncmp(sc->name, "g2-dry-", 7)) ? 0 : 1);   /* [round I IA item 8] dry twin */
         /* [round G GC item 5] control of g5-smart-line-honolulu: the per-row reset clears TD5RE_AI_SMART_LINE_TRACKS, so
          * the old list is asked for here (TD5RE_SELFTEST_G5_SHIPLIST=1): the line is off at Honolulu, the row must FAIL */
         if (sc->zc_check == 5 && td5_env_int("TD5RE_SELFTEST_G5_SHIPLIST", 0, 0, 1)) {
@@ -4920,14 +5638,14 @@ static void st_apply_scenario(const RaceScenario *sc)
      * the watchdog. st_reset_scenario_fields restores LOW after. */
     /* [round UA] TD5RE_SELFTEST_RT=1 forces RT HIGH on EVERY row (dev RT
      * benchmarking of scripted drives, e.g. the roam rows; verify/rt_bench.py --row). */
-    if ((sc->rt || td5_env_int("TD5RE_SELFTEST_RT", 0, 0, 1)) && td5_rt_available()) {
+    if ((sc->rt || td5_env_int("TD5RE_SELFTEST_RT", 0, 0, 1)) && st_rt_avail()) {
         g_td5.ini.lighting_quality = 1;
         td5_rt_set_quality(1);
     } else {
         g_td5.ini.lighting_quality = 0;
         td5_rt_set_quality(0);
     }
-    s_scenario_ff = (sc->ff > 0) ? (float)sc->ff : s_ff;
+    s_scenario_ff = (sc->ff > 0 && !st_skip_apply("ff")) ? (float)sc->ff : s_ff;
     g_td5.ini.trace_fast_forward = s_scenario_ff;
     /* [round Y YK] an AUTO TRACK row (track 60) rolls a new track seed from the clock at every launch, so two runs of one
      * row raced two different tracks (x12-overrides-auto split at its first countdown tick). Under the pinned race seed
@@ -4970,6 +5688,10 @@ static const char *st_status_str(int s)
 {
     return s == ST_PASS ? "PASS" : s == ST_WARN ? "WARN" : "FAIL";
 }
+static const char *st_row_status_str(const StepRow *r)   /* [round I IA item 7] */
+{
+    return (r->skipped && r->status == ST_PASS) ? "SKIP" : st_status_str(r->status);
+}
 
 /* Compare the repeat-group race rows and append 'D' verdict rows. */
 static void st_degradation_verdicts(void)
@@ -4991,7 +5713,9 @@ static void st_degradation_verdicts(void)
          * above the EARLY average beyond the allowance. WorkingSet is
          * reported in the CSV but deliberately not judged (paging noise). */
         {
-            StepRow *r = st_new_row("degrade-private-bytes", 'D');
+            char dn[48]; StepRow *r;
+            snprintf(dn, sizeof dn, "degrade-g%d-private-bytes", gi);   /* [round I IA item 4] one set per series */
+            r = st_new_row(dn, 'D');
             int half = n / 2;
             double early = 0.0, late = 0.0;
             long long delta;
@@ -5014,7 +5738,9 @@ static void st_degradation_verdicts(void)
 
         /* Frame time: last repeat's average vs the first. */
         {
-            StepRow *r = st_new_row("degrade-frame-time", 'D');
+            char dn[48]; StepRow *r;
+            snprintf(dn, sizeof dn, "degrade-g%d-frame-time", gi);   /* [round I IA item 4] one set per series */
+            r = st_new_row(dn, 'D');
             float first = series[0]->avg_ms, last = series[n - 1]->avg_ms;
             float drift = (first > 0.01f) ? (last - first) * 100.0f / first : 0.0f;
             if (r) {
@@ -5029,7 +5755,9 @@ static void st_degradation_verdicts(void)
         /* GDI / handles: monotonic growth across every repeat AND net growth
          * beyond the allowance = leak. */
         {
-            StepRow *r = st_new_row("degrade-gdi-handles", 'D');
+            char dn[48]; StepRow *r;
+            snprintf(dn, sizeof dn, "degrade-g%d-gdi-handles", gi);   /* [round I IA item 4] one set per series */
+            r = st_new_row(dn, 'D');
             int gdi_mono = 1, hnd_mono = 1;
             long long gdi_net, hnd_net;
             for (i = 1; i < n; i++) {
@@ -5053,14 +5781,19 @@ static void st_degradation_verdicts(void)
         /* Heap alloc/free balance: net outstanding allocations added per
          * repeat. Caches legitimately retain, so this is a WARN signal. */
         {
-            StepRow *r = st_new_row("degrade-heap-balance", 'D');
+            char dn[48]; StepRow *r;
+            snprintf(dn, sizeof dn, "degrade-g%d-heap-balance", gi);   /* [round I IA item 4] one set per series */
+            r = st_new_row(dn, 'D');
             long long first_out = (long long)series[0]->heap_allocs - series[0]->heap_frees;
             long long last_out  = (long long)series[n - 1]->heap_allocs - series[n - 1]->heap_frees;
             long long per_rep   = (last_out - first_out) / (n - 1);
             if (r) {
                 snprintf(r->note, sizeof(r->note),
                          "net outstanding game-heap allocs %+lld per repeat", per_rep);
-                r->status = (per_rep > 200) ? ST_WARN : ST_PASS;
+                /* [round I IA item 6] FAIL, not WARN: the series repeats one race, so a cache that keeps growing past
+                 * 200 blocks a race is a leak (the row exists to catch it) */
+                r->status = (per_rep > 200) ? ST_FAIL : ST_PASS;
+                if (r->status == ST_FAIL) s_exit_code = 1;
             }
         }
     }
@@ -5093,7 +5826,7 @@ static void st_degradation_verdicts(void)
 /* frontend_mp_* declared in td5_frontend.h (dev-only section). */
 static void st_mp_lobby_verdict(void)
 {
-    StepRow *r = st_new_row("mp-lobby-workflow", 'D');
+    StepRow *r = st_new_row("mp-lobby-roster-seed", 'D');   /* [round I IA item 8] was mp-lobby-workflow: it seeds a roster, it walks no lobby */
     const int want_ai = 4;                 /* 1 human + 4 AI = a 5-pane lobby */
     int humans, ai;
     if (!r) return;
@@ -5337,6 +6070,54 @@ static void st_cli_not_saved_verdict(void)
     if (r->status == ST_FAIL) s_exit_code = 1;
 }
 
+/* [round I IA item 9] options-persist: three RACE OPTIONS (LAPS, TRAFFIC, DIFFICULTY) changed to values the file does
+ * not hold, saved by td5_ini_persist_options into a scratch copy of td5re.ini, read back the way the loader reads them
+ * (GetPrivateProfileInt, main.c td5_ini_int): each must come back as set, and no other [GameOptions] key may move.
+ * The live td5re.ini and the session values are untouched. DEV control TD5RE_SELFTEST_PLANT_PERSIST_SKIP=1: no save. */
+static void st_options_persist_verdict(void)
+{
+    static const char *const k_keys[] = { "Laps", "CheckpointTimers", "Traffic", "Cops", "Difficulty", "AIModel",
+                                          "Collisions", "DragLength" };
+    StepRow *r = st_new_row("options-persist", 'D');
+    char live_ini[MAX_PATH], tmp_ini[MAX_PATH + 32];
+    const int o_laps = g_td5.ini.laps, o_traf = g_td5.ini.traffic, o_diff = g_td5.ini.difficulty;
+    int f_laps, f_traf, f_diff, w_laps, w_traf, w_diff, before[8], after[8], i, moved = 0;
+    if (!r) return;
+    snprintf(live_ini, sizeof live_ini, "%s", td5_ini_path());
+    snprintf(tmp_ini, sizeof tmp_ini, "%s.selftest_opts.tmp", live_ini);
+    CopyFileA(live_ini, tmp_ini, FALSE);
+    /* the values to write: different from the file's, inside each option's range */
+    f_laps = (int)GetPrivateProfileIntA("GameOptions", "Laps", 1, tmp_ini);
+    f_traf = (int)GetPrivateProfileIntA("GameOptions", "Traffic", 3, tmp_ini);
+    f_diff = (int)GetPrivateProfileIntA("GameOptions", "Difficulty", 1, tmp_ini);
+    /* a value neither the file nor the session holds, inside the option's range */
+    for (w_laps = 0; w_laps < 2 && (w_laps == f_laps || w_laps == o_laps); w_laps++) {}
+    for (w_traf = 0; w_traf < 4 && (w_traf == f_traf || w_traf == o_traf); w_traf++) {}
+    for (w_diff = 0; w_diff < 2 && (w_diff == f_diff || w_diff == o_diff); w_diff++) {}
+    g_td5.ini.laps = w_laps; g_td5.ini.traffic = w_traf; g_td5.ini.difficulty = w_diff;
+    td5_ini_redirect(tmp_ini);
+    /* the other keys must keep what the session holds: write once with the session's own values first, so only the
+     * three changed keys can differ between the two writes */
+    g_td5.ini.laps = o_laps; g_td5.ini.traffic = o_traf; g_td5.ini.difficulty = o_diff;
+    td5_ini_persist_options();
+    for (i = 0; i < 8; i++) before[i] = (int)GetPrivateProfileIntA("GameOptions", k_keys[i], -12345, tmp_ini);
+    g_td5.ini.laps = w_laps; g_td5.ini.traffic = w_traf; g_td5.ini.difficulty = w_diff;
+    if (!td5_env_int("TD5RE_SELFTEST_PLANT_PERSIST_SKIP", 0, 0, 1)) td5_ini_persist_options();
+    td5_ini_redirect(NULL);
+    for (i = 0; i < 8; i++) after[i] = (int)GetPrivateProfileIntA("GameOptions", k_keys[i], -12345, tmp_ini);
+    for (i = 0; i < 8; i++)
+        if (strcmp(k_keys[i], "Laps") && strcmp(k_keys[i], "Traffic") && strcmp(k_keys[i], "Difficulty") && before[i] != after[i])
+            moved++;
+    DeleteFileA(tmp_ini);
+    g_td5.ini.laps = o_laps; g_td5.ini.traffic = o_traf; g_td5.ini.difficulty = o_diff;
+    snprintf(r->note, sizeof(r->note), "LAPS %d->%d (set %d), TRAFFIC %d->%d (set %d), DIFFICULTY %d->%d (set %d), others moved %d",
+             before[0], after[0], w_laps, before[2], after[2], w_traf, before[4], after[4], w_diff, moved);
+    r->status = (after[0] == w_laps && after[2] == w_traf && after[4] == w_diff && before[0] != w_laps &&
+                 before[2] != w_traf && before[4] != w_diff && moved == 0)
+                ? ST_PASS : ST_FAIL;
+    if (r->status == ST_FAIL) s_exit_code = 1;
+}
+
 /* [round F FA] fresh-ini-load: a fresh td5re.ini must come out of the load path exactly
  * as td5re.ini.default went in. Seed log/ini_fresh_check/td5re.ini from the default
  * file, run a COPY of this exe there with TD5RE_INI_LOAD_CHECK=1 (the INI and the logs
@@ -5435,29 +6216,71 @@ static void st_fresh_ini_verdict(void)
 
 static void st_saveload_roundtrip_verdict(void)
 {
-    static const char *k_temp_path = "log/selftest_cup_roundtrip.ini";
+    /* [round I IA item 8] it only checked "write ok, valid, read ok, valid": a loader that read nothing passed. Now the
+     * cup header is planted with non-default values, written (A), the statics are cleared, A is loaded and synced back to
+     * the game, every field must come back, and writing the loaded state again (B) must give A's bytes.
+     * DEV control TD5RE_SELFTEST_PLANT_SAVE_SKIP_LOAD=1: the load is skipped (the row must FAIL). */
+    static const char *k_path_a = "log/selftest_cup_roundtrip.ini", *k_path_b = "log/selftest_cup_roundtrip_b.ini";
     StepRow *r = st_new_row("save-load-roundtrip", 'D');
-    TD5_GameType saved_game_type;
-    int write_ok, valid_after_write, read_ok, valid_after_read;
-
+    const TD5_GameType o_gt = g_td5.game_type;
+    const TD5_Difficulty o_diff = g_td5.difficulty;
+    const int o_laps = g_td5.circuit_lap_count, o_traf = g_td5.traffic_enabled, o_cp = g_td5.checkpoint_timers_enabled;
+    const int o_car = g_td5.car_index;
+    int o_ai[6], i, write_ok, read_ok, valid, rws = -1, same = 0, field_bad = 0;
+    TD5_Actor *o_act = NULL;   /* sync_cup_to_game unpacks the actor table (pointer block zeroed): keep the live actors */
+    const int o_nact = td5_game_get_total_actor_count() < 14 ? td5_game_get_total_actor_count() : 14;
+    for (i = 0; i < 6; i++) o_ai[i] = g_td5.ai_car_indices[i];
     if (!r) return;
+    if (o_nact > 0 && (o_act = (TD5_Actor *)malloc(sizeof(TD5_Actor) * (size_t)o_nact)) != NULL)
+        for (i = 0; i < o_nact; i++) { TD5_Actor *a = td5_game_get_actor(i); if (a) o_act[i] = *a; }
 
-    saved_game_type = g_td5.game_type;
-    g_td5.game_type = TD5_GAMETYPE_CHAMPIONSHIP;
+    g_td5.game_type = TD5_GAMETYPE_CHAMPIONSHIP;   /* planted: none of these is the menu default */
+    g_td5.difficulty = (TD5_Difficulty)2;
+    g_td5.circuit_lap_count = 4;
+    g_td5.traffic_enabled = 1;
+    g_td5.checkpoint_timers_enabled = 1;
+    td5_save_sync_cup_from_game(3);
+    write_ok = td5_save_write_cup_data(k_path_a);
+    valid = td5_save_is_cup_valid(k_path_a);
+
+    g_td5.game_type = TD5_GAMETYPE_SINGLE_RACE;    /* clear the game AND the save statics */
+    g_td5.difficulty = (TD5_Difficulty)0;
+    g_td5.circuit_lap_count = 0;
+    g_td5.traffic_enabled = 0;
+    g_td5.checkpoint_timers_enabled = 0;
     td5_save_sync_cup_from_game(0);
 
-    write_ok          = td5_save_write_cup_data(k_temp_path);
-    valid_after_write = td5_save_is_cup_valid(k_temp_path);
-    read_ok           = td5_save_load_cup_data(k_temp_path);
-    valid_after_read  = td5_save_is_cup_valid(k_temp_path);
+    read_ok = td5_env_int("TD5RE_SELFTEST_PLANT_SAVE_SKIP_LOAD", 0, 0, 1) ? 0 : td5_save_load_cup_data(k_path_a);
+    td5_save_sync_cup_to_game(&rws);
+    if (g_td5.game_type != TD5_GAMETYPE_CHAMPIONSHIP) field_bad |= 1;
+    if ((int)g_td5.difficulty != 2) field_bad |= 2;
+    if (g_td5.circuit_lap_count != 4) field_bad |= 4;
+    if (g_td5.traffic_enabled != 1) field_bad |= 8;
+    if (g_td5.checkpoint_timers_enabled != 1) field_bad |= 16;
+    if (rws != 3) field_bad |= 32;
+    td5_save_sync_cup_from_game(rws < 0 ? 0 : rws);
+    if (td5_save_write_cup_data(k_path_b)) {
+        FILE *fa = fopen(k_path_a, "rb"), *fb = fopen(k_path_b, "rb");
+        if (fa && fb) {
+            int ca, cb;
+            same = 1;
+            do { ca = fgetc(fa); cb = fgetc(fb); if (ca != cb) { same = 0; break; } } while (ca != EOF);
+        }
+        if (fa) fclose(fa);
+        if (fb) fclose(fb);
+    }
 
-    g_td5.game_type = saved_game_type;
+    g_td5.game_type = o_gt; g_td5.difficulty = o_diff; g_td5.circuit_lap_count = o_laps;
+    g_td5.traffic_enabled = o_traf; g_td5.checkpoint_timers_enabled = o_cp; g_td5.car_index = o_car;
+    for (i = 0; i < 6; i++) g_td5.ai_car_indices[i] = o_ai[i];
+    if (o_act) {
+        for (i = 0; i < o_nact; i++) { TD5_Actor *a = td5_game_get_actor(i); if (a) *a = o_act[i]; }
+        free(o_act);
+    }
 
-    snprintf(r->note, sizeof(r->note),
-             "write=%d valid=%d read=%d valid=%d (GameType=CHAMPIONSHIP)",
-             write_ok, valid_after_write, read_ok, valid_after_read);
-    r->status = (write_ok && valid_after_write && read_ok && valid_after_read)
-                ? ST_PASS : ST_FAIL;
+    snprintf(r->note, sizeof(r->note), "write=%d valid=%d read=%d fields %s (mask 0x%x, race %d) rewrite %s", write_ok, valid,
+             read_ok, field_bad ? "WRONG" : "back", field_bad, rws, same ? "identical" : "DIFFERS");
+    r->status = (write_ok && valid && read_ok && !field_bad && same) ? ST_PASS : ST_FAIL;
     if (r->status == ST_FAIL) s_exit_code = 1;
 }
 
@@ -5600,7 +6423,7 @@ static void st_write_report(void)
 {
     FILE *f;
     char rpath[600];
-    int i, n_pass = 0, n_warn = 0, n_fail = 0;
+    int i, n_pass = 0, n_warn = 0, n_fail = 0, n_skip = 0;
 
     CreateDirectoryA("log", NULL);
 
@@ -5613,14 +6436,27 @@ static void st_write_report(void)
     st_saveload_roundtrip_verdict();
     st_cli_not_saved_verdict();
     st_fresh_ini_verdict();   /* [round F FA] */
+    st_options_persist_verdict();   /* [round I IA item 9] */
     /* net-loopback REMOVED 2026-09-29 on purpose: its INADDR_ANY bind raised the
      * Windows firewall prompt every run. Network is out of selftest scope --
      * do not reintroduce socket-opening checks here. */
     st_mp_lobby_verdict();
     st_mp_drag_leak_verdict();   /* [MP DRAG LEAK FIX 2026-10-01] */
+    if (s_row_overflow > 0) {   /* [round I IA item 1] the kept last slot: never a silent drop */
+        StepRow *r = &s_rows[s_row_count++];
+        memset(r, 0, sizeof(*r));
+        snprintf(r->name, sizeof(r->name), "suite-report-overflow");
+        r->kind = 'D';
+        r->status = ST_FAIL;
+        r->nav_reached = r->nav_navigable = -1;
+        snprintf(r->note, sizeof(r->note), "%d row(s) past the report's %d were not recorded (verdicts lost)",
+                 s_row_overflow, s_row_cap);
+        s_exit_code = 1;
+    }
 
     for (i = 0; i < s_row_count; i++) {
-        if (s_rows[i].status == ST_PASS) n_pass++;
+        if (s_rows[i].status == ST_PASS && s_rows[i].skipped) n_skip++;
+        else if (s_rows[i].status == ST_PASS) n_pass++;
         else if (s_rows[i].status == ST_WARN) n_warn++;
         else n_fail++;
     }
@@ -5641,7 +6477,7 @@ static void st_write_report(void)
             StepRow *r = &s_rows[i];
             fprintf(f, "%d,%c,%s,%s,\"%s\",%u,%u,%u,%.2f,%.1f,%u,%d,%d,%d,%d,"
                        "%llu,%llu,%llu,%u,%u,%u,%u,%u,%u,%u\n",
-                    i, r->kind, r->name, st_status_str(r->status), r->note,
+                    i, r->kind, r->name, st_row_status_str(r), r->note,
                     r->load_ms, r->run_ms, r->frames, r->avg_ms, r->p95_ms,
                     r->max_ms, r->sim_ticks, r->buttons, r->nav_reached,
                     r->nav_navigable, r->ws / 1024, r->ws_peak / 1024,
@@ -5658,10 +6494,10 @@ static void st_write_report(void)
     f = fopen(rpath, "w");
     if (f) {
         fprintf(f, "# TD5RE self-test report\n\n");
-        fprintf(f, "Suite: **%s** — %d steps: **%d PASS / %d WARN / %d FAIL** "
+        fprintf(f, "Suite: **%s** — %d steps: **%d PASS / %d WARN / %d FAIL / %d SKIP** "
                    "— exit code %d — total %u s\n\n",
                 g_td5.ini.selftest_suite ? "full" : "smoke",
-                s_row_count, n_pass, n_warn, n_fail, s_exit_code,
+                s_row_count, n_pass, n_warn, n_fail, n_skip, s_exit_code,
                 (td5_plat_time_ms() - s_suite_start_ms) / 1000);
         fprintf(f, "| # | step | status | note | load ms | avg/p95/max frame ms "
                    "| WS MB | GDI | handles | dWARN/dERR |\n");
@@ -5670,7 +6506,7 @@ static void st_write_report(void)
         for (i = 0; i < s_row_count; i++) {
             StepRow *r = &s_rows[i];
             fprintf(f, "| %d | %s | %s | %s | %u | %.1f / %.0f / %u | %.1f | %u | %u | %u/%u |\n",
-                    i, r->name, st_status_str(r->status), r->note, r->load_ms,
+                    i, r->name, st_row_status_str(r), r->note, r->load_ms,
                     r->avg_ms, r->p95_ms, r->max_ms,
                     (double)r->ws / (1024.0 * 1024.0), r->gdi, r->handles,
                     r->d_warns, r->d_errs);
@@ -5681,9 +6517,9 @@ static void st_write_report(void)
         fclose(f);
     }
 
-    TD5_LOG_I(LOG_TAG, "REPORT: %d steps, %d PASS / %d WARN / %d FAIL -> exit %d "
+    TD5_LOG_I(LOG_TAG, "REPORT: %d steps, %d PASS / %d WARN / %d FAIL / %d SKIP -> exit %d "
               "(log/selftest_report.csv|.md)",
-              s_row_count, n_pass, n_warn, n_fail, s_exit_code);
+              s_row_count, n_pass, n_warn, n_fail, n_skip, s_exit_code);
 }
 
 /* ------------------------------------------------------------------------
@@ -5745,6 +6581,7 @@ void td5_selftest_boot(void)
     _putenv("TD5RE_NAV_SELFTEST=1");   /* per-screen nav reachability check */
 
     /* Base snapshot for scenario resets. */
+    s_base_paint_active  = g_td5.ini.paint_active;   /* [round I IA item 5] */
     s_base.car           = g_td5.ini.default_car;
     s_base.game_type     = g_td5.ini.default_game_type;
     s_base.traffic       = g_td5.ini.traffic;
@@ -5804,6 +6641,25 @@ void td5_selftest_boot(void)
     s_race_ticks     = (g_td5.ini.selftest_race_ticks > 0)
                         ? g_td5.ini.selftest_race_ticks : 450;
 
+    /* [round I IA item 1] DEV: TD5RE_SELFTEST_MAX_ROWS=N lowers the report cap (proves an overflow FAILS) */
+    s_row_cap = td5_env_int("TD5RE_SELFTEST_MAX_ROWS", ST_MAX_ROWS - 1, 1, ST_MAX_ROWS - 1);
+    s_row_overflow = 0;
+    {   /* [round I IA item 2] table check: .mp_mode 0 is an MP RACE launch, so a row that says 0 with no MP panes is
+         * a row that forgot it (68 did): FAIL the suite with their names */
+        int i, n = 0;
+        size_t used;
+        used = (size_t)snprintf(s_table_err, sizeof s_table_err, "row table: .mp_mode 0 without MP panes:");
+        for (i = 0; i < ST_RACE_COUNT; i++) {
+            const RaceScenario *t = &k_races[i];
+            if (t->mp_mode == 0 && t->mp_ai_players <= 0 && t->players < 2) {
+                n++;
+                TD5_LOG_E(LOG_TAG, "row table: '%s' has .mp_mode 0 (MP RACE) and no MP panes: set .mp_mode=-1", t->name);
+                if (used < sizeof s_table_err - 1)
+                    used += (size_t)snprintf(s_table_err + used, sizeof s_table_err - used, " %s", t->name);
+            }
+        }
+        if (n == 0) s_table_err[0] = 0;
+    }
     s_n_races   = g_td5.ini.selftest_suite ? ST_RACE_COUNT : ST_SMOKE_RACES;
     s_n_screens = g_td5.ini.selftest_suite ? ST_SCREEN_COUNT_FULL : ST_SMOKE_SCREENS;
     {   /* [roam F8] DEV row filter */
@@ -5837,8 +6693,13 @@ void td5_selftest_boot(void)
                     int hit = 0;
                     for (i = 0; i < ST_RACE_COUNT && tl > 0; i++)
                         if (strlen(k_races[i].name) == tl && strncmp(k_races[i].name, t, tl) == 0) { hit = 1; break; }
-                    if (!hit && tl > 0)
+                    if (!hit && tl > 0) {
                         TD5_LOG_E(LOG_TAG, "TD5RE_SELFTEST_ROWS: '%.*s' matches no race row", (int)tl, t);
+                        /* [round I IA item 7] a typo ran the other rows and passed: now the run FAILS before any row */
+                        if (!s_no_rows_why[0])
+                            snprintf(s_no_rows_why, sizeof s_no_rows_why,
+                                     "TD5RE_SELFTEST_ROWS: '%.*s' matches no race row", (int)(tl > 100 ? 100 : tl), t);
+                    }
                     if (!e) break;
                     t = e + 1;
                 }
@@ -5985,10 +6846,16 @@ static void st_tick_screens(uint32_t now)
                     row->nav_reached   = nreach;
                     row->nav_navigable = nnav;
                     if (nnav > 0 && nreach < nnav) {
-                        status = ST_WARN;
+                        /* [round I IA item 6] a button the pad cannot reach is the bug this row exists for: FAIL */
+                        status = ST_FAIL;
                         snprintf(note, sizeof(note),
                                  "nav reached %d/%d buttons", nreach, nnav);
                     }
+                } else if (cur == sc->screen && !sc->allow_redirect) {
+                    /* [round I IA item 6] on the screen but the nav check never judged it (its last result is for
+                     * screen nscr): the settle fell back on its frame count and the row checked nothing. FAIL. */
+                    status = ST_FAIL;
+                    snprintf(note, sizeof(note), "nav check never ran on this screen (last result: screen %d)", nscr);
                 }
                 if (cur != sc->screen) {
                     /* Screens like LEGAL auto-advance; table-flagged entries
@@ -6056,6 +6923,10 @@ static struct {
     int      ge_street;        /* street-shot frames taken (4 at most) */
     TD5_RoamTvcamStats tv;
 } s_ve;
+
+/* [round I IA item 3] the flow's status. DEV control TD5RE_SELFTEST_PLANT_ROAM_FAIL=1: the roam drive's verdict is
+ * forced to FAIL in st_roam_capture, and the row must FAIL even though the flow passes. */
+static int st_ve_status_planted(void) { return s_ve.status; }
 
 static void st_ve_shot(const char *what)
 {
@@ -6560,6 +7431,16 @@ static void st_stall_log_tick(int tick)
 
 static void st_sim_sample(const RaceScenario *sc, int tick)
 {
+    st_mode_capture();                  /* [round I IA item 2] once per race */
+    if (sc->rt) { s_rt_row_ticks++; s_rt_row_active += td5_rt_active() ? 1 : 0; }   /* [round I IA item 7] */
+    if (!s_rb.cap) {                    /* [round I IA item 5] read-back, at the race's first tick */
+        s_rb.cap = 1;
+        s_rb.span0 = td5_game_get_slot_span(0);
+        s_rb.variant0 = g_td5.ai_car_variants[0];
+        s_rb.lane_en = td5_laneassist_enabled(0);
+        s_rb.vp = g_td5.viewport_count; s_rb.split = g_td5.split_screen_mode;
+    }
+    if (td5_laneassist_hud_active(0)) s_rb.lane_active++;
     st_inv_sample();                    /* [NEW SUITE] per-tick damage check */
 #ifndef TD5RE_RELEASE
     st_stall_log_tick(tick);            /* [round F FD] DEV stall list */
@@ -6929,6 +7810,35 @@ void td5_selftest_sim_tick(void)
         td5_game_selftest_end_race();   /* the frame code sees the same condition and waits for the menu */
 }
 
+/* [round I IA item 4] DEV leak injection for the degradation series rows (repeat_group > 0), to prove each check FAILS:
+ *   TD5RE_SELFTEST_INJECT_LEAK_MB=N   N MB committed and touched at each series race, never freed (private bytes)
+ *   TD5RE_SELFTEST_INJECT_HANDLES=N   N event handles opened at each series race, never closed (handles)
+ *   TD5RE_SELFTEST_INJECT_HEAP=N      N game-heap blocks allocated at each series race, never freed (heap balance)
+ *   TD5RE_SELFTEST_INJECT_FRAME_MS=N  every rendered frame of the k-th race of a series sleeps k*N ms (frame time) */
+static int s_deg_index[8];   /* races of each group run so far */
+static int s_deg_frame_ms;   /* this race's injected sleep per frame */
+static void st_deg_inject(const RaceScenario *sc)
+{
+    int mb, nh, nb, fm, k, g = sc->repeat_group;
+    s_deg_frame_ms = 0;
+    if (g <= 0 || g >= 8) return;
+    k = s_deg_index[g]++;
+    mb = td5_env_int("TD5RE_SELFTEST_INJECT_LEAK_MB", 0, 0, 1024);
+    nh = td5_env_int("TD5RE_SELFTEST_INJECT_HANDLES", 0, 0, 100000);
+    nb = td5_env_int("TD5RE_SELFTEST_INJECT_HEAP", 0, 0, 1000000);
+    fm = td5_env_int("TD5RE_SELFTEST_INJECT_FRAME_MS", 0, 0, 100);
+    if (mb > 0) {
+        char *p = (char *)malloc((size_t)mb << 20);
+        if (p) memset(p, 0x5A, (size_t)mb << 20);   /* leaked on purpose */
+    }
+    for (; nh > 0; nh--) (void)CreateEventA(NULL, FALSE, FALSE, NULL);   /* leaked on purpose */
+    for (; nb > 0; nb--) (void)td5_plat_heap_alloc(16);                    /* leaked on purpose */
+    s_deg_frame_ms = k * fm;
+    if (mb || fm || td5_env_int("TD5RE_SELFTEST_INJECT_HANDLES", 0, 0, 100000) || td5_env_int("TD5RE_SELFTEST_INJECT_HEAP", 0, 0, 1000000))
+        TD5_LOG_W(LOG_TAG, "%s: DEV leak injection (series %d race %d): %d MB, handles, heap, %d ms/frame", sc->name, g, k + 1,
+                  mb, s_deg_frame_ms);
+}
+
 static void st_tick_races(uint32_t now)
 {
     const RaceScenario *sc = st_race_at(s_step);
@@ -6952,6 +7862,9 @@ static void st_tick_races(uint32_t now)
         row = st_new_row(sc->name, 'R');
         if (row) row->repeat_group = sc->repeat_group;
         st_apply_scenario(sc);
+        st_deg_inject(sc);                           /* [round I IA item 4] DEV, no-op without the knobs */
+        st_hand_arm(sc);                             /* [round I IA item 8] log probes of the hand-judged rows */
+        st_ia_arm(sc);                               /* [round I IA item 9] coverage flows (no-op on other rows) */
         if (sc->ve_check) st_ve_reset(sc);           /* [round VE] */
         if (sc->human_drive > 0) st_drive_arm(sc);   /* [R1026 K] after apply: it forces auto_throttle OFF */
         if (sc->roam > 0) st_roam_arm(sc);           /* [roam F2-D] after apply: auto_throttle OFF + roam session */
@@ -7000,6 +7913,12 @@ static void st_tick_races(uint32_t now)
             s_settle_frames = 0;
             s_sub = SS_RACE_POST_MENU;
             if (sc->ve_check && !s_ve.done) { st_ve_begin(now); s_sub = SS_VE_FLOW; }   /* [round VE] */
+            if (s_ia.kind == IA_REPLAY || s_ia.kind == IA_CUP) {   /* [round I IA item 9] */
+                s_ia.race_ticks = s_last_sim_tick - s_race_start_tick;
+                s_ia.phase_ms = now;
+                td5_frontend_harness_force_input(1);   /* injected keys reach a window in the background */
+                s_sub = SS_IA_FLOW;
+            }
         } else if ((int32_t)(now - s_step_deadline_ms) >= 0) {
             st_finish_row(row, ST_FAIL, "race exit never completed (timeout)");
             st_reset_scenario_fields();
@@ -7009,6 +7928,10 @@ static void st_tick_races(uint32_t now)
 
     case SS_VE_FLOW:   /* [round VE] */
         if (st_ve_tick(now)) { s_settle_frames = 0; s_sub = SS_RACE_POST_MENU; }
+        break;
+
+    case SS_IA_FLOW:   /* [round I IA item 9] */
+        if (st_ia_flow_tick(now)) { s_settle_frames = 0; s_sub = SS_RACE_POST_MENU; }
         break;
 
     case SS_RACE_POST_MENU:
@@ -7060,7 +7983,9 @@ static void st_tick_races(uint32_t now)
                     td5_frontend_set_screen(TD5_SCREEN_MAIN_MENU);   /* the roam exit left us on the geo selector */
                 }
                 /* RUN_FINISH rows must actually reach the results screen. */
-                if (sc->natural_finish) {
+                if (sc->natural_finish && (s_ia.kind == IA_REPLAY || s_ia.kind == IA_CUP)) {
+                    td5_frontend_set_screen(TD5_SCREEN_MAIN_MENU);   /* [round I IA item 9] the flow judged the screens */
+                } else if (sc->natural_finish) {
                     if (td5_frontend_get_screen() == TD5_SCREEN_RACE_RESULTS) {
                         td5_frontend_set_screen(TD5_SCREEN_MAIN_MENU);
                     } else if (status < ST_FAIL) {
@@ -7070,9 +7995,20 @@ static void st_tick_races(uint32_t now)
                     }
                 }
                 /* [round VE] v12 rows: the flow's verdict replaces the sprint script's (which only drove to the line) */
+                /* [round I IA item 3] the WORST of the flow, the invariants and every verdict above (the roam drive, the
+                 * natural finish): the flow's status replaced them, so a roam-drive FAIL or a finish that never reached
+                 * the results passed on 28 rows. Both notes are kept: the flow's, then the other one when it is worse. */
                 if (sc->ve_check) {
-                    status = invstatus > s_ve.status ? invstatus : s_ve.status;
-                    snprintf(note, sizeof(note), "%s", s_ve.note);
+                    const int vs = st_ve_status_planted();
+                    char keep[120];
+                    snprintf(keep, sizeof keep, "%s", note);
+                    if (status > vs && status > ST_PASS)
+                        snprintf(note, sizeof(note), "%.58s ; %.58s", keep, s_ve.note);
+                    else if (status > ST_PASS && keep[0])
+                        snprintf(note, sizeof(note), "%.58s ; %.58s", s_ve.note, keep);
+                    else
+                        snprintf(note, sizeof(note), "%s", s_ve.note);
+                    if (vs > status) status = vs;
                 }
                 /* [round UB] u-row verdicts */
                 if (sc->fb_check == 1) {   /* [round F FB] f-fb-parked-hidden */
@@ -7428,6 +8364,55 @@ static void st_tick_races(uint32_t now)
                 /* [NEW SUITE] a MAIN packed row that took invariant damage
                  * gets single-axis isolation variants queued after the pass to
                  * pinpoint the culprit option (isolation rows never recurse). */
+                {   /* [round I IA item 2] the race must be the row's race type, MP mode and human count */
+                    char mn[96];
+                    if (st_mode_verdict(sc, mn, sizeof mn)) {
+                        char keep[120];
+                        snprintf(keep, sizeof keep, "%s", note);
+                        status = ST_FAIL;
+                        st_note_join(note, sizeof(note), mn, keep);
+                    }
+                }
+                /* [round I IA item 7] an RT row (.rt) on a machine without ray tracing ran at LOW and proved nothing
+                 * about RT: SKIP, shown as SKIP, never PASS. With RT available, RT must have been on in the race. */
+                if (sc->rt && !st_rt_avail() && status == ST_PASS) {
+                    snprintf(note, sizeof(note), "SKIP: ray tracing unavailable here (the row needs it)");
+                    if (row) row->skipped = 1;
+                    st_finish_row(row, status, note);
+                    st_reset_scenario_fields();
+                    st_next_step();
+                    break;
+                }
+                if (sc->rt && st_rt_avail() && s_rt_row_active == 0 && status < ST_FAIL) {
+                    status = ST_FAIL;
+                    snprintf(note, sizeof(note), "RT row: ray tracing never active (%d ticks)", s_rt_row_ticks);
+                }
+                if (s_ia.kind != IA_NONE) {   /* [round I IA item 9] coverage flows */
+                    char fn[120];
+                    const int fb = st_ia_verdict(sc, fn, sizeof fn);
+                    TD5_LOG_I(LOG_TAG, "ia9 %s: %s -> %s", sc->name, fn, fb ? "FAIL" : "PASS");
+                    if (fb) { status = ST_FAIL; snprintf(note, sizeof(note), "%s", fn); }
+                    else if (status == ST_PASS) { char keep[120]; snprintf(keep, sizeof keep, "%s", note); st_note_join(note, sizeof(note), fn, keep); }
+                }
+                if (st_hand_row(sc)) {   /* [round I IA item 8] the check the row used to leave to a human */
+                    char hn[120];
+                    const int hb = st_hand_verdict(sc, hn, sizeof hn);
+                    st_probe_disarm();
+                    TD5_LOG_I(LOG_TAG, "hand-row %s: %s -> %s", sc->name, hn, hb ? "FAIL" : "PASS");
+                    if (hb) { status = ST_FAIL; snprintf(note, sizeof(note), "%s", hn); }
+                    else if (status == ST_PASS) { char keep[120]; snprintf(keep, sizeof keep, "%s", note); st_note_join(note, sizeof(note), hn, keep); }
+                }
+                {   /* [round I IA item 5] the option the row applied, read back from the race */
+                    char rn[120];
+                    if (st_readback_verdict(sc, rn, sizeof rn)) {
+                        status = ST_FAIL;
+                        snprintf(note, sizeof(note), "%s", rn);
+                    } else if (rn[0] && status == ST_PASS) {
+                        char keep[120];
+                        snprintf(keep, sizeof keep, "%s", note);
+                        st_note_join(note, sizeof(note), rn, keep);
+                    }
+                }
                 if (invstatus == ST_FAIL && s_step < s_n_races)
                     st_enqueue_isolation(sc);
                 st_finish_row(row, status, note);
@@ -7449,6 +8434,8 @@ static void st_tick_races(uint32_t now)
 
     if (s_sub == SS_RACE_RUNNING) {
         int tick = g_td5.simulation_tick_counter;
+        if (s_deg_frame_ms > 0) Sleep((DWORD)s_deg_frame_ms);   /* [round I IA item 4] DEV frame-time injection */
+        if (s_ia.kind >= IA_P_RESUME) st_ia_pause_frame(tick);   /* [round I IA item 9] */
         if (sc->ug_check) st_ug_frame();   /* [round UG] per rendered frame, not per sim tick */
         if (sc->vb_check) st_vb_frame();   /* [round VB] */
         if (sc->y_check) st_yi_frame(sc);  /* [round Y YI] */
@@ -7467,6 +8454,10 @@ static void st_tick_races(uint32_t now)
             g_td5.ini.trace_fast_forward = 1.0f;
         } else {
             g_td5.ini.trace_fast_forward = s_scenario_ff;
+            /* [round I IA item 5] the speed read-back's window: from the first frame past the warmup AND half the
+             * row's tick budget (the countdown and the start ran fewer ticks per second at every FF: 0.72x) */
+            if (!s_rb.ms0 && tick - s_race_start_tick >= s_race_budget / 2) { s_rb.ms0 = now; s_rb.tick0 = tick; }
+            s_rb.ms1 = now; s_rb.tick1 = tick;
         }
         if (sc->ve_check) st_ve_race_frame(sc, now);   /* [round VE] the finish: data + frames */
         /* [roam F2-D] judge the scripted drive while the provider's counters still exist */
@@ -7731,6 +8722,12 @@ void td5_selftest_tick(void)
                     s_exit_code = 1;
                     s_phase = PH_REPORT;
                     break;
+                }
+                if (s_table_err[0]) {   /* [round I IA item 2] the rows still run; the suite FAILS */
+                    StepRow *r = st_new_row("suite-row-table", 'D');
+                    r->status = ST_FAIL;
+                    snprintf(r->note, sizeof(r->note), "%.119s", s_table_err);
+                    s_exit_code = 1;
                 }
                 s_phase = (s_n_screens > 0) ? PH_SCREENS : PH_RACES;
                 s_step = 0;
