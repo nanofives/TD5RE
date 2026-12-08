@@ -2845,6 +2845,11 @@ int tg_ra_island_span(const TG_NodeList *nl, int fi, int j, int si, TG_Buf *blk,
     if (j < 0 || j + 1 > L || *nmesh + 8 >= maxmesh) return 1;
     ok0 = tg_ra_edges(nl, fi, j, &m0x, &m0z, &c0x, &c0z, &y0);
     ok1 = tg_ra_edges(nl, fi, j + 1, &m1x, &m1z, &c1x, &c1z, &y1);
+#ifndef TD5RE_RELEASE
+    if (td5_env_int("TD5RE_TG_RA_ISLAND_DIAG", 0, 0, 1))
+        TD5_LOG_I(LOG_TAG, "trackgen: [RA ISLAND DIAG] F=%d j=%d si=%d ok %d/%d m0 %.0f %.0f c0 %.0f %.0f m1 %.0f %.0f c1 %.0f %.0f",
+                  f->F, j, si, ok0, ok1, m0x, m0z, c0x, c0z, m1x, m1z, c1x, c1z);
+#endif
     {
         /* FLUSH ROAD FILL under every rung where the two inner edges have parted at all (g > 0 at either end): the
          * mouth rows, the rung where the island's tip starts, and under the island itself. A rung end where the

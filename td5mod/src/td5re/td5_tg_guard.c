@@ -862,6 +862,15 @@ double s_r9_wet_worst;
  * standing above the surface is the defect item 10 reports. */
 static int tg_r9_wet_kind_ok(int kind)
 {
+    /* [round I IC item 5] A roundabout's ISLAND (fill, top, kerbs, dressing) lies between its two road halves, which
+     * are allowed over water, so it is allowed too. It was not: where a bridge's side water plane reaches under a
+     * ring (seed 2019 F=1237, a 53 m ring, the plane 3870 units under the island top) every island piece over the
+     * plane was deleted as "massing on water", the two halves stayed, and the ring showed a lake inside it with a
+     * few diagonal stripes of island left (the 0.8 m2 "sliver at the tip" was the visible rest of it).
+     * TD5RE_TG_RA_ISLAND_OVER_WATER=0 = the island judged as scenery (the bytes before). */
+    static int s_isl = -1;
+    if (s_isl < 0) s_isl = td5_env_flag_on("TD5RE_TG_RA_ISLAND_OVER_WATER");
+    if (kind == TG_GK_ISLAND && s_isl) return 1;
     return kind == TG_GK_DECK || kind == TG_GK_WATER || kind == TG_GK_COAST ||
            kind == TG_GK_ROAD || kind == TG_GK_BRANCHROAD ||
            kind == TG_GK_GANTRY || kind == TG_GK_RAIL || kind == TG_GK_TUNNEL ||
