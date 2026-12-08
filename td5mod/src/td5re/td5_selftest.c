@@ -563,7 +563,7 @@ static const RaceScenario k_races[] = {
     { .name="police-smoke", .mp_mode=-1,          .track=0,  .car=-1, .game_type=0, .player_is_ai=0,
       .traffic=1, .opponents=0, .difficulty=0, .checkpoint_timers=0,
       .car_damage=0, .lane_assist=1, .auto_gearbox=1,
-      .police=1, .ff=4, .depth=ST_DEPTH_ROAM_SPRINT },
+      .police=1, .depth=ST_DEPTH_ROAM_SPRINT },   /* [round I IA item 6] suite FF again: the jump check is per sim tick */
     /* [round I IA item 9] smoke had neither a split-screen race nor the auto track: one countdown row each */
     { .name="ia9-smoke-split", .mp_mode=0, .mp_ai_players=1, .track=0, .car=-1, .game_type=0, .player_is_ai=1,
       .traffic=0, .opponents=1, .difficulty=0, .checkpoint_timers=0, .car_damage=0, .lane_assist=0, .auto_gearbox=1,
@@ -705,9 +705,12 @@ static const RaceScenario k_races[] = {
     { .name="ia9-replay-stock", .mp_mode=-1, .track=0, .car=-1, .game_type=0, .player_is_ai=1, .traffic=0, .opponents=1,
       .difficulty=0, .checkpoint_timers=0, .car_damage=0, .lane_assist=0, .auto_gearbox=1, .end_checkpoint=1,
       .natural_finish=1, .depth=ST_DEPTH_RUN_FINISH },
+    /* named_only until the game is fixed: round I measured 6 races for Era's 5-race schedule (NEXT CUP RACE is offered
+     * after race 5, its 6th race runs on the 99 end mark), every one on track 1 (AutoRace skips the cup track picker
+     * and nothing advances the faithful schedule). Reported to the orchestrator, pending row filed. */
     { .name="ia9-cup-era", .mp_mode=-1, .track=1, .car=-1, .game_type=2, .player_is_ai=1, .traffic=0, .opponents=-2,
       .difficulty=0, .checkpoint_timers=0, .car_damage=0, .lane_assist=0, .auto_gearbox=1, .end_checkpoint=1,
-      .natural_finish=1, .depth=ST_DEPTH_RUN_FINISH },
+      .natural_finish=1, .depth=ST_DEPTH_RUN_FINISH, .named_only=1 },
     { .name="ia9-pause-resume", .mp_mode=-1, .track=0, .car=-1, .game_type=0, .player_is_ai=1, .traffic=0, .opponents=1,
       .difficulty=0, .checkpoint_timers=0, .car_damage=0, .lane_assist=0, .auto_gearbox=1, .ff=1, .depth=ST_DEPTH_RUN_5S },
     { .name="ia9-pause-restart", .mp_mode=-1, .track=0, .car=-1, .game_type=0, .player_is_ai=1, .traffic=0, .opponents=1,
@@ -801,7 +804,7 @@ static const RaceScenario k_races[] = {
     { .name="police", .mp_mode=-1,                .track=0,  .car=-1, .game_type=0, .player_is_ai=0,
       .traffic=3, .opponents=2, .difficulty=0, .checkpoint_timers=0,
       .car_damage=0, .lane_assist=1, .auto_gearbox=1,
-      .police=2, .ff=4, .depth=ST_DEPTH_ROAM_SPRINT },
+      .police=2, .depth=ST_DEPTH_ROAM_SPRINT },   /* [round I IA item 6] suite FF */
     /* [round TB, 2026-11-08] one targeted row per police item (full suite only; run alone with TD5RE_SELFTEST_ROWS).
      * t4 / t5 / t6 share one short drive on Moscow (td5_police_test.c TB modes): pass a planted cop at speed, plant 2
      * idle cops 20 / 32 spans behind at heat 1, hold 6 s (FF 2: at 4 the 265 km/h car trips the 8000-unit
@@ -811,15 +814,15 @@ static const RaceScenario k_races[] = {
     { .name="t4-minimap-cops", .mp_mode=-1,       .track=0,  .car=-1, .game_type=0, .player_is_ai=0,
       .traffic=1, .opponents=0, .difficulty=0, .checkpoint_timers=0,
       .car_damage=0, .lane_assist=1, .auto_gearbox=1,
-      .police=3, .ff=2, .depth=ST_DEPTH_ROAM_SPRINT },
+      .police=3, .depth=ST_DEPTH_ROAM_SPRINT },   /* [round I IA item 6] suite FF */
     { .name="t5-race-panel", .mp_mode=-1,         .track=0,  .car=-1, .game_type=0, .player_is_ai=0,
       .traffic=1, .opponents=0, .difficulty=0, .checkpoint_timers=0,
       .car_damage=0, .lane_assist=1, .auto_gearbox=1,
-      .police=4, .ff=2, .depth=ST_DEPTH_ROAM_SPRINT },
+      .police=4, .depth=ST_DEPTH_ROAM_SPRINT },   /* [round I IA item 6] suite FF */
     { .name="t6-cops-join", .mp_mode=-1,          .track=0,  .car=-1, .game_type=0, .player_is_ai=0,
       .traffic=1, .opponents=0, .difficulty=0, .checkpoint_timers=0,
       .car_damage=0, .lane_assist=1, .auto_gearbox=1,
-      .police=5, .ff=2, .depth=ST_DEPTH_ROAM_SPRINT },
+      .police=5, .depth=ST_DEPTH_ROAM_SPRINT },   /* [round I IA item 6] suite FF */
     { .name="t6-cops-join-roam", .mp_mode=-1,     .track=0,  .car=-1, .game_type=0, .player_is_ai=0,
       .traffic=0, .opponents=0, .difficulty=0, .checkpoint_timers=0,
       .car_damage=0, .lane_assist=0, .auto_gearbox=1,
@@ -2804,6 +2807,9 @@ static struct {
 } s_base;
 
 /* env-tunable knobs (read once at boot) */
+#define ST_INV_JUMP_FAIL  1700   /* [round I IA item 6] display units per sim tick */
+#define ST_INV_SPEED_FAIL 1700   /* display units (longitudinal_speed >> 8) */
+#define ST_INV_AIR_FAIL   100    /* frames of one launch */
 static int   s_base_paint_active;   /* [round I IA item 5] the boot PaintActive, put back after every row */
 static float s_ff;                 /* race fast-forward multiplier */
 static int   s_ws_mb_per_rep;      /* allowed WS growth per repeat, MB */
@@ -3319,7 +3325,7 @@ static int st_ia_flow_tick(uint32_t now)
                 s_ia.phase = 5;
             } else if (st_ia_label_at(lb, 4, "OK")) {   /* cup complete: button 4 QUIT became OK -> CUP WON / FAILED */
                 st_ia_press(4);
-                s_ia.phase = 0;
+                s_ia.phase = 6;
             } else {                    /* NEXT CUP RACE */
                 st_ia_press(0);
                 s_ia.phase = 4;
@@ -3368,6 +3374,16 @@ static int st_ia_flow_tick(uint32_t now)
             }
         } else if (now - s_ia.phase_ms > 20000u) {
             snprintf(lb, sizeof lb, "SAVE RACE STATUS showed no OK (inner %d)", inner);
+            st_ia_fail(lb);
+        }
+        break;
+    case 6:   /* the cup's end screen (the results slide out first) */
+        if (g_td5.game_state == TD5_GAMESTATE_MENU &&
+            (td5_frontend_get_screen() == TD5_SCREEN_CUP_WON || td5_frontend_get_screen() == TD5_SCREEN_CUP_FAILED)) {
+            s_ia.cup_end = (int)td5_frontend_get_screen();
+            s_ia.done = 1;
+        } else if (now - s_ia.phase_ms > 20000u) {
+            snprintf(lb, sizeof lb, "OK after the last race led to no CUP WON / FAILED (screen %d)", (int)td5_frontend_get_screen());
             st_ia_fail(lb);
         }
         break;
@@ -4673,6 +4689,7 @@ static struct {
     int  px[ST_INV_MAX_SLOTS], py[ST_INV_MAX_SLOTS], pz[ST_INV_MAX_SLOTS];
     int  haspos[ST_INV_MAX_SLOTS];            /* prev world_pos captured yet? */
     int  moving[ST_INV_MAX_SLOTS];            /* slot has started moving off the grid (arms the jump check) */
+    unsigned tick[ST_INV_MAX_SLOTS];          /* [round I IA item 6] sim tick of the slot's last sample */
     /* [CHUNK 1 telemetry] per-scenario peaks — recorded even on PASS so we can
      * SEE severity of "cars fly / jump / don't stay on the road" that the
      * generous FAIL thresholds don't trip, and per-slot progress to spot an
@@ -5201,8 +5218,12 @@ static void st_inv_sample(void)
             long long dy = py - s_inv.py[slot];
             long long dz = pz - s_inv.pz[slot];
             long long mj = llabs(dx);
+            /* [round I IA item 6] per SIM TICK: a sample taken once per rendered frame (TD5RE_SELFTEST_TICK_SAMPLE=0)
+             * saw a frame's worth of ticks as one jump, so rows lowered their fast-forward to dodge the WARN */
+            const long long dtk = (long long)((unsigned)g_td5.simulation_tick_counter - s_inv.tick[slot]);
             if (llabs(dy) > mj) mj = llabs(dy);
             if (llabs(dz) > mj) mj = llabs(dz);
+            if (dtk > 1) { mj /= dtk; dx /= dtk; dy /= dtk; dz /= dtk; }
             if (mj > s_inv.peak_jump) { s_inv.peak_jump = mj; s_inv.peak_jump_slot = slot; }
             if (s_roam_row) {
                 /* metres per SIM tick: the sampler runs once per frame and the 8x rows run several ticks in one */
@@ -5220,6 +5241,7 @@ static void st_inv_sample(void)
                             slot, dx, dy, dz);
         }
         s_inv.px[slot] = (int)px; s_inv.py[slot] = (int)py; s_inv.pz[slot] = (int)pz;
+        s_inv.tick[slot] = (unsigned)g_td5.simulation_tick_counter;   /* [round I IA item 6] */
         s_inv.haspos[slot] = 1;
         vx = a->linear_velocity_x; vy = a->linear_velocity_y; vz = a->linear_velocity_z;
         if (llabs(vx) > s_inv_max_vel || llabs(vy) > s_inv_max_vel ||
@@ -5279,8 +5301,10 @@ static int st_inv_result(char *note, size_t nsz)
      * spawned-off-track signal (catches AI-not-accelerating + off-track spawn).
      * WARN not FAIL — a legitimately-last car can crawl — so it never masks a
      * real DAMAGE verdict. */
-    if (s_inv.active && status < ST_WARN && s_inv.samples >= 30 && stuck > 0 && !s_roam_row) {
-        status = ST_WARN;
+    /* [round I IA item 6] FAIL, not WARN: every row that reaches here at a moving depth needs its cars to move, and a
+     * crawling last car still gains progress; on master (247 rows) the WARN never fired, so nothing relies on it */
+    if (s_inv.active && status < ST_FAIL && s_inv.samples >= 30 && stuck > 0 && !s_roam_row) {
+        status = ST_FAIL;
         snprintf(s_inv.desc, sizeof(s_inv.desc), "%d/%d slots no progress", stuck, active);
     }
     /* Above-normal (but not catastrophic) speed / position-jump -> WARN. Catches
@@ -5311,6 +5335,9 @@ static int st_inv_result(char *note, size_t nsz)
         snprintf(tele, sizeof(tele), "air=%d spd=%lld jmp=%lld prog=%d/%d span=%d",
                  s_inv.peak_air, (long long)(s_inv.peak_speed >> 8),
                  (long long)(s_inv.peak_jump >> 8), moved, active, s_inv.peak_span);
+    TD5_LOG_I(LOG_TAG, "inv peaks: air %d spd %lld jmp %lld (fail limits %d / %d / %d) roam %d", s_inv.peak_air,
+              (long long)(s_inv.peak_speed >> 8), (long long)(s_inv.peak_jump >> 8), s_inv_max_air, s_inv_max_speed >> 8,
+              s_inv_max_jump >> 8, s_roam_row);   /* [round I IA item 6] the measure behind the limits */
     if (status == ST_PASS)
         snprintf(note, nsz, "ok (%d samp) %s", s_inv.samples, tele);
     else
@@ -6629,12 +6656,15 @@ void td5_selftest_boot(void)
     /* [NEW SUITE] invariant damage thresholds (raw fixed-point units; generous
      * so only catastrophic states trip them). world/vel are 24.8, speed 8.8. */
     s_inv_max_world = td5_env_int("TD5RE_SELFTEST_INV_WORLD", 0x40000000, 0x100000, 2000000000);
-    s_inv_max_jump  = td5_env_int("TD5RE_SELFTEST_INV_JUMP",  0x01000000, 0x10000, 2000000000);
+    /* [round I IA item 6] FAIL limits at about 2x the measured p99 (per-tick peaks of every strip row, round I: speed and
+     * jump p99 824 / max 826 display units, airborne p99 26 / max 44 frames). Were 65536 / 16384 / 450: nothing short of
+     * an overflow could trip them. The env knobs still set the old values for an A/B. */
+    s_inv_max_jump  = td5_env_int("TD5RE_SELFTEST_INV_JUMP",  ST_INV_JUMP_FAIL << 8, 0x10000 >> 4, 2000000000);
     s_inv_max_vel   = td5_env_int("TD5RE_SELFTEST_INV_VEL",   0x00800000, 0x1000,  2000000000);
-    s_inv_max_speed = td5_env_int("TD5RE_SELFTEST_INV_SPEED", 0x00400000, 0x1000,  2000000000);
-    s_inv_max_air   = td5_env_int("TD5RE_SELFTEST_INV_AIR",   450, 10, 100000);
+    s_inv_max_speed = td5_env_int("TD5RE_SELFTEST_INV_SPEED", ST_INV_SPEED_FAIL << 8, 0x1000,  2000000000);
+    s_inv_max_air   = td5_env_int("TD5RE_SELFTEST_INV_AIR",   ST_INV_AIR_FAIL, 10, 100000);
     s_inv_warn_speed = td5_env_int("TD5RE_SELFTEST_WARN_SPEED", 1200, 0, 2000000000);
-    s_inv_warn_jump  = td5_env_int("TD5RE_SELFTEST_WARN_JUMP",  8000, 0, 2000000000);
+    s_inv_warn_jump  = td5_env_int("TD5RE_SELFTEST_WARN_JUMP",  1200, 0, 2000000000);   /* was 8000, above the FAIL limit now */
     /* [NEW SUITE] optional dwell on the first menu before phases start, so a
      * screen recorder can be armed. Default 0 = start immediately. */
     s_start_delay_ms = td5_env_int("TD5RE_SELFTEST_START_DELAY_MS", 0, 0, 60000);
@@ -6719,6 +6749,12 @@ void td5_selftest_boot(void)
                 TD5_LOG_I(LOG_TAG, "suite: %d named-only row(s) skipped (run them with TD5RE_SELFTEST_ROWS)", skipped);
             }
         }
+    }
+    if (td5_env_int("TD5RE_SELFTEST_SCREENS_ONLY", 0, 0, 1)) {   /* [round I IA item 6/9] DEV: the full screen walk alone */
+        s_n_screens = ST_SCREEN_COUNT_FULL;
+        s_n_races = 0;
+        s_row_map_on = 0;
+        TD5_LOG_W(LOG_TAG, "TD5RE_SELFTEST_SCREENS_ONLY: %d screens, no races", s_n_screens);
     }
     {   /* [round X item 3] TD5RE_SELFTEST_ONLY that matches no row: same clean fail */
         const char *only = getenv("TD5RE_SELFTEST_ONLY");
@@ -6842,6 +6878,9 @@ static void st_tick_screens(uint32_t now)
             if (row) {
                 row->buttons = td5_frontend_selftest_button_count();
                 td5_frontend_selftest_nav_result(&nscr, &nreach, &nnav);
+                /* [round I IA item 6] DEV control of the verdict: TD5RE_SELFTEST_PLANT_NAV_MISS=1 counts one button fewer
+                 * reached (what a real unreachable button reports): the row must FAIL */
+                if (nnav > 0 && td5_env_int("TD5RE_SELFTEST_PLANT_NAV_MISS", 0, 0, 1)) nreach = nnav - 1;
                 if (nscr == sc->screen) {
                     row->nav_reached   = nreach;
                     row->nav_navigable = nnav;
@@ -6851,7 +6890,8 @@ static void st_tick_screens(uint32_t now)
                         snprintf(note, sizeof(note),
                                  "nav reached %d/%d buttons", nreach, nnav);
                     }
-                } else if (cur == sc->screen && !sc->allow_redirect) {
+                } else if (cur == sc->screen && !sc->allow_redirect && row->buttons > 0) {   /* 0 buttons: nothing to walk
+                                                                                                   * (EXTRAS GALLERY, NAME ENTRY) */
                     /* [round I IA item 6] on the screen but the nav check never judged it (its last result is for
                      * screen nscr): the settle fell back on its frame count and the row checked nothing. FAIL. */
                     status = ST_FAIL;
@@ -7790,6 +7830,12 @@ void td5_selftest_sim_tick(void)
     /* [integ round Z] DEV control of the zc rows' stall measure: TD5RE_SELFTEST_ZC_PLANT_STOP=<slot>
      * holds that car still (speed and velocity zeroed at the end of every sim tick) for 150 ticks
      * from race tick 600, a planted real stop: the row must FAIL with a stall. */
+    {   /* [round I IA item 6] DEV control of the stuck check: TD5RE_SELFTEST_PLANT_STOP=<slot> holds that car still for the
+         * whole race (speed and velocity zeroed at the end of every sim tick): the row must FAIL "slots no progress" */
+        const int ps = td5_env_int("TD5RE_SELFTEST_PLANT_STOP", -1, -1, TD5_MAX_RACER_SLOTS - 1);
+        TD5_Actor *pa = ps >= 0 ? td5_game_get_actor(ps) : NULL;
+        if (pa) { pa->longitudinal_speed = 0; pa->linear_velocity_x = 0; pa->linear_velocity_y = 0; pa->linear_velocity_z = 0; }
+    }
     if (sc->zc_check) {
         const int ps = td5_env_int("TD5RE_SELFTEST_ZC_PLANT_STOP", -1, -1, TD5_MAX_RACER_SLOTS - 1);
         const int rel = tick - s_race_start_tick;

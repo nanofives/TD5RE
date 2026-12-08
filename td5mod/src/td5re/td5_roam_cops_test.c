@@ -592,6 +592,7 @@ static int ct_verdict(char *note, size_t n)
     if (s.busts >= 1 && (!T.respawned || !T.respawn_on_road)) CT_BAD("respawn %s; ", T.respawned ? "off the road" : "missing");
     if (off_free > 0) CT_BAD("cop off surface %ld ticks; ", off_free);
     /* [round I IA item 6] a stuck cop or a cop off the road is what these rows exist to catch: FAIL, not WARN */
+    if (td5_env_int("TD5RE_SELFTEST_PLANT_COP_STUCK", 0, 0, 1)) s.stuck_episodes++;   /* DEV control of the verdict */
     if (s.stuck_episodes > 0) CT_BAD("cop stuck x%ld; ", s.stuck_episodes);
     if (s.off_events > 0) CT_BAD("cop off road x%ld; ", s.off_events);
 #undef CT_BAD
