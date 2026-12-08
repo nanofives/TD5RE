@@ -1491,19 +1491,21 @@ static const RaceScenario k_races[] = {
       .traffic=0, .opponents=5, .difficulty=0, .checkpoint_timers=0, .mp_mode=-1,
       .car_damage=0, .lane_assist=0, .auto_gearbox=1, .natural_finish=1, .depth=ST_DEPTH_RUN_FINISH, .u_check=412 },
     /* [round G GA item 1] full AI field to the natural finish on the TD6 tracks with branch stalls: London forward,
-     * Switzerland and Cape Hatteras both ways. Same branch-stall checker as the za rows (u_check 412). */
+     * Switzerland and Cape Hatteras both ways. Same branch-stall checker as the za rows (u_check 412).
+     * [round I ID] In the suites since 2026-12-08 (they were named-only): with the crest speed limit, the fork reach rule
+     * and the sideways recovery guard all five pass the 3% rate on race seeds 0 / 11 / 22 (verify/ha_ab.py). */
     { .name="g1-branch-london-fwd",        .track=36, .car=-1, .reverse=0, .game_type=0, .player_is_ai=1,
       .traffic=0, .opponents=5, .difficulty=0, .checkpoint_timers=0, .mp_mode=-1,
-      .car_damage=0, .lane_assist=0, .auto_gearbox=1, .natural_finish=1, .depth=ST_DEPTH_RUN_FINISH, .u_check=412, .named_only=1 },
+      .car_damage=0, .lane_assist=0, .auto_gearbox=1, .natural_finish=1, .depth=ST_DEPTH_RUN_FINISH, .u_check=412 },
     { .name="g1-branch-swiss-fwd",         .track=30, .car=-1, .reverse=0, .game_type=0, .player_is_ai=1,
       .traffic=0, .opponents=5, .difficulty=0, .checkpoint_timers=0, .mp_mode=-1,
-      .car_damage=0, .lane_assist=0, .auto_gearbox=1, .natural_finish=1, .depth=ST_DEPTH_RUN_FINISH, .u_check=412, .named_only=1 },
+      .car_damage=0, .lane_assist=0, .auto_gearbox=1, .natural_finish=1, .depth=ST_DEPTH_RUN_FINISH, .u_check=412 },
     { .name="g1-branch-swiss-rev",         .track=30, .car=-1, .reverse=1, .game_type=0, .player_is_ai=1,
       .traffic=0, .opponents=5, .difficulty=0, .checkpoint_timers=0, .mp_mode=-1,
-      .car_damage=0, .lane_assist=0, .auto_gearbox=1, .natural_finish=1, .depth=ST_DEPTH_RUN_FINISH, .u_check=412, .named_only=1 },
+      .car_damage=0, .lane_assist=0, .auto_gearbox=1, .natural_finish=1, .depth=ST_DEPTH_RUN_FINISH, .u_check=412 },
     { .name="g1-branch-cape-fwd",          .track=29, .car=-1, .reverse=0, .game_type=0, .player_is_ai=1,
       .traffic=0, .opponents=5, .difficulty=0, .checkpoint_timers=0, .mp_mode=-1,
-      .car_damage=0, .lane_assist=0, .auto_gearbox=1, .natural_finish=1, .depth=ST_DEPTH_RUN_FINISH, .u_check=412, .named_only=1 },
+      .car_damage=0, .lane_assist=0, .auto_gearbox=1, .natural_finish=1, .depth=ST_DEPTH_RUN_FINISH, .u_check=412 },
     /* [round G GA item 2] Edinburgh, full AI field run to the natural finish (forward and reverse), judged by the
      * invariant checker's one-launch airborne rule. */
     { .name="g2-edinburgh-finish",         .track=1,  .car=-1, .reverse=0, .game_type=0, .player_is_ai=1,
@@ -1514,7 +1516,7 @@ static const RaceScenario k_races[] = {
       .car_damage=0, .lane_assist=0, .auto_gearbox=1, .natural_finish=1, .depth=ST_DEPTH_RUN_FINISH },
     { .name="g1-branch-cape-rev",         .track=29, .car=-1, .reverse=1, .game_type=0, .player_is_ai=1,
       .traffic=0, .opponents=5, .difficulty=0, .checkpoint_timers=0, .mp_mode=-1,
-      .car_damage=0, .lane_assist=0, .auto_gearbox=1, .natural_finish=1, .depth=ST_DEPTH_RUN_FINISH, .u_check=412, .named_only=1 },
+      .car_damage=0, .lane_assist=0, .auto_gearbox=1, .natural_finish=1, .depth=ST_DEPTH_RUN_FINISH, .u_check=412 },
     /* [round Z ZE item 1] per-car update order (TD5RE_ACTOR_ORDER_FAITHFUL): a full AI field WITH traffic run
      * to the natural finish, so every AI reads peers and traffic that already moved this tick. Judged by the
      * invariant checker; the A/B (knob 0 vs 1, --SmartAI=0 vs 1, 3 seeds) reads tick hashes, finish order
