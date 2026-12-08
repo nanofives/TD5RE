@@ -8,7 +8,7 @@ boots entry n straight into its situation (windowed, intro skipped, no menu walk
 prints the plain `td5re.exe` command it runs. Close the window when done (the logs flush on a clean exit). Audio and
 your graphics settings stay as in your td5re.ini unless the entry is about graphics.
 
-**CORE: 24 entries, about 30 minutes (one sitting). OPTIONAL: 13 entries, about 21 minutes.** The entries are grouped so each group reuses what is already built:
+**CORE: 24 entries, about 30 minutes (one sitting). OPTIONAL: 14 entries, about 25 minutes.** The entries are grouped so each group reuses what is already built:
 the auto-track seeds build once each (the first launch of a seed takes a few seconds more), then Moscow, the other
 shipped tracks, the city, netplay. Round F / G pending rows each entry covers are listed at the end (they are marked
 `covered` in the pending list).
@@ -183,7 +183,7 @@ Do: window 1 hosts with example_car_pack; in window 2 answer YES to the download
 Expect: window 2 shows the download progress, then the lobby, and the race starts in both windows.
 If wrong: TD5RE_NET_MOD_SHARE=0
 
-# OPTIONAL (when you have time: about 21 min, entries 25-37)
+# OPTIONAL (when you have time: about 25 min, entries 25-38)
 
 No sure moment from the launch, longer than 2 minutes, a second PC, or a second look at something the core already shows.
 
@@ -272,6 +272,12 @@ Launch: hand_test.bat 37
 Do: wait for the menu; press Alt+Tab away and back; close it from the menu (EXIT).
 Expect: the menu covers the whole monitor with no border at the chosen 1280x720, scaled up (before: a borderless window that stayed where the old window was).
 If wrong: TD5RE_FULLSCREEN_COVER=0 (the old in-place popup); WindowMode=2 in td5re.ini is BORDERLESS at the desktop resolution
+
+### ERA cup: five races, five tracks, then the cup ends   (about 4 min)
+Launch: hand_test.bat 38
+Do: the AI drives each race to checkpoint 1; on each results menu press NEXT CUP RACE.
+Expect: races on Edinburgh, Sydney, Blue Ridge, Munich, Honolulu in that order (the ERA schedule 1,2,3,15,8); after the 5th the menu shows OK (NEXT CUP RACE greyed) and OK leads to CUP WON or CUP FAILED.
+If wrong: TD5RE_CUP_NEXT_PEEK=0 (a 6th race is offered again), TD5RE_CUP_SCHEDULE_TRACK=0 (races 2-5 repeat race 1's track when the cup track picker is skipped)
 
 ## Round F / G pending rows covered by these entries
 
