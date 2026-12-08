@@ -217,6 +217,7 @@ void td5_render_span_display_list(const TD5_SpanDisplayList *display_list_block)
 void td5_render_prepared_mesh(TD5_MeshHeader *mesh);
 void td5_render_actors_for_view(int view_index);
 void td5_render_set_vehicle_mesh(int slot, TD5_MeshHeader *mesh);
+void td5_render_clear_vehicle_meshes(void);   /* [round I IB2] every slot's mesh forgotten before a race loads its cars */
 TD5_MeshHeader *td5_render_get_vehicle_mesh(int slot);
 /* [round G GD item 4] DEV: the car-shadow size reports since the last reset (one per car per race):
  * how many, the largest 50%-dark shadow length / width over the car mesh's length / width, the

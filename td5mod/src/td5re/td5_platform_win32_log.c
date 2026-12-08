@@ -434,6 +434,9 @@ void td5_plat_log_counts(unsigned *warns, unsigned *errors)
     if (errors) *errors = (unsigned)s_log_err_total;
 }
 
+static volatile td5_plat_log_tap_fn s_log_tap;   /* [round I IA item 8] */
+void td5_plat_log_set_tap(td5_plat_log_tap_fn fn) { s_log_tap = fn; }
+
 void td5_plat_log(TD5_LogLevel level, const char *module, const char *fmt, ...)
 {
     char buf[2048];
@@ -474,6 +477,11 @@ void td5_plat_log(TD5_LogLevel level, const char *module, const char *fmt, ...)
             buf[len] = '\n';
             buf[len+1] = '\0';
         }
+    }
+
+    {   /* [round I IA item 8] DEV tap (the selftest's log probes) */
+        td5_plat_log_tap_fn tap = s_log_tap;
+        if (tap) tap(buf);
     }
 
     /* Lazy init if td5_plat_log_init() was not called yet */

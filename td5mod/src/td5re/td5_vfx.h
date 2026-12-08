@@ -134,7 +134,6 @@ void td5_vfx_queue_prop_break(float wx, float wy, float wz, int strength);
  * ======================================================================== */
 
 void td5_vfx_init_taillight_templates(void);
-void td5_vfx_render_taillights(int actor_index);
 
 /* ========================================================================
  * Tracked-actor marker billboards (cop chase visuals)

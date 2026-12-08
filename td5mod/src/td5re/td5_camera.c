@@ -1092,12 +1092,14 @@ void LoadCameraPresetForView(uint8_t *actor, int force_reload, int view, int sav
     float radius_f = (float)(int)radius_raw * g_const256;
     float height_f = (float)(int)height_raw * g_const256;
 
-    /* Store offset vector from preset */
+    /* Store offset vector from preset: the two ints land in the short[4] as
+     * their low/high halves (little-endian, what the original's two int stores
+     * leave in memory). Written per short, not through an int* cast: that broke
+     * strict aliasing at -O2 (round I IB item 2). */
     g_camOffsetVec[view][0] = (short)(p->extra_param_1 & 0xFFFF);
-    g_camOffsetVec[view][1] = (short)(p->extra_param_1 >> 16);
-    /* Actually: extra_param_1 and extra_param_2 are stored as two ints */
-    *(int *)&g_camOffsetVec[view][0] = p->extra_param_1;
-    *(int *)&g_camOffsetVec[view][2] = p->extra_param_2;
+    g_camOffsetVec[view][1] = (short)((uint32_t)p->extra_param_1 >> 16);
+    g_camOffsetVec[view][2] = (short)(p->extra_param_2 & 0xFFFF);
+    g_camOffsetVec[view][3] = (short)((uint32_t)p->extra_param_2 >> 16);
 
     g_camOrbitRadiusScale[view] = radius_f;
     g_camTargetHeight[view]     = height_f;

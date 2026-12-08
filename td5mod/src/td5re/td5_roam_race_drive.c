@@ -193,6 +193,7 @@ static struct {
     double   ltx, ltz;            /* last pursuit target, world units (trace) */
     int      shots;               /* TD5RE_ROAM_SPRINT_SHOTS=1: frame dumps at the key moments */
     int      natural_end;         /* [round VE] 1 = no end hold: the finished race ends the normal way at once */
+    int      line_chase, line_tt;  /* [round I IA] natural end: the race was a city cop chase / a time trial (judged at the line) */
     int      cops;                /* [round F FB] 1 + the COPS row the race starts with (0 = TD5RE_ROAM_SPRINT_COPS) */
     int      tt;                  /* [round F FB item 2] the race is a TIME TRIAL */
     int      tt_traffic;          /* [round G GE item 3] the time trial's TRAFFIC row (0 off, 1 low, 2 high) */
@@ -1115,8 +1116,16 @@ void td5_roam_sprint_test_frame(void)
             if (D.natural_end) {
                 /* [round VE] judged NOW, the session ends with the fade */
                 s_res_snap = *td5_roam_race_result();
-                s_snap_nh = 1;
-                s_res_snap_h[0] = s_res_snap;
+                {   /* [round I IA] every human, as the end-hold path does: s_snap_nh was 1, so a split-screen natural-end
+                     * row read "race had 1 humans, row wants 2" (hidden by the ve verdict until round I) */
+                    int h;
+                    s_snap_nh = td5_roam_race_humans();
+                    if (s_snap_nh < 1) s_snap_nh = 1;
+                    for (h = 0; h < s_snap_nh && h < TD5_ROAM_MAX_HUMANS; h++) s_res_snap_h[h] = *td5_roam_race_result_slot(h);
+                    s_res_snap_h[0] = s_res_snap;
+                }
+                D.line_chase = td5_roam_race_cop_chase();
+                D.line_tt = td5_roam_race_time_trial();
                 D.exit_ok = 1;
                 D.judged = 1;
                 sd_finish("finished (normal race end)", 0);
@@ -1617,10 +1626,19 @@ int td5_roam_sprint_test_verdict(char *note, size_t n)
     pinch = st.pinches - D.pinch0; resc = st.rescues + st.rescues_y - D.resc0; tele = st.teleports - D.tele0;
     for (i = 0; i < D.nwt; i++) blocked += D.wt[i].blocked;
 #define SD_BAD(...) do { if (bl < sizeof bad - 1) bl += (size_t)snprintf(bad + bl, sizeof bad - bl, __VA_ARGS__); } while (0)
-    if ((!D.done && !D.judged) || D.aborted || (!res->finished && !D.arrived)) SD_BAD("%s; ", D.why[0] ? D.why : "never finished");
+    /* [round I IA] a NATURAL-END row (the round VE flow rows: no end hold, judged the moment the race reaches
+     * FINISHED) ends at the player's line, so the field is still on the road: its opponents are judged by the end-hold
+     * twin of the same route (roam-sprint-ai-smoke: 5/5), not here. A city cop chase ends by the chase (busts, escape),
+     * not at a line: no finish, laps or junction count for the player, and a busted suspect standing still is not
+     * stuck. A time trial has no field. Everything else (barriers, pinches, rescues, teleports, wrong turns) still counts. */
+    const int line_end = D.natural_end && D.judged;
+    const int chase_end = line_end && D.line_chase;
+    if (chase_end && !D.aborted) {
+        /* the race reached FINISHED by the chase: that is its end */
+    } else if ((!D.done && !D.judged) || D.aborted || (!res->finished && !D.arrived)) SD_BAD("%s; ", D.why[0] ? D.why : "never finished");
     if (res->finished && !D.exit_ok) SD_BAD("results ENTER did not return to free roam; ");
     if (D.saved_hash != D.loaded_hash) SD_BAD("reload hash %08X != %08X; ", (unsigned)D.loaded_hash, (unsigned)D.saved_hash);
-    if (D.nkeys < want_jn) SD_BAD("%d junctions < %d; ", D.nkeys, want_jn);
+    if (D.nkeys < want_jn && !chase_end) SD_BAD("%d junctions < %d; ", D.nkeys, want_jn);
     if (full && !D.saw_diag) SD_BAD("no diagonal; ");
     if ((full || D.mode == TD5_RCIRCUIT_FULL) && !D.saw_plaza) SD_BAD("no plaza; ");
     if (D.nwt < D.want_wt) SD_BAD("%d/%d wrong turns planned; ", D.nwt, D.want_wt);
@@ -1637,22 +1655,22 @@ int td5_roam_sprint_test_verdict(char *note, size_t n)
         td5_roam_ai_stats(&as);
         if (!D.circ_closed) SD_BAD("reload lost type/laps/closure; ");
         if (D.mode == TD5_RCIRCUIT_FULL && D.f8_bad) SD_BAD("figure-8 census failed; ");
-        if (res->laps_done != D.laps) SD_BAD("player laps %d/%d; ", res->laps_done, D.laps);
+        if (res->laps_done != D.laps && !chase_end) SD_BAD("player laps %d/%d; ", res->laps_done, D.laps);
         if (res->lap_jumps || D.mon_jumps) SD_BAD("player lap jumps %ld/%ld; ", res->lap_jumps, D.mon_jumps);
         if (res->finished && res->laps_done == D.laps && res->lap_ticks[D.laps - 1] != res->ticks) SD_BAD("last lap tick != total; ");
         if (as.n < sd_want_ai(SD_CIRC_AI_N)) SD_BAD("grid %d/%d opponents; ", as.n, sd_want_ai(SD_CIRC_AI_N));
-        if (as.finished < as.n) SD_BAD("opponents finished %d/%d; ", as.finished, as.n);
-        if (as.stuck_long) SD_BAD("opponents stuck>5s %ld; ", as.stuck_long);
+        if (as.finished < as.n && !line_end) SD_BAD("opponents finished %d/%d; ", as.finished, as.n);
+        if (as.stuck_long && !chase_end) SD_BAD("opponents stuck>5s %ld; ", as.stuck_long);
         if (as.lap_jumps || D.mon_ai_jumps) SD_BAD("opponent lap jumps %ld/%ld; ", as.lap_jumps, D.mon_ai_jumps);
-        for (k = 0; k < as.n; k++)
+        for (k = 0; k < as.n && !line_end; k++)
             if (td5_roam_ai_car_laps(k) != D.laps) SD_BAD("opponent %d laps %d/%d; ", k, td5_roam_ai_car_laps(k), D.laps);
     } else if (SD_IS_AI(D.mode)) {
         /* [F7] every opponent placed and through the line, none stuck > 5 s */
         TD5_RoamAiStats as;
         td5_roam_ai_stats(&as);
         if (as.n < sd_want_ai(sd_ai_n())) SD_BAD("grid %d/%d opponents; ", as.n, sd_want_ai(sd_ai_n()));
-        if (as.finished < as.n) SD_BAD("opponents finished %d/%d; ", as.finished, as.n);
-        if (as.stuck_long) SD_BAD("opponents stuck>5s %ld; ", as.stuck_long);
+        if (as.finished < as.n && !line_end) SD_BAD("opponents finished %d/%d; ", as.finished, as.n);
+        if (as.stuck_long && !chase_end) SD_BAD("opponents stuck>5s %ld; ", as.stuck_long);
     }
     if (D.pins > 0) {
         /* [round F FB item 4] the 32-pin route: every pin kept, pins - 1 checkpoints, each passed in order */
@@ -1670,7 +1688,7 @@ int td5_roam_sprint_test_verdict(char *note, size_t n)
         if (s_snap_nh != D.nh) SD_BAD("race had %d humans, row wants %d; ", s_snap_nh, D.nh);
         for (h = 1; h < s_snap_nh && h < TD5_ROAM_MAX_HUMANS; h++) {
             const TD5_RoamRaceResult *hr = &s_res_snap_h[h];
-            if (!hr->finished) SD_BAD("P%d never finished; ", h + 1);
+            if (!hr->finished && !chase_end) SD_BAD("P%d never finished; ", h + 1);
             if (SD_IS_CIRC(D.mode) && hr->laps_done != D.laps) SD_BAD("P%d laps %d/%d; ", h + 1, hr->laps_done, D.laps);
             if (hr->lap_jumps) SD_BAD("P%d lap jumps %ld; ", h + 1, hr->lap_jumps);
         }

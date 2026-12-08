@@ -138,10 +138,7 @@ static HRESULT fmv_get_attribute_size(IMFAttributes *pattr,
 /* For CoInitializeEx */
 #include <objbase.h>
 
-#pragma comment(lib, "mfplat.lib")
-#pragma comment(lib, "mfreadwrite.lib")
-#pragma comment(lib, "mfuuid.lib")
-#pragma comment(lib, "ole32.lib")
+/* mfplat / mfreadwrite / mfuuid / ole32 are linked through link_libs.txt (MinGW ignores #pragma comment(lib)). */
 
 /* ========================================================================
  * Module State
@@ -256,7 +253,7 @@ static void fmv_render_video_frame(const uint8_t *pixels, int w, int h)
     TD5_D3DVertex verts[4];
     uint16_t indices[6];
 
-    td5_plat_get_window_size(&screen_w, &screen_h);
+    td5_plat_get_render_size(&screen_w, &screen_h);
     sw = (float)screen_w;
     sh = (float)screen_h;
 
@@ -595,7 +592,7 @@ static void fmv_display_image(const uint8_t *pixels, int w, int h,
 
     if (!pixels) return;
 
-    td5_plat_get_window_size(&screen_w, &screen_h);
+    td5_plat_get_render_size(&screen_w, &screen_h);
     sw = (float)screen_w;
     sh = (float)screen_h;
 

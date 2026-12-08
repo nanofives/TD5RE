@@ -377,9 +377,6 @@ void td5_input_ff_configure(const int *assignments, int count);
 /** Per-frame steering + terrain FF update for one player. (0x4288E0) */
 void td5_input_ff_update_player(int slot);
 
-/** Fire a one-shot FF effect on a player's controller. (0x428A10) */
-void td5_input_ff_play_effect(int slot, int effect_slot, int magnitude,
-                              int repeat_count);
 
 /** Dispatch collision FF to both vehicles. (0x428A60) */
 void td5_input_ff_collision(int contact_side, int actor_a_slot,

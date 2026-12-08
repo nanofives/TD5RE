@@ -12,7 +12,7 @@
  *
  * STRIP BYTE IDENTITY. The strip wrapper fills the environment with exactly the values
  * the old code computed in place (tg_world_h, the host span's road height + kerb + 400
- * ceiling, the td5_geolm_* answers, td5_geob_storey_units...), in the same order, so the
+ * ceiling, the landmark answers, td5_geob_storey_units...), in the same order, so the
  * emitted bytes are unchanged (geo_level_identity.py on level091).
  *
  * THREADING. The core keeps no file-scope state: every counter goes to e->st, every
@@ -59,7 +59,7 @@ typedef struct {
     double   pf_ceiling_y;
     double   upm;             /* units per metre (> 1), 430 when the place has none     */
     double   storey;          /* td5_geob_storey_units(): world units per OSM storey    */
-    int      lm_kind;         /* TD5_GEOB_LMK_* of this footprint (td5_geolm_kind)      */
+    int      lm_kind;         /* TD5_GEOB_LMK_* of this footprint (the caller's grouping) */
     int      lm_anchor;       /* the footprint is a landmark cluster anchor              */
     int      no_prefab;       /* 1: never stamp a shipped TD5 set piece (roam IB): the extruded ring stands */
     /* set-piece fallback: called once before the fit (may be NULL); a fitted corner

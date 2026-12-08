@@ -1,0 +1,48 @@
+# selftest_lanes_map.txt -- which selftest rows a changed file can break (verify/selftest_lanes.py --affected).
+#
+# One line per rule:  <file glob, relative to the repo root>  ->  <targets>
+# Targets, space separated:
+#   prefix:<p>   every row whose name starts with <p>
+#   group:<g>    a named group (below)
+#   screens      the frontend screen walk
+#   all          the full suite
+#   none         the file cannot change a row (docs, tooling)
+# The first matching rule wins. A changed file no rule matches selects the FULL suite.
+# The smoke rows (group:smoke) are added to every selection that is not empty.
+
+[groups]
+smoke    = race-r1-baseline-min race-r2-stress-max race-r3-td6-recolour race-r4-td6-circuit race-r5-paint-variant roam roam-sprint-smoke ia9-smoke-split ia9-smoke-autotrack police-smoke
+roam     = prefix:roam prefix:v12-roam prefix:f-fb- prefix:g-ge- prefix:t3-laps-roam prefix:t6-cops-join-roam prefix:hc1- prefix:gd prefix:fc1- prefix:v9- prefix:ia4-deg-roam
+autotrack = prefix:fd prefix:x12-overrides-auto prefix:ia9-smoke-autotrack prefix:fdw prefix:zf1- prefix:f-fd
+strip    = prefix:race- prefix:ovr- prefix:yd- prefix:ya2- prefix:yh prefix:ze prefix:zc prefix:g2- prefix:g5- prefix:g1- prefix:za- prefix:x12- prefix:zd1- prefix:ia9- prefix:ia4-deg-strip prefix:u prefix:v2- prefix:v3- prefix:v6- prefix:t3- prefix:police prefix:t4- prefix:t5- prefix:t6- prefix:pad- prefix:chaos- prefix:mp-
+render   = prefix:ug- prefix:v4- prefix:yi prefix:fc prefix:gd prefix:u7- prefix:ue-shadow prefix:rt- prefix:f-fb-wet
+net      = none
+
+[rules]
+docs/**                                  -> none
+*.md                                     -> none
+verify/**                                -> none
+scripts/selftest.ps1                     -> smoke
+scripts/**                               -> none
+.github/**                               -> none
+hand_test.*                              -> none
+td5mod/src/td5re/td5_changelog.h         -> none
+td5mod/src/td5re/pending_to_test.csv     -> none
+td5mod/src/td5re/td5_selftest.c          -> all
+td5mod/src/td5re/td5_ib_test.c           -> prefix:i1- prefix:i3- prefix:i4-
+td5mod/src/td5re/td5_roam_*              -> group:roam
+td5mod/src/td5re/td5_geo*                -> group:roam group:autotrack
+td5mod/src/td5re/td5_tg_*                -> group:autotrack
+td5mod/src/td5re/td5_trackgen*           -> group:autotrack
+td5mod/src/td5re/td5_fe_*                -> screens group:strip
+td5mod/src/td5re/td5_frontend*           -> screens group:strip group:roam
+td5mod/src/td5re/td5_render*             -> group:render group:strip
+td5mod/src/td5re/td5_light*              -> group:render
+td5mod/src/td5re/td5_rt*                 -> group:render
+td5mod/ddraw_wrapper/**                  -> group:render group:smoke
+td5mod/src/td5re/td5_net*                -> none
+td5mod/src/td5re/td5_upnp*               -> none
+td5mod/src/td5re/td5_police*             -> prefix:police prefix:t4- prefix:t5- prefix:t6-
+td5mod/src/td5re/td5_mods*               -> prefix:ff-
+td5mod/src/td5re/td5_script*             -> prefix:ff-
+td5mod/src/td5re/td5_i18n*               -> screens

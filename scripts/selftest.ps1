@@ -16,6 +16,7 @@ param(
     [ValidateSet("smoke", "full")]
     [string]$Suite = "smoke",
     [string]$Exe = ".\td5re.exe",
+    [hashtable]$Extra = @{},   # [round I IA item 7] TD5RE_* knobs for this run (inherited ones are cleared)
     [int]$TimeoutSec = 0    # 0 = by suite: smoke 900 s, full 7200 s (191 steps took 3458 s on 2026-12-03 with five children building; 1202 s on 2026-10-31)
 )
 if ($TimeoutSec -le 0) { $TimeoutSec = if ($Suite -eq "full") { 7200 } else { 900 } }
@@ -34,6 +35,15 @@ Remove-Item "log\selftest_report.csv", "log\selftest_report.md" -ErrorAction Sil
 $args = "--SelfTest=1 --VSync=0"  # [U 2026-11-08] monitors asleep = 261 ms vsync present, smoke hit its cap
 if ($Suite -eq "full") { $args += " --SelfTestSuite=1" }
 
+# [round I IA item 7] A TD5RE_* knob left in the calling shell changed what the suite tested without a
+# trace. Clear every inherited TD5RE_* variable except the allowlist; pass this run's knobs with
+# -Extra @{TD5RE_KNOB = "value"} (the verify/geo_tour.ps1 contract).
+$keep = @("TD5RE_NO_DIALOG", "TD5RE_WINDOW_TITLE")
+foreach ($v in @(Get-ChildItem Env: | Where-Object { $_.Name -like "TD5RE_*" -and $keep -notcontains $_.Name })) {
+    Write-Host "clearing inherited $($v.Name)=$($v.Value)"
+    Remove-Item "Env:$($v.Name)"
+}
+foreach ($k in $Extra.Keys) { Set-Item "Env:$k" ([string]$Extra[$k]) }
 $env:TD5RE_WINDOW_TITLE = "TD5RE SELFTEST ($Suite)"
 # Non-interactive: suppress crash / fatal-init modals so a failure terminates
 # cleanly instead of blocking on an unclickable dialog (which would leak the
@@ -77,7 +87,7 @@ $echoProgress = {
             if ($line -match '\[selftest\] === step (\d+)/(\d+): (.+?) ===') {
                 $stepTag = "[$($Matches[1])/$($Matches[2])]"
                 Write-Host "$stepTag $($Matches[3]) ..."
-            } elseif ($line -match '\[selftest\] step (\S+)\s+(PASS|WARN|FAIL)\s+\((\d+)ms') {
+            } elseif ($line -match '\[selftest\] step (\S+)\s+(PASS|WARN|FAIL|SKIP)\s+\((\d+)ms') {
                 Write-Host "$stepTag $($Matches[1]) $($Matches[2]) ($($Matches[3]) ms)"
             }
         }

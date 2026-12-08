@@ -82,22 +82,9 @@ static int frontend_cup_track_select_on(void);
  * and call frontend_mp_setup_profile_render() after frontend_mp_setup_render().
  * ====================================================================== */
 
-/* [#6] Per-player rising-edge getters for the CHANGE CAMERA and FRONT VIEW
- * action buttons. The authoritative implementations live in td5_input.c (which
- * owns the device/keyboard binding + debounce). They are declared + provided here
- * as WEAK fallbacks so this translation unit links standalone even if the input
- * module's strong definitions are not present yet: the strong symbol (when it
- * exists) overrides the weak one; otherwise these return 0 and the two features
- * (camera=layout-cycle, front-view=empty-cell content) simply never fire. Replace
- * / delete these stubs once td5_input.c exports the real getters. */
-int td5_input_frontend_change_camera_pressed(int player);
-int td5_input_frontend_front_view_pressed(int player);
-__attribute__((weak)) int td5_input_frontend_change_camera_pressed(int player) {
-    (void)player; return 0;
-}
-__attribute__((weak)) int td5_input_frontend_front_view_pressed(int player) {
-    (void)player; return 0;
-}
+/* [#6] Per-player rising-edge getters for the CHANGE CAMERA and FRONT VIEW action buttons:
+ * td5_input_frontend_change_camera_pressed / _front_view_pressed (td5_input.c, declared in td5_input.h).
+ * (The weak fallback stubs that stood here until td5_input.c exported them were removed in round I IB.) */
 
 /* [#6] New, stable-pulse position-screen renderer (replaces the abrupt-sawtooth
  * frontend_mp_position_render in td5_frontend.c). Exported so the render switch
@@ -10875,6 +10862,11 @@ void  frontend_format_score_time(char *buf, size_t cap, int raw_ticks, int type)
  * (td5_game_get_finish_time_1000), shown the way the drag results panel shows it
  * [DrawRaceDataSummaryPanel 0x00422248, unsigned]: min = v/1800000, sec = (v%1800000)/30000,
  * ms = (v%1800000%30000)/30, "%2.2d:%2.2d.%3.3d". Anything else: ticks, mm:ss.cc as before. */
+/* [round I IA] the results' drag time is logged once per slot and value (results_time_1000:); the ze2-drag-finish
+ * selftest row reads that line, so a row after another drag race with the same result saw none. DEV reset. */
+static uint32_t s_results_time_logged[TD5_MAX_RACER_SLOTS];
+void frontend_dev_results_time_log_reset(void) { memset(s_results_time_logged, 0, sizeof s_results_time_logged); }
+
 static void results_finish_time_text(char *buf, size_t cap, int slot, int32_t ticks)
 {
     uint32_t v = (uint32_t)td5_game_get_finish_time_1000(slot);
@@ -10885,9 +10877,8 @@ static void results_finish_time_text(char *buf, size_t cap, int slot, int32_t ti
     uint32_t mn = v / 1800000u, r = v - mn * 1800000u;
     uint32_t sc = r / 30000u,   ms = (r - sc * 30000u) / 30u;
     snprintf(buf, cap, "%2.2u:%2.2u.%3.3u", (unsigned)mn, (unsigned)sc, (unsigned)ms);
-    static uint32_t s_logged[TD5_MAX_RACER_SLOTS];
-    if (slot >= 0 && slot < TD5_MAX_RACER_SLOTS && s_logged[slot] != v) {
-        s_logged[slot] = v;
+    if (slot >= 0 && slot < TD5_MAX_RACER_SLOTS && s_results_time_logged[slot] != v) {
+        s_results_time_logged[slot] = v;
         TD5_LOG_I(LOG_TAG, "results_time_1000: slot=%d value=%u text=%s ticks=%d", slot, (unsigned)v, buf, (int)ticks);
     }
 }
@@ -12139,8 +12130,26 @@ void Screen_RaceResults(void) {
                                 s_selected_game_type != 7 &&
                                 s_selected_game_type != 9);
             const int is_cup = mp_cup || sp_cup;
-            const int next_valid = mp_cup ? td5_game_mp_cup_has_next()
-                                          : (sp_cup ? ConfigureGameTypeFlags() : 1);
+            /* [round I IB2 item 2] The original advances g_raceWithinSeriesIndex ONCE here, then asks
+             * ConfigureGameTypeFlags, which reads the schedule at that NEXT index: after the cup's last race it
+             * is the 99 end mark, NEXT CUP RACE is greyed and QUIT becomes OK [CONFIRMED @ 0x00422480 state 0xD:
+             * g_raceWithinSeriesIndex + 1 under g_postRaceProgressionAdvanced, then ConfigureGameTypeFlags @
+             * 0x00410CA0 reads g_cupDataXorKey[idx + gt*0x10 + 0x14]]. The port keeps s_race_within_series = the
+             * race just run until NEXT CUP RACE is pressed (SAVE RACE STATUS and the MP code read it that way),
+             * so it asks with the index + 1 and puts it back. Asking with the race just run offered a 6th race
+             * on the 5-track ERA cup (the 99 entry). TD5RE_CUP_NEXT_PEEK=0 = the old question. */
+            int next_valid = 1;
+            if (mp_cup) {
+                next_valid = td5_game_mp_cup_has_next();
+            } else if (sp_cup) {
+                const int peek = td5_env_int("TD5RE_CUP_NEXT_PEEK", 1, 0, 1);
+                if (peek) s_race_within_series++;
+                next_valid = ConfigureGameTypeFlags();
+                if (peek) s_race_within_series--;
+                TD5_LOG_I(LOG_TAG, "RaceResults: cup gt=%d race %d done -> %s (TD5RE_CUP_NEXT_PEEK=%d)",
+                          s_selected_game_type, s_race_within_series + 1, next_valid ? "NEXT CUP RACE" : "cup over (OK)",
+                          peek);
+            }
             /* [FIXED 2026-06-01] byte-exact SNK_ labels (results action menu, state 0xD):
              * SNK_NextCupRace/RaceAgain/SaveRaceStatus/SelectNewCar/Quit, OK = SNK_OkButTxt. */
             const char *btn0 = is_cup ? SNK_NextCupRace    : SNK_RaceAgain;

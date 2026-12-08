@@ -879,33 +879,3 @@ int td5_geo_roads_pavement_facts_at(double x, double z, double max_dist,
                          : (double)r->lanes * TD5_GEO_ROADS_LANE_M * 0.5;
     return 1;
 }
-
-int td5_geo_roads_pavement_at(double x, double z, double max_dist,
-                              double *left_m, double *right_m,
-                              double *dirx, double *dirz)
-{
-    const TD5_GeoRoad *best =
-        td5_geo_roads_nearest(x, z, max_dist, -1, dirx, dirz, NULL);
-    if (!best) return 0;
-
-    {
-        /* `sidewalk` chooses the SIDES; the class default chooses the WIDTH.
-         * NONE still leaves a narrow kerb strip rather than nothing: the
-         * facades, the kerb face and the lamp posts all stand on this slab, and
-         * a zero width would strand them in the gutter. 0.75 m is a kerb, which
-         * is what a street tagged sidewalk=no has. */
-        const double def = td5_geo_roads_pavement_default_m(best->klass);
-        const double kerb = 0.75;
-        double l = def, r = def;
-        switch (best->sidewalk) {
-        case TD5_GEO_SW_NONE:  l = kerb; r = kerb; break;
-        case TD5_GEO_SW_LEFT:  l = def;  r = kerb; break;
-        case TD5_GEO_SW_RIGHT: l = kerb; r = def;  break;
-        case TD5_GEO_SW_BOTH:  l = def;  r = def;  break;
-        default:               break;              /* UNKNOWN: class default */
-        }
-        if (left_m)  *left_m  = l;
-        if (right_m) *right_m = r;
-    }
-    return 1;   /* dirx/dirz were written by the nearest-way search above */
-}

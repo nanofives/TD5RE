@@ -43,6 +43,7 @@
 /* --- Module lifecycle --- */
 int  td5_physics_init(void);
 void td5_physics_shutdown(void);
+int32_t td5_physics_dbg_get_gravity_constant(void);   /* the race's gravity, 24.8 u/t^2 (td5_physics.c) */
 void td5_physics_tick(void);
 /* [round Z ZE] td5_physics_tick split (begin returns the slot count, 0 = skip slots + end) for
  * the per-car order of UpdateRaceActors 0x00436A70; see td5_game.c actor_tick_interleaved. */

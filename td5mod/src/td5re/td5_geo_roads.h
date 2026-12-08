@@ -187,10 +187,9 @@ int  td5_geo_roads_point(const TD5_GeoRoad *r, int k, double *x, double *z);
  * street.
  *
  * Returns 1 on a hit within `max_dist` world units, 0 otherwise (caller keeps
- * the biome width). O(ways) with a bbox reject, so it belongs in a prepass. */
-int  td5_geo_roads_pavement_at(double x, double z, double max_dist,
-                               double *left_m, double *right_m,
-                               double *dirx, double *dirz);
+ * the biome width). O(ways) with a bbox reject, so it belongs in a prepass.
+ * [round I IB item 10] That single-shot query, td5_geo_roads_pavement_at, had no caller and was removed; the
+ * live lookup with the same rule is td5_geo_roads_pavement_facts_at below. */
 
 /* The per-class pavement default in METRES, exposed so a report can print the
  * table it is actually using instead of restating it. */

@@ -3962,6 +3962,7 @@ static void hud_draw_player_damage_bar(int player_slot, int view_index);
 
 void td5_hud_draw_status_text(int player_slot, int view_index)
 {
+    (void)player_slot;   /* unused in this body (round I IB item 11: -Wunused-parameter) */
     /* Skip during special render mode */
     /* g_special_render_mode at 0x466E9C */
     if (g_special_render_mode != 0) return;

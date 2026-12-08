@@ -414,6 +414,93 @@ static inline int fork_is_left(int span_idx)
     return s_fork_left && span_idx >= 0 && span_idx < s_span_count && s_fork_left[span_idx];
 }
 
+/* [round I ID item 4] WHICH LANES OF A FORK SPAN LEAD INTO THE CORRIDOR is a fact of the strip, not of the race
+ * direction. The original walker has one rule and no direction test [CONFIRMED @ 0x004440F0, UpdateActorTrackPosition:
+ * type 8, sub-lane < lanes of span + 1 -> span + 1 with the sub-lane kept, else -> the forward link with
+ * sub-lane += link lanes - fork lanes], and every reverse strip the game shipped is authored for it: in STRIPB.DAT
+ * of Honolulu (level013), Sydney (014), Tokyo (015), Edinburgh (016), Blue Ridge (017) and Moscow (023) the
+ * corridor's first span starts on the fork's HIGH row vertices at all 43 forks and 43 rejoins (verify/id_forkside.py:
+ * Tokyo reverse 2155, 8 lanes, main span 2156 on row vertex 0, link 3455 on row vertex 4). Only the reverse strips
+ * the PORT generated (gen_reverse_track.py, a lateral mirror: level027 Courmayeur, 028 Maui, 029 Newcastle, 037, 039)
+ * have the corridor on the LOW vertices.
+ * Before this the mirrored rule was keyed on "reverse race on a TD5 track" XOR fork_is_left, and fork_is_left is the
+ * geometric "corridor on the low side" itself (fork_left_compute runs on every non-TD6 strip). So the two cancelled
+ * the wrong way round: the six original reverse strips ran the MIRRORED arithmetic at every fork (race.log, Moscow
+ * reverse: "jfwd_main[rev]: span=883 sl=1 br_lanes=4 -> span=884 sl_new=-3"; Tokyo reverse: a car in sub-lane 5 of
+ * 6, the corridor's side, sent to the main span as sub-lane 2), and the five generated ones, for which it was
+ * written, ran the original rule on forks whose corridor is on the low lanes.
+ * Now the mirrored rule applies where the strip says so (fork_is_left), whatever the direction.
+ * TD5RE_TRACK_FORK_SIDE_DATA: bit 0 = the original strips' forks (corridor high) take the original ARITHMETIC on a
+ * reverse race (the geometric span decision stays, see fork_walk_mode) and the traffic / lane helpers see them as
+ * the standard forks they are; bit 1 = the generated strips' forks (corridor low) take the mirrored rule on a
+ * reverse race. 0 = the direction flag as before. Forward races, TD6 tracks and the auto track do not change either
+ * way.
+ * DEFAULT 2, set by the measurement (verify/id_fork_ab.py, 3 race seeds x traffic 0 / 3 per track, stall episodes
+ * summed over the 6 races; docs/plans/ROUND_I_ID_branch_stalls.md):
+ *   bit 1 ON : Newcastle reverse 76 -> 3 stalls and 19..31% less race time, Maui reverse 42 -> 10 and 9..22% less,
+ *              Courmayeur reverse and track 18 reverse unchanged. Track 17 reverse gets WORSE (32 -> 96: the cars the
+ *              walker now really puts on its corridor crawl there, with or without the branch frame), so it is on
+ *              TD5RE_TRACK_FORK_SIDE_EXCLUDE (default "17r", the racing line's key format, "none" = no exclusion).
+ *   bit 0 OFF: on the six original reverse strips neither the original rule alone (157 -> 191 stalls) nor the
+ *              geometric decision with the strip's arithmetic (157 -> 183; Tokyo reverse 4.8% faster, 41 -> 45) beats
+ *              the mirrored arithmetic they run today. The evidence says the arithmetic is wrong there; the AI's fork
+ *              code downstream was tuned on it. Left behind the bit for the next attempt. */
+static int s_fork_side_data = -1;
+static int s_fork_side_excl[8], s_fork_side_nexcl = 0;   /* track_index * 2 + reverse */
+static int fork_side_bits(void)
+{
+    int i;
+    if (s_fork_side_data < 0) {
+        const char *ex = getenv("TD5RE_TRACK_FORK_SIDE_EXCLUDE");
+        s_fork_side_data = td5_env_int("TD5RE_TRACK_FORK_SIDE_DATA", 2, 0, 3);
+        if (!ex || !*ex) ex = "17r";
+        s_fork_side_nexcl = 0;
+        if (strcmp(ex, "none") != 0) {
+            const char *p = ex;
+            while (*p && s_fork_side_nexcl < 8) {
+                char *end = NULL;
+                long t;
+                while (*p == ',' || *p == ' ') p++;
+                if (!*p) break;
+                t = strtol(p, &end, 10);
+                if (end == p) break;
+                s_fork_side_excl[s_fork_side_nexcl++] = (int)t * 2 + (*end == 'r' ? 1 : 0);
+                p = end; while (*p && *p != ',') p++;
+            }
+        }
+        TD5_LOG_I(LOG_TAG, "fork side: TD5RE_TRACK_FORK_SIDE_DATA=%d (bit 0: original reverse strips take the original "
+                  "lane arithmetic, bit 1: generated reverse strips take the mirrored rule; 0 = by race direction), "
+                  "excluded tracks: %s", s_fork_side_data, ex);
+    }
+    for (i = 0; i < s_fork_side_nexcl; i++)
+        if (s_fork_side_excl[i] == (int)g_td5.track_index * 2 + (g_td5.reverse_direction ? 1 : 0)) return 0;
+    return s_fork_side_data;
+}
+static int fork_mirrored(int span_idx)
+{
+    const int left = fork_is_left(span_idx) ? 1 : 0;
+    const int rev = (g_td5.reverse_direction && g_active_td6_level == 0) ? 1 : 0;
+    if (rev && (fork_side_bits() & (left ? 2 : 1))) return left;
+    return rev ^ left;
+}
+/* The walker's mode at a type-8 fork. *geo = 1: the span (main or corridor) is decided by which road the car is
+ * physically on (geo_fork_decide; the sub-lane rule is the fallback), *low = 1: the corridor owns the LOW sub-lanes
+ * (the mirrored arithmetic: a corridor car keeps its sub-lane, a main car's drops by the corridor's lanes), 0: the
+ * HIGH ones (the original's arithmetic). *geo = 0: the original rule alone.
+ * On a reverse race on a TD5 track the geometric decision was always on for an original strip's fork, and it stays
+ * (measured, verify/id_fork_ab.py first cut: the original rule ALONE there, with no geometric decision, gave more
+ * stalls on Honolulu and Edinburgh reverse: 29 -> 45 and 28 -> 39 over 6 races each); what bit 0 changes there is
+ * the arithmetic after the decision, which was the mirror image of the strip. */
+static void fork_walk_mode(int span_idx, int *geo, int *low)
+{
+    const int left = fork_is_left(span_idx) ? 1 : 0;
+    const int rev = (g_td5.reverse_direction && g_active_td6_level == 0) ? 1 : 0;
+    const int bits = rev ? fork_side_bits() : 0;
+    if (!rev)      { *geo = left; *low = 1; }
+    else if (left) { *geo = (bits & 2) ? 1 : 0; *low = 1; }
+    else           { *geo = 1; *low = (bits & 1) ? 0 : 1; }
+}
+
 /* [round F FD item 1] CORRIDOR END of a LEFT corridor. A corridor's end spans step onto the full-width
  * road: type 10 (corridor end) -> link_next = the rejoin span R (type 11), type 9 (corridor start, driven
  * backward) -> link_prev = the fork span F (type 8). The original remap is sub_lane += dest_lanes -
@@ -499,9 +586,6 @@ static int              s_traffic_cursor = 0;
 
 /** Race order array: sorted slot indices by position (6 bytes) */
 static uint8_t          s_race_order[TD5_MAX_RACER_SLOTS];
-
-/** Strip metadata (per-strip type flags) */
-static int              s_strip_metadata[4];
 
 /**
  * Fallback display-list pages use the first track texture slot.
@@ -5057,12 +5141,16 @@ int td5_track_load_strip(const void *data, size_t size)
                     int brl = (bi >= 0 && bi < s_span_count)
                               ? span_lane_count(&s_span_array[bi]) : 0;
                     if (brl > 0 && brl < lc) {
-                        s_fork_divider[i] = (int8_t)brl;
+                        /* [round I ID item 4] the divide's row vertex: the corridor's lanes when it is on the low
+                         * side (generated strips), the MAIN road's lanes when it is on the high side (the original
+                         * strips; the same vertex on their symmetric forks, 3 + 3 and 4 + 4) */
+                        const int dv = ((fork_side_bits() & 1) && !fork_is_left(i)) ? lc - brl : brl;
+                        s_fork_divider[i] = (int8_t)dv;
                         for (int k = i - 1; k >= 0 && k >= i - LEAD &&
                              span_lane_count(&s_span_array[k]) == lc; k--)
-                            s_fork_divider[k] = (int8_t)brl;
+                            s_fork_divider[k] = (int8_t)dv;
                         for (int k = i + 1; k < ring && k <= i + LEAD; k++)
-                            if (!s_fork_divider[k]) s_fork_divider[k] = (int8_t)brl;
+                            if (!s_fork_divider[k]) s_fork_divider[k] = (int8_t)dv;
                         /* flag the branch corridor (entry .. type-10 exit) */
                         for (int b = bi, n = 0; b >= 0 && b < s_span_count && n < 128; b++, n++) {
                             s_fork_divider[b] = (int8_t)brl;
@@ -5074,12 +5162,13 @@ int td5_track_load_strip(const void *data, size_t size)
                     int brl = (bi >= 0 && bi < s_span_count)
                               ? span_lane_count(&s_span_array[bi]) : 0;
                     if (brl > 0 && brl < lc) {
-                        s_fork_divider[i] = (int8_t)brl;
+                        const int dv = ((fork_side_bits() & 1) && !fork_is_left(i)) ? lc - brl : brl;   /* [round I ID item 4] */
+                        s_fork_divider[i] = (int8_t)dv;
                         for (int k = i + 1; k < ring && k <= i + LEAD &&
                              span_lane_count(&s_span_array[k]) == lc; k++)
-                            s_fork_divider[k] = (int8_t)brl;
+                            s_fork_divider[k] = (int8_t)dv;
                         for (int k = i - 1; k >= 0 && k >= i - LEAD; k--)
-                            if (!s_fork_divider[k]) s_fork_divider[k] = (int8_t)brl;
+                            if (!s_fork_divider[k]) s_fork_divider[k] = (int8_t)dv;
                         /* flag the branch corridor (exit .. type-9 entry, backward) */
                         for (int b = bi, n = 0; b >= 0 && b < s_span_count && n < 128; b--, n++) {
                             s_fork_divider[b] = (int8_t)brl;
@@ -5801,8 +5890,7 @@ int td5_track_traffic_fork_ahead(int span_idx, int forward, int maxscan,
         if (span < 0 || span >= s_span_count) return -1;
         sp = &s_span_array[span];
         if (forward && sp->span_type == 8) {
-            int rev_native = (g_td5.reverse_direction && (g_active_td6_level == 0))
-                           ^ (fork_is_left(span) ? 1 : 0);
+            int rev_native = fork_mirrored(span);   /* [round I ID item 4] */
             int base = span_height_offset(sp), n = span_lane_count(sp), nm;
             if (rev_native && fork_is_left(span) && !g_td5.reverse_direction && span + 1 < s_span_count &&
                 td5_env_flag_on("TD5RE_TRAFFIC_LEFT_FORK")) {
@@ -5869,8 +5957,7 @@ int td5_track_traffic_next_span(int span_idx, int sub_lane, int forward, int *ou
     if (forward) {
         if (sp->span_type == 8) {
             int next_idx = span_idx + 1;
-            int rev_native = (g_td5.reverse_direction && (g_active_td6_level == 0))
-                           ^ (fork_is_left(span_idx) ? 1 : 0);
+            int rev_native = fork_mirrored(span_idx);   /* [round I ID item 4] */
             if (rev_native && fork_is_left(span_idx) && !g_td5.reverse_direction && next_idx < s_span_count &&
                 td5_env_flag_on("TD5RE_TRAFFIC_LEFT_FORK")) {
                 /* [1019 V] LEFT corridor: the low lanes lead into it, lane index unchanged (walker mirror rule) */
@@ -6049,7 +6136,7 @@ int td5_track_fork_split(int span, int *main_lanes, int *branch)
     if (!s_span_array || span < 0 || span + 1 >= s_span_count) return 0;
     sp = &s_span_array[span];
     if (sp->span_type != 8) return 0;
-    if (fork_is_left(span) || (g_td5.reverse_direction && g_active_td6_level == 0)) return 0;
+    if (fork_mirrored(span)) return 0;   /* [round I ID item 4] was: fork_is_left || reverse race on a TD5 track */
     b = (int)sp->link_next;
     if (b < 0 || b >= s_span_count) return 0;
     lf = span_lane_count(sp); lm = span_lane_count(&s_span_array[span + 1]); lb = span_lane_count(&s_span_array[b]);
@@ -6064,6 +6151,72 @@ double td5_track_lane_edge_on(int span, int ref, int k)
 {
     if (!s_span_array || span < 0 || span >= s_span_count || ref < 0 || ref >= s_span_count) return (double)k;
     return (double)(k + span_height_offset(&s_span_array[ref]) - span_height_offset(&s_span_array[span]));
+}
+
+/* ===== [round I ID item 1] THE ROAD'S VERTICAL PROFILE (PORT-ONLY helpers for the AI crest speed limit) =====
+ * Centres of a span's near row (left_vertex_index) and far row (right_vertex_index), any span type, in world track
+ * units (origin + vertex; +y is up: IntegrateVehiclePoseAndContacts subtracts gravity from velocity y). The row
+ * lengths are the walker's (k_target_vertex_offsets: a lane that begins has a short near row, one that ends a
+ * short far row). 0 = no geometry. */
+int td5_track_span_row_centres(int span, double nearc[3], double farc[3])
+{
+    const TD5_StripSpan *sp;
+    const TD5_StripVertex *a, *b, *c, *d;
+    int n, t, nn, nf;
+    if (!s_span_array || !s_vertex_table || span < 0 || span >= s_span_count) return 0;
+    sp = &s_span_array[span];
+    n = span_lane_count(sp); if (n < 1) n = 1;
+    t = sp->span_type;
+    nn = n + ((t >= 0 && t < 12) ? (int)k_target_vertex_offsets[t][0] : 0); if (nn < 1) nn = 1;
+    nf = n + ((t >= 0 && t < 12) ? (int)k_target_vertex_offsets[t][1] : 0); if (nf < 1) nf = 1;
+    a = vertex_at((int)sp->left_vertex_index);  b = vertex_at((int)sp->left_vertex_index + nn);
+    c = vertex_at((int)sp->right_vertex_index); d = vertex_at((int)sp->right_vertex_index + nf);
+    if (!a || !b || !c || !d) return 0;
+    nearc[0] = (double)sp->origin_x + 0.5 * ((double)a->x + b->x);
+    nearc[1] = (double)sp->origin_y + 0.5 * ((double)a->y + b->y);
+    nearc[2] = (double)sp->origin_z + 0.5 * ((double)a->z + b->z);
+    farc[0]  = (double)sp->origin_x + 0.5 * ((double)c->x + d->x);
+    farc[1]  = (double)sp->origin_y + 0.5 * ((double)c->y + d->y);
+    farc[2]  = (double)sp->origin_z + 0.5 * ((double)c->z + d->z);
+    return 1;
+}
+int td5_track_span_type(int span)
+{
+    if (!s_span_array || span < 0 || span >= s_span_count) return -1;
+    return (int)s_span_array[span].span_type;
+}
+/* The next span down the road: a corridor's last span (type 10) -> the main span it joins, the ring's last span ->
+ * 0 on a circuit, a fork span -> the main road (span + 1). -1 = the road ends (point-to-point ring, end of table). */
+int td5_track_span_succ(int span)
+{
+    const int ring = g_td5.track_span_ring_length;
+    int d;
+    if (!s_span_array || span < 0 || span >= s_span_count) return -1;
+    if (s_span_array[span].span_type == 10) {
+        d = (int)s_span_array[span].link_next;
+        return (d >= 0 && d < s_span_count) ? d : -1;
+    }
+    d = span + 1;
+    if (ring > 0 && ring <= s_span_count && span < ring && d >= ring)
+        return g_td5.track_type == TD5_TRACK_CIRCUIT ? 0 : -1;
+    return d < s_span_count ? d : -1;
+}
+/* The span before: a corridor's first span (type 9) -> the fork span it leaves, the ring's first span -> the last on a
+ * circuit. -1 = none (start of a point-to-point ring; a span that follows another corridor's end in the table). */
+int td5_track_span_pred(int span)
+{
+    const int ring = g_td5.track_span_ring_length;
+    int d;
+    if (!s_span_array || span < 0 || span >= s_span_count) return -1;
+    if (s_span_array[span].span_type == 9) {
+        d = (int)s_span_array[span].link_prev;
+        return (d >= 0 && d < s_span_count) ? d : -1;
+    }
+    if (span == 0)
+        return (g_td5.track_type == TD5_TRACK_CIRCUIT && ring > 1 && ring <= s_span_count) ? ring - 1 : -1;
+    d = span - 1;
+    if (ring > 0 && span >= ring && (span == ring || s_span_array[d].span_type == 10)) return -1;
+    return d;
 }
 
 static int resolve_neighbor(int span_idx, int *sub_lane, uint8_t crossing_bit,
@@ -6110,11 +6263,11 @@ static int resolve_neighbor(int span_idx, int *sub_lane, uint8_t crossing_bit,
                  * down the branch and vice versa -> the car can't traverse either
                  * fork. Invert the test (branch when sub_lane < branch_lanes) for
                  * reverse native circuits; forward + TD6 keep the original path. */
-                int rev_native = (g_td5.reverse_direction && (g_active_td6_level == 0))
-                               ^ (fork_is_left(span_idx) ? 1 : 0);   /* [TOPOLOGY-FIRST] */
+                int rev_native, rev_low;   /* [TOPOLOGY-FIRST] [round I ID item 4] the side is the strip's (fork_walk_mode) */
                 int br_idx = (int)sp->link_next;
                 int br_lanes = (br_idx >= 0 && br_idx < s_span_count)
                                ? span_lane_count(&s_span_array[br_idx]) : 0;
+                fork_walk_mode(span_idx, &rev_native, &rev_low);
                 if (rev_native && br_lanes > 0) {
                     /* [GEO 2026-06-29] Reverse fork: decide branch-vs-main by which
                      * corridor the car is PHYSICALLY in. The lateral mirror put the
@@ -6122,17 +6275,21 @@ static int resolve_neighbor(int span_idx, int *sub_lane, uint8_t crossing_bit,
                      * divider has an unreliable sub_lane; geometry is authoritative.
                      * Falls back to the sub_lane test mid-gore. Span choice only —
                      * the existing sub_lane arithmetic (and the caller's -1 post-step)
-                     * is preserved. */
+                     * is preserved. [round I ID item 4] On a strip whose corridor is on
+                     * the HIGH lanes (rev_low 0) the arithmetic is the original's
+                     * [CONFIRMED @ 0x004440F0]: corridor sub += link lanes - fork lanes,
+                     * main sub kept. */
                     int take_branch;
                     if (!geo_fork_decide(next_idx, br_idx, pos_x, pos_z, &take_branch))
-                        take_branch = (sl < br_lanes);
+                        take_branch = rev_low ? (sl < br_lanes) : (sl >= next_lanes);
                     if (take_branch) {
                         new_span = br_idx;
-                        TD5_LOG_I(LOG_TAG, "jfwd_branch[rev]: span=%d sl=%d br_lanes=%d -> span=%d",
-                                  span_idx, sl, br_lanes, new_span);
+                        if (!rev_low) *sub_lane = sl + br_lanes - cur_lane_count;
+                        TD5_LOG_I(LOG_TAG, "jfwd_branch[rev]: span=%d sl=%d br_lanes=%d -> span=%d sl_new=%d",
+                                  span_idx, sl, br_lanes, new_span, *sub_lane);
                     } else {
                         new_span = next_idx;
-                        *sub_lane = sl - br_lanes;
+                        if (rev_low) *sub_lane = sl - br_lanes;
                         TD5_LOG_I(LOG_TAG, "jfwd_main[rev]: span=%d sl=%d br_lanes=%d -> span=%d sl_new=%d",
                                   span_idx, sl, br_lanes, new_span, *sub_lane);
                     }
@@ -6193,20 +6350,21 @@ static int resolve_neighbor(int span_idx, int *sub_lane, uint8_t crossing_bit,
                  * right step then routed the car down the wrong corridor. Use the same
                  * geometric (branch-vs-main) decision as case 0x01, sub_lane heuristic
                  * inverted for reverse as a fallback. */
-                int rev_native = (g_td5.reverse_direction && (g_active_td6_level == 0))
-                               ^ (fork_is_left(span_idx) ? 1 : 0);   /* [TOPOLOGY-FIRST] */
+                int rev_native, rev_low;   /* [TOPOLOGY-FIRST] [round I ID item 4] */
                 int br_idx = (int)sp->link_next;
                 int br_lanes = (br_idx >= 0 && br_idx < s_span_count)
                                ? span_lane_count(&s_span_array[br_idx]) : 0;
+                fork_walk_mode(span_idx, &rev_native, &rev_low);
                 if (rev_native && br_lanes > 0) {
                     int take_branch;
                     if (!geo_fork_decide(next_idx, br_idx, pos_x, pos_z, &take_branch))
-                        take_branch = (sl < br_lanes);
+                        take_branch = rev_low ? (sl < br_lanes) : (sl >= next_lanes);
                     if (take_branch) {
                         new_span = br_idx;
+                        if (!rev_low) *sub_lane = sl + br_lanes - cur_lane_count;   /* the original's arithmetic */
                     } else {
                         new_span = next_idx;
-                        *sub_lane = sl - br_lanes;
+                        if (rev_low) *sub_lane = sl - br_lanes;
                     }
                 } else if (sl < next_lanes) {
                     new_span = next_idx;
@@ -9573,64 +9731,6 @@ int32_t td5_track_compute_spline_position(int span_index, int segment_distance,
  * s_light_dirs[]/s_ambient_intensity which the renderer already consumes.
  * ======================================================================== */
 
-/* ========================================================================
- * Traffic Bus FIFO (0x435930 / 0x435310)
- *
- * TRAFFIC.BUS is a FIFO queue of 4-byte spawn records. The cursor
- * advances forward for spawning and wraps to provide continuous traffic.
- * ======================================================================== */
-
-void td5_track_init_traffic_from_queue(void)
-{
-    int slot;
-
-    if (!s_traffic_bus || s_traffic_bus_count <= 0)
-        return;
-
-    if (!g_td5.traffic_enabled)
-        return;
-
-    s_traffic_cursor = 0;
-
-    /* Spawn initial traffic actors into slots 6-11 */
-    for (slot = 0; slot < TRAFFIC_MAX_SLOTS; slot++) {
-        TD5_TrafficBusEntry *entry;
-        int cursor;
-
-        /* Find the next valid entry (skip sentinels) */
-        cursor = s_traffic_cursor;
-        while (cursor < s_traffic_bus_count) {
-            entry = &s_traffic_bus[cursor];
-            if (entry->span_index == -1) {
-                /* End sentinel: wrap around to beginning */
-                cursor = 0;
-                if (cursor == s_traffic_cursor)
-                    break; /* Avoid infinite loop */
-                continue;
-            }
-            break;
-        }
-
-        if (cursor >= s_traffic_bus_count)
-            break;
-
-        entry = &s_traffic_bus[cursor];
-
-        /* The actual actor spawning would:
-         * 1. Place the actor at the span_index position
-         * 2. Set sub_lane_index to entry->lane
-         * 3. If flags & 1: add 0x80000 to heading (oncoming)
-         * 4. Call InitActorTrackSegmentPlacement
-         * 5. Call ResetVehicleActorState
-         *
-         * Traffic actor slot = TRAFFIC_SLOT_BASE + slot */
-
-        s_traffic_cursor = cursor + 1;
-        if (s_traffic_cursor >= s_traffic_bus_count)
-            s_traffic_cursor = 0;
-    }
-}
-
 
 /* ========================================================================
  * Route Loading (LEFT.TRK / RIGHT.TRK)
@@ -10541,105 +10641,6 @@ void td5_track_derive_missing_normals(void)
  * included by td5_asset.c and td5_render.c; each TU gets its own const
  * copy (small read-only table). */
 #include "td5_environs_table.inc"
-
-/**
- * InitializeTrackStripMetadata (0x42FAD0). L5 promotion sweep audit (2026-05-18).
- *
- * [CONFIRMED @ 0x0042FAD0] Byte-faithful with orig InitializeTrackStripMetadata.
- *
- * Orig reads the per-track LEVELINF.DAT blob at
- *   g_trackEnvironmentMetadataBlob = (&g_perTrackEnvironmentMetadataPtrs)[track_index]
- * then iterates 4 light entries at offsets 0x40 / 0x60 / 0x80 / 0xA0,
- * testing each entry's name prefix via _strnicmp(entry_name, "sun", 3):
- *   match    -> writes light_type = 3 at offset 0x14/0x18/0x1C/0x20
- *   no match -> writes light_type = 1
- *
- * Port: the LEVELINF.DAT pointer table at exe VA 0x0046bb1c is already
- * mirrored statically into td5_environs_per_track[] (generated by
- * re/tools/extract_environs_table.py from the original exe). The extractor
- * applies the SAME case-insensitive "sun" prefix rule when populating the
- * .flag field, so e[i].flag already holds the same {1,3} value the orig
- * would write into the blob at runtime. We mirror that into the local
- * s_strip_metadata[] so the array reflects what the orig writes, instead
- * of leaving it stubbed to all-1.
- *
- * Note on consumers: ConfigureActorProjectionEffect (td5_render.c) reads
- * env->e[light_index].flag directly from the static table, not via
- * s_strip_metadata[]. Mirroring here keeps the local array in step with
- * orig semantics for any future consumer that might query it (e.g. the
- * "mode-2 chrome is dead" branch in td5_render.c:3396 cross-refs this
- * function specifically).
- *
- * Defensive fallback: for out-of-range track_index (or the count==0
- * sentinel rows at indices 0 and 41) we write 1 to all 4 entries, which
- * matches the orig's behaviour on an empty / NULL entry name (the
- * _strnicmp against a zero byte returns non-zero -> writes 1).
- */
-static void initialize_strip_metadata(int track_index)
-{
-    int i;
-
-    if (track_index < 0 || track_index >= TD5_ENVIRONS_TRACK_COUNT) {
-        for (i = 0; i < 4; i++)
-            s_strip_metadata[i] = 1;
-        return;
-    }
-
-    const TD5_EnvironsTrack *t = &td5_environs_per_track[track_index];
-    for (i = 0; i < 4; i++) {
-        const char *name = t->e[i].name;
-        /* _strnicmp(name, "sun", 3) == 0 -> light_type 3 (sun directional);
-         * any other prefix (including empty / NULL) -> light_type 1. */
-        if (name && name[0] &&
-            (name[0] == 'S' || name[0] == 's') &&
-            (name[1] == 'U' || name[1] == 'u') &&
-            (name[2] == 'N' || name[2] == 'n')) {
-            s_strip_metadata[i] = 3;
-        } else {
-            s_strip_metadata[i] = 1;
-        }
-    }
-}
-
-int td5_track_load_runtime_data(int track_index, int reverse)
-{
-    (void)reverse;
-
-    /* Initialize strip metadata */
-    initialize_strip_metadata(track_index);
-
-    /* Store track config in global state */
-    g_td5.track_index = track_index;
-    g_td5.reverse_direction = reverse;
-
-    /* Initialize race order array to identity */
-    {
-        int i;
-        for (i = 0; i < TD5_MAX_RACER_SLOTS; i++) {
-            s_race_order[i] = (uint8_t)i;
-        }
-    }
-
-    /* Ensure renderer-owned fallback geometry is always available even when
-     * the level archive is missing or the real display-list builder has not
-     * been wired in yet. */
-    if (!s_display_lists && !build_strip_display_lists() && !build_placeholder_display_lists())
-        return 0;
-
-    /* In the original, this function loads:
-     *   - STRIP.DAT from the level ZIP (calls td5_track_load_strip)
-     *   - LEFT.TRK / RIGHT.TRK route data (calls td5_track_load_routes)
-     *   - TRAFFIC.BUS queue data
-     *   - CHECKPT.NUM checkpoint remapping table
-     *   - LEVELINF.DAT environment configuration
-     *   - Applies the per-track surface overrides (done inside td5_track_load_strip)
-     *   - Copies checkpoint timing metadata from the per-track EXE tables
-     *
-     * The actual file loading is delegated to the asset module (td5_asset.c).
-     * This function performs the runtime initialization after all data is loaded. */
-
-    return 1;
-}
 
 /* ========================================================================
  * Span Access and Display List

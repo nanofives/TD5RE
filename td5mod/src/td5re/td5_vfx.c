@@ -3657,61 +3657,6 @@ void td5_vfx_init_taillight_templates(void) {
     /* Clear per-actor brightness array */
     memset(s_taillight_brightness, 0, sizeof(s_taillight_brightness));
 }
-
-/**
- * RenderVehicleTaillightQuads (0x4011C0)
- *
- * Per-frame taillight rendering for one vehicle. Two tail lights per
- * vehicle, rendered as translucent camera-facing billboard quads.
- *
- * Brightness ramps +8/frame when braking, capped at 0x80 (128).
- * Decays exponentially (>>1) when released.
- * Reads brake_flag at actor+0x36D (written by input and AI modules).
- */
-void td5_vfx_render_taillights(int actor_index) {
-    if (!s_taillight_quads) return;
-    if (actor_index < 0 || actor_index >= TD5_MAX_TOTAL_ACTORS) return;
-
-    /* Brightness decay/ramp */
-    uint8_t brightness = s_taillight_brightness[actor_index];
-
-    /* Brake-active check:
-     *   Gate + active both use actor+0x36D (brake_flag byte).
-     *   0x36D is written by td5_input (player) and td5_ai (opponents).
-     *   Original decompilation at 0x4011F5 referenced +0x37C & 0x0F but
-     *   that field is the wheel-contact bitmask, not the brake input —
-     *   corrected after runtime testing showed brakes never triggering. */
-    int brake_active = 0;
-
-    if (!g_actor_table_base) return;
-
-    uint8_t *ap = g_actor_table_base + actor_index * TD5_ACTOR_STRIDE;
-
-    /* Read brake_flag at +0x36D — nonzero = braking */
-    brake_active = (TD5_ACTOR_AT(ap)->brake_flag != 0 || TD5_ACTOR_AT(ap)->handbrake_flag != 0) ? 1 : 0; /* [2026-06-02] handbrake lights brakes too */
-
-    if (brake_active) {
-        if (brightness < 0x80) {  /* cap at 128 [CONFIRMED @ 0x401204] */
-            brightness += 8;
-            if (brightness > 0x80) brightness = 0x80;
-        }
-    } else {
-        if (brightness > 0) {
-            brightness >>= 1; /* exponential decay */
-        }
-    }
-    s_taillight_brightness[actor_index] = brightness;
-
-    TD5_LOG_D(LOG_TAG,
-              "taillights actor=%d brake=%d brightness=%u",
-              actor_index, brake_active, (unsigned int)brightness);
-
-    /* Rendering is now handled by render_vehicle_brake_lights() in
-     * td5_render.c, called from the actor render loop. This function
-     * only tracks brightness state for the VFX module's init/shutdown. */
-    if (brightness == 0) return;
-}
-
 /* ========================================================================
  * 6. Billboard Animations
  *    Original: AdvanceWorldBillboardAnimations (0x43CDC0)
@@ -3816,9 +3761,9 @@ int td5_weather_grip_pct(void)
  *     DAT_0045d768 / DAT_0045d764 scaled by DAT_0045d698 (1/4096) and the
  *     g_wantedTargetTrackerActive intensity counter.
  *
- * NOTE: g_wantedModeEnabled write-site is a known REGR (todo-police-chase-
- * no-audio-2026-05-19) — these visuals stay gated and inert until that
- * lands; the gate logic ports correctly so they activate automatically.
+ * Gated on g_td5.wanted_mode_enabled, which InitRace sets for cop chase
+ * (local split screen and netplay, td5_game.c) and the frontend sets for the
+ * single-player cop chase (td5_frontend.c).
  * ======================================================================== */
 
 /* (TD5_VFX_TRACKED_MARKER_COUNT / TD5_VFX_TRACKED_LAYERS_PER_MARK defined

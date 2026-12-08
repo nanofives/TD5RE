@@ -25,7 +25,8 @@ the agent-gate hook; `[local]` prefix forces local when execution is needed.)
 ## The test surface (three tiers)
 
 1. **Selftest suite** (`pwsh scripts/selftest.ps1 [-Suite full]`) — regression
-   net: screen walk, race matrix, golden traces, render goldens, degradation.
+   net: screen walk, race matrix judged by the invariant checker, degradation
+   (golden traces were retired 2026-08-07 and their code removed in round X).
    Run before/after C changes. Headless, deterministic, no human judgement.
 2. **Scenario library** (`python scripts/td5re_mcp/scenarios/run_all.py`) —
    live-control driven behaviors selftest can't reach: human-slot driving
@@ -43,10 +44,10 @@ the agent-gate hook; `[local]` prefix forces local when execution is needed.)
 `td5mod/src/td5re/pending_to_test.csv` (`"summary","detail","status"`; rows
 with status `pending`/blank are open). Loop, batch of 10–15 rows per cycle.
 
-The standing full classification lives in [TRIAGE_LEDGER.md](TRIAGE_LEDGER.md)
-(every open row → auto / auto-blocked / manual / covered-by-selftest, plus the
-per-cycle batch order). Read it first each cycle and update the affected rows
-in place rather than re-triaging the whole CSV from scratch.
+The 2026-07-22 classification of every open row (auto / auto-blocked / manual /
+covered-by-selftest, TRIAGE_LEDGER.md) is archived under
+_archive/verify_2026-12-08/scripts/td5re_mcp/; it is a snapshot, not maintained.
+What a person must test lives in docs/HAND_TESTS.md (round H form).
 
 1. **Triage (worker, read-only).** Classify each open row:
    - `auto` — assertable today via control verbs + get_state/racers[]/logs.
@@ -77,8 +78,8 @@ in place rather than re-triaging the whole CSV from scratch.
 - **Parallel safety**: scenarios/PID-scoped kills only (launcher.stop), never
   `/IM`. Concurrent game instances need distinct `TD5RE_CONTROL_PORT` values
   (both sides read it).
-- **Golden invariance**: any change to td5_control.c / td5_input.c must
-  re-run the full selftest; the control path must be a no-op when no client
+- **Sim invariance**: any change to td5_control.c / td5_input.c must
+  re-run the selftest rows it can touch and compare their final tick hashes; the control path must be a no-op when no client
   is connected.
 - **Screenshots**: always `screenshot_game()` / the `framedump` verb
   (in-engine backbuffer). GDI `screenshot()` is a fallback only — black when

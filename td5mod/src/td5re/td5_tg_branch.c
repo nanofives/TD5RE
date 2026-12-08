@@ -399,7 +399,7 @@ int tg_roundabout_window(int si, int *first, int *len, int *side, int *plan)
  * (s_bypass_lat, one per main node, like a BYPASS) put corridor node k where main node k's normal meets the chord, on
  * the inside of the bend. Same span count as the window, so progress, checkpoints and the walker are untouched; the
  * corridor's spans are physically shorter, which is the gain. Knobs (play choices are values):
- *   TD5RE_TG_SHORTCUTS          how many per track (default 0 = off until accepted; -1 = rolled 0..2 per seed)
+ *   TD5RE_TG_SHORTCUTS          how many per track (default -1 = rolled 0..2 per seed, round F FD feature 3; 0 = off)
  *   TD5RE_TG_SHORTCUT_SAVE_MIN  % of the window's road length the corridor must save (default 15, Mariano)
  *   TD5RE_TG_SHORTCUT_SURFACE   1 dirt (default), 0 the main road's (td5_tg_terrain.c)
  *   TD5RE_TG_SHORTCUT_SAVE_MAX  % it may save at most (default 60)
