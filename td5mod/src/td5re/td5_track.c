@@ -6066,6 +6066,72 @@ double td5_track_lane_edge_on(int span, int ref, int k)
     return (double)(k + span_height_offset(&s_span_array[ref]) - span_height_offset(&s_span_array[span]));
 }
 
+/* ===== [round I ID item 1] THE ROAD'S VERTICAL PROFILE (PORT-ONLY helpers for the AI crest speed limit) =====
+ * Centres of a span's near row (left_vertex_index) and far row (right_vertex_index), any span type, in world track
+ * units (origin + vertex; +y is up: IntegrateVehiclePoseAndContacts subtracts gravity from velocity y). The row
+ * lengths are the walker's (k_target_vertex_offsets: a lane that begins has a short near row, one that ends a
+ * short far row). 0 = no geometry. */
+int td5_track_span_row_centres(int span, double nearc[3], double farc[3])
+{
+    const TD5_StripSpan *sp;
+    const TD5_StripVertex *a, *b, *c, *d;
+    int n, t, nn, nf;
+    if (!s_span_array || !s_vertex_table || span < 0 || span >= s_span_count) return 0;
+    sp = &s_span_array[span];
+    n = span_lane_count(sp); if (n < 1) n = 1;
+    t = sp->span_type;
+    nn = n + ((t >= 0 && t < 12) ? (int)k_target_vertex_offsets[t][0] : 0); if (nn < 1) nn = 1;
+    nf = n + ((t >= 0 && t < 12) ? (int)k_target_vertex_offsets[t][1] : 0); if (nf < 1) nf = 1;
+    a = vertex_at((int)sp->left_vertex_index);  b = vertex_at((int)sp->left_vertex_index + nn);
+    c = vertex_at((int)sp->right_vertex_index); d = vertex_at((int)sp->right_vertex_index + nf);
+    if (!a || !b || !c || !d) return 0;
+    nearc[0] = (double)sp->origin_x + 0.5 * ((double)a->x + b->x);
+    nearc[1] = (double)sp->origin_y + 0.5 * ((double)a->y + b->y);
+    nearc[2] = (double)sp->origin_z + 0.5 * ((double)a->z + b->z);
+    farc[0]  = (double)sp->origin_x + 0.5 * ((double)c->x + d->x);
+    farc[1]  = (double)sp->origin_y + 0.5 * ((double)c->y + d->y);
+    farc[2]  = (double)sp->origin_z + 0.5 * ((double)c->z + d->z);
+    return 1;
+}
+int td5_track_span_type(int span)
+{
+    if (!s_span_array || span < 0 || span >= s_span_count) return -1;
+    return (int)s_span_array[span].span_type;
+}
+/* The next span down the road: a corridor's last span (type 10) -> the main span it joins, the ring's last span ->
+ * 0 on a circuit, a fork span -> the main road (span + 1). -1 = the road ends (point-to-point ring, end of table). */
+int td5_track_span_succ(int span)
+{
+    const int ring = g_td5.track_span_ring_length;
+    int d;
+    if (!s_span_array || span < 0 || span >= s_span_count) return -1;
+    if (s_span_array[span].span_type == 10) {
+        d = (int)s_span_array[span].link_next;
+        return (d >= 0 && d < s_span_count) ? d : -1;
+    }
+    d = span + 1;
+    if (ring > 0 && ring <= s_span_count && span < ring && d >= ring)
+        return g_td5.track_type == TD5_TRACK_CIRCUIT ? 0 : -1;
+    return d < s_span_count ? d : -1;
+}
+/* The span before: a corridor's first span (type 9) -> the fork span it leaves, the ring's first span -> the last on a
+ * circuit. -1 = none (start of a point-to-point ring; a span that follows another corridor's end in the table). */
+int td5_track_span_pred(int span)
+{
+    const int ring = g_td5.track_span_ring_length;
+    int d;
+    if (!s_span_array || span < 0 || span >= s_span_count) return -1;
+    if (s_span_array[span].span_type == 9) {
+        d = (int)s_span_array[span].link_prev;
+        return (d >= 0 && d < s_span_count) ? d : -1;
+    }
+    if (span == 0)
+        return (g_td5.track_type == TD5_TRACK_CIRCUIT && ring > 1 && ring <= s_span_count) ? ring - 1 : -1;
+    d = span - 1;
+    if (ring > 0 && span >= ring && (span == ring || s_span_array[d].span_type == 10)) return -1;
+    return d;
+}
+
 static int resolve_neighbor(int span_idx, int *sub_lane, uint8_t crossing_bit,
                             int32_t pos_x, int32_t pos_z)
 {

@@ -45,7 +45,8 @@ def log_counts(rd):
         for ln in open(p, errors="replace"):
             m = re.search(r"\] ([\w-]+): branch stalls (\d+) .*main-road stalls (\d+) -> (PASS|FAIL)", ln)
             if m:
-                res[m.group(1)] = (m.group(4), int(m.group(2)), int(m.group(3)))
+                me = re.search(r"branch entries (\d+)", ln)   # [round I ID] corridor entries, for the 3% rate and the "entries within 10%" rule
+                res[m.group(1)] = (m.group(4), int(m.group(2)), int(m.group(3)), int(me.group(1)) if me else -1)
     return res
 
 def stall_ticks(rd):

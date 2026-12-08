@@ -661,6 +661,226 @@ void td5_ai_line_build(int ring, int circuit, const float *lo, const float *hi, 
     }
 }
 
+/* ===== [round I ID item 1] CREST SPEED LIMIT ================================
+ * The racing line's speed profile knows the road's plan (line radius), not its height. Measured (round H HA
+ * dossier, round I verify/id_crest.py + the id_air flight log): on the TD6 tracks cars leave the ground at a
+ * crest and come down on the next hazard. Cape Hatteras reverse: a dune at spans 676-678 (the slope goes from
+ * +0.16 to -0.20 in three spans) taken at 367 u/t = 28 ticks in the air, then a second crest at 683-684 and the
+ * corridor's lane drops at 688 / 690 / 692; London forward corridor 2491-2508: kinks of 0.14 / 0.17 at 2497 / 2503,
+ * the corridor ends at 2508; Switzerland forward: 365 (a lane ends ON the crest), 369, 372-373, lanes end at
+ * 375-378.
+ *
+ * Model. The strip is flat quads, so a crest is a KINK between two spans: the road's slope drops by dth. A car
+ * crossing it at v (u/t) leaves along the incoming slope and comes down where its parabola (gravity g, the race's
+ * own: g_gravity_constant / 256 u/t^2) meets the road again; over one kink that is 2 v^2 dth / g further on, and
+ * the walk below follows the real profile span by span, so a crest spread over several spans or a landing on an
+ * up-slope are measured, not assumed. In the air the car neither steers nor brakes.
+ *
+ * Rule (no per-track numbers). At a kink the allowed speed is the highest v for which
+ *   (i)  the flight plus SETTLE ticks of rolling ends before the first HAZARD ahead (a flight shorter than
+ *        IGNORE ticks is a hop and never limits: the first cut ignored only flights under 700 units, limited
+ *        218 of London's 240 crests and 120 of Switzerland's 120, and cost Switzerland reverse 13.5% of its
+ *        race time), and
+ *   (ii) every later limit can still be met braking ON THE GROUND from the landing point (a second crest right
+ *        after the landing: Cape 683 after 677).
+ *   (iii) the car, which flies straight, comes down no further than DRIFT % of the road's width from the line it
+ *        would have driven (a crest in or before a bend).
+ * A HAZARD is geometry only: the far end of a fork span (type 8, the divider's nose) or of a corridor's last span
+ * (type 10), and the far end of a span from which the road loses NARROW % of its width within 4 spans (Cape
+ * Hatteras reverse 688-692: 7 lanes to 4; a single lane that ends on a road that keeps its width is not one: the
+ * TD6 strips have such a span every few spans). A crest with none of this inside its landing distance is left
+ * alone: the field may fly there as the original's did. Then the usual backward braking pass.
+ *
+ * Knobs (TD5RE_AI_CREST itself, the track scope, is read by td5_ai.c):
+ *   TD5RE_AI_CREST_SETTLE   ticks on the ground the car needs after a landing before a hazard (default 20)
+ *   TD5RE_AI_CREST_IGNORE   a flight shorter than this many ticks never limits (default 6)
+ *   TD5RE_AI_CREST_NARROW   width loss within 4 spans that makes a narrowing road a hazard, % (default 20)
+ *   TD5RE_AI_CREST_DRIFT    sideways distance from the road's line at the landing, % of the road width (default
+ *                           25; 0 = rule (iii) off)
+ *   TD5RE_AI_CREST_BRAKE    braking decel on the ground, 1/100 u/t^2 (default 400 = the racing line's)
+ *   TD5RE_AI_CREST_FLOOR    the limit is never under this, u/t (default 140)
+ *   TD5RE_AI_CREST_DUMP=1   DEV: one log line per limited crest
+ * ========================================================================== */
+#define CREST_CHAIN 64          /* spans looked at past a kink */
+static int    s_cr_n;           /* spans in the table, 0 = no table */
+static float *s_cr_v;           /* allowed speed per raw span (LINE_VREF = no limit) */
+
+void td5_ai_crest_clear(void) { free(s_cr_v); s_cr_v = NULL; s_cr_n = 0; }
+double td5_ai_crest_speed(int span_raw)
+{
+    return (s_cr_n > 0 && span_raw >= 0 && span_raw < s_cr_n) ? (double)s_cr_v[span_raw] : -1.0;
+}
+
+/* Flight off the kink at the start of chain[0]: the car leaves along slope m0 at speed v; returns the distance (track
+ * units along the road) at which its parabola meets the road again. cs[] / cl[] = slope and length of the chain's
+ * spans. Past the chain's end the flight counts as the chain's length. */
+static double crest_flight(double v, double g, double m0, const double *cs, const double *cl, int nc)
+{
+    const double A = g / (2.0 * v * v);
+    double x0 = 0.0, h0 = 0.0;      /* start of the chain span: distance from the kink, road height there */
+    int k;
+    for (k = 0; k < nc; k++) {
+        /* y_par(x) - y_road(x) = -A x^2 + (m0 - m) x - (h0 - m x0) = 0 on [x0, x0 + len] */
+        const double m = cs[k], B = m0 - m, C = -(h0 - m * x0);
+        const double disc = B * B + 4.0 * A * C;
+        if (disc >= 0.0) {
+            const double x = (B + sqrt(disc)) / (2.0 * A);      /* the far root: where the car comes down */
+            if (x <= x0 + cl[k] + 1e-6) return x > x0 ? x : x0;
+        } else if (k > 0) {
+            return x0;      /* already under the road at this span's start (numerical): landed */
+        }
+        h0 += m * cl[k]; x0 += cl[k];
+    }
+    return x0;
+}
+
+void td5_ai_crest_build(int gravity_fp8, int verbose)
+{
+    const int n = td5_track_get_span_count();
+    const double g = (double)gravity_fp8 / 256.0;
+    const double settle = (double)td5_env_int("TD5RE_AI_CREST_SETTLE", 20, 0, 200);
+    const double ignore = (double)td5_env_int("TD5RE_AI_CREST_IGNORE", 6, 0, 200);
+    const double narrow = 1.0 - (double)td5_env_int("TD5RE_AI_CREST_NARROW", 20, 1, 90) / 100.0;
+    const double drift  = (double)td5_env_int("TD5RE_AI_CREST_DRIFT", 25, 0, 100) / 100.0;
+    const double brake  = (double)td5_env_int("TD5RE_AI_CREST_BRAKE", 400, 50, 4000) / 100.0;
+    const double vfloor = (double)td5_env_int("TD5RE_AI_CREST_FLOOR", 140, 0, 1024);
+    const int    dump   = td5_env_flag_off("TD5RE_AI_CREST_DUMP");
+    double *slope, *len, *wid, *nx, *nz, *ux, *uz;
+    int *succ, *pred;
+    unsigned char *haz, *ok;
+    int s, pass, kinks = 0, capped = 0, smin = -1;
+    double vmin = LINE_VREF;
+    td5_ai_crest_clear();
+    if (n < 8 || g <= 0.0) return;
+    slope = (double *)malloc((size_t)n * sizeof(double));
+    len   = (double *)malloc((size_t)n * sizeof(double));
+    wid   = (double *)malloc((size_t)n * sizeof(double));
+    succ  = (int *)malloc((size_t)n * sizeof(int));
+    pred  = (int *)malloc((size_t)n * sizeof(int));
+    nx    = (double *)malloc((size_t)n * sizeof(double));     /* near-row centre */
+    nz    = (double *)malloc((size_t)n * sizeof(double));
+    ux    = (double *)malloc((size_t)n * sizeof(double));     /* unit direction near -> far centre */
+    uz    = (double *)malloc((size_t)n * sizeof(double));
+    haz   = (unsigned char *)calloc((size_t)n, 1);
+    ok    = (unsigned char *)calloc((size_t)n, 1);
+    s_cr_v = (float *)malloc((size_t)n * sizeof(float));
+    if (!slope || !len || !wid || !succ || !pred || !nx || !nz || !ux || !uz || !haz || !ok || !s_cr_v) {
+        free(slope); free(len); free(wid); free(succ); free(pred); free(nx); free(nz); free(ux); free(uz); free(haz); free(ok);
+        td5_ai_crest_clear();
+        return;
+    }
+    for (s = 0; s < n; s++) {
+        double a[3], b[3], dx, dz;
+        int lx, lz, rx, rz;
+        s_cr_v[s] = (float)LINE_VREF;
+        succ[s] = td5_track_span_succ(s);
+        pred[s] = td5_track_span_pred(s);
+        slope[s] = 0.0; len[s] = 1500.0; wid[s] = 0.0; nx[s] = nz[s] = 0.0; ux[s] = 0.0; uz[s] = 1.0;
+        if (!td5_track_span_row_centres(s, a, b)) continue;
+        dx = b[0] - a[0]; dz = b[2] - a[2];
+        len[s] = sqrt(dx * dx + dz * dz);
+        if (len[s] < 100.0 || len[s] > 6000.0) { len[s] = len[s] < 100.0 ? 100.0 : 6000.0; continue; }   /* a degenerate / filler span */
+        slope[s] = (b[1] - a[1]) / len[s];
+        nx[s] = a[0]; nz[s] = a[2]; ux[s] = dx / len[s]; uz[s] = dz / len[s];
+        if (td5_track_get_span_route_frame(s, &lx, &lz, &rx, &rz))
+            wid[s] = sqrt(((double)rx - lx) * ((double)rx - lx) + ((double)rz - lz) * ((double)rz - lz));
+        ok[s] = 1;
+    }
+    for (s = 0; s < n; s++) {       /* hazards */
+        const int t = td5_track_span_type(s);
+        int q = s, k;
+        if (!ok[s]) continue;
+        if (t == 8 || t == 10) { haz[s] = 1; continue; }       /* at the span's far end */
+        for (k = 0; k < 4; k++) {                              /* the road narrows from here */
+            const int tq = td5_track_span_type(q);
+            if (tq == 8 || tq == 10) break;                    /* a fork / corridor end: another road beyond */
+            q = succ[q];
+            if (q < 0 || !ok[q] || td5_track_span_type(q) == 11) break;
+            if (wid[s] > 1.0 && wid[q] < narrow * wid[s]) { haz[s] = 2; break; }
+        }
+    }
+    for (pass = 0; pass < 3; pass++) {
+        kinks = 0;
+        for (s = n - 1; s >= 0; s--) {
+            const int p = pred[s];
+            double cs[CREST_CHAIN], cl[CREST_CHAIN], cd[CREST_CHAIN];   /* slope, length, distance to the span's start */
+            int cq[CREST_CHAIN], nc = 0, q, k, hz = -1;
+            double dth, lo, hi, d = 0.0, vcap, hzd = 0.0;
+            int it;
+            if (!ok[s] || p < 0 || !ok[p]) { s_cr_v[s] = (float)LINE_VREF; continue; }
+            dth = slope[p] - slope[s];
+            if (dth < 0.02) { s_cr_v[s] = (float)LINE_VREF; continue; }     /* not a crest (under ~1 degree) */
+            kinks++;
+            for (q = s, d = 0.0; q >= 0 && nc < CREST_CHAIN; q = succ[q]) {
+                if (!ok[q]) break;
+                cq[nc] = q; cs[nc] = slope[q]; cl[nc] = len[q]; cd[nc] = d;
+                if (hz < 0 && haz[q]) { hz = nc; hzd = d + len[q]; }
+                d += len[q]; nc++;
+                if (nc > 1 && q == s) break;
+            }
+            /* highest v in [vfloor, VREF] that meets (i) and (ii): both get harder as v grows */
+            lo = vfloor; hi = LINE_VREF; vcap = LINE_VREF;
+            for (it = 0; it < 24; it++) {
+                const double v = it == 0 ? LINE_VREF : 0.5 * (lo + hi);
+                const double fl = crest_flight(v, g, slope[p], cs, cl, nc);
+                int good = 1;
+                if (fl >= ignore * v) {
+                    if (hz >= 0 && fl + v * settle > hzd) good = 0;
+                    if (good && drift > 0.0) {      /* (iii) where the straight flight comes down against the road's line */
+                        for (k = nc - 1; k > 0 && cd[k] > fl; k--) { }
+                        {
+                            const int ql = cq[k];
+                            const double t = fl - cd[k];
+                            const double rxp = nx[ql] + ux[ql] * t - nx[s], rzp = nz[ql] + uz[ql] * t - nz[s];
+                            double off = ux[p] * rzp - uz[p] * rxp;
+                            if (off < 0.0) off = -off;
+                            if (wid[ql] > 1.0 && off > drift * wid[ql]) good = 0;
+                        }
+                    }
+                    for (k = 1; good && k < nc; k++) {
+                        const double c = (double)s_cr_v[cq[k]];
+                        if (c < v) {
+                            const double room = cd[k] - fl;
+                            if (v * v > c * c + 2.0 * brake * (room > 0.0 ? room : 0.0)) good = 0;
+                        }
+                    }
+                }
+                if (it == 0) { if (good) break; vcap = vfloor; continue; }
+                if (good) { lo = v; vcap = v; } else hi = v;
+            }
+            s_cr_v[s] = (float)vcap;
+            if (pass == 2 && vcap < LINE_VREF - 1.0) {
+                capped++;
+                if (vcap < vmin) { vmin = vcap; smin = s; }
+                if (dump)
+                    TD5_LOG_I(LOG_TAG, "crest: span=%d kink=%.3f (slope %.3f -> %.3f) limit=%.0f u/t, flight there %.0f units; "
+                              "hazard %s at span %d, %.0f units on", s, dth, slope[p], slope[s], vcap,
+                              crest_flight(vcap, g, slope[p], cs, cl, nc),
+                              hz < 0 ? "none (a bend, or a later limit)" : haz[cq[hz]] == 2 ? "narrower road" :
+                              td5_track_span_type(cq[hz]) == 8 ? "fork" : "corridor end",
+                              hz < 0 ? -1 : cq[hz], hz < 0 ? 0.0 : hzd);
+            }
+        }
+    }
+    {   /* backward braking pass on the ground: v[s] <= sqrt(v[succ]^2 + 2 a len[s]) */
+        int p2;
+        for (p2 = 0; p2 < 3; p2++)
+            for (s = n - 1; s >= 0; s--) {
+                const int q = succ[s];
+                double lim;
+                if (q < 0) continue;
+                lim = sqrt((double)s_cr_v[q] * (double)s_cr_v[q] + 2.0 * brake * len[s]);
+                if (lim < (double)s_cr_v[s]) s_cr_v[s] = (float)lim;
+            }
+    }
+    s_cr_n = n;
+    if (verbose)
+        TD5_LOG_I(LOG_TAG, "crest: %d spans, %d crests (slope drop >= 0.02), %d limited by a hazard in their landing distance "
+                  "(lowest %.0f u/t at span %d); g=%.2f u/t^2 settle=%.0f ticks ignore=%.0f ticks drift=%.0f%% brake=%.2f floor=%.0f",
+                  n, kinks, capped, capped ? vmin : 0.0, smin, g, settle, ignore, drift * 100.0, brake, vfloor);
+    free(slope); free(len); free(wid); free(succ); free(pred); free(nx); free(nz); free(ux); free(uz); free(haz); free(ok);
+}
+
 /* ------------------------------------------------------------------------
  * DEV stats: read-only observation of the racers for the evidence table.
  * ---------------------------------------------------------------------- */

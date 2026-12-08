@@ -792,6 +792,7 @@ static void  td5_ai_smart_race_init(void);       /* per-race skill + seeds */
 static void  td5_ai_smart_lane_bias(int slot);   /* writes RS_TRACK_OFFSET_BIAS */
 static void  td5_ai_smart_speed(int slot);       /* post-modulates throttle/brake */
 static void  ai_smart_line_race_init(void);      /* [round Z ZC] racing line build */
+static void  ai_crest_race_init(void);           /* [round I ID item 1] crest speed limit */
 static void  td5_ai_smart_branch(int slot);      /* strategic junction selector */
  int   td5_ai_smart_traffic_lane(int slot, int target_span,
                                         int lane_count, int base_sub_lane,
@@ -3146,6 +3147,7 @@ void td5_ai_init_race_actor_runtime(void) {
               s_corr_exit_aim);
     if (td5_ai_mode() != TD5_AI_MODE_CLASSIC) td5_ai_smart_race_init();
     ai_smart_line_race_init();   /* [round Z ZC] after the smart init; clears in CLASSIC */
+    ai_crest_race_init();        /* [round I ID item 1] */
     td5_ai_line_stats_reset();
     /* [CONFIRMED @ InitializeRaceActorRuntime 0x00432E60 reads gRaceDifficultyTier
      * @ 0x00463210 throughout the Layer-2 decision tree.] The port previously
@@ -6722,6 +6724,43 @@ static void td5_ai_smart_branch(int slot) {
                     else if (s_sc_mode == 2) take = 1;
                     TD5_LOG_I(LOG_TAG, "ai_shortcut_commit: slot=%d fork=%d take=%d mode=%d", slot, s, take, s_sc_mode);
                 }
+                /* [round I ID item 2] FORK REACH. A fork roll the car cannot reach in the road that is left becomes the
+                 * side it is on. MEASURED (stall dossier, g1-branch-london-fwd, 3 seeds, corridor mouths 2156 / 2208 /
+                 * 2222 / 2322): London's corridors follow each other 5 spans apart (rejoin 563, fork 568). A car that
+                 * comes off one corridor is on the high lanes (u 0.70..0.83 of a 16000-unit road), sees the next fork
+                 * only then (the scan is raw span + d: nothing is seen from a corridor), rolls "stay", is pulled to
+                 * 0.18, crosses 3400 units in 4 spans (64% sideways per unit ahead, 45 degrees to the road at 240 u/t),
+                 * is still right of the divider on the fork span, and the walker puts it in the corridor's left lane
+                 * heading into the divider wall: 250 u/t to 4. 4 of the 5 mouth stalls of the dossier are this car.
+                 * The same test is one part of round H's fork gate (TD5RE_AI_FORK_GATE_FLIP), which was only measured
+                 * together with the gate's hold on the target; here it stands alone, with no hold and no room rule.
+                 * TD5RE_AI_FORK_REACH: 0 off, 1 TD6 tracks (default), 2 every shipped track;
+                 * TD5RE_AI_FORK_REACH_SLOPE: sideways % per unit of road left that a car can still cross (25). */
+                {
+                    static int s_reach = -1, s_reach_slope = 25;
+                    if (s_reach < 0) {
+                        s_reach = td5_env_int("TD5RE_AI_FORK_REACH", 1, 0, 2);
+                        s_reach_slope = td5_env_int("TD5RE_AI_FORK_REACH_SLOPE", 25, 1, 200);
+                        TD5_LOG_I(LOG_TAG, "fork reach: TD5RE_AI_FORK_REACH=%d slope %d%%", s_reach, s_reach_slope);
+                    }
+                    if (stype == 8 && !s_corr_on && (s_reach >= 2 || (s_reach == 1 && g_active_td6_level > 0))) {
+                        int gm = 0;
+                        double flx, flz, fex, fez, fw;
+                        if (td5_track_fork_split(s, &gm, NULL) && smart_span_frame(span, &flx, &flz, &fex, &fez, &fw) && fw > 1.0) {
+                            const double e = td5_track_lane_edge_on(span, s, gm);
+                            if (e > 0.0 && e < (double)td5_track_row_lanes(span)) {
+                                const double ub = td5_track_lane_to_u(span, e), us = smart_actor_u(actor, span), m = 700.0 / fw;
+                                const double need = (take ? (ub + m - us) : (us - (ub - m))) * fw;   /* units sideways */
+                                const double left = d > 0 ? (double)d * 1300.0 : 400.0;              /* units of road */
+                                if (need > (double)s_reach_slope * 0.01 * left) {
+                                    TD5_LOG_I(LOG_TAG, "ai_fork_reach: slot=%d fork=%d rolled %s, %d units across with %d spans to go -> %s",
+                                              slot, s, take ? "take" : "stay", (int)need, d, take ? "stays" : "takes");
+                                    take = !take;
+                                }
+                            }
+                        }
+                    }
+                }
                 /* [round H HA step 2] a roll the car cannot reach flips to the side it is on */
                 if (gate_track && s_gate_flip && stype == 8) {
                     int gm = 0;
@@ -8069,6 +8108,47 @@ static void ai_line_speed_cap(int slot)
     }
 }
 
+/* ===== [round I ID item 1] CREST SPEED CAP ==================================
+ * The speed td5_ai_crest_speed allows at the car's RAW span (ring and corridors: a corridor has no racing line), so a
+ * jump off a crest lands and settles before the next hazard (td5_ai_line.c, CREST SPEED LIMIT). Compared with the
+ * car's own forward speed. Runs LAST, after the line cap, and only ever lowers: brake well over, lift over, taper
+ * near. The table is built on the first tick of the race, when the race's gravity (difficulty) is set.
+ * TD5RE_AI_CREST: 0 = off, 1 = TD6 tracks (default: where it was measured), 2 = every track. */
+static int s_crest_mode = -1, s_crest_built = 0;
+static void ai_crest_race_init(void)
+{
+    if (s_crest_mode < 0) s_crest_mode = td5_env_int("TD5RE_AI_CREST", 1, 0, 2);
+    s_crest_built = 0;
+    td5_ai_crest_clear();
+}
+static void ai_crest_speed_cap(int slot)
+{
+    char *actor;
+    double allow, v;
+    int16_t thr;
+    if (s_crest_mode <= 0 || (s_crest_mode == 1 && g_active_td6_level <= 0)) return;
+    if (slot < 0 || slot >= g_traffic_slot_base) return;
+    if (!s_crest_built) {
+        s_crest_built = 1;
+        td5_ai_crest_build((int)td5_physics_dbg_get_gravity_constant(), 1);
+    }
+    actor = actor_ptr(slot);
+    allow = td5_ai_crest_speed((int)ACTOR_I16(actor, ACTOR_SPAN_RAW));
+    if (allow <= 0.0 || allow >= 1023.0) return;
+    v = (double)(ACTOR_I32(actor, ACTOR_LONGITUDINAL_SPEED) >> 8);
+    thr = ACTOR_I16(actor, ACTOR_ENCOUNTER_STEER);
+    if (v > allow * 1.06) {
+        ACTOR_U8(actor, ACTOR_BRAKE_FLAG)       = 1;
+        ACTOR_I16(actor, ACTOR_ENCOUNTER_STEER) = (int16_t)0xFF00;
+        ACTOR_U8(actor, ACTOR_THROTTLE_STATE)   = 1;
+    } else if (v > allow) {
+        if (thr > 0) ACTOR_I16(actor, ACTOR_ENCOUNTER_STEER) = 0;     /* lift */
+    } else if (v > allow * 0.94 && thr > 0) {
+        const double k = (allow - v) / (0.06 * allow);                /* 1 at 0.94, 0 at 1.0 */
+        ACTOR_I16(actor, ACTOR_ENCOUNTER_STEER) = (int16_t)((double)thr * k);
+    }
+}
+
 static void td5_ai_smart_speed_core(int slot) {
     char *actor = actor_ptr(slot);
     int span_count = td5_track_get_span_count();
@@ -8279,6 +8359,7 @@ static void td5_ai_smart_speed(int slot) {
             ai_gov_apply(slot, (int)ACTOR_I16(actor, ACTOR_SPAN_RAW), span_count);
     }
     ai_line_speed_cap(slot);
+    ai_crest_speed_cap(slot);   /* [round I ID item 1] */
 }
 
 /* Gentle symmetric catch-up leash. Returns 1 and writes *out_modifier to be
