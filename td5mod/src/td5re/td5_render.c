@@ -1003,16 +1003,18 @@ float s_banner_vshift_x    = 0.0f;
  * road. 1.0 = no scaling (every non-drag track, and the reset state). Set at the
  * top of the level pass, applied in td5_render_transform_mesh_vertices, reset to
  * 1.0 after the pass so it never leaks into car / sky / HUD transforms. */
-float s_drag_road_scale    = 1.0f;
+__thread float s_drag_road_scale = 1.0f;   /* [round I IB item 7] per thread: see s_dl_z_offset */
 
 /* [DRAG STADIUM EXTEND] When non-zero, td5_render_span_display_list draws the
  * block shifted by this much render-float Z (added to BOTH the frustum-cull
  * centre and the origin translation). Used by td5_render_drag_stadium_extension()
  * to TILE a clean mid-stadium block (road+stands) down the extended drag straight,
  * since the baked stadium scenery ends at ~span 240. Set→render→reset synchronously
- * around each copy; single-screen drag only (a concurrent split-screen pane could
- * race it — acceptable for now). */
-float s_dl_z_offset        = 0.0f;
+ * around each copy. [round I IB item 7] __thread, like g_rs: with ThreadedPanes the
+ * split-screen panes record on td5_jobs workers at the same time, and one pane's
+ * offset (or road widen above) leaked into another pane's span walk. Each pane sets,
+ * renders and resets on its own thread, so a per-thread copy is exact. */
+__thread float s_dl_z_offset = 0.0f;
 /* [DRAG FINISH GANTRY] level030's finish gantry mesh (MODELS.DAT dl 26 / sub 0) and
  * its rendered-Z centroid, resolved once per level. Suppressed at its original
  * position and re-drawn at the relocated finish. Defined near the finish helpers. */
