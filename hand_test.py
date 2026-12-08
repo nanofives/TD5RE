@@ -510,8 +510,16 @@ entry("hc-rt-colour", **raw("td5re.exe --Roam=1 --RoamSpawn=-34.922429,-57.95354
 entry("hc-stuck-traffic", **raw("td5re.exe --Roam=1 --RoamSpawn=-34.9086,-57.9263 --SkipIntro=1 --Windowed=1 "
                                 "--SFXVolume=0 --MusicVolume=0 --RadioVolume=0", 12))
 
+# ---- round I IB: split-screen voices, RENDER SCALE menus, anisotropic filtering, FULLSCREEN
+entry("ib-split-voices", **raw("td5re.exe --AutoRace=1 --SkipIntro=1 --DefaultTrack=0 --DefaultPlayers=2 --MpMode=0 "
+                               "--MpAiPlayers=1 --PlayerIsAI=1 --DefaultOpponents=4 --Traffic=0 --Cops=0 --Windowed=1", 14))
+entry("ib-fe-scale50", **raw("td5re.exe --SkipIntro=1 --RenderScale=50 --Windowed=1 --Width=1280 --Height=720", 8))
+entry("ib-aniso", **raw("td5re.exe --AutoRace=1 --SkipIntro=1 --DefaultTrack=0 --PlayerIsAI=1 --DefaultOpponents=0 "
+                        "--Traffic=0 --Cops=0 --Windowed=1 --Width=1280 --Height=720", 6))
+entry("ib-fullscreen", **raw("td5re.exe --SkipIntro=1 --WindowMode=0 --Width=1280 --Height=720", 8))
+
 # DOC ORDER (round H integration): entry k of docs/HAND_TESTS.md is ORDER[k-1]
-ORDER = ["at-landmarks", "he-pavement", "at-roundabout", "he-ra-gap", "at-shortcut", "at-divided", "at-arch", "at-builtpiece", "wreck-push", "rain-moscow", "hb-ai-brakes", "carbody-high", "carbody-medium", "bench-target", "roam-rt-high", "roam-rt-notice", "hc-rt-colour", "roam-park", "roam-opp9", "roam-replay", "roam-tt-ghost", "net-drop", "net-rejoin", "net-mods", "smart-blueridge", "smart-honolulu", "hb-pelton", "ha-london-walls", "shadow-size", "roam-shadow-low", "roam-rain", "hc-stuck-traffic", "net-lan"]   # CORE 1-24, OPTIONAL 25-33
+ORDER = ["at-landmarks", "he-pavement", "at-roundabout", "he-ra-gap", "at-shortcut", "at-divided", "at-arch", "at-builtpiece", "wreck-push", "rain-moscow", "hb-ai-brakes", "carbody-high", "carbody-medium", "bench-target", "roam-rt-high", "roam-rt-notice", "hc-rt-colour", "roam-park", "roam-opp9", "roam-replay", "roam-tt-ghost", "net-drop", "net-rejoin", "net-mods", "smart-blueridge", "smart-honolulu", "hb-pelton", "ha-london-walls", "shadow-size", "roam-shadow-low", "roam-rain", "hc-stuck-traffic", "net-lan", "ib-split-voices", "ib-fe-scale50", "ib-aniso", "ib-fullscreen"]   # CORE 1-24, OPTIONAL 25-37
 assert sorted(ORDER) == sorted(ENTRIES), sorted(set(ENTRIES) ^ set(ORDER))
 ENTRIES = {k: ENTRIES[k] for k in ORDER}
 
