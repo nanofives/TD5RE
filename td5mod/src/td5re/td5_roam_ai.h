@@ -130,6 +130,7 @@ int  td5_roam_ai_car_info(int k, int *slot, long *finish_ticks, long *still_max,
 /* The player's grid spot this race (PLACE frame, yaw). START plus the spots behind it are one grid; the
  * player draws a spot at random (TD5RE_ROAM_GRID_PLAYER=0..5 fixes it, 0 = pole). 0 without opponents. */
 int  td5_roam_ai_player_grid(int32_t *px, int32_t *pz, int *yaw12);
+int  td5_roam_ai_path_spot(double back_m, double lat_m, int32_t *px, int32_t *pz, int *yaw12);   /* [round I IB3] a car-sized spot on the path behind START */
 /* [roam RA] Human h's grid spot (h = 0: the player's above). The humans of a split-screen race take consecutive
  * spots of the same grid from the drawn one on; built even with no opponents when there are 2+ humans. A human
  * that is a simulated test player (td5_roam_human_ai_driven) is then driven by this module's driver (a PILOT: it
