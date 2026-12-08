@@ -11250,6 +11250,7 @@ static void tick_pending_finish_timer(int slot) {
  * ======================================================================== */
 
 static void advance_pending_finish_state(int slot, uint32_t sim_delta) {
+    (void)sim_delta;   /* unused in this body (round I IB item 11: -Wunused-parameter) */
     ActorRaceMetric *m = &s_metrics[slot];
     TD5_Actor *actor = td5_game_get_actor(slot);
 

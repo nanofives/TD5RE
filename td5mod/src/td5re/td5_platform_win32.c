@@ -3533,12 +3533,12 @@ void td5_plat_render_begin_scene(void)
 
     if (!Backend_HasDevice() || !Backend_HasContext()) return;
 
-    vp_w = (int)((g_backend.backbuffer && g_backend.backbuffer->width)
-        ? g_backend.backbuffer->width
-        : g_backend.width);
-    vp_h = (int)((g_backend.backbuffer && g_backend.backbuffer->height)
-        ? g_backend.backbuffer->height
-        : g_backend.height);
+    vp_w = (g_backend.backbuffer && g_backend.backbuffer->width)
+        ? (int)g_backend.backbuffer->width
+        : (int)g_backend.width;
+    vp_h = (g_backend.backbuffer && g_backend.backbuffer->height)
+        ? (int)g_backend.backbuffer->height
+        : (int)g_backend.height;
 
     /* Bind backbuffer as render target so draw calls land on the surface
      * that Backend_CompositeAndPresent reads, not the swap chain. */
@@ -5007,10 +5007,10 @@ void td5_plat_render_set_clip_rect(int left, int top, int right, int bottom)
 
     /* Clamp to render target dimensions so we never set an invalid rect. */
     int rt_w = (g_backend.backbuffer && g_backend.backbuffer->width)
-             ? g_backend.backbuffer->width
+             ? (int)g_backend.backbuffer->width
              : (int)g_backend.width;
     int rt_h = (g_backend.backbuffer && g_backend.backbuffer->height)
-             ? g_backend.backbuffer->height
+             ? (int)g_backend.backbuffer->height
              : (int)g_backend.height;
 
     if (left < 0)            left   = 0;

@@ -1252,8 +1252,7 @@ int td5_asset_read_entry(TD5_Archive *arc, const char *name,
     TD5_File *f = td5_plat_file_open(arc->path, "rb");
     if (!f) return -1;
 
-    if ((int64_t)e->local_header_offset < 0 ||
-        (int64_t)e->local_header_offset >= td5_plat_file_size(f)) {
+    if ((int64_t)e->local_header_offset >= td5_plat_file_size(f)) {   /* the offset is unsigned: never < 0 */
         TD5_LOG_E(LOG_TAG, "entry local header out of range: %s in %s offset=%u",
                   name, arc->path, (unsigned int)e->local_header_offset);
         td5_plat_file_close(f);

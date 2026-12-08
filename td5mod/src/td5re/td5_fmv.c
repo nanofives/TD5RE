@@ -138,10 +138,7 @@ static HRESULT fmv_get_attribute_size(IMFAttributes *pattr,
 /* For CoInitializeEx */
 #include <objbase.h>
 
-#pragma comment(lib, "mfplat.lib")
-#pragma comment(lib, "mfreadwrite.lib")
-#pragma comment(lib, "mfuuid.lib")
-#pragma comment(lib, "ole32.lib")
+/* mfplat / mfreadwrite / mfuuid / ole32 are linked through link_libs.txt (MinGW ignores #pragma comment(lib)). */
 
 /* ========================================================================
  * Module State

@@ -7073,7 +7073,7 @@ static void st_tick_races(uint32_t now)
                 }
                 /* [round I IB] the i-row's own verdict (td5_ib_test.c), merged like the police one */
                 if (sc->ib_check) {
-                    char ibn[160];
+                    char ibn[120];   /* = note: no truncation warning */
                     const int ibs = td5_ib_test_verdict(ibn, sizeof ibn);
                     if (ibs > status || status == ST_PASS) {
                         if (ibs > status) status = ibs;
