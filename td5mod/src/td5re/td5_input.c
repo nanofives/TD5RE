@@ -1483,14 +1483,10 @@ void td5_input_update_player_control(int slot)
 
     uint32_t bits = s_control_bits[slot];
 
-    /*
-     * Read external actor state that the original code accesses.
-     * In the full port these come from the physics/actor module.
-     * For now we use the local control state arrays.
-     */
-
-    /* Stunned flag: bit 28 clear -> stunned=1, set -> stunned=0.
-     * Original: actor+0x378 = ~(bits >> 28) & 1 */
+    /* NOS cooldown ticks down once per control update (the boost re-arms at 0,
+     * see the NOS block below). The bit-28 auto-gearbox / stunned flag
+     * (actor+0x378 = ~(bits >> 28) & 1) is written back with the rest of the
+     * actor fields at the end of this function. */
     s_nos_cooldown[slot] = (uint8_t)((s_nos_cooldown[slot] > 0) ?
                                       s_nos_cooldown[slot] - 1 : 0);
 
@@ -2307,8 +2303,18 @@ void td5_input_update_player_control(int slot)
                 int stop_span = g_td5.ini.auto_throttle_stop_span;
                 int cur_span  = (int)*(int16_t *)(a + 0x80);
                 if (stop_span > 0 && cur_span >= stop_span) {
-                    s_throttle[slot] = 0;
-                    s_brake[slot]    = 0x100;
+                    /* [round I IB item 1] Brake for real. s_brake is a uint8_t
+                     * flag, so the old `= 0x100` stored 0 (no brake), and with
+                     * throttle 0 the brake path's force (brake_front * throttle
+                     * >> 8, td5_physics.c) is 0 anyway: the car only coasted.
+                     * Use the held-HANDBRAKE triple of the decode above
+                     * (throttle -256 + brake 1 + handbrake 1): full brake force,
+                     * and the handbrake keeps the port-only brake->REVERSE
+                     * hand-off from firing, so the car settles at rest instead
+                     * of backing away. Dev harness path only (AutoThrottle). */
+                    s_throttle[slot]  = (int16_t)0xFF00;
+                    s_brake[slot]     = 1;
+                    s_handbrake[slot] = 1;
                 } else {
                     s_throttle[slot] = g_td5.ini.auto_throttle_value
                                            ? (int16_t)g_td5.ini.auto_throttle_value : 0x100;

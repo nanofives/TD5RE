@@ -80,6 +80,7 @@
 #include "td5_roam_cops.h"    /* [roam F10] `roam-cops` rows: pursuit / escape / bust drive */
 #include "td5_roam_handoff.h" /* [integ Q] the FREE ROAM setup's TRAFFIC / COPS prefs */
 #include "td5_police.h"       /* [round H HH] `police` rows: the pursuit layer on a stock track */
+#include "td5_ib_test.h"      /* [round I IB] i1/i3/i4 rows (td5_ib_test.c) */
 #include "td5_render.h"  /* [CHAOS CO-OP] td5_render_actor_was_drawn (pane check)  */
 #include "td5_hud.h"     /* [round VC] finishing-place digit draw counter */
 #include "td5_asset.h"   /* [round Y YC] yc-montego-pool: the track-pool resolvers */
@@ -453,6 +454,8 @@ typedef struct {
     /* [round H HC] the free-roam traffic soak (roam 10/11) pinned: spawn at the Museo (ST_ROAM_MUSEO_*), traffic seed
      * hc_seed - 1 (0 = the drive's usual spawn and the knob seed). Row hc1-museo-traffic. */
     int hc_seed;
+    /* [round I IB] TD5_IB_TEST_* (td5_ib_test.c): 1 i1-stop-span, 3 i3-split-voices, 4 i4-fe-renderscale; 0 = none */
+    int ib_check;
 } RaceScenario;
 
 /* [round H HC] the Museo de La Plata spawn (Paseo del Bosque), where round G GA found the traffic faults */
@@ -1532,6 +1535,16 @@ static const RaceScenario k_races[] = {
     { .name="ze1-order-newcastle",         .track=5,  .car=-1, .game_type=0, .player_is_ai=1,
       .traffic=1, .opponents=-1, .difficulty=0, .checkpoint_timers=0, .mp_mode=-1,
       .car_damage=0, .lane_assist=0, .auto_gearbox=1, .natural_finish=1, .depth=ST_DEPTH_RUN_FINISH },
+    /* [round I IB item 1] the AutoThrottle stop-span brake (td5_ib_test.c): a human car on AutoThrottle, solo, no
+     * traffic; 20 spans past the start it must brake to rest within 3 s and stay at rest to the end (20 s race) */
+    { .name="i1-stop-span",                .track=0,  .car=-1, .game_type=0, .player_is_ai=0, .auto_throttle=1,
+      .traffic=0, .opponents=0, .difficulty=0, .checkpoint_timers=0, .mp_mode=-1,
+      .car_damage=0, .lane_assist=0, .auto_gearbox=1, .depth=ST_DEPTH_RUN_20S, .ib_check=1 },
+    /* [round I IB item 3] split-screen engine voices (td5_ib_test.c): 2 panes (1 human + 1 AI player) + 4 AI = 6 cars,
+     * 5 s of racing; no base / duplicate (second-viewport) sound slot pair may share one voice */
+    { .name="i3-split-voices",             .track=0,  .car=-1, .game_type=0, .player_is_ai=1,
+      .traffic=0, .opponents=4, .difficulty=0, .checkpoint_timers=0, .mp_mode=0, .mp_ai_players=1,
+      .car_damage=0, .lane_assist=0, .auto_gearbox=1, .ff=1, .depth=ST_DEPTH_RUN_5S, .ib_check=3 },
 };
 #define ST_RACE_COUNT  ((int)(sizeof(k_races) / sizeof(k_races[0])))
 static int s_t3_max_lap;   /* [round TA] t3-laps-shipped: highest lap the player completed */
@@ -3870,6 +3883,7 @@ static void st_reset_scenario_fields(void)
     st_drive_disarm();                                  /* [R1026 K] human-drive row knobs */
     st_roam_disarm();                                   /* [roam F2-D] drop an armed / running roam session */
     td5_police_test_disarm();                           /* [round H HH] */
+    td5_ib_test_disarm();                               /* [round I IB] */
     g_td5.ini.trace_fast_forward = s_base.fast_forward;
     /* [NEW SUITE] Only-sometimes-set overrides must not leak into the next row. */
     g_td5.ini.start_span_offset  = 0;
@@ -6886,6 +6900,7 @@ void td5_selftest_sim_tick(void)
     st_sim_sample(sc, tick);
     st_fb_park_tick(sc, tick - s_race_start_tick);   /* [round F FB] */
     st_fbv_tick(sc, tick - s_race_start_tick);       /* [round F FB] voice steal + [item 5] rain rows */
+    if (sc->ib_check) td5_ib_test_tick((long)(tick - s_race_start_tick));   /* [round I IB] */
     if (sc->cc_check == 1 || sc->cc_check == 4) {   /* [round F FB item 3] a scripted arrest through the ram path */
         static int s_done_start = -1;
         static const RaceScenario *s_done_sc;   /* the row + race the arrest was made in (rows can share a start tick) */
@@ -6965,6 +6980,7 @@ static void st_tick_races(uint32_t now)
             td5_police_test_arm(sc->police >= 3 ? sc->police   /* [round TB] TD5_POLICE_TEST_TB_* (3..5) */
                                 : sc->police == 2 ? TD5_POLICE_TEST_FULL : TD5_POLICE_TEST_SMOKE);
         }
+        if (sc->ib_check) td5_ib_test_arm(sc->ib_check);   /* [round I IB] after apply */
         g_td5.ini.auto_race = 1;      /* the MENU state consumes this next frame */
         s_race_launch_ms = now;
         s_sub = SS_RACE_WAIT_START;
@@ -7048,6 +7064,15 @@ static void st_tick_races(uint32_t now)
                     if (ps > status || status == ST_PASS) {
                         if (ps > status) status = ps;
                         snprintf(note, sizeof(note), "%s", pn);
+                    }
+                }
+                /* [round I IB] the i-row's own verdict (td5_ib_test.c), merged like the police one */
+                if (sc->ib_check) {
+                    char ibn[160];
+                    const int ibs = td5_ib_test_verdict(ibn, sizeof ibn);
+                    if (ibs > status || status == ST_PASS) {
+                        if (ibs > status) status = ibs;
+                        snprintf(note, sizeof(note), "%s", ibn);
                     }
                 }
                 /* [roam F2-D] the roam drive's verdict (captured while the race was live) */
