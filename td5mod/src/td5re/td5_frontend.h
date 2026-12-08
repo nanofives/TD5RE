@@ -110,7 +110,9 @@ int  td5_frontend_get_player_laneassist(int player);
 /* --- UI rendering helpers --- */
 void td5_frontend_render_ui_rects(void);
 void td5_frontend_flush_sprite_blits(void);
-void td5_frontend_last_canvas_size(int *w, int *h);   /* [round I IB item 4] the size the last frontend frame was laid out at */
+void td5_frontend_last_canvas_size(int *w, int *h);
+int  td5_frontend_cup_race_count(int game_type);        /* [round I IB2] races in a SP cup (schedule length) */
+int  td5_frontend_cup_track_at(int game_type, int idx); /* [round I IB2] scheduled track of race idx, 99 = end */   /* [round I IB item 4] the size the last frontend frame was laid out at */
 
 /* [round UB 2026-11-08] What the last launch rolled for a RANDOM car / track
  * ("RANDOM: <track> / <car>"), "" when the launch rolled nothing. The loading

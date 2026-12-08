@@ -708,12 +708,12 @@ static const RaceScenario k_races[] = {
     { .name="ia9-replay-stock", .mp_mode=-1, .track=0, .car=-1, .game_type=0, .player_is_ai=1, .traffic=0, .opponents=1,
       .difficulty=0, .checkpoint_timers=0, .car_damage=0, .lane_assist=0, .auto_gearbox=1, .end_checkpoint=1,
       .natural_finish=1, .depth=ST_DEPTH_RUN_FINISH },
-    /* named_only until the game is fixed: round I measured 6 races for Era's 5-race schedule (NEXT CUP RACE is offered
-     * after race 5, its 6th race runs on the 99 end mark), every one on track 1 (AutoRace skips the cup track picker
-     * and nothing advances the faithful schedule). Reported to the orchestrator, pending row filed. */
+    /* [round I IB2 item 2] a full-suite row again: races run == the cup's schedule length (Era 5) and race i on the
+     * schedule's track i (1,2,3,15,8). Round I measured 6 races, all on track 1, before the game fix
+     * (TD5RE_CUP_NEXT_PEEK=0 / TD5RE_CUP_SCHEDULE_TRACK=0 are the controls, each must FAIL). */
     { .name="ia9-cup-era", .mp_mode=-1, .track=1, .car=-1, .game_type=2, .player_is_ai=1, .traffic=0, .opponents=-2,
       .difficulty=0, .checkpoint_timers=0, .car_damage=0, .lane_assist=0, .auto_gearbox=1, .end_checkpoint=1,
-      .natural_finish=1, .depth=ST_DEPTH_RUN_FINISH, .named_only=1 },
+      .natural_finish=1, .depth=ST_DEPTH_RUN_FINISH },
     { .name="ia9-pause-resume", .mp_mode=-1, .track=0, .car=-1, .game_type=0, .player_is_ai=1, .traffic=0, .opponents=1,
       .difficulty=0, .checkpoint_timers=0, .car_damage=0, .lane_assist=0, .auto_gearbox=1, .ff=1, .depth=ST_DEPTH_RUN_5S },
     { .name="ia9-pause-restart", .mp_mode=-1, .track=0, .car=-1, .game_type=0, .player_is_ai=1, .traffic=0, .opponents=1,
@@ -3168,7 +3168,6 @@ static int st_hand_verdict(const RaceScenario *sc, char *o, size_t n)
  * ---------------------------------------------------------------------- */
 static void st_inv_reset(void);   /* the invariant checker, defined below */
 enum { IA_NONE = 0, IA_REPLAY, IA_CUP, IA_P_RESUME, IA_P_RESTART, IA_P_QUIT };
-#define IA_CUP_RACES 5
 static int st_ia_kind(const RaceScenario *sc)
 {
     if (!strcmp(sc->name, "ia9-replay-stock")) return IA_REPLAY;
@@ -3183,6 +3182,7 @@ static struct {
     uint32_t phase_ms;
     int race_ticks, rep_seen, rep_t0, rep_ticks, rep_back;
     int races, saved, save_gt, save_ri, save_round, cup_end;
+    int trk[16];   /* [round I IB2 item 2] the track each cup race ran on (g_td5.track_index at its results) */
     int pz_open, pz_closed, pz_close_tick, pz_restart, pz_quit_tick, pz_last_tick;
     char why[120];
     char cup_path[600], cup_bak[620];
@@ -3308,6 +3308,7 @@ static int st_ia_flow_tick(uint32_t now)
     switch (s_ia.phase) {
     case 0:   /* results */
         if (g_td5.game_state == TD5_GAMESTATE_MENU && td5_frontend_get_screen() == TD5_SCREEN_RACE_RESULTS) {
+            if (s_ia.kind == IA_CUP && s_ia.races < 16) s_ia.trk[s_ia.races] = g_td5.track_index;   /* [round I IB2] */
             s_ia.phase = 1; s_ia.phase_ms = now; s_ia.settle = 0;
         } else if (s_ia.kind == IA_CUP && g_td5.game_state == TD5_GAMESTATE_MENU &&
                    (td5_frontend_get_screen() == TD5_SCREEN_CUP_WON || td5_frontend_get_screen() == TD5_SCREEN_CUP_FAILED)) {
@@ -3377,7 +3378,9 @@ static int st_ia_flow_tick(uint32_t now)
         else if (now - s_ia.phase_ms > 240000u) st_ia_fail("cup race never finished");
         break;
     case 5:   /* SAVE RACE STATUS: the save message + OK; read the file back */
-        if (inner != 0x0F && td5_frontend_harness_ready() && td5_frontend_harness_select_label("OK") >= 0) {
+        /* [round I IB2 item 2] press OK only in the save message's wait state (0x13): pressed during its slide-in (0x12)
+         * the key was swallowed and 0x13 waited forever ("post-race menu never up (inner 19)", d5147df7 too) */
+        if (inner == 0x13 && td5_frontend_harness_ready() && td5_frontend_harness_select_label("OK") >= 0) {
             if (++s_ia.settle == 20) {
                 const char *b = "log/ia9_cup_reload.ini";
                 s_ia.save_gt = st_ia_ini_uint(s_ia.cup_path, "GameType");
@@ -3420,13 +3423,24 @@ static int st_ia_verdict(const RaceScenario *sc, char *o, size_t n)
         snprintf(o, n, "replay %s: %d of the race's %d ticks, back on results %d%s%.40s", s_ia.rep_seen ? "ran" : "NOT run",
                  s_ia.rep_ticks, s_ia.race_ticks, s_ia.rep_back, s_ia.fail ? ": " : "", s_ia.fail ? s_ia.why : "");
         break;
-    case IA_CUP:
-        if (!bad) bad = !(s_ia.cup_end && s_ia.races + 1 == IA_CUP_RACES && s_ia.save_gt == sc->game_type && s_ia.save_ri == 0 &&
-                          s_ia.save_round);
-        snprintf(o, n, "cup %d races of %d, end screen %d, save GameType %d RaceIndex %d reload %s%s%.40s", s_ia.races + 1,
-                 IA_CUP_RACES, s_ia.cup_end, s_ia.save_gt, s_ia.save_ri, s_ia.save_round ? "same" : "DIFF",
-                 s_ia.fail ? ": " : "", s_ia.fail ? s_ia.why : "");
+    case IA_CUP: {
+        /* [round I IB2 item 2] races run == the cup's schedule length, and race i on schedule[i] */
+        const int want = td5_frontend_cup_race_count(sc->game_type);
+        int k, offsched = -1;
+        char tl[48] = "";
+        for (k = 0; k <= s_ia.races && k < 16; k++) {
+            char t[8];
+            snprintf(t, sizeof t, "%s%d", k ? "," : "", s_ia.trk[k]);
+            strncat(tl, t, sizeof tl - strlen(tl) - 1);
+            if (offsched < 0 && s_ia.trk[k] != td5_frontend_cup_track_at(sc->game_type, k)) offsched = k;
+        }
+        if (!bad) bad = !(s_ia.cup_end && s_ia.races + 1 == want && offsched < 0 && s_ia.save_gt == sc->game_type &&
+                          s_ia.save_ri == 0 && s_ia.save_round);
+        snprintf(o, n, "cup %d races of %d, tracks %s%s, end %d, save gt %d ri %d %s%s%.30s", s_ia.races + 1, want, tl,
+                 offsched >= 0 ? " OFF-SCHEDULE" : "", s_ia.cup_end, s_ia.save_gt, s_ia.save_ri,
+                 s_ia.save_round ? "same" : "DIFF", s_ia.fail ? ": " : "", s_ia.fail ? s_ia.why : "");
         break;
+    }
     case IA_P_RESUME:
         bad = !(s_ia.pz_open && s_ia.pz_closed && s_last_sim_tick - s_ia.pz_close_tick >= 30 &&
                 s_last_sim_tick - s_race_start_tick >= s_race_budget);

@@ -12126,8 +12126,26 @@ void Screen_RaceResults(void) {
                                 s_selected_game_type != 7 &&
                                 s_selected_game_type != 9);
             const int is_cup = mp_cup || sp_cup;
-            const int next_valid = mp_cup ? td5_game_mp_cup_has_next()
-                                          : (sp_cup ? ConfigureGameTypeFlags() : 1);
+            /* [round I IB2 item 2] The original advances g_raceWithinSeriesIndex ONCE here, then asks
+             * ConfigureGameTypeFlags, which reads the schedule at that NEXT index: after the cup's last race it
+             * is the 99 end mark, NEXT CUP RACE is greyed and QUIT becomes OK [CONFIRMED @ 0x00422480 state 0xD:
+             * g_raceWithinSeriesIndex + 1 under g_postRaceProgressionAdvanced, then ConfigureGameTypeFlags @
+             * 0x00410CA0 reads g_cupDataXorKey[idx + gt*0x10 + 0x14]]. The port keeps s_race_within_series = the
+             * race just run until NEXT CUP RACE is pressed (SAVE RACE STATUS and the MP code read it that way),
+             * so it asks with the index + 1 and puts it back. Asking with the race just run offered a 6th race
+             * on the 5-track ERA cup (the 99 entry). TD5RE_CUP_NEXT_PEEK=0 = the old question. */
+            int next_valid = 1;
+            if (mp_cup) {
+                next_valid = td5_game_mp_cup_has_next();
+            } else if (sp_cup) {
+                const int peek = td5_env_int("TD5RE_CUP_NEXT_PEEK", 1, 0, 1);
+                if (peek) s_race_within_series++;
+                next_valid = ConfigureGameTypeFlags();
+                if (peek) s_race_within_series--;
+                TD5_LOG_I(LOG_TAG, "RaceResults: cup gt=%d race %d done -> %s (TD5RE_CUP_NEXT_PEEK=%d)",
+                          s_selected_game_type, s_race_within_series + 1, next_valid ? "NEXT CUP RACE" : "cup over (OK)",
+                          peek);
+            }
             /* [FIXED 2026-06-01] byte-exact SNK_ labels (results action menu, state 0xD):
              * SNK_NextCupRace/RaceAgain/SaveRaceStatus/SelectNewCar/Quit, OK = SNK_OkButTxt. */
             const char *btn0 = is_cup ? SNK_NextCupRace    : SNK_RaceAgain;
