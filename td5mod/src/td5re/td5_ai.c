@@ -8880,6 +8880,35 @@ void td5_ai_update_track_behavior(int slot) {
             int misaligned = (hdelta > 0x320 && hdelta < 0xCE0);
             int arming     = (hdelta > (0x320 + RECOVERY_MARGIN) &&
                               hdelta < (0xCE0 - RECOVERY_MARGIN));
+            /* [round I ID item 2] SIDEWAYS AT SPEED is not a spin. MEASURED (g1-branch-london-fwd, 3 seeds, dossier
+             * + the "recovery:" lines): 21 of the 34 recovery scripts of the three races start on spans 484 and 688,
+             * both rejoin spans (type 11). Span 484 is 279 units long and the road narrows 1107 units across it, so
+             * its authored heading byte (0xDB5) is 87 degrees off the road (the cars' heading there: 0x176..0x1F6).
+             * A car that comes off corridor 2264 at 380 u/t reads hdelta 0xBAA..0xC3F, the script freezes its
+             * steering for 48 ticks and it drives into the right wall at 494: the "cars on the right wall after
+             * rejoin 484" of round H (7 of the 12 main-road stalls left). A spinning car's speed ALONG ITS OWN
+             * NOSE is near zero when it is square to the road; a car doing 150+ u/t nose-first while the table says
+             * it is 56..124 degrees off the road is on a span whose heading byte is wrong. Such a reading does not
+             * arm the script. Facing backwards (within 56 degrees of 0x800) arms as before at any speed.
+             * TD5RE_AI_RECOVERY_SIDEWAYS: 0 = the original test alone [CONFIRMED @ 0x00434FE0], 1 = TD6 tracks
+             * (default: their route tables are converted data), 2 = every track. */
+            if (arming) {
+                static int s_side = -1;
+                int back = hdelta - 0x800;
+                if (s_side < 0) {
+                    s_side = td5_env_int("TD5RE_AI_RECOVERY_SIDEWAYS", 1, 0, 2);
+                    TD5_LOG_I(LOG_TAG, "recovery: TD5RE_AI_RECOVERY_SIDEWAYS=%d (1 = TD6 tracks: sideways at 150+ u/t does not arm)", s_side);
+                }
+                if (back < 0) back = -back;
+                if ((s_side >= 2 || (s_side == 1 && g_active_td6_level > 0)) && back > 0x280 &&
+                    (ACTOR_I32(actor, ACTOR_LONGITUDINAL_SPEED) >> 8) > 150) {
+                    arming = 0;
+                    if ((g_td5.simulation_tick_counter % 30u) == 0u)
+                        TD5_LOG_I(LOG_TAG, "recovery: slot=%d hdelta=0x%X at %d u/t on span %d: sideways at speed, not armed",
+                                  slot, hdelta, (int)(ACTOR_I32(actor, ACTOR_LONGITUDINAL_SPEED) >> 8),
+                                  (int)ACTOR_I16(actor, ACTOR_SPAN_RAW));
+                }
+            }
 
             /* Leave the misaligned band -> clear the latch so a LATER genuine
              * misalignment can arm again. */
