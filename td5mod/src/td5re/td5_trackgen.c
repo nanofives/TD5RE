@@ -2305,6 +2305,23 @@ static int tg_geo_sky_profile(int *out_wet_pct, int *out_built_pct)
  * La Plata reads 80%. */
 #define TG_SKY_BUILT_PCT 50
 
+/* [round I IC item 6] The page of the ground UNDERLAYS a shortcut lays (beside the chord, tg_emit_shortcut_underlay; at its
+ * mouths and a roundabout's, tg_emit_shortcut_mouth_underlay). They were laid on the biome's ground page while the
+ * skirt they fill under is drawn on tg_topo_surface_page_sloped: where the underlay shows past the skirt (meant to be
+ * hidden, 12 units under it) it was a slab of another texture on the grass, the grey slabs beside seed 36's dirt
+ * (199 triangles, 96 m2 of TD5_TG_PAGE_GROUND among page-2 grass). Now the skirt's own page.
+ * TD5RE_TG_SHORTCUT_UNDERLAY_SKIRT_PAGE=0 = the biome ground page (the bytes before). */
+int tg_sc_underlay_page(const TG_NodeList *nl, int si)
+{
+    static int s = -1;
+    if (s < 0) {
+        s = td5_env_flag_on("TD5RE_TG_SHORTCUT_UNDERLAY_SKIRT_PAGE");
+        TD5_LOG_I(LOG_TAG, "trackgen: [SHORTCUT] underlay page = %s (TD5RE_TG_SHORTCUT_UNDERLAY_SKIRT_PAGE=%d)",
+                  s ? "the skirt's page" : "the biome ground page", s);
+    }
+    return s ? tg_topo_surface_page_sloped(nl, si) : k_biomes[tg_biome_for_span(si)].ground_page;
+}
+
 void tg_install_sky(const char *dir, unsigned int seed)
 {
     const int night = td5_trackgen_is_night();
@@ -4070,7 +4087,7 @@ static int tg_scenery_entry(int e)
                 moff[nmesh++] = meshes.len;
                 int uok;
                 tg_sc_clip_set(1);
-                uok = tg_emit_shortcut_mouth_underlay(nl, si, k_biomes[tg_biome_for_span(si)].ground_page, &meshes, &wrote);
+                uok = tg_emit_shortcut_mouth_underlay(nl, si, tg_sc_underlay_page(nl, si), &meshes, &wrote);
                 tg_sc_clip_set(0);
                 if (!uok) { ok = 0; break; }
                 if (!wrote) nmesh--;
@@ -4180,7 +4197,7 @@ static int tg_scenery_entry(int e)
                                 const size_t u0 = meshes.len;
                                 moff[nmesh++] = meshes.len;
                                 tg_sc_clip_set(1);
-                                if (!tg_emit_shortcut_underlay(nl, si, k_biomes[tg_biome_for_span(si)].ground_page,
+                                if (!tg_emit_shortcut_underlay(nl, si, tg_sc_underlay_page(nl, si),
                                                                &meshes, &wrote))
                                     ok = 0;
                                 tg_sc_clip_set(0);

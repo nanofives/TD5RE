@@ -4380,6 +4380,7 @@ int tg_fork_gore_page(int fork_index);
 int tg_emit_gore(const TG_NodeList *nl, int si, double shift_n, double shift_f, double half_n, double half_f, int ground_page, TG_Buf *blk, int side, int flush);
 int tg_emit_shortcut_underlay(const TG_NodeList *nl, int si, int ground_page, TG_Buf *blk, int *wrote);   /* [round F FD feature 3] */
 int tg_emit_shortcut_mouth_underlay(const TG_NodeList *nl, int si, int ground_page, TG_Buf *blk, int *wrote);
+int tg_sc_underlay_page(const TG_NodeList *nl, int si);   /* [round I IC item 6] the skirt's page (knob) */
 extern long s_r14_outer_faces;
 int tg_r14_pave_face(void);
 int tg_emit_branch_sidewalk(const TG_NodeList *nl, int mb, int k, int L, int fi, const TG_Biome *b, TG_Buf *blk, size_t *moff, int *nmesh, int acct_si);
