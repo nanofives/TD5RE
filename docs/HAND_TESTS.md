@@ -8,7 +8,7 @@ boots entry n straight into its situation (windowed, intro skipped, no menu walk
 prints the plain `td5re.exe` command it runs. Close the window when done (the logs flush on a clean exit). Audio and
 your graphics settings stay as in your td5re.ini unless the entry is about graphics.
 
-**CORE: 24 entries, about 30 minutes (one sitting). OPTIONAL: 16 entries, about 28 minutes.** The entries are grouped so each group reuses what is already built:
+**CORE: 24 entries, about 30 minutes (one sitting). OPTIONAL: 18 entries, about 34 minutes.** The entries are grouped so each group reuses what is already built:
 the auto-track seeds build once each (the first launch of a seed takes a few seconds more), then Moscow, the other
 shipped tracks, the city, netplay. Round F / G pending rows each entry covers are listed at the end (they are marked
 `covered` in the pending list).
@@ -183,7 +183,7 @@ Do: window 1 hosts with example_car_pack; in window 2 answer YES to the download
 Expect: window 2 shows the download progress, then the lobby, and the race starts in both windows.
 If wrong: TD5RE_NET_MOD_SHARE=0
 
-# OPTIONAL (when you have time: about 28 min, entries 25-40)
+# OPTIONAL (when you have time: about 34 min, entries 25-42)
 
 No sure moment from the launch, longer than 2 minutes, a second PC, or a second look at something the core already shows.
 
@@ -291,6 +291,18 @@ Launch: hand_test.bat 40
 Do: the AI drives each race to checkpoint 1; on each results menu press NEXT CUP RACE.
 Expect: races on Edinburgh, Sydney, Blue Ridge, Munich, Honolulu in that order (the ERA schedule 1,2,3,15,8); after the 5th the menu shows OK (NEXT CUP RACE greyed) and OK leads to CUP WON or CUP FAILED.
 If wrong: TD5RE_CUP_NEXT_PEEK=0 (a 6th race is offered again), TD5RE_CUP_SCHEDULE_TRACK=0 (races 2-5 repeat race 1's track when the cup track picker is skipped)
+
+### Rome after a circuit: the checkpoint timer runs   (about 5 min)
+Launch: hand_test.bat 41
+Do: the self-test races a short Maui (a circuit) and then Rome; watch the Rome race.
+Expect: on Rome the big checkpoint timer number shows at the top and counts down (before: no timer on a TD6 point-to-point race run after a circuit).
+If wrong: TD5RE_RACE_STATE_RESET=0
+
+### City cop chase: the AI cop starts on the street   (about 1 min)
+Launch: hand_test.bat 42
+Do: watch the start of the city cop chase (a bot drives your car; the AI cop waits behind the grid).
+Expect: the police car stands on the road behind the grid, not in a building or past a closed street, and drives straight off at the go.
+If wrong: TD5RE_ROAM_CC_COP_ON_PATH=0
 
 ## Round F / G pending rows covered by these entries
 
