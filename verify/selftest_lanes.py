@@ -48,9 +48,15 @@ GROUPS = [
     # order-dependent on the serial neighbour (round I IA2): after a roam race with AI opponents f-fb-32pins reads the
     # last session's opponent count (td5_roam_ai_stats: "opponents finished 0/3"); keep the serial order
     r"^f-fb-(9ai|9ai-load|32pins)$",
+    # after a reverse circuit (zd1-overrides-rev-maui) the TD6 timer row raced with g_special_encounter decided on the
+    # previous track's circuit flag (InitRace "circuit=1" on Rome, reproduced on master's exe): keep the serial order
+    r"^(yh2-rome-finish|yh7-ai-finish-brake|zf1-td6-)",
 ]
 # rows that only hold under the full GPU: ray-traced / real-time rows run in one lane AFTER the parallel lanes
 SOLO = set()
+# v4-tunnel-no-shadow-rt holds under 6 lanes (L6a) but fails right after the five fc3-pool RT races (roof-probe fade
+# 0.85 at its capture, reproduced alone: fc3-pool-1..5 then it), so it stays out of the solo lane's RT sequence
+SOLO_NOT = {"v4-tunnel-no-shadow-rt"}
 SOLO_RX = r"\.rt\s*=\s*1(?!\d)"
 NOT_LINKED_TOP = {".git", "log", "re", "verify", ".claude", "_archive", "ghidra", "td5mod", "build", "build_release",
                   "codemap", "_before", "_red", "_vb"}
@@ -71,7 +77,7 @@ def table_rows():
         # named_only rows, and the two census rows the suite skips unless named (u_check 402 / 404)
         if re.search(r"\.named_only\s*=\s*1", m.group(2)) or re.search(r"\.u_check\s*=\s*40[24]\D", m.group(2)):
             named.add(m.group(1))
-        if re.search(SOLO_RX, m.group(2)):
+        if re.search(SOLO_RX, m.group(2)) and m.group(1) not in SOLO_NOT:
             SOLO.add(m.group(1))
     k = s.index("static const ScreenStep k_screens_full[] = {")
     screens = re.findall(r'\{\s*"(scr-[^"]+)"', s[k:s.index("\n};", k)])
@@ -183,6 +189,14 @@ def remove_root(root):
         for ln in open(lf).read().split():
             if os.path.lexists(ln):
                 subprocess.run(["cmd", "/c", "rmdir", ln], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    # the game's own links inside the lane's log/ (the mods selftest leaves log/selftest_mods/*/e_junction/...): removed
+    # alone, never followed
+    for dp, dns, fns in os.walk(os.path.join(root, "log")):
+        for d in list(dns):
+            pth = os.path.join(dp, d)
+            if os.path.isjunction(pth) or os.path.islink(pth):
+                subprocess.run(["cmd", "/c", "rmdir", pth], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                dns.remove(d)
     for dp, dns, fns in os.walk(root):
         for d in dns:
             if os.path.isjunction(os.path.join(dp, d)) or os.path.islink(os.path.join(dp, d)):
