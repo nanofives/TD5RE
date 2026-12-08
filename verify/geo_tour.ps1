@@ -4,7 +4,7 @@
 #   pwsh verify/geo_tour.ps1 -Tag after -Poses poses.txt
 #   pwsh verify/geo_tour.ps1 -Tag picks -Picks picks.txt            # "name x y z" per line
 #   pwsh verify/geo_tour.ps1 -Tag loops -Spans 561,922 -Back 4 -TopDown
-#   pwsh verify/geo_tour.ps1 -Tag ab -Poses p.txt -Extra @{TD5RE_GEO_FORK_MERGE="0"}
+#   pwsh verify/geo_tour.ps1 -Tag ab -Poses p.txt -Extra @{TD5RE_TG_ROUNDABOUTS="0"}
 #
 # Poses (one per line or ';'-separated, '#' comments):
 #   name:x,y,z,yawdeg,pitchdeg            world pose, the numbers a pick prints (yaw 0 = +Z)

@@ -74,5 +74,5 @@ body:
     id: logs
     attributes:
       label: Logs / crash info
-      description: Paste relevant lines from td5re_debug.log or d3d11_wrapper.log
+      description: Paste relevant lines from log/engine.log, log/race.log, log/frontend.log (and log/d3d12_init.log for a graphics fault)
       render: text

@@ -473,7 +473,7 @@ def act_rejoin(at_s):
 
 entry("net-drop", proof=18, wait=True, multi=[("host", NET_COMMON, NET_HOST_ENV), ("client", NET_COMMON, NET_JOIN_ENV)],
       actions=[act_kill_client(14)])
-# the rejoin follows a drop, so the host drops after 3 s of silence here (entry 24 tests the real 10 s)
+# the rejoin follows a drop, so the host drops after 3 s of silence here (entry 22, net-drop, tests the real 10 s)
 entry("net-rejoin", proof=24, proof_win="w1r", wait=True,
       multi=[("host", NET_COMMON, dict(NET_HOST_ENV, TD5RE_NET_DROP_MS="3000")), ("client", NET_COMMON, NET_JOIN_ENV)],
       actions=[act_kill_client(11), act_rejoin(15)])

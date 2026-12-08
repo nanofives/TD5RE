@@ -26,7 +26,7 @@ and reports emitted/real as a percentage, plus the per-way table of what is
 missing and the reason the engine would have given.
 
   python scripts/geo_road_audit.py --geo re/assets/geo/la_plata/_route \
-         [--network re/assets/levels/level091/NETWORK.JSON] [--corr 43000]
+         [--network re/assets/levels/level090/NETWORK.JSON] [--corr 43000]
          [--top 40] [--json out.json]
 
 Exit code is always 0: this is a measurement, not a gate.

@@ -3,7 +3,7 @@
 
 The picker (td5_pick.c) copies a line like
 
-    level091 L91 e20 s12 p446 pos 118221,320,-14346 r2020 v24 c1
+    level090 L90 e20 s12 p446 pos 118221,320,-14346 r2020 v24 c1
 
 and for a SHIPPED track that is all it can say, because the emitter name comes
 from td5_trackgen_mesh_kind_name, which the picker only calls for the AUTO slot
@@ -15,9 +15,9 @@ Look up by index, by position, or both -- position is the robust one when the
 pick came from a different build, because entry/slot indices move whenever the
 generator emits a different number of meshes.
 
-  python scripts/geo_pick_lookup.py re/assets/levels/level091 --entry 20 --slot 12
-  python scripts/geo_pick_lookup.py re/assets/levels/level091 --pos 118221,320,-14346
-  python scripts/geo_pick_lookup.py re/assets/levels/level091 --pick "level091 L91 e20 s12 p446 pos 118221,320,-14346 r2020 v24 c1"
+  python scripts/geo_pick_lookup.py re/assets/levels/level090 --entry 20 --slot 12
+  python scripts/geo_pick_lookup.py re/assets/levels/level090 --pos 118221,320,-14346
+  python scripts/geo_pick_lookup.py re/assets/levels/level090 --pick "level090 L90 e20 s12 p446 pos 118221,320,-14346 r2020 v24 c1"
 """
 import argparse, math, os, re, struct, sys
 
