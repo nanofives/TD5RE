@@ -1017,6 +1017,15 @@ int frontend_cup_race_count(int game_type) {
     }
 }
 
+/* [round I IB2 item 2] read-only, for the ia9-cup-era row: the cup's race count and the scheduled track of race idx
+ * (-1 out of range, 99 = the end mark) */
+int td5_frontend_cup_race_count(int game_type) { return frontend_cup_race_count(game_type); }
+int td5_frontend_cup_track_at(int game_type, int idx)
+{
+    if (game_type < 1 || game_type > 6 || idx < 0 || idx >= 13) return -1;
+    return s_cup_schedules[game_type - 1][idx];
+}
+
 /* Mouse state */
 int  s_mouse_x, s_mouse_y;
 static int  s_prev_mouse_x = -1;
@@ -5570,6 +5579,15 @@ int ConfigureGameTypeFlags(void) {
      * race" (no opponents). Clear it here in the common reset; only case 7
      * re-enables it below. */
     g_td5.solo_mode_synth = 0;
+
+    /* [round I IB2 item 1] The CHECKPOINT TIMERS option is ONE global in the original (DAT_00466004, the toggle the
+     * race-init gate reads for every game type and zeroes for game types != 0) [CONFIRMED @ 0x0042AA10, see
+     * InitRace's g_special_encounter block]. The port copied it into g_td5 only for game type 0 (case 0 below), so a
+     * drag race / cup / cop chase read whatever the LAST single race left: race-r8-drag after race-r7 (timers on) ran
+     * the checkpoint-timer setup and seeded actor+0x344 from it (36934 vs 32767 alone). Copy it for every type;
+     * case 7 (time trial) below still forces it on. TD5RE_RACE_STATE_RESET=0 = the old copy (type 0 only). */
+    if (td5_env_int("TD5RE_RACE_STATE_RESET", 1, 0, 1))
+        g_td5.checkpoint_timers_enabled = s_game_option_checkpoint_timers;
 
     /* AI-car tier per original's ConfigureGameTypeFlags @ 0x00410CA0.
      * Mapping: 1/2→0, 3/4/5→1, 6/7→2. Cases 0/8/9 leave prior value

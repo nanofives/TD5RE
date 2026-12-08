@@ -4041,6 +4041,12 @@ static void init_race_level_and_assets(void)
     /* ---- Step 5: Load vehicle assets and sound banks for all active slots ---- */
     loadscreen_phase(6, "Loading cars and engine sounds");
     td5_physics_reset_carparam_cache();   /* [round Y YJ item 2] no carparam row survives from the last race */
+    /* [round I IB2 item 1] ...and no car mesh: slots this race does not load must not keep the last race's mesh (its
+     * envelope fed slots 2..5's wheel probes in a 2-car drag run after a 6-car race). The original starts every race
+     * from a reset game heap [CONFIRMED @ 0x0042AA10: ResetGameHeap() before LoadRaceVehicleAssets @ 0x00443280] and
+     * clears each actor record [CONFIRMED @ 0x0042F140: 0xE2 dwords per slot]; the port's per-slot tables outside the
+     * actor record need the same. TD5RE_RACE_STATE_RESET=0 = the old carry-over. */
+    if (td5_env_int("TD5RE_RACE_STATE_RESET", 1, 0, 1)) td5_render_clear_vehicle_meshes();
     memset(s_roam_deferred, 0, sizeof s_roam_deferred);   /* [round G GC item 3] nothing parked from the last session */
     for (int i = 0; i < TD5_MAX_RACER_SLOTS; i++) {
         if (s_slot_state[i].state != 3) {

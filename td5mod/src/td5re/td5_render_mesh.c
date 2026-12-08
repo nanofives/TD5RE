@@ -2545,6 +2545,14 @@ void td5_render_prepared_mesh(TD5_MeshHeader *mesh)
     flush_immediate_internal();
 }
 
+/* [round I IB2 item 1] Forget every slot's car mesh before a race loads its cars. A slot this race does not load (the
+ * empty racer slots of a 2-car drag, a smaller field) kept the previous race's mesh pointer, so its suspension
+ * envelope, wheel probes and shadow came from another race's car (and the pointer may name freed level memory). */
+void td5_render_clear_vehicle_meshes(void)
+{
+    memset(s_vehicle_meshes, 0, sizeof(s_vehicle_meshes));
+}
+
 void td5_render_set_vehicle_mesh(int slot, TD5_MeshHeader *mesh)
 {
     if (slot < 0 || slot >= TD5_ACTOR_MAX_TOTAL_SLOTS)
