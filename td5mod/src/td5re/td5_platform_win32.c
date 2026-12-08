@@ -4772,8 +4772,8 @@ int td5_plat_render_upload_texture(int page_index, const void *pixels,
          * this was originally reached for: that turned out to be the road-U
          * width bug (tg_emit_road_quad_taper), which is fixed independently.
          * The proper way to get both sharpness and no shimmer is anisotropic
-         * filtering (SAMP_ANISO_*, TD5RE_ANISO), which is implemented but also
-         * default-off pending its own evaluation.
+         * filtering: since round I IB the LINEAR_WRAP sampler is ANISOTROPIC
+         * (d3d12_create_samplers, TD5RE_ANISO, default 8x, 0 = off).
          *
          * TD5RE_OPAQUE_MIPS=1 enables (default OFF). Costs ~33% VRAM on track
          * pages when on. */

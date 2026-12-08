@@ -2956,11 +2956,30 @@ static void d3d12_create_samplers(void)
         { D3D12_FILTER_MIN_MAG_MIP_LINEAR, D3D12_TEXTURE_ADDRESS_MODE_WRAP  }, /* SAMP_LINEAR_WRAP */
         { D3D12_FILTER_MIN_MAG_MIP_LINEAR, D3D12_TEXTURE_ADDRESS_MODE_CLAMP }, /* SAMP_LINEAR_CLAMP*/
     };
+    /* [round I IB item 5] ANISOTROPIC filtering on the LINEAR + WRAP sampler: the world's tiled pages (road, verge,
+     * walls) seen at a grazing angle. With MaxAnisotropy 1 the footprint was one isotropic tap set, so a road far
+     * ahead shimmered (or, with the opaque mips on, went blurry along the view axis). TD5RE_ANISO = the max
+     * anisotropy, default 8, 0 (or 1) = the old trilinear sampler; clamped to 16. The CLAMP samplers (HUD, fonts,
+     * frontend, full-screen passes) and the POINT ones keep their filter. */
+    static int s_aniso = -1;
+    if (s_aniso < 0) {
+        const char *e = getenv("TD5RE_ANISO");
+        s_aniso = (e && e[0]) ? atoi(e) : 8;
+        if (s_aniso < 0) s_aniso = 0;
+        if (s_aniso > 16) s_aniso = 16;
+        d3d12_diag("sampler: LINEAR_WRAP anisotropy %d (TD5RE_ANISO, %s)", s_aniso,
+                   s_aniso > 1 ? "anisotropic" : "off, trilinear");
+        WRAPPER_LOG("D3D12 sampler: LINEAR_WRAP max anisotropy %d (TD5RE_ANISO)", s_aniso);
+    }
     for (i = 0; i < SAMP_STATE_COUNT; i++) {
         ZeroMemory(&sd, sizeof(sd));
         sd.Filter = tbl[i].f;
         sd.AddressU = sd.AddressV = sd.AddressW = tbl[i].a;
         sd.MaxAnisotropy = 1;
+        if (i == SAMP_LINEAR_WRAP && s_aniso > 1) {
+            sd.Filter = D3D12_FILTER_ANISOTROPIC;
+            sd.MaxAnisotropy = (UINT)s_aniso;
+        }
         sd.ComparisonFunc = D3D12_COMPARISON_FUNC_NEVER;
         sd.MinLOD = 0.0f; sd.MaxLOD = D3D12_FLOAT32_MAX;
         ID3D12Device_CreateSampler(g_d3d12.device, &sd, cpu_handle(s_sampler_heap, i, s_sampler_size));
