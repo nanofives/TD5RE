@@ -104,7 +104,6 @@ void Backend_EnumerateModes(void);
 /* [S01 2026-06-04] Toggle DXGI exclusive fullscreen on the swap chain.
  * enable!=0 -> SetFullscreenState(TRUE) (exclusive), 0 -> SetFullscreenState(FALSE).
  * Idempotent and safe to call when no swap chain exists. Returns 1 on success. */
-int  Backend_SetExclusiveFullscreen(int enable);
 
 /* Object creation */
 WrapperDirectDraw* WrapperDirectDraw_Create(void);

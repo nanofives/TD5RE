@@ -278,7 +278,7 @@ typedef struct TD5_GlobalState {
          * key in td5re.ini. The applied resolution still comes from Width/Height. */
         int  display_mode;
         /* [S01 Display options 2026-06-04] new display knobs:
-         *   window_mode : 0=fullscreen exclusive, 1=windowed, 2=borderless ([Display] WindowMode)
+         *   window_mode : 0=fullscreen (borderless over the monitor at the chosen resolution, stretched; no exclusive mode), 1=windowed, 2=borderless at the desktop resolution ([Display] WindowMode)
          *   vsync       : 1=wait for vblank, 0=uncapped/tearing ([Display] VSync)
          *   show_fps    : 1=show the FPS/MS overlay, 0=hide it ([Display] ShowFps)
          *   disp_width / disp_height : the chosen windowed/fullscreen resolution,

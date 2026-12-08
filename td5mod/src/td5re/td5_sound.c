@@ -146,6 +146,37 @@ static int slot_buf(int slot) {
     if (slot < 0 || slot >= TD5_SOUND_TOTAL_SLOTS) return -1;
     return s_slot_to_buffer[slot];
 }
+
+/* [round I IB item 3] The duplicate range (slot + TD5_SOUND_DUP_OFFSET) is the SECOND viewport's copy of a base
+ * slot. It used to hold the SAME buffer id, and td5_plat_audio_play keeps one voice per looping source buffer (S11),
+ * so in split screen pane 2's engine / skid / siren loop reused pane 1's voice: one voice whose volume, pan and pitch
+ * flipped between the two listeners every frame (choppy). sound_load_wav_from_zip now gives the duplicate slot its
+ * own DuplicateSoundBuffer copy (td5_plat_audio_clone_buffer, the original's nDup=2 second buffer).
+ * TD5RE_SOUND_DUP_CLONE=0 restores the shared id. */
+static int sound_dup_clone_on(void)
+{
+    static int s_on = -1;
+    if (s_on < 0) {
+        s_on = td5_env_int("TD5RE_SOUND_DUP_CLONE", 1, 0, 1);
+        TD5_LOG_I(LOG_TAG, "sound: duplicate slots %s (TD5RE_SOUND_DUP_CLONE=%d)",
+                  s_on ? "get their own buffer" : "share the base buffer", s_on);
+    }
+    return s_on;
+}
+
+/* Free a base slot's buffer and its duplicate slot's (when that is a separate clone), clear both mappings. */
+static void sound_free_slot_buffers(int slot)
+{
+    if (slot < 0 || slot >= TD5_SOUND_TOTAL_SLOTS) return;
+    if (slot + TD5_SOUND_DUP_OFFSET < TD5_SOUND_TOTAL_SLOTS) {
+        const int dslot = slot + TD5_SOUND_DUP_OFFSET;
+        const int dup = s_slot_to_buffer[dslot];
+        if (dup >= 0 && dup != s_slot_to_buffer[slot]) td5_plat_audio_free(dup);
+        s_slot_to_buffer[dslot] = -1;
+    }
+    if (s_slot_to_buffer[slot] >= 0) td5_plat_audio_free(s_slot_to_buffer[slot]);
+    s_slot_to_buffer[slot] = -1;
+}
 static void slot_play(int slot, int loop, int volume, int pan, int frequency) {
     int buf_id = slot_buf(slot);
     if (buf_id < 0) return;
@@ -724,13 +755,8 @@ void td5_sound_release_race_channels(void)
     /* Stop and free base slots 0-43 */
     for (int i = 0; i < TD5_SOUND_MAX_BASE_SLOTS; i++) {
         slot_stop(i);
-        int buf_id = s_slot_to_buffer[i];
-        if (buf_id >= 0) {
-            td5_plat_audio_free(buf_id);
-            s_slot_to_buffer[i] = -1;
-            if (i + TD5_SOUND_DUP_OFFSET < TD5_SOUND_TOTAL_SLOTS)
-                s_slot_to_buffer[i + TD5_SOUND_DUP_OFFSET] = -1;
-        }
+        if (s_slot_to_buffer[i] >= 0)
+            sound_free_slot_buffers(i);
     }
 
     /* [S11] Backstop: force every remaining SFX voice to release so the voice
@@ -782,6 +808,12 @@ void td5_sound_release_race_channels(void)
  *   array-indexed marker write. */
 static long s_bank_reloads;   /* [round F FB] engine-voice banks loaded mid-race (voice steals), process total */
 long td5_sound_bank_reloads(void) { return s_bank_reloads; }
+static long s_dup_stat_frames, s_dup_stat_shared;   /* [round I IB item 3] process totals */
+void td5_sound_dup_stats(long *frames, long *shared_pair_frames)
+{
+    if (frames) *frames = s_dup_stat_frames;
+    if (shared_pair_frames) *shared_pair_frames = s_dup_stat_shared;
+}
 
 int td5_sound_load_vehicle_bank(const char *car_dir, int vehicle_index,
                                 int is_reverb_vehicle)
@@ -850,12 +882,9 @@ int td5_sound_load_vehicle_bank(const char *car_dir, int vehicle_index,
         const int slot = base_slot + c;
         const int old = s_slot_to_buffer[slot];
         slot_stop(slot);
-        if (old >= 0) {
-            td5_plat_audio_free(old);
-            s_slot_to_buffer[slot] = -1;
-            if (slot + TD5_SOUND_DUP_OFFSET < TD5_SOUND_TOTAL_SLOTS)
-                s_slot_to_buffer[slot + TD5_SOUND_DUP_OFFSET] = -1;
-        }
+        if (slot + TD5_SOUND_DUP_OFFSET < TD5_SOUND_TOTAL_SLOTS) slot_stop(slot + TD5_SOUND_DUP_OFFSET);
+        if (old >= 0)
+            sound_free_slot_buffers(slot);
     }
 
     if (!first_load) s_bank_reloads++;   /* [round F FB] a mid-race voice steal (f-fb-voice-steal counts them) */
@@ -1557,15 +1586,9 @@ int td5_sound_override_horn(int vehicle_index, const char *wav, const char *zip)
      * buffer id without freeing it, so skipping this would strand one audio
      * buffer per overridden racer per race. */
     slot_stop(slot);
-    {
-        int old = s_slot_to_buffer[slot];
-        if (old >= 0) {
-            td5_plat_audio_free(old);
-            s_slot_to_buffer[slot] = -1;
-            if (slot + TD5_SOUND_DUP_OFFSET < TD5_SOUND_TOTAL_SLOTS)
-                s_slot_to_buffer[slot + TD5_SOUND_DUP_OFFSET] = -1;
-        }
-    }
+    if (slot + TD5_SOUND_DUP_OFFSET < TD5_SOUND_TOTAL_SLOTS) slot_stop(slot + TD5_SOUND_DUP_OFFSET);
+    if (s_slot_to_buffer[slot] >= 0)
+        sound_free_slot_buffers(slot);
 
     buf = sound_load_wav_from_zip(wav, zip, slot, 0, 2);
     if (buf < 0) {
@@ -1799,6 +1822,14 @@ void td5_sound_update_audio_mix(void)
 {
     /* [ITEM #12] Detect + play per-slot crash impacts (new sequence id). */
     td5_sound_update_crash_sfx();
+
+    /* [round I IB item 3] measurement: base / duplicate slot pairs that hold the SAME live voice this frame */
+    s_dup_stat_frames++;
+    for (int i = 0; i + TD5_SOUND_DUP_OFFSET < TD5_SOUND_TOTAL_SLOTS; i++) {
+        const int ch = s_slot_to_channel[i];
+        if (ch >= 0 && ch == s_slot_to_channel[i + TD5_SOUND_DUP_OFFSET] && td5_plat_audio_channel_valid(ch))
+            s_dup_stat_shared++;
+    }
 
     /* ----------------------------------------------------------------
      * A. Compute listener velocity deltas (for Doppler)
@@ -2972,35 +3003,20 @@ static int sound_load_wav_from_zip(const char *wav_name, const char *zip_path,
                   wav_name, slot, read_size, loop, duplicates);
     } else {
         s_slot_to_buffer[slot] = buffer_id;
-        /* [DA-M3 audit 2026-05-22 — pending application]
-         * This stores the SAME buffer_id at slot+44 (the "duplicate" slot)
-         * which is the root cause of engine/skid SFX choppiness:
-         *
-         *   - Orig's nDup=2 sounds get a TRUE second DirectSound buffer
-         *     (via DuplicateSoundBuffer at load time, per W1-D analysis of
-         *     DXSound::Create @ 0x1000ce30 + g_soundDuplicateCountTable).
-         *   - Orig's DXSound::Play @ 0x1000d380 walks the linked-list chain
-         *     looking for an idle voice ("tail-steal" semantics) — never
-         *     Stop+SetCurrentPosition(0) on a busy head.
-         *   - Port currently stores the same buffer_id at both slots, so
-         *     slot_play(slot+44) is functionally identical to slot_play(slot).
-         *     When the gear FSM (td5_sound.c:893-913) flips DRIVE↔REV at
-         *     high cycle rate, slot_stop releases the running buffer → click.
-         *
-         * Fix outline (DA-M3 Section E.1):
-         *   1. Allocate a real second buffer_id when duplicates >= 2 (new
-         *      td5_plat_audio_duplicate(buffer_id) wrapping
-         *      IDirectSound8_DuplicateSoundBuffer at load-time).
-         *   2. Add per-slot "next voice idx" rotating counter (2 entries).
-         *   3. In slot_play(): if head is_playing AND dup is idle, route to
-         *      dup channel; if both busy, replace older voice (tail-steal).
-         *
-         * Affected: Drive/Rev/Horn (veh*3+{0,1,2} slots 0..17), SkidBit
-         * (slot 19), Siren3/5 (slot 20/21), traffic engine variants (37..43).
-         * Scope: ~30 lines td5_sound.c + ~20 lines td5_platform_win32.c.
-         * Not applied yet — needs A/B audio testing per affected SFX class. */
-        if (duplicates > 0 && slot + TD5_SOUND_DUP_OFFSET < TD5_SOUND_TOTAL_SLOTS)
-            s_slot_to_buffer[slot + TD5_SOUND_DUP_OFFSET] = buffer_id;
+        /* [DA-M3, round I IB item 3] The duplicate (second-viewport) slot gets a TRUE second buffer, like the
+         * original's nDup=2 sounds (DuplicateSoundBuffer at load, DXSound::Create @ 0x1000ce30): with the same id the
+         * S11 one-voice-per-loop-buffer rule merged both panes' loops into one voice. A clone that fails (pool full)
+         * falls back to the shared id. Freed by sound_free_slot_buffers. */
+        if (duplicates > 0 && slot + TD5_SOUND_DUP_OFFSET < TD5_SOUND_TOTAL_SLOTS) {
+            int dup_id = buffer_id;
+            if (sound_dup_clone_on()) {
+                const int c = td5_plat_audio_clone_buffer(buffer_id);
+                if (c >= 0) dup_id = c;
+                else TD5_LOG_W(LOG_TAG, "WAV dup clone failed: name=%s slot=%d (shares buffer %d)",
+                               wav_name, slot, buffer_id);
+            }
+            s_slot_to_buffer[slot + TD5_SOUND_DUP_OFFSET] = dup_id;
+        }
         TD5_LOG_I(LOG_TAG,
                   "WAV load attempt complete: name=%s buffer=%d slot=%d bytes=%d loop=%d dup=%d",
                   wav_name, buffer_id, slot, read_size, loop, duplicates);

@@ -5,14 +5,20 @@ on:
     branches: [main, master]
     paths:
       - 'td5mod/**'
-      - '.github/workflows/build.yml'
-      - '.github/workflows/_build-td5re.yml'
+      - '.github/**'
+      - 'scripts/lint_structure*'
+      - 'scripts/gen_module_table.ps1'
+      - 'scripts/gen_codemap.py'
+      - 'CLAUDE.md'
   pull_request:
     branches: [main, master]
     paths:
       - 'td5mod/**'
-      - '.github/workflows/build.yml'
-      - '.github/workflows/_build-td5re.yml'
+      - '.github/**'
+      - 'scripts/lint_structure*'
+      - 'scripts/gen_module_table.ps1'
+      - 'scripts/gen_codemap.py'
+      - 'CLAUDE.md'
 
 jobs:
   build:

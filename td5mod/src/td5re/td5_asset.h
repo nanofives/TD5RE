@@ -361,17 +361,6 @@ int td5_asset_track_pool_index(int track_index, int reverse);
 int td5_asset_resolve_checkpoint_record_index(int track_index, int reverse);
 
 /* ========================================================================
- * Mipmap Generation
- * ======================================================================== */
-
-/**
- * Generate a mipmap chain from source pixel data.
- * Matches ParseAndDecodeCompressedTrackData (0x430D30).
- */
-int td5_asset_build_mipmaps(const void *src, int width, int height, int format,
-                             void *dst, int *dst_size);
-
-/* ========================================================================
  * Memory Helpers
  * ======================================================================== */
 

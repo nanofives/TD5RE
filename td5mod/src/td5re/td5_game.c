@@ -2971,8 +2971,9 @@ static void init_race_modes_and_seed(void)
     /* [MP GAME MODES: COP CHASE 2026-06-22] The MP cop-chase mode reuses the
      * wanted-mode machinery (a player-cop rams the other racers — the suspects —
      * to deplete their damage bar). Turn wanted mode on; the effective cop slot
-     * comes from mp_mode_config.cop_slot (see td5_game_cop_chase_cop_slot). Local
-     * split-screen only for now — the net path above leaves wanted mode off. */
+     * comes from mp_mode_config.cop_slot (see td5_game_cop_chase_cop_slot). This is
+     * the LOCAL split-screen arm; a netplay cop chase is armed in the net branch
+     * above (cop roles from the host or drawn at random). */
     if (g_td5.mp_mode_config.mode == TD5_MP_MODE_COP_CHASE && !g_td5.network_active) {
         g_td5.wanted_mode_enabled = 1;
         td5_game_reset_infect_state();   /* [INFECT] clear converted/pending sets per race */
@@ -11249,6 +11250,7 @@ static void tick_pending_finish_timer(int slot) {
  * ======================================================================== */
 
 static void advance_pending_finish_state(int slot, uint32_t sim_delta) {
+    (void)sim_delta;   /* unused in this body (round I IB item 11: -Wunused-parameter) */
     ActorRaceMetric *m = &s_metrics[slot];
     TD5_Actor *actor = td5_game_get_actor(slot);
 
@@ -13640,7 +13642,7 @@ static void loadscreen_ensure_pixels(void)
 {
     char png_path[128];
     if (s_ls_screen_w <= 0 || s_ls_screen_h <= 0)
-        td5_plat_get_window_size(&s_ls_screen_w, &s_ls_screen_h);
+        td5_plat_get_render_size(&s_ls_screen_w, &s_ls_screen_h);
     if (s_ls_pixels) return;
     snprintf(png_path, sizeof(png_path), "re/assets/loading/load%02d.png", s_loadscreen_index);
     if (!td5_asset_load_png_to_buffer(png_path, TD5_COLORKEY_NONE, &s_ls_pixels, &s_ls_w, &s_ls_h)) {
@@ -13728,7 +13730,7 @@ static void loadscreen_draw_frame_ex(int pct, int pump, int rt_warmup)
     int i;
 
     if (s_ls_screen_w <= 0 || s_ls_screen_h <= 0)
-        td5_plat_get_window_size(&s_ls_screen_w, &s_ls_screen_h);
+        td5_plat_get_render_size(&s_ls_screen_w, &s_ls_screen_h);
     sw = (float)s_ls_screen_w;
     sh = (float)s_ls_screen_h;
 

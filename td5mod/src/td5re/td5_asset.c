@@ -1252,8 +1252,7 @@ int td5_asset_read_entry(TD5_Archive *arc, const char *name,
     TD5_File *f = td5_plat_file_open(arc->path, "rb");
     if (!f) return -1;
 
-    if ((int64_t)e->local_header_offset < 0 ||
-        (int64_t)e->local_header_offset >= td5_plat_file_size(f)) {
+    if ((int64_t)e->local_header_offset >= td5_plat_file_size(f)) {   /* the offset is unsigned: never < 0 */
         TD5_LOG_E(LOG_TAG, "entry local header out of range: %s in %s offset=%u",
                   name, arc->path, (unsigned int)e->local_header_offset);
         td5_plat_file_close(f);
@@ -5010,90 +5009,6 @@ int td5_asset_resolve_checkpoint_record_index(int track_index, int reverse)
     if (record_idx < 0)
         return -1;
     return record_idx;
-}
-
-/* ========================================================================
- * Mipmap Builder -- ParseAndDecodeCompressedTrackData (0x430D30)
- *
- * Generates a mipmap chain by box-filtering from source dimensions
- * down through each power-of-two level.
- *
- * [ARCH-DIVERGENCE: orig 0x430D30 is a software pixel-format quantizer,
- *  port replaces with box-filter mipmap builder; L5 promotion sweep
- *  2026-05-21] — Ghidra-verified: the orig function at 0x430D30 is NOT a
- *  mipmap builder. It is a software RGBA→packed-pixel converter that:
- *    1) Computes per-channel LSB shift + bit-length from 4 channel masks
- *       (param_1+0x0c/0x10/0x14/0x18) via trailing-zero / set-bit counts.
- *    2) Iterates a per-level dimension table at &DAT_00473b70 (param_1+0x24
- *       indexes down to +0x20).
- *    3) Per pixel, reads 4 floats via __ftol, clamps each to 0xfe→0xff,
- *       then packs into ushort (≤16 total bits) or uint (>16 bits) via the
- *       precomputed channel shifts. This targets D3D3 surface formats
- *       (RGB565 / ARGB1555 / RGBA8888) determined at runtime from the
- *       active DDraw surface caps.
- *  The D3D11 backend doesn't need runtime pixel-format conversion (uses a
- *  fixed B8G8R8A8_UNORM swap chain), so the port replaces this entry point
- *  with a mipmap builder that the D3D11 SRV creation flow can consume. The
- *  per-level iteration outer loop is shared in shape but the inner pixel
- *  conversion is gone; output buffer layout (consecutive mip levels) is
- *  preserved.
- * ======================================================================== */
-
-int td5_asset_build_mipmaps(const void *src, int width, int height, int format,
-                             void *dst, int *dst_size)
-{
-    if (!src || !dst || !dst_size) return 0;
-    if (width <= 0 || height <= 0) return 0;
-
-    /*
-     * The original iterates from the source dimension down to 1x1,
-     * averaging 2x2 pixel blocks at each level. The pixel format
-     * (16-bit or 32-bit) is determined by the current D3D surface format.
-     *
-     * For the source port, we generate RGBA32 mipmaps:
-     */
-    int bpp = (format == 0) ? 3 : 4; /* RGB24 or RGBA32 */
-    const uint8_t *sp = (const uint8_t *)src;
-    uint8_t *dp = (uint8_t *)dst;
-    int total = 0;
-
-    int mip_w = width;
-    int mip_h = height;
-
-    /* Copy level 0 */
-    int level0_size = mip_w * mip_h * bpp;
-    memcpy(dp, sp, (size_t)level0_size);
-    dp += level0_size;
-    total += level0_size;
-
-    /* Generate subsequent levels */
-    const uint8_t *prev = (const uint8_t *)dst;
-    while (mip_w > 1 || mip_h > 1) {
-        int prev_w = mip_w;
-        if (mip_w > 1) mip_w >>= 1;
-        if (mip_h > 1) mip_h >>= 1;
-
-        for (int y = 0; y < mip_h; y++) {
-            for (int x = 0; x < mip_w; x++) {
-                int sx = x * 2;
-                int sy = y * 2;
-                for (int c = 0; c < bpp; c++) {
-                    int sum = 0;
-                    sum += prev[(sy * prev_w + sx) * bpp + c];
-                    sum += prev[(sy * prev_w + sx + 1) * bpp + c];
-                    sum += prev[((sy + 1) * prev_w + sx) * bpp + c];
-                    sum += prev[((sy + 1) * prev_w + sx + 1) * bpp + c];
-                    *dp++ = (uint8_t)((sum + 2) >> 2);
-                }
-            }
-        }
-        int level_size = mip_w * mip_h * bpp;
-        total += level_size;
-        prev = dp - level_size;
-    }
-
-    *dst_size = total;
-    return 1;
 }
 
 /* ========================================================================

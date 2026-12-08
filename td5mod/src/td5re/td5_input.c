@@ -1483,14 +1483,10 @@ void td5_input_update_player_control(int slot)
 
     uint32_t bits = s_control_bits[slot];
 
-    /*
-     * Read external actor state that the original code accesses.
-     * In the full port these come from the physics/actor module.
-     * For now we use the local control state arrays.
-     */
-
-    /* Stunned flag: bit 28 clear -> stunned=1, set -> stunned=0.
-     * Original: actor+0x378 = ~(bits >> 28) & 1 */
+    /* NOS cooldown ticks down once per control update (the boost re-arms at 0,
+     * see the NOS block below). The bit-28 auto-gearbox / stunned flag
+     * (actor+0x378 = ~(bits >> 28) & 1) is written back with the rest of the
+     * actor fields at the end of this function. */
     s_nos_cooldown[slot] = (uint8_t)((s_nos_cooldown[slot] > 0) ?
                                       s_nos_cooldown[slot] - 1 : 0);
 
@@ -2307,8 +2303,18 @@ void td5_input_update_player_control(int slot)
                 int stop_span = g_td5.ini.auto_throttle_stop_span;
                 int cur_span  = (int)*(int16_t *)(a + 0x80);
                 if (stop_span > 0 && cur_span >= stop_span) {
-                    s_throttle[slot] = 0;
-                    s_brake[slot]    = 0x100;
+                    /* [round I IB item 1] Brake for real. s_brake is a uint8_t
+                     * flag, so the old `= 0x100` stored 0 (no brake), and with
+                     * throttle 0 the brake path's force (brake_front * throttle
+                     * >> 8, td5_physics.c) is 0 anyway: the car only coasted.
+                     * Use the held-HANDBRAKE triple of the decode above
+                     * (throttle -256 + brake 1 + handbrake 1): full brake force,
+                     * and the handbrake keeps the port-only brake->REVERSE
+                     * hand-off from firing, so the car settles at rest instead
+                     * of backing away. Dev harness path only (AutoThrottle). */
+                    s_throttle[slot]  = (int16_t)0xFF00;
+                    s_brake[slot]     = 1;
+                    s_handbrake[slot] = 1;
                 } else {
                     s_throttle[slot] = g_td5.ini.auto_throttle_value
                                            ? (int16_t)g_td5.ini.auto_throttle_value : 0x100;
@@ -3726,40 +3732,8 @@ void td5_input_ff_update_player(int player)
     }
 }
 
-/* ========================================================================
- * PlayAssignedControllerEffect  (0x428A10)
- *
- * A thin helper to fire arbitrary effects on a player's assigned
- * controller.  Validates slot and FF capability before dispatching.
- *
- * [ARCH-DIVERGENCE: DXInput::PlayEffect -> td5_plat_ff_constant; L5 sweep 2026-05-21]
- *   Ghidra-verified 0x00428A10: orig validates slot < 6 and
- *   g_ffControllerAssignment[slot] != 0, then calls
- *   DXInput::PlayEffect(jsidx, effect_slot, magnitude, repeat_count) if
- *   the per-joystick FF-capable flag at js_exref[jsidx*0x70+0x44] is set.
- *   Port replaces DXInput with td5_plat_ff_constant (a 2-param API:
- *   effect_slot, magnitude), so repeat_count is discarded (already a noop
- *   for the port's effect cache) and the FF-capable flag check is folded
- *   into the platform layer's no-op behaviour on unsupported joysticks.
- *   Port adds an upper-bound `js_idx > 1` clamp the orig lacks, but
- *   port targets at most 2 force-feedback wheels so the clamp is a noop
- *   in practice. */
-
-void td5_input_ff_play_effect(int slot, int effect_slot, int magnitude,
-                              int repeat_count)
-{
-    (void)repeat_count;
-
-    if (slot < 0 || slot >= TD5_MAX_RACER_SLOTS) return;
-    if (s_ff.controller_assignment[slot] == 0) return;
-    if (slot >= TD5_MAX_HUMAN_PLAYERS) return;   /* device slots are per human player */
-
-    if (effect_slot < 0) effect_slot = 0;
-    if (effect_slot > 3) effect_slot = 3;
-    TD5_LOG_I(LOG_TAG, "FF start: player=%d slot=%d magnitude=%d repeat=%d",
-              slot, effect_slot, magnitude, repeat_count);
-    td5_plat_ff_constant(slot, effect_slot, magnitude);
-}
+/* (PlayAssignedControllerEffect 0x428A10 had a port wrapper, td5_input_ff_play_effect, unused since the
+ * 2026-06-15 stuck-motor fix arms collisions as decaying pulses instead; removed in round I IB item 10.) */
 
 /* ========================================================================
  * PlayVehicleCollisionForceFeedback  (0x428A60)
@@ -3781,8 +3755,8 @@ void td5_input_ff_play_effect(int slot, int effect_slot, int magnitude,
  *   reading the actor's per-actor controller-assignment byte at +0x375.
  *   Port takes (actor_a_slot, actor_b_slot) as explicit int parameters
  *   rather than reading actor+0x375 directly, and replaces DXInput::
- *   PlayEffect with td5_input_ff_play_effect (port wrapper, see
- *   ARCH-DIVERGENCE block on PlayAssignedControllerEffect above). Port
+ *   PlayEffect with the port's FF layer (ff_arm_collision_pulse below; the old
+ *   td5_input_ff_play_effect wrapper went in round I IB). Port
  *   also sets s_ff.collision_active[slot] = 1 per-actor (port-only state
  *   used to dampen terrain vibration during collision recovery; the
  *   orig has no equivalent damping). Switch logic, clamps, and slot

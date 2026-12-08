@@ -1643,7 +1643,6 @@ static void geob_add_ring_areas(void)
 
 void td5_geob_unload(void)
 {
-    td5_geolm_reset();             /* [1014 D20] the grouping describes this set */
     free(s_gb.b);
     free(s_gb.a);
     free(s_gb.px);
@@ -1977,35 +1976,6 @@ void td5_geob_landmark_sources(int *out, int n)
         const int s = s_gb.b[i].lmsrc;
         if (s > 0 && s < n) out[s]++;
     }
-}
-
-int td5_geob_place_has_extra(const char *slug)
-{
-    static char last[64];
-    static int  last_val = -1;
-    char path[512];
-    char *json;
-    cJSON *root;
-    int v = 0;
-
-    if (!slug || !slug[0]) return 0;
-    if (last_val >= 0 && !strcmp(slug, last)) return last_val;
-    td5_geo_source_path(path, sizeof(path), slug, "PLACE.JSON");
-    json = geob_slurp(path);
-    if (json) {
-        root = cJSON_Parse(json);
-        free(json);
-        if (root) {
-            const cJSON *src = cJSON_GetObjectItem(root, "sources");
-            const cJSON *x = src ? cJSON_GetObjectItem(src, "extra_buildings")
-                                 : NULL;
-            v = cJSON_IsTrue(x) ? 1 : 0;
-            cJSON_Delete(root);
-        }
-    }
-    snprintf(last, sizeof(last), "%s", slug);
-    last_val = v;
-    return v;
 }
 
 void td5_geob_source_census(int *hsrc, int *fsrc)

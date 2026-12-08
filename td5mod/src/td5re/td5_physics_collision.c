@@ -186,7 +186,7 @@ void td5_physics_wall_response(TD5_Actor *actor, int32_t wall_angle,
      * is negative when the probe is outside the rail; the more negative, the
      * deeper the clip. Racer slots only (traffic has no camera). Knob
      * TD5RE_WALL_CAM_ZOOM (default on); "0" disables the zoom entirely. */
-    if (actor->slot_index >= 0 && actor->slot_index < TD5_MAX_RACER_SLOTS) {
+    if (actor->slot_index < TD5_MAX_RACER_SLOTS) {
         static int s_wall_cam = -1;
         static int s_wall_cam_pen = 0;
         if (s_wall_cam < 0) {
@@ -314,7 +314,7 @@ void td5_physics_wall_response(TD5_Actor *actor, int32_t wall_angle,
          * INDESTRUCTIBLE 2026-07-04] The INDESTRUCTIBLE exemption now lives at
          * this function's entry (early-return, forbids ALL wall response —
          * displacement AND damage), so no separate check is needed here. */
-        if (td5_damage_enabled() && actor->slot_index >= 0) {
+        if (td5_damage_enabled()) {   /* slot_index is a uint8_t */
             int32_t h     = actor->display_angles.yaw & 0xFFF;
             int32_t cos_h = cos_fixed12(h);
             int32_t sin_h = sin_fixed12(h);
@@ -752,8 +752,8 @@ static int obb_corner_test(TD5_Actor *a, TD5_Actor *b,
      * SAME rotations the box test uses below. Falls through to the faithful box
      * test when disabled or either hull is unavailable. */
     if (silhouette_hitbox_enabled() &&
-        a->slot_index >= 0 && a->slot_index < TD5_MAX_TOTAL_ACTORS &&
-        b->slot_index >= 0 && b->slot_index < TD5_MAX_TOTAL_ACTORS &&
+        a->slot_index < TD5_MAX_TOTAL_ACTORS &&
+        b->slot_index < TD5_MAX_TOTAL_ACTORS &&
         s_hull_valid[a->slot_index] && s_hull_valid[b->slot_index]) {
         int a_slot = (int)a->slot_index, b_slot = (int)b->slot_index;
         /* A-to-B delta in B's frame for the second direction (matches the
@@ -1781,7 +1781,7 @@ static void td5_physics_apply_traffic_crash_spin(TD5_Actor *t, int32_t impact_ma
      * (user: "they shouldn't go up in the air after a collision"). Kill the
      * vertical pop entirely for a cop — the in-place spin animation still plays,
      * but the wreck stays glued to the road instead of flying off it. */
-    if (t->slot_index >= 0 && td5_ai_actor_is_cop((int)t->slot_index))
+    if (td5_ai_actor_is_cop((int)t->slot_index))
         lift = 0;
     t->linear_velocity_y = lift;
 
@@ -1926,14 +1926,14 @@ static void apply_collision_response(TD5_Actor *penetrator, TD5_Actor *target,
          * multipliers never compound. A live traffic slot (>= traffic base, not
          * broken) gets the lighter-traffic boost instead. Racers (slot <
          * g_traffic_slot_base) are never scaled — byte-faithful. */
-        if (A->slot_index >= 0) {
+        {   /* (slot_index is a uint8_t: always >= 0) */
             if (wp != 100 && (td5_ai_actor_is_broken_down((int)A->slot_index) ||
                               td5_physics_slot_is_wreck((int)A->slot_index)))   /* [round F FD] racer wreck too */
                 mass_A = (mass_A * wp) / 100;
             else if (tp != 100 && (int)A->slot_index >= g_traffic_slot_base)
                 mass_A = (mass_A * tp) / 100;
         }
-        if (B->slot_index >= 0) {
+        {   /* (slot_index is a uint8_t: always >= 0) */
             if (wp != 100 && (td5_ai_actor_is_broken_down((int)B->slot_index) ||
                               td5_physics_slot_is_wreck((int)B->slot_index)))   /* [round F FD] racer wreck too */
                 mass_B = (mass_B * wp) / 100;
@@ -2295,10 +2295,10 @@ static void apply_collision_response(TD5_Actor *penetrator, TD5_Actor *target,
      * Gated on a meaningful impact so merely resting against a wreck does not keep
      * nudging it. */
     if (impact_mag > WRECK_PUSH_MIN_IMPACT) {
-        if (A->slot_index >= 0 && A->slot_index < TD5_MAX_TOTAL_ACTORS &&
+        if (A->slot_index < TD5_MAX_TOTAL_ACTORS &&
             td5_ai_actor_is_broken_down((int)A->slot_index))
             g_wreck_push_ticks[A->slot_index] = WRECK_PUSH_TICKS;
-        if (B->slot_index >= 0 && B->slot_index < TD5_MAX_TOTAL_ACTORS &&
+        if (B->slot_index < TD5_MAX_TOTAL_ACTORS &&
             td5_ai_actor_is_broken_down((int)B->slot_index))
             g_wreck_push_ticks[B->slot_index] = WRECK_PUSH_TICKS;
     }
@@ -2460,8 +2460,8 @@ static void apply_collision_response(TD5_Actor *penetrator, TD5_Actor *target,
      * the core of "they shouldn't break down so easily" / "80% crash" fix:
      * routine bumps with traffic no longer end the pursuit. The player can still
      * total a cop by ramming it past cop_gate ("breakable by us"). */
-    int a_is_cop = (A->slot_index >= 0) && td5_ai_actor_is_cop((int)A->slot_index);
-    int b_is_cop = (B->slot_index >= 0) && td5_ai_actor_is_cop((int)B->slot_index);
+    int a_is_cop = td5_ai_actor_is_cop((int)A->slot_index);
+    int b_is_cop = td5_ai_actor_is_cop((int)B->slot_index);
     int32_t cop_gate = cop_break_mag();
     /* [round H HH] a police ROADBLOCK car is always tough: it never scatters, spins or lifts (td5_police.c) */
     int a_tough_cop = a_is_cop && (impact_mag <= cop_gate || td5_police_block_slot((int)A->slot_index));

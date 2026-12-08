@@ -105,7 +105,8 @@ int td5_rt_bench_boot_wanted(int knob_on, int fresh_install, int dxr, int bench_
 
 int td5_rt_bench_active(void) { return s_rb.state != RB_IDLE; }
 
-/* Conservative default (orchestrator, round F, until Mariano decides): no run by itself on a new install. */
+/* Decided by Mariano 2026-12-08: the lighting benchmark does NOT run by itself on first boot, it stays on demand.
+ * Default 0 stays; TD5RE_RT_BENCH_BOOT=1 is kept for testing the boot path. */
 int td5_rt_bench_boot_knob(void) { return td5_env_int("TD5RE_RT_BENCH_BOOT", 0, 0, 1); }
 
 int td5_rt_bench_last(int *tier, float *medium_p95, float *high_p95)
