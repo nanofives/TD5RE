@@ -3533,12 +3533,12 @@ void td5_plat_render_begin_scene(void)
 
     if (!Backend_HasDevice() || !Backend_HasContext()) return;
 
-    vp_w = (int)((g_backend.backbuffer && g_backend.backbuffer->width)
-        ? g_backend.backbuffer->width
-        : g_backend.width);
-    vp_h = (int)((g_backend.backbuffer && g_backend.backbuffer->height)
-        ? g_backend.backbuffer->height
-        : g_backend.height);
+    vp_w = (g_backend.backbuffer && g_backend.backbuffer->width)
+        ? (int)g_backend.backbuffer->width
+        : (int)g_backend.width;
+    vp_h = (g_backend.backbuffer && g_backend.backbuffer->height)
+        ? (int)g_backend.backbuffer->height
+        : (int)g_backend.height;
 
     /* Bind backbuffer as render target so draw calls land on the surface
      * that Backend_CompositeAndPresent reads, not the swap chain. */
@@ -4105,7 +4105,7 @@ void td5_plat_render_set_preset(TD5_RenderPreset preset)
         /* Same blend/filter as TD5_PRESET_ADDITIVE (orig 0x0040B660 case 3:
          * ONE/ONE additive), but with z_test OFF — a 2D screen-space additive
          * glow that draws on top of everything. Used by the victory-star pulse
-         * HUD (td5_render_submit_additive_hud). World-space smoke used to share
+         * HUD. World-space smoke used to share
          * this preset; it now uses TD5_PRESET_ADDITIVE_WORLD (z-tested) below,
          * because the original draws smoke depth-tested (see that case). The
          * additive blend is the critical part for color parity — the glow is
@@ -4772,8 +4772,8 @@ int td5_plat_render_upload_texture(int page_index, const void *pixels,
          * this was originally reached for: that turned out to be the road-U
          * width bug (tg_emit_road_quad_taper), which is fixed independently.
          * The proper way to get both sharpness and no shimmer is anisotropic
-         * filtering (SAMP_ANISO_*, TD5RE_ANISO), which is implemented but also
-         * default-off pending its own evaluation.
+         * filtering: since round I IB the LINEAR_WRAP sampler is ANISOTROPIC
+         * (d3d12_create_samplers, TD5RE_ANISO, default 8x, 0 = off).
          *
          * TD5RE_OPAQUE_MIPS=1 enables (default OFF). Costs ~33% VRAM on track
          * pages when on. */
@@ -5007,10 +5007,10 @@ void td5_plat_render_set_clip_rect(int left, int top, int right, int bottom)
 
     /* Clamp to render target dimensions so we never set an invalid rect. */
     int rt_w = (g_backend.backbuffer && g_backend.backbuffer->width)
-             ? g_backend.backbuffer->width
+             ? (int)g_backend.backbuffer->width
              : (int)g_backend.width;
     int rt_h = (g_backend.backbuffer && g_backend.backbuffer->height)
-             ? g_backend.backbuffer->height
+             ? (int)g_backend.backbuffer->height
              : (int)g_backend.height;
 
     if (left < 0)            left   = 0;

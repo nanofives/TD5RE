@@ -588,8 +588,8 @@ extern int s_native_banner_keep_pos;  /* [NATIVE BANNERS] kept winding sign for 
 extern int s_banner_align;
 extern int s_banner_align_log;
 extern float s_banner_vshift_x;
-extern float s_drag_road_scale;
-extern float s_dl_z_offset;
+extern __thread float s_drag_road_scale;   /* [round I IB item 7] per thread (parallel panes) */
+extern __thread float s_dl_z_offset;
 extern TD5_MeshHeader *s_drag_gantry_mesh;
 extern int s_drag_gantry_cull;       /* [DRAG BANNER] one-sided cull active for the drag gantry mesh only */
 extern int s_drag_gantry_keep_pos;   /* [DRAG BANNER] kept winding sign for the drag gantry (env TD5RE_DRAG_GANTRY_FLIP) */

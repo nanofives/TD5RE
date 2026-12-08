@@ -125,6 +125,8 @@ void td5_plat_scene_snapshot_invalidate(void);
 
 /** Get current window dimensions. */
 void td5_plat_get_window_size(int *width, int *height);
+int  td5_plat_render_scale_pct(void);   /* [round I IB item 4] RENDER SCALE in % (100 / 75 / 50) */
+void td5_plat_get_render_size(int *width, int *height);   /* [round I IB item 4] the back buffer the game draws into (window x RENDER SCALE); lay out screen-pixel UI with this */
 
 /** True when the game window holds OS foreground (keyboard) focus. Used to gate
  *  the cinematic-race (attract demo / view replay) ESC-to-abort so a background
@@ -705,6 +707,7 @@ int td5_plat_audio_active_channels(void);
 /** Log the voice allocation/release/steal/fail counters under `tag`. */
 void td5_plat_audio_log_stats(const char *tag);
 int  td5_plat_audio_live_buffers(void);   /* [round F FB] sample buffers loaded now (the pool holds 256) */
+void td5_plat_audio_loop_stats(long *starts, long *restarts);   /* [round I IB item 3] new loop voices / loop re-starts, process totals */
 
 /** Start streaming a WAV file through a double-buffered DirectSound buffer. */
 int td5_plat_audio_stream_play(const char *wav_path, int loop);
@@ -1174,6 +1177,12 @@ void td5_plat_log_set_filters(int enabled, int min_level, unsigned int cat_mask)
  *  step to assert "no new errors during scenario X". Either out-param may be
  *  NULL. */
 void td5_plat_log_counts(unsigned *warns, unsigned *errors);
+/* [round I IA item 8] DEV: a tap that sees every log line that passes the filters (formatted, "[LVL][module] text
+").
+ * Called on the logging thread, so the tap must be thread-safe and quick. NULL removes it. The selftest uses it to
+ * judge rows that used to say "check race.log". */
+typedef void (*td5_plat_log_tap_fn)(const char *line);
+void td5_plat_log_set_tap(td5_plat_log_tap_fn fn);
 
 /** Game-heap traffic counters (td5_plat_heap_alloc / td5_plat_heap_free call
  *  totals) — an alloc/free imbalance across identical repeated races is a

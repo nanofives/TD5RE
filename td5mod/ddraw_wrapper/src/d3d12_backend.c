@@ -2956,11 +2956,30 @@ static void d3d12_create_samplers(void)
         { D3D12_FILTER_MIN_MAG_MIP_LINEAR, D3D12_TEXTURE_ADDRESS_MODE_WRAP  }, /* SAMP_LINEAR_WRAP */
         { D3D12_FILTER_MIN_MAG_MIP_LINEAR, D3D12_TEXTURE_ADDRESS_MODE_CLAMP }, /* SAMP_LINEAR_CLAMP*/
     };
+    /* [round I IB item 5] ANISOTROPIC filtering on the LINEAR + WRAP sampler: the world's tiled pages (road, verge,
+     * walls) seen at a grazing angle. With MaxAnisotropy 1 the footprint was one isotropic tap set, so a road far
+     * ahead shimmered (or, with the opaque mips on, went blurry along the view axis). TD5RE_ANISO = the max
+     * anisotropy, default 8, 0 (or 1) = the old trilinear sampler; clamped to 16. The CLAMP samplers (HUD, fonts,
+     * frontend, full-screen passes) and the POINT ones keep their filter. */
+    static int s_aniso = -1;
+    if (s_aniso < 0) {
+        const char *e = getenv("TD5RE_ANISO");
+        s_aniso = (e && e[0]) ? atoi(e) : 8;
+        if (s_aniso < 0) s_aniso = 0;
+        if (s_aniso > 16) s_aniso = 16;
+        d3d12_diag("sampler: LINEAR_WRAP anisotropy %d (TD5RE_ANISO, %s)", s_aniso,
+                   s_aniso > 1 ? "anisotropic" : "off, trilinear");
+        WRAPPER_LOG("D3D12 sampler: LINEAR_WRAP max anisotropy %d (TD5RE_ANISO)", s_aniso);
+    }
     for (i = 0; i < SAMP_STATE_COUNT; i++) {
         ZeroMemory(&sd, sizeof(sd));
         sd.Filter = tbl[i].f;
         sd.AddressU = sd.AddressV = sd.AddressW = tbl[i].a;
         sd.MaxAnisotropy = 1;
+        if (i == SAMP_LINEAR_WRAP && s_aniso > 1) {
+            sd.Filter = D3D12_FILTER_ANISOTROPIC;
+            sd.MaxAnisotropy = (UINT)s_aniso;
+        }
         sd.ComparisonFunc = D3D12_COMPARISON_FUNC_NEVER;
         sd.MinLOD = 0.0f; sd.MaxLOD = D3D12_FLOAT32_MAX;
         ID3D12Device_CreateSampler(g_d3d12.device, &sd, cpu_handle(s_sampler_heap, i, s_sampler_size));
@@ -4410,7 +4429,6 @@ int Backend_Reset(int w, int h, int bpp, int windowed)
 void Backend_RestoreMainRenderTarget(void) { }
 void Backend_SelectPixelShader(void) { }  /* PS chosen at draw time from g_backend.state */
 void Backend_SetBuiltinPixelShader(int ps_idx) { if (ps_idx >= 0 && ps_idx < PS_COUNT) s_cur_ps = ps_idx; }
-int  Backend_SetExclusiveFullscreen(int enable) { (void)enable; return 1; }
 /* [RT lighting P2a] Per-frame G-buffer gate. on=1: (re)create the R8G8B8A8
  * normal+matid target at render size, clear it to 0 (matid 0 = no data), and
  * arm production (z-writing opaque draws bind it as RT1 + use the ps_*_g
@@ -4507,8 +4525,11 @@ int  Backend_SurfaceHasRTV(WrapperSurface *s) { (void)s; return 0; }
 void Backend_TextureAddRef(BackendTexture *bt) { if (bt) InterlockedIncrement(&bt->ref); }
 BackendTexture *Backend_TextureAdopt(void *n) { (void)n; return NULL; }  /* n/a: no external ID3D11 texture on d3d12 */
 int  Backend_TextureBind(BackendTexture *bt, UINT stage) { (void)stage; s_cur_tex = bt; return 1; }
-void Backend_TextureBindRenderTarget(BackendTexture *bt) { (void)bt; /* Phase 3 (offscreen surfaces) */ }
-void Backend_TextureClearRT(BackendTexture *bt, const float *rgba) { (void)bt;(void)rgba; /* Phase 3 */ }
+/* [round I IB item 6] A no-op BY DESIGN on D3D12: every pass renders into the backend's own scene target and the
+ * swap chain, never into a wrapper RT surface. Its two callers (device3.c SetRenderTarget, the OFFSCREENPLAIN |
+ * 3DDEVICE surface create in surface4.c, i.e. plat_resize_native's backbuffer) only keep the old D3D11 call shape;
+ * nothing reads the "bound" state. (Backend_TextureClearRT, which had no caller, was removed.) */
+void Backend_TextureBindRenderTarget(BackendTexture *bt) { (void)bt; }
 BackendTexture *Backend_TextureCreate(DWORD w, DWORD h, DXGI_FORMAT f, int rt, int st) { (void)st; return d3d12_tex_create((UINT)w, (UINT)h, f, rt); }
 void Backend_TextureEnsureCurrent(BackendTexture *bt, DWORD w, DWORD h, DXGI_FORMAT f, int rt, int st) { (void)bt;(void)w;(void)h;(void)f;(void)rt;(void)st; /* Phase 3 (surface resize) */ }
 BackendTexture *Backend_TextureFromBGRA(const void *px, int w, int h)

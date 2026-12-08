@@ -2189,8 +2189,7 @@ void td5_physics_update_player(TD5_Actor *actor)
      * authority down with health (racer slots only; never traffic). 1.0 = no
      * change (off / pristine), floor at 1 - TD5RE_DAMAGE_PENALTY%. Reducing
      * authority is sim-stable (it can only understeer, never induce a spin). */
-    if (td5_damage_enabled() && actor->slot_index >= 0 &&
-        actor->slot_index < g_traffic_slot_base) {
+    if (td5_damage_enabled() && actor->slot_index < g_traffic_slot_base) {
         float hs = td5_damage_handling_scale((int)actor->slot_index);
         if (hs < 0.999f)
             steer_angle = (int32_t)((float)steer_angle * hs);
@@ -2538,8 +2537,7 @@ void td5_physics_update_player(TD5_Actor *actor)
                  * airborne-microbump auto-gear, too sticky to reproduce on
                  * ground), so it must not fire for the handbrake. */
                 if (abs_vlong < 0x100 && !actor->handbrake_flag &&
-                    !(wreck_immobile_enabled() && actor->slot_index >= 0 &&
-                      td5_ai_actor_is_broken_down((int)actor->slot_index))) {
+                    !(wreck_immobile_enabled() && td5_ai_actor_is_broken_down((int)actor->slot_index))) {
                     actor->current_gear = TD5_GEAR_REVERSE;
                     actor->brake_flag = 0;
                 }
@@ -4148,8 +4146,7 @@ void td5_physics_update_traffic(TD5_Actor *actor)
      * inert for everything but an actively-sprinting cop. Same biased-toward-zero
      * signed >>8 idiom as the racer torque chokepoint. Deterministic: replicated
      * cop+target speeds -> lockstep-safe. */
-    if (throttle > 0 && actor->slot_index >= 0 &&
-        td5_ai_cop_is_chasing((int)actor->slot_index)) {
+    if (throttle > 0 && td5_ai_cop_is_chasing((int)actor->slot_index)) {
         int32_t cb = td5_ai_cop_chase_throttle_boost_q8((int)actor->slot_index);
         if (cb != 0x100) {
             int64_t scaled = (int64_t)throttle * (int64_t)cb;

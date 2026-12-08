@@ -409,12 +409,6 @@ void td5_geob_landmark_sources(int *out, int n);
  * pointer may be NULL. */
 void td5_geob_source_census(int *hsrc, int *fsrc);
 
-/* [ROUND 1012 D1] 1 when the place's SOURCE PLACE.JSON says its buildings were
- * conflated with Overture + Google Open Buildings (`sources.extra_buildings`),
- * so the screens that carry the OSM credit can add theirs (both ODbL, credit
- * required). Reads a ~6 KB file once per slug and caches the answer, so it is
- * safe to call every frame. Does not need the place to be loaded. */
-int td5_geob_place_has_extra(const char *slug);
 
 /* The two credit lines that go with it (never NULL). */
 #define TD5_GEOB_CREDIT_BUILDINGS "BUILDINGS (C) OVERTURE MAPS"

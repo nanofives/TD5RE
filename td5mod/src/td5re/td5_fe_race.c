@@ -82,22 +82,9 @@ static int frontend_cup_track_select_on(void);
  * and call frontend_mp_setup_profile_render() after frontend_mp_setup_render().
  * ====================================================================== */
 
-/* [#6] Per-player rising-edge getters for the CHANGE CAMERA and FRONT VIEW
- * action buttons. The authoritative implementations live in td5_input.c (which
- * owns the device/keyboard binding + debounce). They are declared + provided here
- * as WEAK fallbacks so this translation unit links standalone even if the input
- * module's strong definitions are not present yet: the strong symbol (when it
- * exists) overrides the weak one; otherwise these return 0 and the two features
- * (camera=layout-cycle, front-view=empty-cell content) simply never fire. Replace
- * / delete these stubs once td5_input.c exports the real getters. */
-int td5_input_frontend_change_camera_pressed(int player);
-int td5_input_frontend_front_view_pressed(int player);
-__attribute__((weak)) int td5_input_frontend_change_camera_pressed(int player) {
-    (void)player; return 0;
-}
-__attribute__((weak)) int td5_input_frontend_front_view_pressed(int player) {
-    (void)player; return 0;
-}
+/* [#6] Per-player rising-edge getters for the CHANGE CAMERA and FRONT VIEW action buttons:
+ * td5_input_frontend_change_camera_pressed / _front_view_pressed (td5_input.c, declared in td5_input.h).
+ * (The weak fallback stubs that stood here until td5_input.c exported them were removed in round I IB.) */
 
 /* [#6] New, stable-pulse position-screen renderer (replaces the abrupt-sawtooth
  * frontend_mp_position_render in td5_frontend.c). Exported so the render switch

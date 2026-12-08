@@ -18,7 +18,7 @@ close. The two failure modes have different names:
 
 Exit code is 0 always: this is a measurement, not a gate. Compare two runs.
 
-  python scripts/geo_mouth_audit.py re/assets/levels/level091/NETWORK.JSON \
+  python scripts/geo_mouth_audit.py re/assets/levels/level090/NETWORK.JSON \
          --geo re/assets/geo/la_plata [--tol 6] [--lat 3000] [--json out.json]
 """
 import argparse, json, math, os, sys

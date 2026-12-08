@@ -1125,10 +1125,10 @@ void td5_plat_present(int vsync)
         s_present_log_count++;
     }
 
-    /* Race frames currently reach present with no submitted geometry because
-     * higher-level world rendering is still stubbed. When that happens,
-     * bypass the wrapper flip/composite path and clear the swap chain
-     * directly so the window proves it is still rendering live frames. */
+    /* A scene frame that reached present with no draw call at all (a pane with
+     * nothing in view, a load hiccup): bypass the wrapper flip/composite path and
+     * clear the swap chain directly so the window still shows a live frame
+     * instead of the previous back-buffer contents. */
     if (g_backend.scene_rendered && s_frame_draw_calls == 0 && Backend_SwapChainReady()) {
         Backend_BindSwapChainRT();
         Backend_ClearSwapChainRT(fallback_rgba);
@@ -1191,6 +1191,20 @@ void td5_plat_get_window_size(int *width, int *height)
 {
     if (width)  *width  = s_window_w;
     if (height) *height = s_window_h;
+}
+
+/* [round I IB item 4] The size of the back buffer the game draws into: the window client scaled by RENDER SCALE
+ * (plat_resize_native keeps g_render_width/height in step with the swapchain; DXGI stretches it to the window).
+ * Anything that lays out in screen pixels (frontend, FMV, loading screen) must use this, not the window size: at
+ * RENDER SCALE 50 the frontend computed sx = window/640 and drew a 2x-zoomed menu whose right and bottom halves fell
+ * off the render target. Equal to the window size at 100. */
+int td5_plat_render_scale_pct(void) { return Backend_RenderScalePct(); }
+
+void td5_plat_get_render_size(int *width, int *height)
+{
+    const int ok = g_render_width > 0 && g_render_height > 0;
+    if (width)  *width  = ok ? g_render_width  : s_window_w;
+    if (height) *height = ok ? g_render_height : s_window_h;
 }
 
 void td5_plat_set_fullscreen(int fullscreen)
@@ -1290,10 +1304,8 @@ int td5_plat_enum_display_modes(TD5_DisplayMode *modes, int max_count)
 
 /* [S01 Display options 2026-06-04] Resize the swap-chain RT, the offscreen 3D
  * backbuffer, the wrapper frontend-scale and the source-port render-dim globals
- * to a new native client size. Does NOT touch the HWND style/position or the
- * exclusive-fullscreen state (callers own those). do_swap_reset==0 skips the
- * Backend_Reset/ResizeBuffers — used right after Backend_SetExclusiveFullscreen,
- * which already resized the swap-chain buffers itself. */
+ * to a new native client size. Does NOT touch the HWND style/position (callers
+ * own those). do_swap_reset==0 skips the Backend_Reset/ResizeBuffers. */
 static int plat_resize_native(int width, int height, int bpp, int do_swap_reset)
 {
     /* [LOW-END PERF 2026-09-12] width/height arrive as the WINDOW client size. The
@@ -1440,12 +1452,6 @@ int td5_plat_set_window_mode(int mode)
      * resize the swap chain explicitly via plat_resize_native. */
     s_suppress_wm_size = 1;
 
-    /* Leaving exclusive fullscreen: drop the swap chain out of it first so the
-     * subsequent restyle / ResizeBuffers operate on a windowed swap chain. */
-    if (s_window_mode == 0 && mode != 0) {
-        Backend_SetExclusiveFullscreen(0);
-    }
-
     if (mode == 1) {
         /* Windowed: a fully resizable (WS_OVERLAPPEDWINDOW) bordered window at
          * the chosen resolution, centered in the monitor work area. The client
@@ -1487,19 +1493,33 @@ int td5_plat_set_window_mode(int mode)
                      desk_w, desk_h, SWP_FRAMECHANGED | SWP_SHOWWINDOW | SWP_NOACTIVATE);
         plat_resize_native(desk_w, desk_h, bpp, 1);
     } else {
-        /* Exclusive fullscreen at the chosen resolution. SetExclusiveFullscreen
-         * resizes the swap-chain buffers itself, so plat_resize_native skips the
-         * Backend_Reset (do_swap_reset=0) and only refreshes backbuffer/dims. */
+        /* FULLSCREEN (mode 0) at the chosen resolution. [round I IB item 6] There is
+         * no exclusive (DXGI SetFullscreenState) mode: borderless is the design, and
+         * Backend_SetExclusiveFullscreen was a no-op returning 1, so this branch only
+         * restyled the window to WS_POPUP where it stood (no move, no resize) and
+         * resized the buffers. Now it covers the monitor like BORDERLESS, but the
+         * swap chain stays at the CHOSEN resolution and DXGI_SCALING_STRETCH scales
+         * it to the screen (BORDERLESS renders at the desktop resolution). */
         int w = s_chosen_w, h = s_chosen_h;
         s_fullscreen = 1;
         style = WS_POPUP | WS_VISIBLE;
         SetWindowLongA(s_hwnd, GWL_STYLE, (LONG)style);
-        g_backend.target_width  = w;
-        g_backend.target_height = h;
-        if (g_backend.swap_chain) {
-            Backend_SetExclusiveFullscreen(1);
+        if (td5_env_int("TD5RE_FULLSCREEN_COVER", 1, 0, 1)) {
+            SetWindowPos(s_hwnd, HWND_TOP, mi.rcMonitor.left, mi.rcMonitor.top,
+                         desk_w, desk_h, SWP_FRAMECHANGED | SWP_SHOWWINDOW | SWP_NOACTIVATE);
+            plat_resize_native(w, h, bpp, 1);
+            TD5_LOG_I(LOG_TAG, "set_window_mode: FULLSCREEN = %dx%d buffers stretched over the %dx%d monitor "
+                      "(borderless, no exclusive mode; TD5RE_FULLSCREEN_COVER=1)", w, h, desk_w, desk_h);
+        } else {
+            /* TD5RE_FULLSCREEN_COVER=0: the pre-round-I path, minus the no-op exclusive call it made: the
+             * style change only (no move, no resize, no SWP_FRAMECHANGED) and the swap chain left at its
+             * old size (do_swap_reset 0) while the game's render dims take the chosen size. */
+            g_backend.target_width  = w;
+            g_backend.target_height = h;
+            plat_resize_native(w, h, bpp, 0);
+            TD5_LOG_I(LOG_TAG, "set_window_mode: FULLSCREEN legacy (TD5RE_FULLSCREEN_COVER=0): popup style in "
+                      "place, %dx%d render dims, swap chain not reset", w, h);
         }
-        plat_resize_native(w, h, bpp, 0);
     }
 
     s_suppress_wm_size = 0;

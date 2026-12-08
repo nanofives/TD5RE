@@ -192,7 +192,7 @@ static int frontend_render_fade(void) {
     /* Draw semi-transparent black overlay */
     if (s_draw_queue_count < FE_MAX_DRAW_CMDS) {
         int screen_w = 0, screen_h = 0;
-        td5_plat_get_window_size(&screen_w, &screen_h);
+        td5_plat_get_render_size(&screen_w, &screen_h);
         uint32_t alpha = (uint32_t)(s_fade_progress < 256 ? s_fade_progress : 255);
         FE_DrawCmd *cmd = &s_draw_queue[s_draw_queue_count++];
         cmd->type = FE_CMD_RECT;

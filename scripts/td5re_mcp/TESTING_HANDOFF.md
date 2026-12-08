@@ -66,9 +66,9 @@ visible), then `end_race()` → state back to `MENU`.
 
 ## 5. Regression net (MUST pass)
 
-- Full self-test suite still green and **goldens byte-identical** — the control
+- Full self-test suite still green and **final tick hashes unchanged** — the control
   module must not perturb the sim when idle:
-  `pwsh scripts/selftest.ps1 -Suite full` (exit code 0; golden 'G' rows PASS).
+  `pwsh scripts/selftest.ps1 -Suite full` (exit code 0; TD5RE_TICK_HASH=1 + verify/tick_hash_diff.py).
   Run this with the control socket OFF (no `--Control=1`) — that is the true
   "does the added module change anything?" check.
 - RELEASE build has **zero** control surface: launch `td5re_release.exe
