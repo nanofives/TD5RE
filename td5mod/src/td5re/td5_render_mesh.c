@@ -439,6 +439,9 @@ static float sun_overcast_strength(void)
 { static float v = -1; if (v < 0) { const char *e = getenv("TD5RE_SUN_OVERCAST_STRENGTH"); v = (e && e[0]) ? (float)atof(e) : 0.5f; } return v; }
 
 /* [round VB] last roof-probe state per pane, for td5_render_shadow_enclosure_query */
+/* [round I IB3 item 5] bumped by td5_render_race_state_reset at every race init: per-race render smoothing (the roof
+ * probe's fade) starts over instead of ramping from the last race's value */
+static int s_render_race_gen;
 static float s_encl_q_frac[TD5_MAX_VIEWPORTS], s_encl_q_fade[TD5_MAX_VIEWPORTS];
 static float s_encl_q_strength[TD5_MAX_VIEWPORTS];
 static int   s_encl_q_valid[TD5_MAX_VIEWPORTS];
@@ -586,12 +589,23 @@ void td5_render_apply_shadow_pass(int vp, int vp_x, int vp_y)
         static float    s_fade[TD5_MAX_VIEWPORTS];
         static uint32_t s_fade_ms[TD5_MAX_VIEWPORTS];
         static int      s_fade_on[TD5_MAX_VIEWPORTS];
+        static int      s_fade_gen = -1;
         float te = 1e30f, ta = 1e30f;
+        if (s_fade_gen != s_render_race_gen) {   /* [round I IB3 item 5] a new race: snap, do not ramp from the last one */
+            memset(s_fade_on, 0, sizeof s_fade_on);
+            s_fade_gen = s_render_race_gen;
+        }
         const float frac = shadow_enclosure_enabled() ? shadow_encl_fraction(&te, &ta) : -1.0f;
         const float target = frac > 0.0f ? frac : 0.0f;
         const uint32_t now = td5_plat_time_ms();
         const float dt = (float)(uint32_t)(now - s_fade_ms[vp]) * 0.001f;
-        if (!s_fade_on[vp] || dt > 0.5f) s_fade[vp] = target;   /* first frame / after a stall: snap */
+        /* [round I IB3 item 5] and before GO: the countdown scene stands still, so the anti-pop smoothing (a wall-clock
+         * 0.2 s time constant) only made the fade a function of frame timing: v4-tunnel-no-shadow-rt read 0.85 at its
+         * countdown capture after the five fc3-pool RT races, 1.00 alone. TD5RE_SHADOW_ENCL_SNAP_PREGO=0 = smooth then too. */
+        static int s_snap_prego = -1;
+        if (s_snap_prego < 0) s_snap_prego = td5_env_int("TD5RE_SHADOW_ENCL_SNAP_PREGO", 1, 0, 1);
+        if (!s_fade_on[vp] || dt > 0.5f || (s_snap_prego && td5_game_is_countdown_active()))
+            s_fade[vp] = target;   /* first frame / after a stall / before GO: snap */
         else {
             float k = dt / 0.2f;
             if (k > 1.0f) k = 1.0f;
@@ -2551,6 +2565,15 @@ void td5_render_prepared_mesh(TD5_MeshHeader *mesh)
 void td5_render_clear_vehicle_meshes(void)
 {
     memset(s_vehicle_meshes, 0, sizeof(s_vehicle_meshes));
+}
+
+/* [round I IB3 item 5] per-race render state that is not a mesh: the shadow roof probe's smoothed fade (wall-clock
+ * smoothing, kept across races, so v4-tunnel-no-shadow-rt run after the five fc3-pool RT races read 0.85 where it
+ * reads 0.9 alone) and its last answer per pane. */
+void td5_render_race_state_reset(void)
+{
+    s_render_race_gen++;
+    memset(s_encl_q_valid, 0, sizeof s_encl_q_valid);
 }
 
 void td5_render_set_vehicle_mesh(int slot, TD5_MeshHeader *mesh)
