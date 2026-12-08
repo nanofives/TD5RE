@@ -1304,10 +1304,8 @@ int td5_plat_enum_display_modes(TD5_DisplayMode *modes, int max_count)
 
 /* [S01 Display options 2026-06-04] Resize the swap-chain RT, the offscreen 3D
  * backbuffer, the wrapper frontend-scale and the source-port render-dim globals
- * to a new native client size. Does NOT touch the HWND style/position or the
- * exclusive-fullscreen state (callers own those). do_swap_reset==0 skips the
- * Backend_Reset/ResizeBuffers — used right after Backend_SetExclusiveFullscreen,
- * which already resized the swap-chain buffers itself. */
+ * to a new native client size. Does NOT touch the HWND style/position (callers
+ * own those). do_swap_reset==0 skips the Backend_Reset/ResizeBuffers. */
 static int plat_resize_native(int width, int height, int bpp, int do_swap_reset)
 {
     /* [LOW-END PERF 2026-09-12] width/height arrive as the WINDOW client size. The
@@ -1454,12 +1452,6 @@ int td5_plat_set_window_mode(int mode)
      * resize the swap chain explicitly via plat_resize_native. */
     s_suppress_wm_size = 1;
 
-    /* Leaving exclusive fullscreen: drop the swap chain out of it first so the
-     * subsequent restyle / ResizeBuffers operate on a windowed swap chain. */
-    if (s_window_mode == 0 && mode != 0) {
-        Backend_SetExclusiveFullscreen(0);
-    }
-
     if (mode == 1) {
         /* Windowed: a fully resizable (WS_OVERLAPPEDWINDOW) bordered window at
          * the chosen resolution, centered in the monitor work area. The client
@@ -1501,19 +1493,22 @@ int td5_plat_set_window_mode(int mode)
                      desk_w, desk_h, SWP_FRAMECHANGED | SWP_SHOWWINDOW | SWP_NOACTIVATE);
         plat_resize_native(desk_w, desk_h, bpp, 1);
     } else {
-        /* Exclusive fullscreen at the chosen resolution. SetExclusiveFullscreen
-         * resizes the swap-chain buffers itself, so plat_resize_native skips the
-         * Backend_Reset (do_swap_reset=0) and only refreshes backbuffer/dims. */
+        /* FULLSCREEN (mode 0) at the chosen resolution. [round I IB item 6] There is
+         * no exclusive (DXGI SetFullscreenState) mode: borderless is the design, and
+         * Backend_SetExclusiveFullscreen was a no-op returning 1, so this branch only
+         * restyled the window to WS_POPUP where it stood (no move, no resize) and
+         * resized the buffers. Now it covers the monitor like BORDERLESS, but the
+         * swap chain stays at the CHOSEN resolution and DXGI_SCALING_STRETCH scales
+         * it to the screen (BORDERLESS renders at the desktop resolution). */
         int w = s_chosen_w, h = s_chosen_h;
         s_fullscreen = 1;
         style = WS_POPUP | WS_VISIBLE;
         SetWindowLongA(s_hwnd, GWL_STYLE, (LONG)style);
-        g_backend.target_width  = w;
-        g_backend.target_height = h;
-        if (g_backend.swap_chain) {
-            Backend_SetExclusiveFullscreen(1);
-        }
-        plat_resize_native(w, h, bpp, 0);
+        SetWindowPos(s_hwnd, HWND_TOP, mi.rcMonitor.left, mi.rcMonitor.top,
+                     desk_w, desk_h, SWP_FRAMECHANGED | SWP_SHOWWINDOW | SWP_NOACTIVATE);
+        plat_resize_native(w, h, bpp, 1);
+        TD5_LOG_I(LOG_TAG, "set_window_mode: FULLSCREEN = %dx%d buffers stretched over the %dx%d monitor "
+                  "(borderless, no exclusive mode)", w, h, desk_w, desk_h);
     }
 
     s_suppress_wm_size = 0;

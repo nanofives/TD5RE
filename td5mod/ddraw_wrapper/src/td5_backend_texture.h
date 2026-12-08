@@ -87,13 +87,9 @@ int Backend_TextureLoad(BackendTexture **pbt, DWORD dst_w, DWORD dst_h,
  * fallback was used. */
 int Backend_TextureBind(BackendTexture *bt, UINT stage);
 
-/* Bind `bt` as the sole render target (+ the backend depth DSV), matching the
- * OMSetRenderTargets the RT-surface creation path used to issue. */
+/* Kept for the D3D11-era call shape; a no-op on D3D12 (the backend renders into its own scene target, see
+ * d3d12_backend.c). */
 void Backend_TextureBindRenderTarget(BackendTexture *bt);
-
-/* Clear bt's render-target view to `rgba` (4 floats, RGBA order as
- * ClearRenderTargetView expects). No-op if bt has no RTV. */
-void Backend_TextureClearRT(BackendTexture *bt, const float *rgba);
 
 /* device-lost recovery: if bt's GPU objects were created on an older device
  * generation, drop them and recreate on the current device (caller re-uploads

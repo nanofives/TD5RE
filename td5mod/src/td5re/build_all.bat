@@ -20,8 +20,8 @@ echo.
 REM --- Keep the D3D11 wrapper static lib fresh -------------------------------
 REM build_standalone links a PREBUILT -lddraw_wrapper and never compiles the
 REM wrapper itself. If ddraw_wrapper\src changed since libddraw_wrapper.a was
-REM built, td5re's link fails with "undefined reference" (e.g. S01's
-REM Backend_SetExclusiveFullscreen). Rebuild the wrapper when its source is newer
+REM built, td5re's link fails with "undefined reference" (e.g. a new
+REM Backend_* entry point). Rebuild the wrapper when its source is newer
 REM than the lib (or the lib is missing) so it can't go stale. [2026-06-04]
 REM ABSOLUTE path (via %~dp0) so build.bat's own %~dp0 resolves correctly when we
 REM call it — a RELATIVE call leaves build.bat's later %~dp0 wrong after its cd.
