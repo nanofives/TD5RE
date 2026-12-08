@@ -3816,9 +3816,9 @@ int td5_weather_grip_pct(void)
  *     DAT_0045d768 / DAT_0045d764 scaled by DAT_0045d698 (1/4096) and the
  *     g_wantedTargetTrackerActive intensity counter.
  *
- * NOTE: g_wantedModeEnabled write-site is a known REGR (todo-police-chase-
- * no-audio-2026-05-19) — these visuals stay gated and inert until that
- * lands; the gate logic ports correctly so they activate automatically.
+ * Gated on g_td5.wanted_mode_enabled, which InitRace sets for cop chase
+ * (local split screen and netplay, td5_game.c) and the frontend sets for the
+ * single-player cop chase (td5_frontend.c).
  * ======================================================================== */
 
 /* (TD5_VFX_TRACKED_MARKER_COUNT / TD5_VFX_TRACKED_LAYERS_PER_MARK defined
