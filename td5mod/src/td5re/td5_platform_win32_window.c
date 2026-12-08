@@ -1504,11 +1504,22 @@ int td5_plat_set_window_mode(int mode)
         s_fullscreen = 1;
         style = WS_POPUP | WS_VISIBLE;
         SetWindowLongA(s_hwnd, GWL_STYLE, (LONG)style);
-        SetWindowPos(s_hwnd, HWND_TOP, mi.rcMonitor.left, mi.rcMonitor.top,
-                     desk_w, desk_h, SWP_FRAMECHANGED | SWP_SHOWWINDOW | SWP_NOACTIVATE);
-        plat_resize_native(w, h, bpp, 1);
-        TD5_LOG_I(LOG_TAG, "set_window_mode: FULLSCREEN = %dx%d buffers stretched over the %dx%d monitor "
-                  "(borderless, no exclusive mode)", w, h, desk_w, desk_h);
+        if (td5_env_int("TD5RE_FULLSCREEN_COVER", 1, 0, 1)) {
+            SetWindowPos(s_hwnd, HWND_TOP, mi.rcMonitor.left, mi.rcMonitor.top,
+                         desk_w, desk_h, SWP_FRAMECHANGED | SWP_SHOWWINDOW | SWP_NOACTIVATE);
+            plat_resize_native(w, h, bpp, 1);
+            TD5_LOG_I(LOG_TAG, "set_window_mode: FULLSCREEN = %dx%d buffers stretched over the %dx%d monitor "
+                      "(borderless, no exclusive mode; TD5RE_FULLSCREEN_COVER=1)", w, h, desk_w, desk_h);
+        } else {
+            /* TD5RE_FULLSCREEN_COVER=0: the pre-round-I path, minus the no-op exclusive call it made: the
+             * style change only (no move, no resize, no SWP_FRAMECHANGED) and the swap chain left at its
+             * old size (do_swap_reset 0) while the game's render dims take the chosen size. */
+            g_backend.target_width  = w;
+            g_backend.target_height = h;
+            plat_resize_native(w, h, bpp, 0);
+            TD5_LOG_I(LOG_TAG, "set_window_mode: FULLSCREEN legacy (TD5RE_FULLSCREEN_COVER=0): popup style in "
+                      "place, %dx%d render dims, swap chain not reset", w, h);
+        }
     }
 
     s_suppress_wm_size = 0;

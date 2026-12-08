@@ -271,7 +271,7 @@ If wrong: TD5RE_ANISO=0
 Launch: hand_test.bat 37
 Do: wait for the menu; press Alt+Tab away and back; close it from the menu (EXIT).
 Expect: the menu covers the whole monitor with no border at the chosen 1280x720, scaled up (before: a borderless window that stayed where the old window was).
-If wrong: WindowMode=2 in td5re.ini (BORDERLESS, the desktop resolution)
+If wrong: TD5RE_FULLSCREEN_COVER=0 (the old in-place popup); WindowMode=2 in td5re.ini is BORDERLESS at the desktop resolution
 
 ## Round F / G pending rows covered by these entries
 
