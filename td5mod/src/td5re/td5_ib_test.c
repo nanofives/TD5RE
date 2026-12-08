@@ -14,6 +14,12 @@
  *     voice in any mix frame (the S11 one-voice-per-loop-buffer rule merged them while both slots shared one buffer
  *     id), loop voices did play, and the race really had 2 viewports. The note: mix frames, shared pair-frames per
  *     second, new loop voices and loop re-starts per second. TD5RE_SOUND_DUP_CLONE=0 is the control (it must FAIL).
+ *
+ *   4 i4-fe-renderscale. Judged at row entry, in the MENU state, on the frontend frames drawn before it: the canvas the
+ *     frontend laid its last frame out at must be the render target (g_render_width x g_render_height, the window x
+ *     RENDER SCALE), which must itself be the window scaled by RENDER SCALE. It only tells the two apart at
+ *     RENDER SCALE < 100 (the suite runs at 100: equal sizes, PASS); run it with --RenderScale=50 to see it bite: before
+ *     the fix the frontend laid out at the WINDOW size (1280 wide into a 640-wide target: a 2x-zoomed crop).
  */
 #ifndef TD5RE_RELEASE
 
@@ -27,6 +33,8 @@
 #include "td5_race_state.h"
 #include "td5_ib_test.h"
 #include "td5_sound.h"
+#include "td5_frontend.h"
+#include "td5_render.h"         /* g_render_width / g_render_height */
 #include "../../../re/include/td5_actor_struct.h"
 
 #define LOG_TAG "selftest"
@@ -45,6 +53,8 @@ static struct {
     /* split voices: process totals at arm */
     long sv_frames0, sv_shared0, sv_starts0, sv_restarts0;
     int  sv_viewports;
+    /* frontend render scale (judged at arm) */
+    int  fe_canvas_w, fe_canvas_h, fe_render_w, fe_render_h, fe_win_w, fe_win_h;
 } s_ib;
 
 void td5_ib_test_arm(int mode)
@@ -55,6 +65,12 @@ void td5_ib_test_arm(int mode)
     s_ib.saved_stop_span = g_td5.ini.auto_throttle_stop_span;
     if (mode == TD5_IB_TEST_STOP_SPAN)
         g_td5.ini.auto_throttle = 1;   /* the harness path under test; the row is a human car */
+    if (mode == TD5_IB_TEST_FE_SCALE) {
+        td5_frontend_last_canvas_size(&s_ib.fe_canvas_w, &s_ib.fe_canvas_h);
+        s_ib.fe_render_w = g_render_width;
+        s_ib.fe_render_h = g_render_height;
+        td5_plat_get_window_size(&s_ib.fe_win_w, &s_ib.fe_win_h);
+    }
     if (mode == TD5_IB_TEST_SPLIT_VOICE) {
         td5_sound_dup_stats(&s_ib.sv_frames0, &s_ib.sv_shared0);
         td5_plat_audio_loop_stats(&s_ib.sv_starts0, &s_ib.sv_restarts0);
@@ -148,6 +164,21 @@ static int ib_stop_verdict(char *note, size_t n)
     return 0;
 }
 
+static int ib_fe_verdict(char *note, size_t n)
+{
+    const int rs = td5_plat_render_scale_pct();
+    int ew = s_ib.fe_win_w, eh = s_ib.fe_win_h;
+    if (rs != 100) {   /* plat_resize_native's rule */
+        ew = s_ib.fe_win_w * rs / 100; if (ew < 320) ew = 320;
+        eh = s_ib.fe_win_h * rs / 100; if (eh < 240) eh = 240;
+    }
+    snprintf(note, n, "i4: scale %d%%, window %dx%d, render %dx%d (want %dx%d), frontend canvas %dx%d", rs,
+             s_ib.fe_win_w, s_ib.fe_win_h, s_ib.fe_render_w, s_ib.fe_render_h, ew, eh, s_ib.fe_canvas_w, s_ib.fe_canvas_h);
+    if (s_ib.fe_canvas_w <= 0 || s_ib.fe_canvas_h <= 0) return 2;   /* no frontend frame before the row */
+    if (s_ib.fe_render_w != ew || s_ib.fe_render_h != eh) return 2;
+    return (s_ib.fe_canvas_w == s_ib.fe_render_w && s_ib.fe_canvas_h == s_ib.fe_render_h) ? 0 : 2;
+}
+
 int td5_ib_test_verdict(char *note, size_t n)
 {
     int st = 0;
@@ -155,6 +186,7 @@ int td5_ib_test_verdict(char *note, size_t n)
     note[0] = '\0';
     if (s_ib.mode == TD5_IB_TEST_STOP_SPAN) st = ib_stop_verdict(note, n);
     if (s_ib.mode == TD5_IB_TEST_SPLIT_VOICE) st = ib_voice_verdict(note, n);
+    if (s_ib.mode == TD5_IB_TEST_FE_SCALE) st = ib_fe_verdict(note, n);
     TD5_LOG_I(LOG_TAG, "ib test verdict mode=%d status=%d: %s", s_ib.mode, st, note);
     return st;
 }

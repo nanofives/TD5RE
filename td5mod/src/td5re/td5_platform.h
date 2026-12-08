@@ -125,6 +125,7 @@ void td5_plat_scene_snapshot_invalidate(void);
 
 /** Get current window dimensions. */
 void td5_plat_get_window_size(int *width, int *height);
+int  td5_plat_render_scale_pct(void);   /* [round I IB item 4] RENDER SCALE in % (100 / 75 / 50) */
 void td5_plat_get_render_size(int *width, int *height);   /* [round I IB item 4] the back buffer the game draws into (window x RENDER SCALE); lay out screen-pixel UI with this */
 
 /** True when the game window holds OS foreground (keyboard) focus. Used to gate

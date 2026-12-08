@@ -1545,6 +1545,11 @@ static const RaceScenario k_races[] = {
     { .name="i3-split-voices",             .track=0,  .car=-1, .game_type=0, .player_is_ai=1,
       .traffic=0, .opponents=4, .difficulty=0, .checkpoint_timers=0, .mp_mode=0, .mp_ai_players=1,
       .car_damage=0, .lane_assist=0, .auto_gearbox=1, .ff=1, .depth=ST_DEPTH_RUN_5S, .ib_check=3 },
+    /* [round I IB item 4] the frontend lays out at the RENDER size (td5_ib_test.c), judged at row entry on the menu
+     * frames drawn before it; it can only fail at RENDER SCALE < 100 (run with --RenderScale=50) */
+    { .name="i4-fe-renderscale",           .track=0,  .car=-1, .game_type=0, .player_is_ai=1,
+      .traffic=0, .opponents=0, .difficulty=0, .checkpoint_timers=0, .mp_mode=-1,
+      .car_damage=0, .lane_assist=0, .auto_gearbox=1, .depth=ST_DEPTH_COUNTDOWN, .ib_check=4 },
 };
 #define ST_RACE_COUNT  ((int)(sizeof(k_races) / sizeof(k_races[0])))
 static int s_t3_max_lap;   /* [round TA] t3-laps-shipped: highest lap the player completed */

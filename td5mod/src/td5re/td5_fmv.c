@@ -256,7 +256,7 @@ static void fmv_render_video_frame(const uint8_t *pixels, int w, int h)
     TD5_D3DVertex verts[4];
     uint16_t indices[6];
 
-    td5_plat_get_window_size(&screen_w, &screen_h);
+    td5_plat_get_render_size(&screen_w, &screen_h);
     sw = (float)screen_w;
     sh = (float)screen_h;
 
@@ -595,7 +595,7 @@ static void fmv_display_image(const uint8_t *pixels, int w, int h,
 
     if (!pixels) return;
 
-    td5_plat_get_window_size(&screen_w, &screen_h);
+    td5_plat_get_render_size(&screen_w, &screen_h);
     sw = (float)screen_w;
     sh = (float)screen_h;
 

@@ -1125,10 +1125,10 @@ void td5_plat_present(int vsync)
         s_present_log_count++;
     }
 
-    /* Race frames currently reach present with no submitted geometry because
-     * higher-level world rendering is still stubbed. When that happens,
-     * bypass the wrapper flip/composite path and clear the swap chain
-     * directly so the window proves it is still rendering live frames. */
+    /* A scene frame that reached present with no draw call at all (a pane with
+     * nothing in view, a load hiccup): bypass the wrapper flip/composite path and
+     * clear the swap chain directly so the window still shows a live frame
+     * instead of the previous back-buffer contents. */
     if (g_backend.scene_rendered && s_frame_draw_calls == 0 && Backend_SwapChainReady()) {
         Backend_BindSwapChainRT();
         Backend_ClearSwapChainRT(fallback_rgba);
@@ -1191,6 +1191,20 @@ void td5_plat_get_window_size(int *width, int *height)
 {
     if (width)  *width  = s_window_w;
     if (height) *height = s_window_h;
+}
+
+/* [round I IB item 4] The size of the back buffer the game draws into: the window client scaled by RENDER SCALE
+ * (plat_resize_native keeps g_render_width/height in step with the swapchain; DXGI stretches it to the window).
+ * Anything that lays out in screen pixels (frontend, FMV, loading screen) must use this, not the window size: at
+ * RENDER SCALE 50 the frontend computed sx = window/640 and drew a 2x-zoomed menu whose right and bottom halves fell
+ * off the render target. Equal to the window size at 100. */
+int td5_plat_render_scale_pct(void) { return Backend_RenderScalePct(); }
+
+void td5_plat_get_render_size(int *width, int *height)
+{
+    const int ok = g_render_width > 0 && g_render_height > 0;
+    if (width)  *width  = ok ? g_render_width  : s_window_w;
+    if (height) *height = ok ? g_render_height : s_window_h;
 }
 
 void td5_plat_set_fullscreen(int fullscreen)
