@@ -45,18 +45,14 @@ GROUPS = [
     r"^g2-(dry|rain)-moscow$", r"^g2-(dry|rain)-keswick$",
     r"^(f-fb-tt-|g-ge-tt-)",
     r"^pad-throttle-chain-\d+$",
-    # order-dependent on the serial neighbour (round I IA2): after a roam race with AI opponents f-fb-32pins reads the
-    # last session's opponent count (td5_roam_ai_stats: "opponents finished 0/3"); keep the serial order
-    r"^f-fb-(9ai|9ai-load|32pins)$",
-    # after a reverse circuit (zd1-overrides-rev-maui) the TD6 timer row raced with g_special_encounter decided on the
-    # previous track's circuit flag (InitRace "circuit=1" on Rome, reproduced on master's exe): keep the serial order
-    r"^(yh2-rome-finish|yh7-ai-finish-brake|zf1-td6-)",
+    # (round I IB3: the f-fb-32pins and zf1-td6 serial-neighbour groups are gone; their leaks are fixed: roam AI stats
+    #  reset per session, the circuit test after LEVELINF; verify/order_leak_check.py PASS on both pairs)
 ]
 # rows that only hold under the full GPU: ray-traced / real-time rows run in one lane AFTER the parallel lanes
 SOLO = set()
-# v4-tunnel-no-shadow-rt holds under 6 lanes (L6a) but fails right after the five fc3-pool RT races (roof-probe fade
-# 0.85 at its capture, reproduced alone: fc3-pool-1..5 then it), so it stays out of the solo lane's RT sequence
-SOLO_NOT = {"v4-tunnel-no-shadow-rt"}
+# (round I IB3: v4-tunnel-no-shadow-rt is back in the RT sequence; the roof-probe fade snaps before GO, so it no longer
+#  depends on frame timing after the fc3-pool races)
+SOLO_NOT = set()
 SOLO_RX = r"\.rt\s*=\s*1(?!\d)"
 NOT_LINKED_TOP = {".git", "log", "re", "verify", ".claude", "_archive", "ghidra", "td5mod", "build", "build_release",
                   "codemap", "_before", "_red", "_vb"}
