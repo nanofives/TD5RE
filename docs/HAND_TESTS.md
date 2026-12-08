@@ -8,7 +8,7 @@ boots entry n straight into its situation (windowed, intro skipped, no menu walk
 prints the plain `td5re.exe` command it runs. Close the window when done (the logs flush on a clean exit). Audio and
 your graphics settings stay as in your td5re.ini unless the entry is about graphics.
 
-**CORE: 24 entries, about 30 minutes (one sitting). OPTIONAL: 15 entries, about 24 minutes.** The entries are grouped so each group reuses what is already built:
+**CORE: 24 entries, about 30 minutes (one sitting). OPTIONAL: 16 entries, about 28 minutes.** The entries are grouped so each group reuses what is already built:
 the auto-track seeds build once each (the first launch of a seed takes a few seconds more), then Moscow, the other
 shipped tracks, the city, netplay. Round F / G pending rows each entry covers are listed at the end (they are marked
 `covered` in the pending list).
@@ -183,7 +183,7 @@ Do: window 1 hosts with example_car_pack; in window 2 answer YES to the download
 Expect: window 2 shows the download progress, then the lobby, and the race starts in both windows.
 If wrong: TD5RE_NET_MOD_SHARE=0
 
-# OPTIONAL (when you have time: about 24 min, entries 25-39)
+# OPTIONAL (when you have time: about 28 min, entries 25-40)
 
 No sure moment from the launch, longer than 2 minutes, a second PC, or a second look at something the core already shows.
 
@@ -285,6 +285,12 @@ Launch: hand_test.bat 39
 Do: watch the first lap (your car drives itself; the first fork is about 25 spans after the grid).
 Expect: the six cars go through the fork, some on each road, without one stopping at the split.
 If wrong: TD5RE_TRACK_FORK_SIDE_DATA=0
+
+### ERA cup: five races, five tracks, then the cup ends   (about 4 min)
+Launch: hand_test.bat 40
+Do: the AI drives each race to checkpoint 1; on each results menu press NEXT CUP RACE.
+Expect: races on Edinburgh, Sydney, Blue Ridge, Munich, Honolulu in that order (the ERA schedule 1,2,3,15,8); after the 5th the menu shows OK (NEXT CUP RACE greyed) and OK leads to CUP WON or CUP FAILED.
+If wrong: TD5RE_CUP_NEXT_PEEK=0 (a 6th race is offered again), TD5RE_CUP_SCHEDULE_TRACK=0 (races 2-5 repeat race 1's track when the cup track picker is skipped)
 
 ## Round F / G pending rows covered by these entries
 

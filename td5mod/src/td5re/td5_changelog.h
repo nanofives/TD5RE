@@ -32,6 +32,8 @@ static const TD5_ChangelogLine k_changelog_lines[] = {
     { CL_SECTION, "LAST 7 DAYS" },
     { CL_BLANK,   "" },
     { CL_DATE,    "December 8 (round I)" },
+    { CL_ITEM,    "Cups end after their last race (ERA: 5), no" },
+    { CL_ITEM,    "  extra race; each race on its own track." },
     { CL_ITEM,    "Split screen: each pane's engine sound is its" },
     { CL_ITEM,    "  own voice again (no more choppy engines)." },
     { CL_ITEM,    "RENDER SCALE 75 / 50: the menus fit the" },
