@@ -286,6 +286,9 @@ int td5_asset_load_vehicle(int car_index, int slot, int paint);
 #define TD5_VEH_LOAD_VISUALS  1
 #define TD5_VEH_LOAD_CARPARAM 2
 int td5_asset_load_vehicle_ex(int car_index, int slot, int paint, int parts);
+/* [round I IA item 5] DEV read-back for the selftest (see td5_asset.c) */
+void td5_asset_dev_slot_paint_reset(void);
+int  td5_asset_dev_slot_paint_rgb(int slot);
 
 /** Get the ZIP archive path for a car by index (0-36). Returns NULL if out of range. */
 const char *td5_asset_get_car_zip_path(int car_index);
@@ -356,17 +359,6 @@ int td5_asset_track_pool_index(int track_index, int reverse);
  * (span thresholds, initial_time, time bonuses). Returns -1 if the track is
  * out of range or reverse data is unavailable (caller falls back to forward). */
 int td5_asset_resolve_checkpoint_record_index(int track_index, int reverse);
-
-/* ========================================================================
- * Mipmap Generation
- * ======================================================================== */
-
-/**
- * Generate a mipmap chain from source pixel data.
- * Matches ParseAndDecodeCompressedTrackData (0x430D30).
- */
-int td5_asset_build_mipmaps(const void *src, int width, int height, int format,
-                             void *dst, int *dst_size);
 
 /* ========================================================================
  * Memory Helpers

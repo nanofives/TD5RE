@@ -2971,8 +2971,9 @@ static void init_race_modes_and_seed(void)
     /* [MP GAME MODES: COP CHASE 2026-06-22] The MP cop-chase mode reuses the
      * wanted-mode machinery (a player-cop rams the other racers — the suspects —
      * to deplete their damage bar). Turn wanted mode on; the effective cop slot
-     * comes from mp_mode_config.cop_slot (see td5_game_cop_chase_cop_slot). Local
-     * split-screen only for now — the net path above leaves wanted mode off. */
+     * comes from mp_mode_config.cop_slot (see td5_game_cop_chase_cop_slot). This is
+     * the LOCAL split-screen arm; a netplay cop chase is armed in the net branch
+     * above (cop roles from the host or drawn at random). */
     if (g_td5.mp_mode_config.mode == TD5_MP_MODE_COP_CHASE && !g_td5.network_active) {
         g_td5.wanted_mode_enabled = 1;
         td5_game_reset_infect_state();   /* [INFECT] clear converted/pending sets per race */
@@ -3243,7 +3244,11 @@ static void init_race_modes_and_seed(void)
     if (g_td5.split_screen_mode > 0) g_special_encounter = 0;
     if (g_td5.wanted_mode_enabled)   g_special_encounter = 0;
     if (g_td5.game_type != 0)        g_special_encounter = 0;
-    if (g_track_is_circuit)          g_special_encounter = 0;
+    /* [round I IB3 item 1] The circuit test belongs AFTER LEVELINF.DAT is read (step 5 below): the original tests the
+     * circuit flag at 0x0042AE75, right after loading it at 0x0042AE6B. Here g_track_is_circuit still held the PREVIOUS
+     * race's track, so a TD6 point-to-point race after a circuit lost its checkpoint timer (armed 0). Applied below
+     * once the flag is current. TD5RE_RACE_STATE_RESET=0 = the old early test. */
+    if (!td5_env_int("TD5RE_RACE_STATE_RESET", 1, 0, 1) && g_track_is_circuit) g_special_encounter = 0;
     if (td5_roam_active())           g_special_encounter = 0;   /* roam: no timers, no checkpoints */
     TD5_LOG_I(LOG_TAG,
               "InitRace: g_special_encounter=%d (cp_timers=%d gt=%d circuit=%d "
@@ -3870,6 +3875,12 @@ static void init_race_level_and_assets(void)
     if (td5_roam_active()) g_td5.track_type = TD5_TRACK_POINT_TO_POINT;
     g_track_is_circuit = (g_td5.track_type == TD5_TRACK_CIRCUIT);
     g_track_type_mode = g_track_is_circuit ? 1 : 0;
+    /* [round I IB3 item 1] the checkpoint-timer gate's circuit test, now that the flag names THIS track
+     * [CONFIRMED @ 0x0042AE75, after the LEVELINF load at 0x0042AE6B] */
+    if (g_track_is_circuit && g_special_encounter && td5_env_int("TD5RE_RACE_STATE_RESET", 1, 0, 1)) {
+        g_special_encounter = 0;
+        TD5_LOG_I(LOG_TAG, "InitRace: circuit track -> g_special_encounter=0 (checkpoint timers off)");
+    }
     /* [RT RESTART HANG FIX 2026-08-12] The models blob + mesh/texture caches were
      * just freed & re-parsed by td5_asset_load_level. On a SAME-TRACK restart there
      * is no device-loss and no HIGH<->LOW switch, so td5_rt_warmup_prepare/td5_rt_frame
@@ -4040,6 +4051,15 @@ static void init_race_level_and_assets(void)
     /* ---- Step 5: Load vehicle assets and sound banks for all active slots ---- */
     loadscreen_phase(6, "Loading cars and engine sounds");
     td5_physics_reset_carparam_cache();   /* [round Y YJ item 2] no carparam row survives from the last race */
+    /* [round I IB2 item 1] ...and no car mesh: slots this race does not load must not keep the last race's mesh (its
+     * envelope fed slots 2..5's wheel probes in a 2-car drag run after a 6-car race). The original starts every race
+     * from a reset game heap [CONFIRMED @ 0x0042AA10: ResetGameHeap() before LoadRaceVehicleAssets @ 0x00443280] and
+     * clears each actor record [CONFIRMED @ 0x0042F140: 0xE2 dwords per slot]; the port's per-slot tables outside the
+     * actor record need the same. TD5RE_RACE_STATE_RESET=0 = the old carry-over. */
+    if (td5_env_int("TD5RE_RACE_STATE_RESET", 1, 0, 1)) {
+        td5_render_clear_vehicle_meshes();
+        td5_render_race_state_reset();   /* [round I IB3 item 5] the roof probe's fade */
+    }
     memset(s_roam_deferred, 0, sizeof s_roam_deferred);   /* [round G GC item 3] nothing parked from the last session */
     for (int i = 0; i < TD5_MAX_RACER_SLOTS; i++) {
         if (s_slot_state[i].state != 3) {
@@ -11249,6 +11269,7 @@ static void tick_pending_finish_timer(int slot) {
  * ======================================================================== */
 
 static void advance_pending_finish_state(int slot, uint32_t sim_delta) {
+    (void)sim_delta;   /* unused in this body (round I IB item 11: -Wunused-parameter) */
     ActorRaceMetric *m = &s_metrics[slot];
     TD5_Actor *actor = td5_game_get_actor(slot);
 
@@ -12516,6 +12537,9 @@ static int actor_order_faithful(void)
     return s;
 }
 
+/* [round I IA item 8] read-only: the per-car update order the races run (the ze1-order selftest rows judge it) */
+int td5_game_actor_order_faithful(void) { return actor_order_faithful(); }
+
 /* [S26 2026-06-05 / MP per-viewport finish 2026-06-13] Race-end auto-brake for one HUMAN
  * slot: once the finish line triggers the end transition, or that player finishes, the
  * car brakes itself to a stop. Runs after that slot's AI (a finished slot that gets
@@ -13637,7 +13661,7 @@ static void loadscreen_ensure_pixels(void)
 {
     char png_path[128];
     if (s_ls_screen_w <= 0 || s_ls_screen_h <= 0)
-        td5_plat_get_window_size(&s_ls_screen_w, &s_ls_screen_h);
+        td5_plat_get_render_size(&s_ls_screen_w, &s_ls_screen_h);
     if (s_ls_pixels) return;
     snprintf(png_path, sizeof(png_path), "re/assets/loading/load%02d.png", s_loadscreen_index);
     if (!td5_asset_load_png_to_buffer(png_path, TD5_COLORKEY_NONE, &s_ls_pixels, &s_ls_w, &s_ls_h)) {
@@ -13725,7 +13749,7 @@ static void loadscreen_draw_frame_ex(int pct, int pump, int rt_warmup)
     int i;
 
     if (s_ls_screen_w <= 0 || s_ls_screen_h <= 0)
-        td5_plat_get_window_size(&s_ls_screen_w, &s_ls_screen_h);
+        td5_plat_get_render_size(&s_ls_screen_w, &s_ls_screen_h);
     sw = (float)s_ls_screen_w;
     sh = (float)s_ls_screen_h;
 

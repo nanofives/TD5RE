@@ -8,7 +8,7 @@ boots entry n straight into its situation (windowed, intro skipped, no menu walk
 prints the plain `td5re.exe` command it runs. Close the window when done (the logs flush on a clean exit). Audio and
 your graphics settings stay as in your td5re.ini unless the entry is about graphics.
 
-**CORE: 24 entries, about 30 minutes (one sitting). OPTIONAL: 12 entries, about 18 minutes.** The entries are grouped so each group reuses what is already built:
+**CORE: 24 entries, about 30 minutes (one sitting). OPTIONAL: 21 entries, about 37 minutes.** The entries are grouped so each group reuses what is already built:
 the auto-track seeds build once each (the first launch of a seed takes a few seconds more), then Moscow, the other
 shipped tracks, the city, netplay. Round F / G pending rows each entry covers are listed at the end (they are marked
 `covered` in the pending list).
@@ -183,7 +183,7 @@ Do: window 1 hosts with example_car_pack; in window 2 answer YES to the download
 Expect: window 2 shows the download progress, then the lobby, and the race starts in both windows.
 If wrong: TD5RE_NET_MOD_SHARE=0
 
-# OPTIONAL (when you have time: about 15 min, entries 25-33)
+# OPTIONAL (when you have time: about 34 min, entries 25-42)
 
 No sure moment from the launch, longer than 2 minutes, a second PC, or a second look at something the core already shows.
 
@@ -247,22 +247,79 @@ Do: on the host PC `hand_test.bat 33 host`; on the other PC `hand_test.bat 33 jo
 Expect: the joiner reaches the lobby, the race starts on both, the AI drives the car while it is gone, and the rejoin gives it back.
 If wrong: TD5RE_NET_REJOIN=0
 
+## Graphics and sound (round I IB)
+
+### Split screen: one engine voice per pane   (about 2 min)
+Launch: hand_test.bat 34
+Do: turn the volume up and listen for 30 s (two panes, the AI drives both cars, 4 AI opponents).
+Expect: steady engine notes for the cars around you, no choppy or fluttering engine loop (before: the two panes fought over one voice per car).
+If wrong: TD5RE_SOUND_DUP_CLONE=0
+
+### Menus at RENDER SCALE 50   (about 1 min)
+Launch: hand_test.bat 35
+Do: look at the main menu, open OPTIONS and go back.
+Expect: the whole menu fits the window as at 100, a little softer (before: a 2x-zoomed top-left corner with the right side cut off).
+If wrong: none (RENDER SCALE 100 in GRAPHICS OPTIONS avoids it); a 640-wide target still lacks the black left panel and draws a white cursor, also at 100
+
+### Road far ahead with anisotropic filtering   (about 1 min)
+Launch: hand_test.bat 36
+Do: watch the cobbles of Red Square far ahead while the AI drives; then run `set TD5RE_ANISO=0 && hand_test.bat 36` and compare.
+Expect: with the default the far cobbles look calm and even; with TD5RE_ANISO=0 they sparkle and crawl.
+If wrong: TD5RE_ANISO=0
+
+### FULLSCREEN fills the monitor   (about 1 min)
+Launch: hand_test.bat 37
+Do: wait for the menu; press Alt+Tab away and back; close it from the menu (EXIT).
+Expect: the menu covers the whole monitor with no border at the chosen 1280x720, scaled up (before: a borderless window that stayed where the old window was).
+If wrong: TD5RE_FULLSCREEN_COVER=0 (the old in-place popup); WindowMode=2 in td5re.ini is BORDERLESS at the desktop resolution
+## Round I: AI at forks, merges and crests
+
+### London: splits and merges   (about 2 min)
+Launch: hand_test.bat 38
+Do: watch the first 90 seconds (your car drives itself; the grid is at span 440, before two road splits and two merges).
+Expect: no car cuts across into the divider where the road splits, and none stops and reverses into the right wall just after a merge.
+If wrong: TD5RE_AI_FORK_REACH=0 (the cut into the divider), TD5RE_AI_RECOVERY_SIDEWAYS=0 (the stop after a merge), TD5RE_AI_CREST=0 (speed over crests).
+
+### Newcastle reverse: the fork   (about 1 min)
+Launch: hand_test.bat 39
+Do: watch the first lap (your car drives itself; the first fork is about 25 spans after the grid).
+Expect: the six cars go through the fork, some on each road, without one stopping at the split.
+If wrong: TD5RE_TRACK_FORK_SIDE_DATA=0
+
+### ERA cup: five races, five tracks, then the cup ends   (about 4 min)
+Launch: hand_test.bat 40
+Do: the AI drives each race to checkpoint 1; on each results menu press NEXT CUP RACE.
+Expect: races on Edinburgh, Sydney, Blue Ridge, Munich, Honolulu in that order (the ERA schedule 1,2,3,15,8); after the 5th the menu shows OK (NEXT CUP RACE greyed) and OK leads to CUP WON or CUP FAILED.
+If wrong: TD5RE_CUP_NEXT_PEEK=0 (a 6th race is offered again), TD5RE_CUP_SCHEDULE_TRACK=0 (races 2-5 repeat race 1's track when the cup track picker is skipped)
+
+### Rome after a circuit: the checkpoint timer runs   (about 5 min)
+Launch: hand_test.bat 41
+Do: the self-test races a short Maui (a circuit) and then Rome; watch the Rome race.
+Expect: on Rome the big checkpoint timer number shows at the top and counts down (before: no timer on a TD6 point-to-point race run after a circuit).
+If wrong: TD5RE_RACE_STATE_RESET=0
+
+### City cop chase: the AI cop starts on the street   (about 1 min)
+Launch: hand_test.bat 42
+Do: watch the start of the city cop chase (a bot drives your car; the AI cop waits behind the grid).
+Expect: the police car stands on the road behind the grid, not in a building or past a closed street, and drives straight off at the go.
+If wrong: TD5RE_ROAM_CC_COP_ON_PATH=0
+
 ## Auto track (round I IC: seeds 2019, 36, 2039, one build each)
 
 ### Roundabout island by a river   (about 1 min)
-Launch: hand_test.bat 34
+Launch: hand_test.bat 43
 Do: watch (the AI drives your car) as it enters the big roundabout a few seconds after GO.
 Expect: the middle of the ring is a whole grass island with its kerb, no lake and no stripes of water inside the ring.
 If wrong: TD5RE_TG_RA_ISLAND_OVER_WATER=0
 
 ### Shortcut verge   (about 1 min)
-Launch: hand_test.bat 35
+Launch: hand_test.bat 44
 Do: watch (the AI drives your car) as it takes the dirt shortcut a few seconds after GO.
 Expect: grass on both sides of the dirt road all the way, no grey slab lying on the grass beside it.
 If wrong: TD5RE_TG_SHORTCUT_UNDERLAY_SKIRT_PAGE=0
 
 ### Auto-track sky   (about 1 min)
-Launch: hand_test.bat 36
+Launch: hand_test.bat 45
 Do: look at the sky above the hills after GO.
 Expect: a blue sky over snowy mountains behind the hills, not a dark grey band that reads as water.
 If wrong: TD5RE_TG_SKY_SKIP_010=0

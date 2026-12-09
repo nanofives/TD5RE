@@ -142,8 +142,6 @@ const TD5_StripAttrOverrideReport *td5_track_attribute_override_report(void);
  * the live span count (count < 0 = to the end). 0x811C9DC5 when empty. */
 uint32_t td5_track_surface_attr_fnv(int first, int count);
 
-/* --- Track runtime data --- */
-int  td5_track_load_runtime_data(int track_index, int reverse);
 
 /* --- Span access --- */
 int              td5_track_get_span_count(void);
@@ -162,6 +160,11 @@ double           td5_track_u_to_lane(int span, double u);
 int              td5_track_lane_walk(int span, double *lane, int *changed);
 int              td5_track_fork_split(int span, int *main_lanes, int *branch);
 double           td5_track_lane_edge_on(int span, int ref, int k);
+/* [round I ID item 1] the road's own vertical profile, for the AI crest speed limit (PORT-ONLY, td5_ai_line.c) */
+int              td5_track_span_row_centres(int span, double nearc[3], double farc[3]);
+int              td5_track_span_succ(int span);
+int              td5_track_span_pred(int span);
+int              td5_track_span_type(int span);
 /* Next walker-decided fork within maxscan spans + main/branch absolute lane bands. */
 int              td5_track_traffic_fork_ahead(int span_idx, int forward, int maxscan,
                                               int *main_lo, int *main_hi, int *br_lo, int *br_hi);
@@ -628,8 +631,6 @@ void td5_track_bind_boundary_sentinels(int level_number);
  * unless g_td5.drag_race_enabled. */
 void td5_track_set_drag_end_wall(int finish_span, int runoff);
 
-/* --- Traffic --- */
-void td5_track_init_traffic_from_queue(void);
 
 /* --- Route data (LEFT/RIGHT.TRK) --- */
 int  td5_track_load_routes(const void *left_data, size_t left_size,

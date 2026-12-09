@@ -1462,8 +1462,7 @@ static void brake_light_lookup_atlas(void)
 /* [ARCH-DIVERGENCE: D3D3 sprite template + QueueBatch -> D3D11 immediate quad;
  *  Phase 5(d) L5 audit 2026-05-21]
  *   Corresponds to RenderVehicleTaillightQuads @ 0x004011C0 (orig 356B,
- *   plus the parallel call-site in td5_vfx_render_taillights which is the
- *   higher-level orchestrator). Orig: BuildSpriteQuadTemplate + Transform
+ *   an unused parallel copy in td5_vfx.c was removed in round I IB). Orig: BuildSpriteQuadTemplate + Transform
  *   ShortVectorToView + WriteTransformedShortVector pre-bake the 4-corner
  *   quad into the scratch table at &g_brakeLightSpriteTemplates+slot*0xB8,
  *   QueueTranslucentPrimitiveBatch enqueues it, then the per-frame flush

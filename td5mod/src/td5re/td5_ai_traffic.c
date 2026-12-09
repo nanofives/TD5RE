@@ -7636,6 +7636,24 @@ void td5_ai_progress_watch_tick(void)
         }
         if (s_ha_dos_on < 0) s_ha_dos_on = td5_env_flag_off("TD5RE_HA_DOSSIER");
         if (s_ha_dos_on && slot < TD5_MAX_RACER_SLOTS && !is_traffic) ha_dos_record(slot, a);   /* [round H HA] */
+        if (slot < TD5_MAX_RACER_SLOTS && !is_traffic) {   /* [round I ID item 1] DEV TD5RE_ID_AIR=1: one line per racer flight of 3+ ticks */
+            static int s_air_on = -1;
+            static uint16_t s_air_run[TD5_MAX_RACER_SLOTS];
+            static int16_t s_air_raw0[TD5_MAX_RACER_SLOTS], s_air_v0[TD5_MAX_RACER_SLOTS];
+            if (s_air_on < 0) s_air_on = td5_env_flag_off("TD5RE_ID_AIR");
+            if (s_air_on) {
+                const TD5_Actor *ac = (const TD5_Actor *)a;
+                if (ac->wheel_contact_bitmask == 15) {
+                    if (s_air_run[slot] == 0) { s_air_raw0[slot] = ac->track_span_raw; s_air_v0[slot] = (int16_t)(ac->longitudinal_speed >> 8); }
+                    if (s_air_run[slot] < 0xFFFF) s_air_run[slot]++;
+                } else {
+                    if (s_air_run[slot] >= 3)
+                        TD5_LOG_I(LOG_TAG, "id_air: tick=%u slot=%d raw=%d..%d ticks=%d v=%d", (unsigned)g_td5.simulation_tick_counter, slot,
+                                  (int)s_air_raw0[slot], (int)ac->track_span_raw, (int)s_air_run[slot], (int)s_air_v0[slot]);
+                    s_air_run[slot] = 0;
+                }
+            }
+        }
         if (s_ha_dos_on && slot < TD5_MAX_RACER_SLOTS && !is_traffic) {   /* TD5RE_HA_TRACE="slot,lo,hi": every tick on raw spans lo..hi */
             static int tr_slot = -2, tr_lo = 0, tr_hi = -1;
             if (tr_slot == -2) {

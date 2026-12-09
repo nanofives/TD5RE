@@ -473,7 +473,7 @@ def act_rejoin(at_s):
 
 entry("net-drop", proof=18, wait=True, multi=[("host", NET_COMMON, NET_HOST_ENV), ("client", NET_COMMON, NET_JOIN_ENV)],
       actions=[act_kill_client(14)])
-# the rejoin follows a drop, so the host drops after 3 s of silence here (entry 24 tests the real 10 s)
+# the rejoin follows a drop, so the host drops after 3 s of silence here (entry 22, net-drop, tests the real 10 s)
 entry("net-rejoin", proof=24, proof_win="w1r", wait=True,
       multi=[("host", NET_COMMON, dict(NET_HOST_ENV, TD5RE_NET_DROP_MS="3000")), ("client", NET_COMMON, NET_JOIN_ENV)],
       actions=[act_kill_client(11), act_rejoin(15)])
@@ -518,8 +518,27 @@ entry("ic-sc-verge", **raw("set TD5RE_AUTOTRACK_SEED=36 && set TD5RE_AI_SHORTCUT
 entry("ic-sky", **raw("set TD5RE_AUTOTRACK_SEED=2039 && td5re.exe --DefaultTrack=60 --StartSpanOffset=300 "
                       "--PlayerIsAI=1 --DefaultOpponents=0 --AutoRace=1 --SkipIntro=1 --TutorialOverlay=0", 8))
 
+# ---- round I IB: split-screen voices, RENDER SCALE menus, anisotropic filtering, FULLSCREEN
+entry("ib-split-voices", **raw("td5re.exe --AutoRace=1 --SkipIntro=1 --DefaultTrack=0 --DefaultPlayers=2 --MpMode=0 "
+                               "--MpAiPlayers=1 --PlayerIsAI=1 --DefaultOpponents=4 --Traffic=0 --Cops=0 --Windowed=1", 14))
+entry("ib-fe-scale50", **raw("td5re.exe --SkipIntro=1 --RenderScale=50 --Windowed=1 --Width=1280 --Height=720", 8))
+entry("ib-aniso", **raw("td5re.exe --AutoRace=1 --SkipIntro=1 --DefaultTrack=0 --PlayerIsAI=1 --DefaultOpponents=0 "
+                        "--Traffic=0 --Cops=0 --Windowed=1 --Width=1280 --Height=720", 6))
+entry("ib-fullscreen", **raw("td5re.exe --SkipIntro=1 --WindowMode=0 --Width=1280 --Height=720", 8))
+entry("ib-td6-after-circuit", **raw("set TD5RE_SELFTEST_ROWS=zd1-overrides-rev-maui,zf1-td6-timer-budget-rome && "
+                                    "td5re.exe --SelfTest=1 --Windowed=1", 60))
+entry("ib-cc-cop-spawn", **raw("set TD5RE_SELFTEST_ROWS=f-fb-cc-ai && td5re.exe --SelfTest=1 --Windowed=1", 25))
+entry("ib-cup-era", **raw("td5re.exe --AutoRace=1 --SkipIntro=1 --DefaultGameType=2 --DefaultTrack=1 --PlayerIsAI=1 "
+                          "--EndCheckpoint=1 --Windowed=1", 20))
+
+# ---- round I ID
+entry("id-london-splits", **raw("td5re.exe --AutoRace=1 --SkipIntro=1 --DefaultTrack=36 --StartSpanOffset=440 --DefaultOpponents=5 "
+                                "--Traffic=0 --Cops=0 --PlayerIsAI=1 --Windowed=1 --SFXVolume=0 --MusicVolume=0 --RadioVolume=0", 20))
+entry("id-newcastle-rev-fork", **raw("td5re.exe --AutoRace=1 --SkipIntro=1 --DefaultTrack=5 --DefaultReverse=1 --StartSpanOffset=470 "
+                                     "--DefaultOpponents=5 --Traffic=0 --Cops=0 --PlayerIsAI=1 --Windowed=1 --SFXVolume=0 --MusicVolume=0 --RadioVolume=0", 22))
+
 # DOC ORDER (round H integration): entry k of docs/HAND_TESTS.md is ORDER[k-1]
-ORDER = ["at-landmarks", "he-pavement", "at-roundabout", "he-ra-gap", "at-shortcut", "at-divided", "at-arch", "at-builtpiece", "wreck-push", "rain-moscow", "hb-ai-brakes", "carbody-high", "carbody-medium", "bench-target", "roam-rt-high", "roam-rt-notice", "hc-rt-colour", "roam-park", "roam-opp9", "roam-replay", "roam-tt-ghost", "net-drop", "net-rejoin", "net-mods", "smart-blueridge", "smart-honolulu", "hb-pelton", "ha-london-walls", "shadow-size", "roam-shadow-low", "roam-rain", "hc-stuck-traffic", "net-lan", "ic-ra-island", "ic-sc-verge", "ic-sky"]   # CORE 1-24, OPTIONAL 25-36
+ORDER = ["at-landmarks", "he-pavement", "at-roundabout", "he-ra-gap", "at-shortcut", "at-divided", "at-arch", "at-builtpiece", "wreck-push", "rain-moscow", "hb-ai-brakes", "carbody-high", "carbody-medium", "bench-target", "roam-rt-high", "roam-rt-notice", "hc-rt-colour", "roam-park", "roam-opp9", "roam-replay", "roam-tt-ghost", "net-drop", "net-rejoin", "net-mods", "smart-blueridge", "smart-honolulu", "hb-pelton", "ha-london-walls", "shadow-size", "roam-shadow-low", "roam-rain", "hc-stuck-traffic", "net-lan", "ib-split-voices", "ib-fe-scale50", "ib-aniso", "ib-fullscreen", "id-london-splits", "id-newcastle-rev-fork", "ib-cup-era", "ib-td6-after-circuit", "ib-cc-cop-spawn", "ic-ra-island", "ic-sc-verge", "ic-sky"]   # CORE 1-24, OPTIONAL 25-45
 assert sorted(ORDER) == sorted(ENTRIES), sorted(set(ENTRIES) ^ set(ORDER))
 ENTRIES = {k: ENTRIES[k] for k in ORDER}
 

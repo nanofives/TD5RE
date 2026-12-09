@@ -10,7 +10,7 @@
  * LOW. Never ULTRA (as the name-based guess before it). About 10 s including the load.
  *
  * WHEN. (1) Whenever the player presses PERFORMANCE > AUTO-SELECT on a DXR GPU (that row probed the adapter
- * name before). (2) Only with TD5RE_RT_BENCH_BOOT=1 (default 0 until Mariano decides): once, the first time the
+ * name before). (2) Only with TD5RE_RT_BENCH_BOOT=1 (default 0: Mariano decided 2026-12-08 that it stays on demand): once, the first time the
  * main menu is reached on a NEW install (no [Display] AutoPerfChecked at boot), never benchmarked ([Lighting]
  * BenchDone absent), whose LIGHTING tier is still the auto-selected one, on a DXR GPU. By default a new install
  * keeps the name-based guess. Nothing else starts it: a new GPU, a driver update or a resolution change do not

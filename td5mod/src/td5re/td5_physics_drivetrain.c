@@ -904,8 +904,7 @@ int32_t td5_physics_compute_drive_torque(TD5_Actor *actor)
      *
      * DETERMINISM: gated on g_race_slot_state[] + g_difficulty_hard +
      * s_hard_catchup_mult[], all replicated sim state recomputed once per tick. */
-    if (actor->slot_index >= 0 &&
-        actor->slot_index < g_traffic_slot_base &&
+    if (actor->slot_index < g_traffic_slot_base &&
         actor->slot_index < TD5_MAX_RACER_SLOTS &&
         g_race_slot_state[actor->slot_index] != 1) {
         /* [CATCHUP LEVELS 2026-09-29] The RACE OPTIONS CATCHUP row now drives an
@@ -940,7 +939,7 @@ int32_t td5_physics_compute_drive_torque(TD5_Actor *actor)
      * tapered top-end (mimics gear 1; also helps hill starts). Composes after the
      * catch-up/manual multipliers. g_race_slot_state==1 is the human-driven slot
      * (AI racers / traffic are untouched, preserving pacing). */
-    if (actor->slot_index >= 0 && actor->slot_index < TD5_MAX_RACER_SLOTS &&
+    if (actor->slot_index < TD5_MAX_RACER_SLOTS &&
         g_race_slot_state[actor->slot_index] == 1) {
         int32_t g1 = td5_physics_gear1_accel_q8(actor);
         if (g1 != 0x100) {
@@ -955,7 +954,7 @@ int32_t td5_physics_compute_drive_torque(TD5_Actor *actor)
      * the ACCEL bar on the car-select screen matches the feel. Composes after the
      * catch-up/manual/gear-1 multipliers; same biased-toward-zero >>8 idiom.
      * Knob TD5RE_WEIGHT_ACCEL_PCT (master TD5RE_WEIGHT_MECH). */
-    if (actor->slot_index >= 0 && actor->slot_index < g_traffic_slot_base) {
+    if (actor->slot_index < g_traffic_slot_base) {
         int32_t pw = td5_physics_weight_accel_q8(actor);
         if (pw != 0x100) {
             int64_t scaled = (int64_t)torque * (int64_t)pw;
@@ -966,7 +965,7 @@ int32_t td5_physics_compute_drive_torque(TD5_Actor *actor)
     /* [SLIPSTREAM 2026-06-25] Forward drive boost when running in another car's
      * wake (per-slot Q8 computed by td5_physics_update_draft once this tick).
      * Racer slots only; 1.0 when no car is ahead. Knob TD5RE_DRAFT / _PCT. */
-    if (actor->slot_index >= 0 && actor->slot_index < g_traffic_slot_base) {
+    if (actor->slot_index < g_traffic_slot_base) {
         int32_t df = td5_physics_draft_mult((int)actor->slot_index);
         if (df != 0x100) {
             int64_t scaled = (int64_t)torque * (int64_t)df;

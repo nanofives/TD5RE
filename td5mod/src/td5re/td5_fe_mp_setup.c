@@ -244,6 +244,27 @@ void frontend_init_race_schedule(void) {
         }
     }
 
+    /* [round I IB2 item 2] Single-player cup on the FAITHFUL schedule (picker off, TD5RE_CUP_TRACK_SELECT=0, or a
+     * launch that skips the picker such as AutoRace): every race takes its track from the cup's schedule row.
+     * Only car select applied it, for race 1, so NEXT CUP RACE re-ran race 1's track for races 2..N. The original
+     * sets the race track from the schedule at the current series index in ConfigureGameTypeFlags
+     * [CONFIRMED @ 0x00410CA0: g_attractModeTrackIndex = g_cupDataXorKey[g_raceWithinSeriesIndex + gt*0x10 + 0x14]].
+     * TD5RE_CUP_SCHEDULE_TRACK=0 = the old behaviour. */
+    if (!s_cup_user_active && !s_two_player_mode &&
+        s_selected_game_type >= 1 && s_selected_game_type <= 6 &&
+        g_td5.mp_mode_config.mode != TD5_MP_MODE_CUP &&
+        s_current_screen != TD5_SCREEN_ATTRACT_MODE &&
+        s_race_within_series >= 0 && s_race_within_series < 13 &&
+        td5_env_int("TD5RE_CUP_SCHEDULE_TRACK", 1, 0, 1)) {
+        const int t = s_cup_schedules[s_selected_game_type - 1][s_race_within_series];
+        if (t >= 0 && t != 99) {
+            s_selected_track  = t;
+            g_td5.track_index = t;
+            TD5_LOG_I(LOG_TAG, "Cup race %d -> scheduled track=%d (gt=%d, TD5RE_CUP_SCHEDULE_TRACK=1)",
+                      s_race_within_series + 1, t, s_selected_game_type);
+        }
+    }
+
     /* --- Local human count + split-screen layout (PORT ENHANCEMENT 2026-06) ---
      * s_num_human_players is the single source of truth, set by EITHER the Quick
      * Race "Players" selector OR the rebuilt Multiplayer Options "PLAYERS" button

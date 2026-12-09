@@ -1003,16 +1003,18 @@ float s_banner_vshift_x    = 0.0f;
  * road. 1.0 = no scaling (every non-drag track, and the reset state). Set at the
  * top of the level pass, applied in td5_render_transform_mesh_vertices, reset to
  * 1.0 after the pass so it never leaks into car / sky / HUD transforms. */
-float s_drag_road_scale    = 1.0f;
+__thread float s_drag_road_scale = 1.0f;   /* [round I IB item 7] per thread: see s_dl_z_offset */
 
 /* [DRAG STADIUM EXTEND] When non-zero, td5_render_span_display_list draws the
  * block shifted by this much render-float Z (added to BOTH the frustum-cull
  * centre and the origin translation). Used by td5_render_drag_stadium_extension()
  * to TILE a clean mid-stadium block (road+stands) down the extended drag straight,
  * since the baked stadium scenery ends at ~span 240. Set→render→reset synchronously
- * around each copy; single-screen drag only (a concurrent split-screen pane could
- * race it — acceptable for now). */
-float s_dl_z_offset        = 0.0f;
+ * around each copy. [round I IB item 7] __thread, like g_rs: with ThreadedPanes the
+ * split-screen panes record on td5_jobs workers at the same time, and one pane's
+ * offset (or road widen above) leaked into another pane's span walk. Each pane sets,
+ * renders and resets on its own thread, so a per-thread copy is exact. */
+__thread float s_dl_z_offset = 0.0f;
 /* [DRAG FINISH GANTRY] level030's finish gantry mesh (MODELS.DAT dl 26 / sub 0) and
  * its rendered-Z centroid, resolved once per level. Suppressed at its original
  * position and re-drawn at the relocated finish. Defined near the finish helpers. */
@@ -3405,30 +3407,6 @@ void render_vehicle_reflection_overlay(TD5_MeshHeader *mesh, int slot)
     td5_plat_render_set_preset(TD5_PRESET_OPAQUE_LINEAR);
 }
 
-/* --- Cross-Fade Blending --- */
-
-void td5_render_crossfade_surfaces(uint32_t *dst, const uint32_t *src_a,
-                                    const uint32_t *src_b,
-                                    int pixel_count, int alpha)
-{
-    int i;
-    int inv_alpha;
-    if (!dst || !src_a || !src_b || pixel_count <= 0) return;
-
-    if (alpha < 0) alpha = 0;
-    if (alpha > 255) alpha = 255;
-    inv_alpha = 255 - alpha;
-
-    for (i = 0; i < pixel_count; i++) {
-        uint32_t a = src_a[i];
-        uint32_t b = src_b[i];
-        uint32_t r = ((((a >> 16) & 0xFF) * inv_alpha + ((b >> 16) & 0xFF) * alpha) >> 8) & 0xFF;
-        uint32_t g = ((((a >> 8) & 0xFF) * inv_alpha + ((b >> 8) & 0xFF) * alpha) >> 8) & 0xFF;
-        uint32_t bl = (((a & 0xFF) * inv_alpha + (b & 0xFF) * alpha) >> 8) & 0xFF;
-        dst[i] = td5_argb8(0xFFu, r, g, bl);
-    }
-}
-
 /* [P1-C SPLIT step 1, 2026-07-02] The per-actor effects region (vehicle shadow
  * projection + raycast overhaul, TD6 props, brake lights, headlights, tracked
  * marker, ARCADE pads/billboards, sky, unified procedural wheels) moved to
@@ -4478,8 +4456,8 @@ void td5_render_fallback_strip_ribbon(int center_span, int window,
  * 0x0040D190) iterates 16-bit DDraw surfaces scanline-by-scanline,
  * blending pixel-pairs across a transition. AdvanceCrossFadeTransition
  * (0x0040D120) advances the per-pixel mix factor. The port replaces all
- * three with a single full-screen quad pass under D3D11 backbuffer at
- * td5_render_crossfade_surfaces (td5_render.c:~3666). Same conceptual
+ * three with a single full-screen quad pass on the GPU (a CPU helper,
+ * td5_render_crossfade_surfaces, had no caller and went in round I IB). Same conceptual
  * blend curve; the pixel-walk is gone because D3D11 doesn't expose
  * lockable surfaces.
  *
@@ -4607,8 +4585,8 @@ void td5_render_fallback_strip_ribbon(int center_span, int window,
  *   0x004011C0  RenderVehicleTaillightQuads           [ARCH-DIVERGENCE: D3D3 Templates]
  *
  * Note: 0x004011C0 has a call-site dispatch in render.c (`render_vehicle_brake
- * _lights` is the render-side port; the higher-level orchestration lives in
- * td5_vfx.c as `td5_vfx_render_taillights`). The D3D3->D3D11 boundary is the
+ * _lights` is the render-side port, brightness ramp included; an unused copy of
+ * the ramp in td5_vfx.c went in round I IB). The D3D3->D3D11 boundary is the
  * common factor that ARCH-DIVERGENCE-promotes both halves.
  */
 

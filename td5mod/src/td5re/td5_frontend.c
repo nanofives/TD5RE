@@ -1017,6 +1017,15 @@ int frontend_cup_race_count(int game_type) {
     }
 }
 
+/* [round I IB2 item 2] read-only, for the ia9-cup-era row: the cup's race count and the scheduled track of race idx
+ * (-1 out of range, 99 = the end mark) */
+int td5_frontend_cup_race_count(int game_type) { return frontend_cup_race_count(game_type); }
+int td5_frontend_cup_track_at(int game_type, int idx)
+{
+    if (game_type < 1 || game_type > 6 || idx < 0 || idx >= 13) return -1;
+    return s_cup_schedules[game_type - 1][idx];
+}
+
 /* Mouse state */
 int  s_mouse_x, s_mouse_y;
 static int  s_prev_mouse_x = -1;
@@ -5301,7 +5310,7 @@ static void frontend_render_text_input(void) {
     /* Compute scale locally so the widget sits in the same canvas-relative
      * location regardless of window size. */
     int screen_w = 0, screen_h = 0;
-    td5_plat_get_window_size(&screen_w, &screen_h);
+    td5_plat_get_render_size(&screen_w, &screen_h);
     if (screen_w <= 0 || screen_h <= 0) return;
     float sx = (float)screen_w / 640.0f;
     float sy = (float)screen_h / 480.0f;
@@ -5570,6 +5579,15 @@ int ConfigureGameTypeFlags(void) {
      * race" (no opponents). Clear it here in the common reset; only case 7
      * re-enables it below. */
     g_td5.solo_mode_synth = 0;
+
+    /* [round I IB2 item 1] The CHECKPOINT TIMERS option is ONE global in the original (DAT_00466004, the toggle the
+     * race-init gate reads for every game type and zeroes for game types != 0) [CONFIRMED @ 0x0042AA10, see
+     * InitRace's g_special_encounter block]. The port copied it into g_td5 only for game type 0 (case 0 below), so a
+     * drag race / cup / cop chase read whatever the LAST single race left: race-r8-drag after race-r7 (timers on) ran
+     * the checkpoint-timer setup and seeded actor+0x344 from it (36934 vs 32767 alone). Copy it for every type;
+     * case 7 (time trial) below still forces it on. TD5RE_RACE_STATE_RESET=0 = the old copy (type 0 only). */
+    if (td5_env_int("TD5RE_RACE_STATE_RESET", 1, 0, 1))
+        g_td5.checkpoint_timers_enabled = s_game_option_checkpoint_timers;
 
     /* AI-car tier per original's ConfigureGameTypeFlags @ 0x00410CA0.
      * Mapping: 1/2→0, 3/4/5→1, 6/7→2. Cases 0/8/9 leave prior value
@@ -6253,7 +6271,7 @@ static void frontend_transition_probe(void) {
     float bx = 0.0f, by = 0.0f, bw = 0.0f, bh = 0.0f, sx, sy;
     if (on < 0) on = td5_env_int("TD5RE_FE_TRANSITION_PROBE", 0, 0, 1);
     if (!on) return;
-    td5_plat_get_window_size(&sw, &sh);
+    td5_plat_get_render_size(&sw, &sh);
     if (sw <= 0 || sh <= 0) return;
     sx = (float)sw / 640.0f; sy = (float)sh / 480.0f;
     for (i = 0; i < s_button_count; i++)
@@ -6369,7 +6387,7 @@ int td5_frontend_display_loop(void) {
      * pointer shader. Bitmap cursor (when VectorUI off) was queued above. */
     if (g_td5.ini.vector_ui && s_ps_cursor && s_cursor_msdf_page >= 0) {
         int sw = 0, sh = 0;
-        td5_plat_get_window_size(&sw, &sh);
+        td5_plat_get_render_size(&sw, &sh);
         if (sw > 0 && sh > 0)
             fe_draw_cursor_proc((float)sw / 640.0f, (float)sh / 480.0f);
     }
@@ -10917,7 +10935,7 @@ static void frontend_render_lobby_kick_icons(float sx, float sy) {
 void td5_frontend_render_ui_rects(void) {
     int screen_w = 0, screen_h = 0;
     uint32_t now = td5_plat_time_ms();
-    td5_plat_get_window_size(&screen_w, &screen_h);
+    td5_plat_get_render_size(&screen_w, &screen_h);
     if (screen_w <= 0 || screen_h <= 0) return;
 
     /* [DEVICE-LOST 2026-07-20] Rebuild VectorUI procedural shaders if a device
@@ -11686,10 +11704,20 @@ void td5_frontend_render_ui_rects(void) {
 #endif /* !TD5RE_RELEASE */
 }
 
+/* [round I IB item 4] the canvas size the last frontend frame was laid out at (the i4-fe-renderscale row reads it) */
+static int s_fe_last_canvas_w, s_fe_last_canvas_h;
+void td5_frontend_last_canvas_size(int *w, int *h)
+{
+    if (w) *w = s_fe_last_canvas_w;
+    if (h) *h = s_fe_last_canvas_h;
+}
+
 void td5_frontend_flush_sprite_blits(void) {
     int screen_w = 0, screen_h = 0;
-    td5_plat_get_window_size(&screen_w, &screen_h);
+    td5_plat_get_render_size(&screen_w, &screen_h);
     if (screen_w <= 0 || screen_h <= 0) goto done;
+    s_fe_last_canvas_w = screen_w;
+    s_fe_last_canvas_h = screen_h;
 
     float sx = (float)screen_w / 640.0f;
     float sy = (float)screen_h / 480.0f;

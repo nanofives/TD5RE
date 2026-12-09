@@ -631,6 +631,10 @@ void td5_roam_ai_session_init(void)
     A.on = 0; A.n = 0; A.nst = 0; A.player_rank = 0; A.npilot = 0; A.nh = 1;
     A.circ = 0; A.circ_req = 0; A.laps = 0;
     A.loaded = 0;
+    /* [round I IB3 item 2] the verdict counters too: a session that never starts an AI race (solo free roam) read the
+     * LAST session's stats ("opponents finished 0/3" after a 3-AI sprint, "AI 0/0" alone). Race end keeps them readable
+     * for that race's verdict; a new session starts from zero. TD5RE_RACE_STATE_RESET=0 = the old carry-over. */
+    if (td5_env_int("TD5RE_RACE_STATE_RESET", 1, 0, 1)) { memset(&A.stats, 0, sizeof A.stats); A.bend_trims = 0; }
     A.cop_pace = td5_env_int("TD5RE_ROAM_COPCHASE_AI_PACE", 115, 80, 200) / 100.0;   /* [round F FB] */
     A.cop_yield = td5_env_int("TD5RE_ROAM_COPCHASE_COP_YIELD", 1, 0, 1);
     if (!td5_roam_active()) return;
@@ -1851,6 +1855,34 @@ void td5_roam_ai_set_circuit(int laps, double lap_len_m)
 int td5_roam_ai_car_laps(int k) { return (A.circ && k >= 0 && k < A.n) ? A.car[k].laps_done : 0; }
 
 void td5_roam_ai_force_player_spot(int spot) { A.grid_force = spot < 0 ? 0 : spot + 1; }
+
+/* [round I IB3 item 6] a free spot ON the driver path behind START, about back_m metres back and lat_m metres to the
+ * side, where a car fits on the drivable surface (ra_footprint_ok): the grid's own rule. Searched outward from the
+ * asked distance in 1 m steps (closer first) within the path built behind START. 0 when the race has no path or no
+ * spot fits; the caller keeps its old placement then. Used for the cop-chase cops behind the grid. */
+int td5_roam_ai_path_spot(double back_m, double lat_m, int32_t *px, int32_t *pz, int *yaw12)
+{
+    int step;
+    if (!A.px || A.np < 2 || !px || !pz || !yaw12) return 0;
+    if (back_m > A.back_m - 3.0) back_m = A.back_m - 3.0;
+    if (back_m < 3.0) back_m = 3.0;
+    for (step = 0; step <= 40; step++) {
+        const double d = back_m + ((step & 1) ? 1.0 : -1.0) * (double)((step + 1) / 2);
+        const double lats[2] = { lat_m, 0.0 };
+        int li;
+        if (d < 3.0 || d > A.back_m - 1.0) continue;
+        for (li = 0; li < 2; li++) {
+            double x, z;
+            int idx, yaw;
+            ra_path_point(-d, lats[li], &x, &z, &idx);
+            yaw = ra_angle_of(A.tx[idx], A.tz[idx]);
+            if (!ra_footprint_ok(x, z, yaw)) continue;
+            *px = (int32_t)floor(x + 0.5); *pz = (int32_t)floor(z + 0.5); *yaw12 = yaw & 0xFFF;
+            return 1;
+        }
+    }
+    return 0;
+}
 
 int td5_roam_ai_player_grid(int32_t *px, int32_t *pz, int *yaw12)
 {

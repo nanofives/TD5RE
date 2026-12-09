@@ -1059,6 +1059,7 @@ def main():
     ap.add_argument("--grace", type=int, default=12)
     ap.add_argument("--kill-after", type=float, default=15)
     ap.add_argument("--no-ref", action="store_true")
+    ap.add_argument("--ref", default="", help="reference row for a custom row (default: the clean row of its peer count)")
     args = ap.parse_args()
 
     if args.rows == "all":
@@ -1071,6 +1072,8 @@ def main():
         names = [args.tag or "custom"]
         ROWS[names[0]] = dict(peers=args.peers, loss=args.loss, burst=args.burst, delay=args.delay,
                               jitter=args.jitter, dup=args.dup)
+        if args.ref:
+            ROWS[names[0]]["ref"] = args.ref
     total = len(names) * args.repeat
     n = 0
     all_ok = True
@@ -1085,14 +1088,23 @@ def main():
             ref_rows = None
             refname = cfg.get("ref") or REF_OF.get(str(cfg["peers"]))
             imp = any(cfg.get(x, 0) for x in ("loss", "delay", "jitter", "dup", "blackout", "ref"))
+            ref_missing = False
             if imp and refname and not args.no_ref and not cfg.get("no_ref"):
+                # [round I IA item 10] the clean reference is run HERE, once per invocation, with this exe and
+                # these args: a reference left on disk by an older exe (or none at all) used to skip the check
+                # and the impaired row passed on its own. A reference that does not produce a hash is a FAIL.
                 if refname not in ref_cache:
+                    print("   (running the clean reference %s for %s)" % (refname, name), flush=True)
+                    if refname in ROWS:
+                        run_once(ROWS[refname], refname, 0, args)
                     rr = read_hash_rows(os.path.join(OUT, "net_" + refname, "r0", "p0", "tickhash.csv"))[0]
                     ref_cache[refname] = rr if rr else None
                 ref_rows = ref_cache[refname]
-                if ref_rows is None:
-                    print("   (no clean reference run for %s yet: run it first)" % refname)
+                ref_missing = ref_rows is None
             ok, msg, host = compare(res, cfg, args, ref_rows)
+            if ref_missing:
+                ok = False
+                msg = "NO CLEAN REFERENCE (%s produced no tick hash); %s" % (refname, msg)
             if host:
                 finals.append(host)
             all_ok &= ok

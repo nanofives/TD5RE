@@ -13,7 +13,7 @@
 set -euo pipefail
 
 # SERVER_HOST / SERVER_DIR: the old PI_HOST / PI_DIR names still work as overrides.
-SERVER_HOST="${SERVER_HOST:-${PI_HOST:-mariano@mariano-server.local}}"
+SERVER_HOST="${SERVER_HOST:-${PI_HOST:-mariano@mariano-server2.local}}"
 SSH_KEY="${SSH_KEY:-$HOME/.ssh/id_ed25519_rpi}"
 SERVER_DIR="${SERVER_DIR:-${PI_DIR:-/home/mariano/DockerApps}}"
 REMOTE_DIR="${REMOTE_DIR:-/home/mariano/td5re-release}"

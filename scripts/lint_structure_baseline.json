@@ -29,18 +29,15 @@
     "td5_vfx.c",
     "td5re.c"
   ],
-  "warnings_total": 83,
+  "warnings_total": 51,
   "warnings_per_flag": {
-    "stringop-truncation": 16,
-    "type-limits": 28,
-    "unused-parameter": 3,
-    "sign-compare": 10,
-    "cast-function-type": 2,
-    "cpp": 1,
-    "format-truncation=": 14,
-    "unknown-pragmas": 4,
     "maybe-uninitialized": 2,
-    "overflow": 1,
-    "strict-aliasing": 2
+    "stringop-truncation": 16,
+    "unused-parameter": 1,
+    "type-limits": 9,
+    "cast-function-type": 2,
+    "sign-compare": 6,
+    "format-truncation=": 14,
+    "cpp": 1
   }
 }

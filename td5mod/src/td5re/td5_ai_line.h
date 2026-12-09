@@ -72,4 +72,12 @@ void   td5_ai_line_stats_report(const char *why);
 void   td5_ai_line_stats_force(int on);
 int    td5_ai_line_stats_get(int slot, int *fin_tick, int *stalls, int *spins);
 
+/* [round I ID item 1] CREST SPEED LIMIT (PORT-ONLY). A table over EVERY span (ring and corridors) of the speed a
+ * car may carry so that a jump off a crest lands and settles before the next hazard (a lane that ends, a fork's
+ * nose, a corridor's end, a road that narrows, a bend). Built from the strip's own geometry and the race's gravity;
+ * see td5_ai_line.c. td5_ai_crest_speed: u/t allowed at the raw span, < 0 = no table / no limit there. */
+void   td5_ai_crest_build(int gravity_fp8, int verbose);
+void   td5_ai_crest_clear(void);
+double td5_ai_crest_speed(int span_raw);
+
 #endif /* TD5_AI_LINE_H */

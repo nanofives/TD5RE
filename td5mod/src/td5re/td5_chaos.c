@@ -4,9 +4,9 @@
  * See td5_chaos.h for the index spaces and the role table, and
  * docs/plans/CHAOS_COOP_MODE_PLAN.md for the full design.
  *
- * [CONTRACT 2026-09-29] Rules, activation and role lookup are final. The
- * SECTION: ROTATION block is a stub (no rotation ever fires) owned by the
- * GAME zone; it must keep every signature in td5_chaos.h.
+ * [CONTRACT 2026-09-29] Rules, activation and role lookup are final; every
+ * signature in td5_chaos.h stays. SECTION: ROTATION polls the milestones on the
+ * sim clock and swaps the roles (the chaos selftest rows assert a rotation).
  * ======================================================================== */
 #include "td5_chaos.h"
 

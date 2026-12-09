@@ -23,7 +23,7 @@
     boundary, but the Pi's IP is still reachable. To force a specific server, pass
     it explicitly (also accepts several, tried in order):
 
-        powershell -ExecutionPolicy Bypass -File td5re_update.ps1 -BaseUrl http://192.168.68.112:8088
+        powershell -ExecutionPolicy Bypass -File td5re_update.ps1 -BaseUrl http://192.168.68.117:8088
 
     Add -Prune to also delete local files under re\assets that no longer exist
     on the server (keeps the install an exact mirror).
@@ -48,6 +48,8 @@ if (-not $InstallRoot) { $InstallRoot = (Get-Location).Path }
 # An explicit -BaseUrl (one or more) overrides this list entirely.
 if (-not $BaseUrl -or $BaseUrl.Count -eq 0) {
     $BaseUrl = @(
+        'http://mariano-server2.local:8088',
+        'http://192.168.68.117:8088',
         'http://mariano-server.local:8088',
         'http://192.168.68.112:8088'
     )
@@ -97,7 +99,7 @@ if (-not $manifest) {
     Write-Host "ERROR: no server served a valid manifest. Tried:" -ForegroundColor Red
     foreach ($base in $BaseUrl) { Write-Host "       $base/manifest.json" -ForegroundColor Red }
     Write-Host "Tip: pass the Pi's current IP explicitly, e.g." -ForegroundColor Yellow
-    Write-Host "     powershell -ExecutionPolicy Bypass -File td5re_update.ps1 -BaseUrl http://192.168.68.112:8088" -ForegroundColor Yellow
+    Write-Host "     powershell -ExecutionPolicy Bypass -File td5re_update.ps1 -BaseUrl http://192.168.68.117:8088" -ForegroundColor Yellow
     exit 1
 }
 
