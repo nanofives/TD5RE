@@ -1658,12 +1658,17 @@ int td5_roam_sprint_test_verdict(char *note, size_t n)
         if (res->laps_done != D.laps && !chase_end) SD_BAD("player laps %d/%d; ", res->laps_done, D.laps);
         if (res->lap_jumps || D.mon_jumps) SD_BAD("player lap jumps %ld/%ld; ", res->lap_jumps, D.mon_jumps);
         if (res->finished && res->laps_done == D.laps && res->lap_ticks[D.laps - 1] != res->ticks) SD_BAD("last lap tick != total; ");
+        /* [round I IB3] a TIME TRIAL circuit races no opponents: the opponent checks are for the AI circuits only.
+         * f-fb-tt-circuit used to pass on the previous row's leftover AI stats (3 opponents), which a session no longer
+         * carries (td5_roam_ai_session_init); alone it always failed "grid 0/3 opponents". */
+        if (!D.tt) {
         if (as.n < sd_want_ai(SD_CIRC_AI_N)) SD_BAD("grid %d/%d opponents; ", as.n, sd_want_ai(SD_CIRC_AI_N));
         if (as.finished < as.n && !line_end) SD_BAD("opponents finished %d/%d; ", as.finished, as.n);
         if (as.stuck_long && !chase_end) SD_BAD("opponents stuck>5s %ld; ", as.stuck_long);
         if (as.lap_jumps || D.mon_ai_jumps) SD_BAD("opponent lap jumps %ld/%ld; ", as.lap_jumps, D.mon_ai_jumps);
         for (k = 0; k < as.n && !line_end; k++)
             if (td5_roam_ai_car_laps(k) != D.laps) SD_BAD("opponent %d laps %d/%d; ", k, td5_roam_ai_car_laps(k), D.laps);
+        } else if (as.n > 0) SD_BAD("time trial with %d opponents; ", as.n);
     } else if (SD_IS_AI(D.mode)) {
         /* [F7] every opponent placed and through the line, none stuck > 5 s */
         TD5_RoamAiStats as;
