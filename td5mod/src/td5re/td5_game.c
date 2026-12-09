@@ -3244,7 +3244,11 @@ static void init_race_modes_and_seed(void)
     if (g_td5.split_screen_mode > 0) g_special_encounter = 0;
     if (g_td5.wanted_mode_enabled)   g_special_encounter = 0;
     if (g_td5.game_type != 0)        g_special_encounter = 0;
-    if (g_track_is_circuit)          g_special_encounter = 0;
+    /* [round I IB3 item 1] The circuit test belongs AFTER LEVELINF.DAT is read (step 5 below): the original tests the
+     * circuit flag at 0x0042AE75, right after loading it at 0x0042AE6B. Here g_track_is_circuit still held the PREVIOUS
+     * race's track, so a TD6 point-to-point race after a circuit lost its checkpoint timer (armed 0). Applied below
+     * once the flag is current. TD5RE_RACE_STATE_RESET=0 = the old early test. */
+    if (!td5_env_int("TD5RE_RACE_STATE_RESET", 1, 0, 1) && g_track_is_circuit) g_special_encounter = 0;
     if (td5_roam_active())           g_special_encounter = 0;   /* roam: no timers, no checkpoints */
     TD5_LOG_I(LOG_TAG,
               "InitRace: g_special_encounter=%d (cp_timers=%d gt=%d circuit=%d "
@@ -3871,6 +3875,12 @@ static void init_race_level_and_assets(void)
     if (td5_roam_active()) g_td5.track_type = TD5_TRACK_POINT_TO_POINT;
     g_track_is_circuit = (g_td5.track_type == TD5_TRACK_CIRCUIT);
     g_track_type_mode = g_track_is_circuit ? 1 : 0;
+    /* [round I IB3 item 1] the checkpoint-timer gate's circuit test, now that the flag names THIS track
+     * [CONFIRMED @ 0x0042AE75, after the LEVELINF load at 0x0042AE6B] */
+    if (g_track_is_circuit && g_special_encounter && td5_env_int("TD5RE_RACE_STATE_RESET", 1, 0, 1)) {
+        g_special_encounter = 0;
+        TD5_LOG_I(LOG_TAG, "InitRace: circuit track -> g_special_encounter=0 (checkpoint timers off)");
+    }
     /* [RT RESTART HANG FIX 2026-08-12] The models blob + mesh/texture caches were
      * just freed & re-parsed by td5_asset_load_level. On a SAME-TRACK restart there
      * is no device-loss and no HIGH<->LOW switch, so td5_rt_warmup_prepare/td5_rt_frame
@@ -4046,7 +4056,10 @@ static void init_race_level_and_assets(void)
      * from a reset game heap [CONFIRMED @ 0x0042AA10: ResetGameHeap() before LoadRaceVehicleAssets @ 0x00443280] and
      * clears each actor record [CONFIRMED @ 0x0042F140: 0xE2 dwords per slot]; the port's per-slot tables outside the
      * actor record need the same. TD5RE_RACE_STATE_RESET=0 = the old carry-over. */
-    if (td5_env_int("TD5RE_RACE_STATE_RESET", 1, 0, 1)) td5_render_clear_vehicle_meshes();
+    if (td5_env_int("TD5RE_RACE_STATE_RESET", 1, 0, 1)) {
+        td5_render_clear_vehicle_meshes();
+        td5_render_race_state_reset();   /* [round I IB3 item 5] the roof probe's fade */
+    }
     memset(s_roam_deferred, 0, sizeof s_roam_deferred);   /* [round G GC item 3] nothing parked from the last session */
     for (int i = 0; i < TD5_MAX_RACER_SLOTS; i++) {
         if (s_slot_state[i].state != 3) {

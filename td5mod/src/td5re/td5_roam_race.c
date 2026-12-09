@@ -790,8 +790,30 @@ static void rr_cc_start(void)
         if (!td5_game_cop_chase_is_cop(s) || !(a = td5_game_get_actor(s))) continue;
         back = (8.0 * (double)(n - ncop) + 15.0 + 6.0 * (double)(k / 2)) * RR_M;
         side = ((k & 1) ? 2.0 : -2.0) * RR_M * (ncop > 1 ? 1.0 : 0.0);
-        td5_roam_place_actor(s, a, (int32_t)floor((double)R.start_px - sin(yr) * back + cos(yr) * side + 0.5),
-                             (int32_t)floor((double)R.start_pz - cos(yr) * back - sin(yr) * side + 0.5), R.start_yaw);
+        {
+            /* [round I IB3 item 6] ON the street behind START (the AI driver path, where the grid stands), not on the
+             * straight line along START's heading: where the street behind START bends or a route barrier closes it,
+             * the line put the AI cop off the road and through the barrier (ROAM_RESCUE at tick 30, ROAM_RACE_WALL
+             * 7.9 m past a barrier at tick 57 in f-fb-cc-ai). TD5RE_ROAM_CC_COP_ON_PATH=0 = the old straight line. */
+            int32_t cx, cz;
+            int cyaw;
+            TD5_RoamAiStats gs;
+            double back_m;
+            td5_roam_ai_stats(&gs);
+            /* right behind the grid's last row (7.5 m a row), then 6 m a cop pair: the old 8 m a racer + 15 m reached
+             * 63 m back, past the barred junction behind START */
+            back_m = 7.5 * (double)(gs.grid_rows > 0 ? gs.grid_rows : (n - ncop + 1) / 2) + 7.5 + 6.0 * (double)(k / 2);
+            if (td5_env_int("TD5RE_ROAM_CC_COP_ON_PATH", 1, 0, 1) &&
+                td5_roam_ai_path_spot(back_m, side / RR_M, &cx, &cz, &cyaw)) {
+                back = back_m * RR_M;
+                td5_roam_place_actor(s, a, cx, cz, cyaw);
+                TD5_LOG_I(LOG_TAG, "ROAM_RACE: COP CHASE cop slot %d on the street %.0f m behind START at (%d,%d) yaw %d",
+                          s, back / RR_M, (int)cx, (int)cz, cyaw);
+            } else {
+                td5_roam_place_actor(s, a, (int32_t)floor((double)R.start_px - sin(yr) * back + cos(yr) * side + 0.5),
+                                     (int32_t)floor((double)R.start_pz - cos(yr) * back - sin(yr) * side + 0.5), R.start_yaw);
+            }
+        }
         if (td5_roam_ai_set_cop(s, 1)) td5_roam_ai_set_held(s, 1);   /* an AI cop (or a test player): COP MODE, held */
         k++;
     }
