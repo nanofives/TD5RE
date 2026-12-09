@@ -509,6 +509,14 @@ entry("hc-rt-colour", **raw("td5re.exe --Roam=1 --RoamSpawn=-34.922429,-57.95354
                             "--Quality=1 --SkipIntro=1 --Windowed=1 --SFXVolume=0 --MusicVolume=0 --RadioVolume=0", 12))
 entry("hc-stuck-traffic", **raw("td5re.exe --Roam=1 --RoamSpawn=-34.9086,-57.9263 --SkipIntro=1 --Windowed=1 "
                                 "--SFXVolume=0 --MusicVolume=0 --RadioVolume=0", 12))
+# ---- round I IC (auto track): one build per seed
+entry("ic-ra-island", **raw("set TD5RE_AUTOTRACK_SEED=2019 && td5re.exe --DefaultTrack=60 --StartSpanOffset=1228 "
+                            "--PlayerIsAI=1 --DefaultOpponents=0 --AutoRace=1 --SkipIntro=1 --TutorialOverlay=0", 12))
+entry("ic-sc-verge", **raw("set TD5RE_AUTOTRACK_SEED=36 && set TD5RE_AI_SHORTCUT=2 && td5re.exe --DefaultTrack=60 "
+                           "--StartSpanOffset=1288 --PlayerIsAI=1 --DefaultOpponents=0 --AutoRace=1 --SkipIntro=1 "
+                           "--TutorialOverlay=0", 14))
+entry("ic-sky", **raw("set TD5RE_AUTOTRACK_SEED=2039 && td5re.exe --DefaultTrack=60 --StartSpanOffset=300 "
+                      "--PlayerIsAI=1 --DefaultOpponents=0 --AutoRace=1 --SkipIntro=1 --TutorialOverlay=0", 8))
 
 # ---- round I IB: split-screen voices, RENDER SCALE menus, anisotropic filtering, FULLSCREEN
 entry("ib-split-voices", **raw("td5re.exe --AutoRace=1 --SkipIntro=1 --DefaultTrack=0 --DefaultPlayers=2 --MpMode=0 "
@@ -530,7 +538,7 @@ entry("id-newcastle-rev-fork", **raw("td5re.exe --AutoRace=1 --SkipIntro=1 --Def
                                      "--DefaultOpponents=5 --Traffic=0 --Cops=0 --PlayerIsAI=1 --Windowed=1 --SFXVolume=0 --MusicVolume=0 --RadioVolume=0", 22))
 
 # DOC ORDER (round H integration): entry k of docs/HAND_TESTS.md is ORDER[k-1]
-ORDER = ["at-landmarks", "he-pavement", "at-roundabout", "he-ra-gap", "at-shortcut", "at-divided", "at-arch", "at-builtpiece", "wreck-push", "rain-moscow", "hb-ai-brakes", "carbody-high", "carbody-medium", "bench-target", "roam-rt-high", "roam-rt-notice", "hc-rt-colour", "roam-park", "roam-opp9", "roam-replay", "roam-tt-ghost", "net-drop", "net-rejoin", "net-mods", "smart-blueridge", "smart-honolulu", "hb-pelton", "ha-london-walls", "shadow-size", "roam-shadow-low", "roam-rain", "hc-stuck-traffic", "net-lan", "ib-split-voices", "ib-fe-scale50", "ib-aniso", "ib-fullscreen", "id-london-splits", "id-newcastle-rev-fork", "ib-cup-era", "ib-td6-after-circuit", "ib-cc-cop-spawn"]   # CORE 1-24, OPTIONAL 25-42
+ORDER = ["at-landmarks", "he-pavement", "at-roundabout", "he-ra-gap", "at-shortcut", "at-divided", "at-arch", "at-builtpiece", "wreck-push", "rain-moscow", "hb-ai-brakes", "carbody-high", "carbody-medium", "bench-target", "roam-rt-high", "roam-rt-notice", "hc-rt-colour", "roam-park", "roam-opp9", "roam-replay", "roam-tt-ghost", "net-drop", "net-rejoin", "net-mods", "smart-blueridge", "smart-honolulu", "hb-pelton", "ha-london-walls", "shadow-size", "roam-shadow-low", "roam-rain", "hc-stuck-traffic", "net-lan", "ib-split-voices", "ib-fe-scale50", "ib-aniso", "ib-fullscreen", "id-london-splits", "id-newcastle-rev-fork", "ib-cup-era", "ib-td6-after-circuit", "ib-cc-cop-spawn", "ic-ra-island", "ic-sc-verge", "ic-sky"]   # CORE 1-24, OPTIONAL 25-45
 assert sorted(ORDER) == sorted(ENTRIES), sorted(set(ENTRIES) ^ set(ORDER))
 ENTRIES = {k: ENTRIES[k] for k in ORDER}
 

@@ -4380,6 +4380,14 @@ int tg_fork_gore_page(int fork_index);
 int tg_emit_gore(const TG_NodeList *nl, int si, double shift_n, double shift_f, double half_n, double half_f, int ground_page, TG_Buf *blk, int side, int flush);
 int tg_emit_shortcut_underlay(const TG_NodeList *nl, int si, int ground_page, TG_Buf *blk, int *wrote);   /* [round F FD feature 3] */
 int tg_emit_shortcut_mouth_underlay(const TG_NodeList *nl, int si, int ground_page, TG_Buf *blk, int *wrote);
+int tg_sc_underlay_page(const TG_NodeList *nl, int si);   /* [round I IC item 6] the skirt's page (knob) */
+/* [round I IC item 5] the ring cut: terrain-band quads lose what lies inside a roundabout's footprint */
+void tg_ra_clip_prepare(const TG_NodeList *nl);
+void tg_ra_clip_set(int on);
+long tg_ra_clip_count(void);
+int  tg_ra_clip_quads(const double *px, const double *py, const double *pz, const double *uu, const double *vv, int n,
+                      const int *seg_page, const int *seg_nq, int nseg, double **opx, double **opy, double **opz,
+                      double **ouu, double **ovv, int *on, int **oseg_page, int **oseg_nq, int *onseg);
 extern long s_r14_outer_faces;
 int tg_r14_pave_face(void);
 int tg_emit_branch_sidewalk(const TG_NodeList *nl, int mb, int k, int L, int fi, const TG_Biome *b, TG_Buf *blk, size_t *moff, int *nmesh, int acct_si);

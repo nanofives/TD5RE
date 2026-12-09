@@ -989,6 +989,231 @@ int tg_sc_clip_quads(const double *px, const double *py, const double *pz, const
     return 1;
 }
 long tg_sc_clip_count(void) { return s_sc_clip_tris; }
+
+/* [round I IC item 5] THE RING CUT. The far TERRAIN band of a main span is laid along that span's normal and reaches
+ * ~30000 units out; at a roundabout's first rows the corridor has barely parted, so tg_carriageway_reach is small
+ * there and one band triangle sweeps over rows far round the ring, above the corridor half and the island (seed 3
+ * F=407: a 30000-unit band triangle at y 1500..1700 over the corridor road at ~1330, the carriageway under grass from
+ * the driver's seat; seed 2: 14% of the island outline under terrain). The footprint of every ring (rung quads from
+ * the main half's OUTER edge to the corridor's OUTER edge: both carriageways, the flush fill and the island) is
+ * built once on the main thread (tg_ra_clip_prepare), and a terrain-band quad loses what lies inside it
+ * (tg_ra_clip_set around tg_emit_fb_terrain only: skirts, fills and underlays are never cut). Everything in the
+ * footprint is covered by the road, the fill or the island, so nothing opens. TD5RE_TG_RA_TERRAIN_CLIP=0 = no cut. */
+#define TG_RA_CLIP_RINGS 8
+typedef struct { int n; double x0, x1, z0, z1; double mo[TD5_TG_BYPASS_MAXK + 2][2], co[TD5_TG_BYPASS_MAXK + 2][2]; } TG_RaClipRing;
+static TG_RaClipRing s_ra_clip[TG_RA_CLIP_RINGS];
+static int s_ra_clip_n;
+static TG_SlotInt s_ra_clip_x[TG_ACCT_SLOTS];
+static long s_ra_clip_tris;   /* telemetry (main thread view; racy across workers, log only) */
+void tg_ra_clip_prepare(const TG_NodeList *nl)
+{
+    int f;
+    s_ra_clip_n = 0;
+    if (!nl || !td5_env_int("TD5RE_TG_RA_TERRAIN_CLIP", 0, 0, 1)) return;   /* WIP, unverified: default OFF */
+    for (f = 0; f < s_fork_count && s_ra_clip_n < TG_RA_CLIP_RINGS; f++) {
+        const TG_Fork *fk = &s_forks[f];
+        TG_RaClipRing *r = &s_ra_clip[s_ra_clip_n];
+        const double sd = (fk->side > 0) ? 1.0 : -1.0;
+        int k;
+        if (fk->kind != TG_FORK_ROUNDABOUT || fk->len < 2 || fk->len + 1 > TD5_TG_BYPASS_MAXK + 1) continue;
+        if (fk->F + 2 + fk->len > nl->count) continue;
+        r->n = 0; r->x0 = r->z0 = 1e300; r->x1 = r->z1 = -1e300;
+        for (k = 0; k <= fk->len; k++) {
+            const TG_Node *n = &nl->v[fk->F + 1 + k];
+            const double w = n->width;
+            const double ms = -sd * w * (1.0 - fk->fm) * 0.5, hm = w * fk->fm * 0.5;
+            const double hb = w * tg_fork_br_wscale(f, k) * 0.5;
+            TG_Node t;
+            double sh = 0.0, a[4];
+            const TG_Node *c = tg_fork_corr_node(f, k, n, &t, &sh);
+            int q;
+            r->mo[k][0] = n->x + n->tz * (ms - sd * hm); r->mo[k][1] = n->z - n->tx * (ms - sd * hm);
+            r->co[k][0] = c->x + c->tz * (sh + sd * hb); r->co[k][1] = c->z - c->tx * (sh + sd * hb);
+            a[0] = r->mo[k][0]; a[1] = r->co[k][0]; a[2] = r->mo[k][1]; a[3] = r->co[k][1];
+            for (q = 0; q < 2; q++) {
+                if (a[q] < r->x0) r->x0 = a[q];
+                if (a[q] > r->x1) r->x1 = a[q];
+                if (a[2 + q] < r->z0) r->z0 = a[2 + q];
+                if (a[2 + q] > r->z1) r->z1 = a[2 + q];
+            }
+            r->n++;
+        }
+        s_ra_clip_n++;
+    }
+    s_ra_clip_tris = 0;
+    if (s_ra_clip_n)
+        TD5_LOG_I(LOG_TAG, "trackgen: [RA TERRAIN CLIP] %d ring footprint(s) prepared (TD5RE_TG_RA_TERRAIN_CLIP=1)",
+                  s_ra_clip_n);
+}
+void tg_ra_clip_set(int on) { s_ra_clip_x[tg_tslot()].v = on && s_ra_clip_n > 0; }
+static int tg_ra_clip_on(void) { return s_ra_clip_x[tg_tslot()].v; }
+long tg_ra_clip_count(void) { return s_ra_clip_tris; }
+
+/* P minus the convex triangle T (x,z): what is left of P (all of it when P misses T) is appended to out; returns 1
+ * when P was split or lost a part, 0 when it was appended whole */
+static int tg_ra_subtract_tri(const TG_ScV *P, int np, const double T[3][2], TG_ScV (*out)[TG_SC_PMAX], int *on,
+                              int *nout, int maxo)
+{
+    double V[3][2];
+    TG_ScV rem[TG_SC_PMAX], tmp[TG_SC_PMAX], piece[TG_SC_PMAX];
+    int nr = np, i, np2;
+    const double ar = (T[1][0] - T[0][0]) * (T[2][1] - T[0][1]) - (T[1][1] - T[0][1]) * (T[2][0] - T[0][0]);
+    if (fabs(ar) < 1.0) {                                /* degenerate rung half: P whole */
+        if (*nout < maxo) { memcpy(out[*nout], P, sizeof(TG_ScV) * (size_t)np); on[*nout] = np; (*nout)++; }
+        return 0;
+    }
+    for (i = 0; i < 3; i++) {                            /* counter-clockwise in (x, z) */
+        const int j = ar > 0.0 ? i : 2 - i;
+        V[i][0] = T[j][0]; V[i][1] = T[j][1];
+    }
+    memcpy(rem, P, sizeof(TG_ScV) * (size_t)np);
+    for (i = 0; i < 3; i++) {
+        const double ax = V[i][0], az = V[i][1], bx = V[(i + 1) % 3][0], bz = V[(i + 1) % 3][1];
+        /* inside of edge a->b: (b - a) x (p - a) >= 0, i.e. a*x + b*z + c >= 0 with: */
+        const double la = -(bz - az), lb = (bx - ax), lc = (bz - az) * ax - (bx - ax) * az;
+        np2 = tg_sc_halfplane(rem, nr, -la, -lb, -lc, piece);   /* outside this edge: kept */
+        if (np2 && *nout < maxo) { memcpy(out[*nout], piece, sizeof(TG_ScV) * (size_t)np2); on[*nout] = np2; (*nout)++; }
+        nr = tg_sc_halfplane(rem, nr, la, lb, lc, tmp);
+        if (!nr) return i > 0 || np2 != np;              /* nothing left inside: P was outside T (split or whole) */
+        memcpy(rem, tmp, sizeof(TG_ScV) * (size_t)nr);
+    }
+    return 1;                                            /* rem lies inside T: dropped */
+}
+
+int tg_ra_clip_quads(const double *px, const double *py, const double *pz, const double *uu, const double *vv, int n,
+                     const int *seg_page, const int *seg_nq, int nseg, double **opx, double **opy, double **opz,
+                     double **ouu, double **ovv, int *on, int **oseg_page, int **oseg_nq, int *onseg)
+{
+    int q, s, r, k, cap, no = 0, touched = 0, qbase;
+    double *X = NULL, *Y, *Z, *U, *V;
+    int *SP = NULL, *SQ;
+    TG_ScV (*pcb)[TG_SC_PMAX] = NULL, (*pc[2])[TG_SC_PMAX];
+    int *pn[2];
+    if (!tg_ra_clip_on() || n < 4 || (n & 3)) return 0;
+    {   /* cheap first pass: does any quad come near a ring at all? */
+        int hit = 0;
+        for (q = 0; q < n / 4 && !hit; q++) {
+            double x0 = 1e300, x1 = -1e300, z0 = 1e300, z1 = -1e300;
+            int i;
+            for (i = 0; i < 4; i++) {
+                const double x = px[q * 4 + i], z = pz[q * 4 + i];
+                if (x < x0) x0 = x;
+                if (x > x1) x1 = x;
+                if (z < z0) z0 = z;
+                if (z > z1) z1 = z;
+            }
+            for (r = 0; r < s_ra_clip_n && !hit; r++)
+                if (!(x1 < s_ra_clip[r].x0 || x0 > s_ra_clip[r].x1 || z1 < s_ra_clip[r].z0 || z0 > s_ra_clip[r].z1)) hit = 1;
+        }
+        if (!hit) return 0;
+    }
+    cap = n * 4 + 64;
+    X = (double *)malloc(sizeof(double) * (size_t)cap * 5);
+    SP = (int *)malloc(sizeof(int) * (size_t)(nseg > 0 ? nseg : 1) * 2);
+    pcb = (TG_ScV (*)[TG_SC_PMAX])malloc(sizeof(TG_ScV) * TG_SC_PMAX * 2 * TG_SC_NPC);
+    pn[0] = (int *)malloc(sizeof(int) * 2 * TG_SC_NPC);
+    if (!X || !SP || !pcb || !pn[0]) { free(X); free(SP); free(pcb); free(pn[0]); return 0; }
+    pn[1] = pn[0] + TG_SC_NPC;
+    pc[0] = pcb; pc[1] = pcb + TG_SC_NPC;
+    Y = X + cap; Z = Y + cap; U = Z + cap; V = U + cap; SQ = SP + nseg;
+    qbase = 0;
+    for (s = 0; s < nseg; s++) {
+        int nq_out = 0;
+        SP[s] = seg_page[s];
+        for (q = qbase; q < qbase + seg_nq[s] && q < n / 4; q++) {
+            int cur = 0, npc = 0, i, kk, cut = 0;
+            for (i = 0; i < 2; i++) {
+                static const int tri[2][3] = { { 0, 1, 2 }, { 0, 2, 3 } };
+                for (kk = 0; kk < 3; kk++) {
+                    const int vi = q * 4 + tri[i][kk];
+                    pc[0][npc][kk].x = px[vi]; pc[0][npc][kk].y = py[vi]; pc[0][npc][kk].z = pz[vi];
+                    pc[0][npc][kk].u = uu[vi]; pc[0][npc][kk].v = vv[vi];
+                }
+                pn[0][npc++] = 3;
+            }
+            for (r = 0; r < s_ra_clip_n; r++) {
+                const TG_RaClipRing *rg = &s_ra_clip[r];
+                for (k = 0; k + 1 < rg->n; k++) {
+                    const double T0[3][2] = { { rg->mo[k][0], rg->mo[k][1] }, { rg->co[k][0], rg->co[k][1] },
+                                              { rg->co[k + 1][0], rg->co[k + 1][1] } };
+                    const double T1[3][2] = { { rg->mo[k][0], rg->mo[k][1] }, { rg->co[k + 1][0], rg->co[k + 1][1] },
+                                              { rg->mo[k + 1][0], rg->mo[k + 1][1] } };
+                    int h;
+                    for (h = 0; h < 2; h++) {
+                        const double (*T)[2] = h ? T1 : T0;
+                        double tx0 = T[0][0], tx1 = T[0][0], tz0 = T[0][1], tz1 = T[0][1];
+                        int nn = 0, p, j;
+                        for (j = 1; j < 3; j++) {
+                            if (T[j][0] < tx0) tx0 = T[j][0];
+                            if (T[j][0] > tx1) tx1 = T[j][0];
+                            if (T[j][1] < tz0) tz0 = T[j][1];
+                            if (T[j][1] > tz1) tz1 = T[j][1];
+                        }
+                        for (p = 0; p < npc; p++) {
+                            double bx0 = 1e300, bx1 = -1e300, bz0 = 1e300, bz1 = -1e300;
+                            for (j = 0; j < pn[cur][p]; j++) {
+                                const TG_ScV *v = &pc[cur][p][j];
+                                if (v->x < bx0) bx0 = v->x;
+                                if (v->x > bx1) bx1 = v->x;
+                                if (v->z < bz0) bz0 = v->z;
+                                if (v->z > bz1) bz1 = v->z;
+                            }
+                            if (bx1 < tx0 || bx0 > tx1 || bz1 < tz0 || bz0 > tz1) {
+                                if (nn < TG_SC_NPC) {   /* nowhere near: carried over whole */
+                                    memcpy(pc[cur ^ 1][nn], pc[cur][p], sizeof(TG_ScV) * (size_t)pn[cur][p]);
+                                    pn[cur ^ 1][nn++] = pn[cur][p];
+                                }
+                            } else if (tg_ra_subtract_tri(pc[cur][p], pn[cur][p], T, pc[cur ^ 1], pn[cur ^ 1], &nn,
+                                                          TG_SC_NPC)) {
+                                cut = 1;   /* the function wrote what is left of the piece (whole when untouched) */
+                            }
+                        }
+                        cur ^= 1; npc = nn;
+                    }
+                }
+            }
+            if (!cut) {
+                if (!tg_sc_grow(&X, &cap, no, 4)) break;
+                Y = X + cap; Z = Y + cap; U = Z + cap; V = U + cap;
+                for (kk = 0; kk < 4; kk++) {
+                    const int vi = q * 4 + kk;
+                    X[no] = px[vi]; Y[no] = py[vi]; Z[no] = pz[vi]; U[no] = uu[vi]; V[no] = vv[vi]; no++;
+                }
+                nq_out++;
+                continue;
+            }
+            touched = 1;
+            s_ra_clip_tris++;
+            for (i = 0; i < npc; i++) {
+                int t;
+                for (t = 1; t + 1 < pn[cur][i]; t++) {   /* a triangle as a quad with its last corner doubled */
+                    const TG_ScV *tv[4];
+                    if (!tg_sc_grow(&X, &cap, no, 4)) break;
+                    Y = X + cap; Z = Y + cap; U = Z + cap; V = U + cap;
+                    tv[0] = &pc[cur][i][0]; tv[1] = &pc[cur][i][t]; tv[2] = &pc[cur][i][t + 1]; tv[3] = tv[2];
+                    for (kk = 0; kk < 4; kk++) { X[no] = tv[kk]->x; Y[no] = tv[kk]->y; Z[no] = tv[kk]->z; U[no] = tv[kk]->u; V[no] = tv[kk]->v; no++; }
+                    nq_out++;
+                }
+            }
+        }
+        SQ[s] = nq_out;
+        qbase += seg_nq[s];
+    }
+    free(pcb); free(pn[0]);
+    if (!touched) { free(X); free(SP); return 0; }
+    if (no == 0) {   /* everything was inside a ring: one degenerate quad keeps the mesh (its offset is recorded) */
+        for (q = 0; q < 4; q++) { X[q] = px[0]; Y[q] = py[0] - 50.0; Z[q] = pz[0]; U[q] = uu[0]; V[q] = vv[0]; }
+        no = 4; SQ[0] = 1;
+        for (s = 1; s < nseg; s++) SQ[s] = 0;
+    }
+    {
+        int w = 0;
+        for (s = 0; s < nseg; s++) if (SQ[s] > 0) { SP[w] = SP[s]; SQ[w] = SQ[s]; w++; }
+        *onseg = w;
+    }
+    *opx = X; *opy = Y; *opz = Z; *ouu = U; *ovv = V; *on = no; *oseg_page = SP; *oseg_nq = SQ;
+    return 1;
+}
 static double s_sc_cx[TD5_TG_BYPASS_MAXK], s_sc_cz[TD5_TG_BYPASS_MAXK], s_sc_tx[TD5_TG_BYPASS_MAXK], s_sc_tz[TD5_TG_BYPASS_MAXK];
 static int tg_shortcut_eval_chord(const TG_NodeList *nl, int F, int L, int lanes, int br, double *lat_out, double *save_out,
                                   int *side_out)
@@ -2845,6 +3070,11 @@ int tg_ra_island_span(const TG_NodeList *nl, int fi, int j, int si, TG_Buf *blk,
     if (j < 0 || j + 1 > L || *nmesh + 8 >= maxmesh) return 1;
     ok0 = tg_ra_edges(nl, fi, j, &m0x, &m0z, &c0x, &c0z, &y0);
     ok1 = tg_ra_edges(nl, fi, j + 1, &m1x, &m1z, &c1x, &c1z, &y1);
+#ifndef TD5RE_RELEASE
+    if (td5_env_int("TD5RE_TG_RA_ISLAND_DIAG", 0, 0, 1))
+        TD5_LOG_I(LOG_TAG, "trackgen: [RA ISLAND DIAG] F=%d j=%d si=%d ok %d/%d m0 %.0f %.0f c0 %.0f %.0f m1 %.0f %.0f c1 %.0f %.0f",
+                  f->F, j, si, ok0, ok1, m0x, m0z, c0x, c0z, m1x, m1z, c1x, c1z);
+#endif
     {
         /* FLUSH ROAD FILL under every rung where the two inner edges have parted at all (g > 0 at either end): the
          * mouth rows, the rung where the island's tip starts, and under the island itself. A rung end where the

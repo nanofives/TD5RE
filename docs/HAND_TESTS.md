@@ -8,7 +8,7 @@ boots entry n straight into its situation (windowed, intro skipped, no menu walk
 prints the plain `td5re.exe` command it runs. Close the window when done (the logs flush on a clean exit). Audio and
 your graphics settings stay as in your td5re.ini unless the entry is about graphics.
 
-**CORE: 24 entries, about 30 minutes (one sitting). OPTIONAL: 18 entries, about 34 minutes.** The entries are grouped so each group reuses what is already built:
+**CORE: 24 entries, about 30 minutes (one sitting). OPTIONAL: 21 entries, about 37 minutes.** The entries are grouped so each group reuses what is already built:
 the auto-track seeds build once each (the first launch of a seed takes a few seconds more), then Moscow, the other
 shipped tracks, the city, netplay. Round F / G pending rows each entry covers are listed at the end (they are marked
 `covered` in the pending list).
@@ -303,6 +303,26 @@ Launch: hand_test.bat 42
 Do: watch the start of the city cop chase (a bot drives your car; the AI cop waits behind the grid).
 Expect: the police car stands on the road behind the grid, not in a building or past a closed street, and drives straight off at the go.
 If wrong: TD5RE_ROAM_CC_COP_ON_PATH=0
+
+## Auto track (round I IC: seeds 2019, 36, 2039, one build each)
+
+### Roundabout island by a river   (about 1 min)
+Launch: hand_test.bat 43
+Do: watch (the AI drives your car) as it enters the big roundabout a few seconds after GO.
+Expect: the middle of the ring is a whole grass island with its kerb, no lake and no stripes of water inside the ring.
+If wrong: TD5RE_TG_RA_ISLAND_OVER_WATER=0
+
+### Shortcut verge   (about 1 min)
+Launch: hand_test.bat 44
+Do: watch (the AI drives your car) as it takes the dirt shortcut a few seconds after GO.
+Expect: grass on both sides of the dirt road all the way, no grey slab lying on the grass beside it.
+If wrong: TD5RE_TG_SHORTCUT_UNDERLAY_SKIRT_PAGE=0
+
+### Auto-track sky   (about 1 min)
+Launch: hand_test.bat 45
+Do: look at the sky above the hills after GO.
+Expect: a blue sky over snowy mountains behind the hills, not a dark grey band that reads as water.
+If wrong: TD5RE_TG_SKY_SKIP_010=0
 
 ## Round F / G pending rows covered by these entries
 

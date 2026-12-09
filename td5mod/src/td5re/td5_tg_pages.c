@@ -4187,6 +4187,7 @@ int td5_trackgen_build_level(const TD5_TrackGenSpec *spec, int level_num,
     TD5_LOG_I(LOG_TAG, "trackgen: seed=%u level=%d spans=%d len=%.0f world units",
               spec->seed, level_num, nspans,
               (double)nspans * (double)spec->span_length);
+    tg_world_occ_near_stats_log();   /* [round I IC item 9] DEV census, TD5RE_TG_OCC_NEAR_STATS=1 */
     {
         int s;
         for (s = 0; s < TD5_TG_SECTION_COUNT; s++)
