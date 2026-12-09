@@ -3360,8 +3360,10 @@ static int tg_side_terrain_one(TG_SideJob *j, int si)
 
     snap = s_guard_ex_n(slot);
     tg_sc_clip_set(1);   /* [round F FD feature 3] on this worker's thread */
+    tg_ra_clip_set(1);   /* [round I IC item 5] the ring cut, terrain band only */
     r->ok = tg_emit_fb_terrain(&hook);
     tg_sc_clip_set(0);
+    tg_ra_clip_set(0);
 
     if (nm > TG_SIDE_MAX_MESH || (s_guard_ex_n(slot) - snap) > TG_SIDE_MAX_MESH) {
         TG_ATOMIC_ADD_LONG(&j->overflow, 1L);   /* would truncate -- refuse */
@@ -3879,6 +3881,7 @@ static int tg_scenery_begin(const TG_NodeList *nl, int nspans, int lanes)
      * a td5_jobs_parallel_for is a later change with no new sharing.
      * TD5RE_AUTOTRACK_SIDEBUF=0 falls back to emitting terrain inline;
      * TD5RE_AUTOTRACK_SIDEBUF_MT=1 runs it across the job pool. */
+    tg_ra_clip_prepare(nl);   /* [round I IC item 5] the ring footprints, before any terrain is emitted */
     s_side_use = td5_env_flag_on("TD5RE_AUTOTRACK_SIDEBUF");
     s_xs_phase = 1;   /* [MEASURE] attribute memo traffic to the terrain phase */
     TG_ZONE_BEGIN(TG_ZONE_SIDEBUILD);
@@ -4368,7 +4371,9 @@ static int tg_scenery_entry(int e)
                     } else {
                         int tok;
                         tg_sc_clip_set(1);
+                        tg_ra_clip_set(1);   /* [round I IC item 5] the ring cut, terrain band only */
                         tok = TG_SUB(TG_SUB_TERRAIN, tg_emit_fb_terrain(&hook));
+                        tg_ra_clip_set(0);
                         tg_sc_clip_set(0);
                         if (!tok) { ok = 0; break; }
                     }

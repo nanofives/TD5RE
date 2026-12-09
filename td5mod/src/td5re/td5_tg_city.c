@@ -547,6 +547,18 @@ int tg_write_quad_mesh(TG_Buf *blk, const double *px, const double *py,
                               int n, const int *seg_page, const int *seg_nq,
                               int nseg)
 {
+    {   /* [round I IC item 5] the ring cut first (terrain band only), then the shortcut clip on what is left */
+        double *rx, *ry, *rz, *ru, *rv;
+        int rn, *rp, *rq, rs;
+        if (tg_ra_clip_quads(px, py, pz, uu, vv, n, seg_page, seg_nq, nseg, &rx, &ry, &rz, &ru, &rv, &rn, &rp, &rq, &rs)) {
+            int r2;
+            tg_ra_clip_set(0);
+            r2 = tg_write_quad_mesh(blk, rx, ry, rz, ru, rv, rn, rp, rq, rs);
+            tg_ra_clip_set(1);
+            free(rx); free(rp);
+            return r2;
+        }
+    }
     if (tg_sc_clip_on()) {
         double *cx, *cy, *cz, *cu, *cv;
         int cn, *cp, *cq, cs, r;
