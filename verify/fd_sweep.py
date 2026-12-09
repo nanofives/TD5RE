@@ -154,6 +154,11 @@ def run_seed(root: str, seed: str, out: str, extra: dict, a, idx: int, total: in
         "sc_save": " ".join(re.findall(r"\[SHORTCUT\] (?:detour \d+: )?F=\d+ L=\d+ R=\d+ side=\w saves (\d+)%", race)),
         "sc_refused": " | ".join(re.findall(r"\[SHORTCUT\] detour \d+ \(node \d+, \d+ spans\) has no shortcut: (.*)", race)),
         "sc_signs": count(race, r"\[SHORTCUT\] sign at span"),
+        # [round I IC item 8] spans over their PER-BIOME grade cap (the 0.20 absolute cap is the strip audit's)
+        "grade_over": int((re.findall(r"\[R21 GRADE\].*?(\d+) span\(s\) over cap", race) or ["-1"])[-1]),
+        "grade_max": (re.findall(r"\[R21 GRADE\].*? max ([\d.]+) \(aim", race) or ["-"])[-1],
+        # [round I IC item 7] which shipped panorama the sky was borrowed from
+        "sky": (re.findall(r"trackgen: sky from level(\d+)", race) or ["-"])[-1],
     }
     sd = os.path.join(dst, "STRIP.DAT")
     nj = os.path.join(dst, "NETWORK.JSON")
@@ -222,16 +227,17 @@ def run_seed(root: str, seed: str, out: str, extra: dict, a, idx: int, total: in
                         open(thp, encoding="utf-8", errors="replace").read(), re.M) if os.path.exists(thp) else []
         row["tick_hash"] = " ".join("%s:%s@%s" % (r, f, t) for r, t, f in th) if th else "-"
     ok = (row["strip_audit"] == 0 and row["net_audit"] == 0 and row["ra_island"] == 0 and row["sp_fail"] == 0
-          and row["dirt"] == 0 and row["ra_mouth"] == 0 and rc in (0, "0"))
+          and row["dirt"] == 0 and row["ra_mouth"] == 0 and rc in (0, "0")
+          and (not a.grade_gate or row["grade_over"] == 0))
     if a.mode == "race":
         ok = ok and "FAIL" not in row.get("rows", "") and row.get("rows") != "NO-REPORT"
     row["status"] = "PASS" if ok else "FAIL"
     print("[%d/%d] seed %s %s (rc=%s %ds forks=%d left=%d guard=%d water=%d net=%s strip=%s raisl=%s ramouth=%d sp=%d spfail=%d "
-          "spgap=%s det=%d/%d sc=%d save=%s signs=%d dirt=%d %s %s)" % (
+          "spgap=%s det=%d/%d sc=%d save=%s signs=%d dirt=%d grade_over=%d gmax=%s sky=%s %s %s)" % (
         idx, total, seed, row["status"], rc, dt, row["forks"], row["left"], row["guard_rej"],
         row["water_rej"], row["net_audit"], row["strip_audit"], row["ra_island"], row["ra_mouth"], row["sp_n"], row["sp_fail"],
         row["sp_mingap"], row["detours"], row["detour_cancel"], row["sc"], row["sc_save"] or "-", row["sc_signs"],
-        row["dirt"], row.get("rows", ""),
+        row["dirt"], row["grade_over"], row["grade_max"], row["sky"], row.get("rows", ""),
         row.get("tick_hash", "")), flush=True)
     return row
 
@@ -249,6 +255,8 @@ def main() -> int:
     ap.add_argument("--exe", default="td5re.exe")
     ap.add_argument("--runroot", default="", help="run the exe in this folder (its own log/ and level090), not the tree")
     ap.add_argument("--arg", action="append", default=[], help="extra CLI arg for the exe (repeatable)")
+    ap.add_argument("--grade-gate", action="store_true",
+                    help="[round I IC item 8] FAIL a seed with any span over its per-biome grade cap (default: report only)")
     a = ap.parse_args()
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     extra = dict(kv.split("=", 1) for kv in a.env)

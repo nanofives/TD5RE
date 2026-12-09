@@ -2012,7 +2012,17 @@ void tg_apply_elevation(const TD5_TrackGenSpec *spec, TG_NodeList *nl)
             if (gg > wg) wg = gg;
             if (c < caplo) caplo = c;
             if (c > caphi) caphi = c;
-            if (gg > c + 1e-6) hits++;
+            if (gg > c + 1e-6) {
+                /* [round I IC item 8] which span went over its biome's cap, and what shaped it there: the structure
+                 * of the span (0 none, else the TG_ST kind: a deck hump or a run chord), a forced conform, and the
+                 * caps of its two nodes (a span between two biomes takes the far node's cap) */
+                if (hits < 16)
+                    TD5_LOG_I(LOG_TAG, "trackgen: [GRADE OVER] span %d grade %.4f cap %.4f (near node cap %.4f) "
+                              "struct %d force %d/%d wet %d/%d", i - 1, gg, c, tg_road_cap_at(i - 1),
+                              (i - 1 < s_struct_n) ? (int)s_struct[i - 1] : -1, (int)s_rn[i - 1].force,
+                              (int)s_rn[i].force, (int)s_rn[i - 1].wet, (int)s_rn[i].wet);
+                hits++;
+            }
             if (g) g[n++] = gg;
         }
         if (g && n > 0) {
